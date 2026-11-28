@@ -28,6 +28,17 @@ class KVStoreUnitFenceTableTest {
             return Option.some(new Mate(id));
         }
     }
+    private record Pair(String id) implements StructuredKey, RetiredWithUnit {
+        @Override
+        public List<StructuredKey> unitMates() {
+            return List.of(new Mate(id), new Mate(id + "-2"));
+        }
+
+        @Override
+        public Option<StructuredKey> issueMate() {
+            return Option.some(new Mate(id));
+        }
+    }
     private record NeverPut(String id) implements StructuredKey, RetiredWithUnit {
         @Override
         public List<StructuredKey> unitMates() {
@@ -37,6 +48,7 @@ class KVStoreUnitFenceTableTest {
 
     private static final LeaderValue LEADER = new LeaderValue(new NodeId("core"), 1);
     private static final Member MEMBER = new Member("a");
+    private static final Pair PAIR = new Pair("p");
     private static final NeverPut NEVER = new NeverPut("a");
     private final KVStore<StructuredKey, Object> store = new KVStore<>(MessageRouter.mutable(), new Serializer() {
         @Override public <T> void write(ByteBuf buffer, T value) {}
@@ -111,6 +123,37 @@ class KVStoreUnitFenceTableTest {
 
         assertThat(result.refusal()).isEqualTo(Option.some(KVCommand.Refusal.refusal(KVCommand.RefusalKind.ARM, Option.some(MEMBER))));
         assertThat(store.get(MEMBER)).isEqualTo(Option.some("v"));
+    }
+
+    @Test
+    void aPutBesideARemovalOfItsMate_isRefused() {
+        var result = apply(put(MEMBER), new KVCommand.Mutation<>(new Mate("a"), Option.none(), Option.none()));
+
+        assertThat(result.refusal()).isEqualTo(Option.some(KVCommand.Refusal.refusal(KVCommand.RefusalKind.ARM, Option.some(MEMBER))));
+        assertThat(store.get(MEMBER)).isEqualTo(Option.none());
+    }
+
+    @Test
+    void aRemovalThatCoversOneOfTwoMates_isRefusedAndTheUnitStands() {
+        apply(put(PAIR), put(new Mate("p")), put(new Mate("p-2")));
+
+        var result = apply(new KVCommand.Mutation<>(PAIR, Option.some("v"), Option.none()), new KVCommand.Mutation<>(new Mate("p"), Option.some("v"), Option.none()));
+
+        assertThat(result.refusal()).isEqualTo(Option.some(KVCommand.Refusal.refusal(KVCommand.RefusalKind.ARM, Option.some(PAIR))));
+        assertThat(store.get(PAIR)).isEqualTo(Option.some("v"));
+        assertThat(store.get(new Mate("p-2"))).isEqualTo(Option.some("v"));
+    }
+
+    @Test
+    void aRemovalThatCoversBothMates_isAdmitted() {
+        apply(put(PAIR), put(new Mate("p")), put(new Mate("p-2")));
+
+        var result = apply(new KVCommand.Mutation<>(PAIR, Option.some("v"), Option.none()),
+                           new KVCommand.Mutation<>(new Mate("p"), Option.some("v"), Option.none()),
+                           new KVCommand.Mutation<>(new Mate("p-2"), Option.some("v"), Option.none()));
+
+        assertThat(result.accepted()).isTrue();
+        assertThat(store.get(PAIR)).isEqualTo(Option.none());
     }
 
     private static KVCommand.Mutation<StructuredKey, Object> put(StructuredKey key) {
