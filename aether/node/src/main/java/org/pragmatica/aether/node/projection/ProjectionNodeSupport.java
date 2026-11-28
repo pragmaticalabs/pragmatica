@@ -9,11 +9,10 @@ import java.util.function.LongSupplier;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.node.projection.ProjectionRegistry.Registration;
+import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.ConsumerAssignmentWriter.CommittedAssignments;
 import org.pragmatica.aether.resource.projection.Projection;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.StreamCursorCheckpointKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -32,6 +31,11 @@ public interface ProjectionNodeSupport {
     /// ([ProjectionAwareCursorStore]).
     long cursorReportFailures();
 
+    /// #3285: the node's one committed-cursor read ([CommittedCursorRead#byRole]): the same instance the replay cursor's witness and
+    /// mint read through, and the topic status route's only cursor source. Never the node's local KV mirror, which a worker's
+    /// replica leaves empty for every checkpoint.
+    CommittedCursorRead committedCursorRead();
+
     /// Attach: register, then hand back the projection wired with this node's cursor. The group id the
     /// cursor rewinds is resolved lazily through the registry, so the subscription need not be visible yet.
     <S, T> Result<Projection<S, T>> attach(ArtifactBase slice,
@@ -44,7 +48,7 @@ public interface ProjectionNodeSupport {
                                                        Fn1<Option<Integer>, String> partitionCount,
                                                        PartitionBounds bounds,
                                                        Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> commandWriter,
-                                                       Fn1<Option<StreamCursorCheckpointValue>, StreamCursorCheckpointKey> committedReader,
+                                                       CommittedCursorRead committedCursorRead,
                                                        CommittedAssignments committedAssignments,
                                                        LongSupplier clusterIncarnation,
                                                        CommitWitness witness) {
@@ -53,7 +57,7 @@ public interface ProjectionNodeSupport {
                                      Fn1<Option<Integer>, String> partitionCount,
                                      PartitionBounds bounds,
                                      Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> commandWriter,
-                                     Fn1<Option<StreamCursorCheckpointValue>, StreamCursorCheckpointKey> committedReader,
+                                     CommittedCursorRead committedCursorRead,
                                      CommittedAssignments committedAssignments,
                                      LongSupplier clusterIncarnation,
                                      CommitWitness witness) implements ProjectionNodeSupport {
@@ -74,7 +78,7 @@ public interface ProjectionNodeSupport {
                                                                              () -> partitionCount.apply(topicStream),
                                                                              bounds,
                                                                              commandWriter,
-                                                                             committedReader,
+                                                                             committedCursorRead,
                                                                              committedAssignments,
                                                                              clusterIncarnation,
                                                                              witness));
@@ -92,7 +96,7 @@ public interface ProjectionNodeSupport {
                                          partitionCount,
                                          bounds,
                                          commandWriter,
-                                         committedReader,
+                                         committedCursorRead,
                                          committedAssignments,
                                          clusterIncarnation,
                                          witness);

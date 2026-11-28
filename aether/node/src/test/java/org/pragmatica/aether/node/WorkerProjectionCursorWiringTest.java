@@ -7,7 +7,6 @@ package org.pragmatica.aether.node;
 import java.util.List;
 import java.util.regex.Pattern;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -18,34 +17,33 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// cannot see which reader the assembly hands, so the argument is pinned here by source, like the other assembly seams (see
 /// [AssemblySource]).
 ///
-/// The tripwire pins today's argument: the node's LOCAL reader, defined as a `kvStore.getTyped`. The twin, `@Disabled("#3285 lane B")`,
-/// pins the invariant: that argument is not the local reader. Lane B names the authoritative reader it hands; the twin deliberately
-/// accepts any other expression, because the invariant is "not the local read", not one spelling.
+/// The argument must not be the node's local reader, and it is pinned to the authoritative one by name and definition
+/// (`CommittedCursorRead.byRole`: the consensus read on a worker, the local read on a core). The hook's pull of the committed
+/// cursor (a worker gets no put notification for a checkpoint) is handed the same instance.
 class WorkerProjectionCursorWiringTest {
     private static final String SUPPORT_CALL = "ProjectionNodeSupport.projectionNodeSupport(";
     private static final String LOCAL_READER = "committedCursorReader";
+    private static final String AUTHORITY = "committedCursorAuthority";
     private static final int READER_ARGUMENT = 5;
     private static final int ARGUMENT_COUNT = 9;
 
-    @Test
-    void theAssembly_handsProjectionNodeSupportTheLocalCursorRead_today() {
-        var code = NodeDepartureWiringTest.assemblyCode();
-
-        assertThat(code).as("control: the local reader is a kvStore read, so handing it to a worker's projection reads an empty mirror")
-                        .containsOnlyOnce("committedCursorReader=cursorKey->kvStore.getTyped(cursorKey,AetherValue.StreamCursorCheckpointValue.class);");
-        assertThat(readerArgument(code)).as("TRIPWIRE #3285 (seam), today's behaviour: the support is handed the local reader."
-                                            + " When the assembly hands the authoritative reader, enable theAssembly_handsProjectionNodeSupportAnAuthoritativeCursorRead and delete this test")
-                                        .isEqualTo(LOCAL_READER);
-    }
-
-    /// #3285 (seam) twin. Mutation for lane B: hand the local reader back and this goes red.
-    @Disabled("#3285 lane B")
+    /// #3285 (seam). Mutation: hand the local reader back and this goes red.
     @Test
     void theAssembly_handsProjectionNodeSupportAnAuthoritativeCursorRead() {
         var code = NodeDepartureWiringTest.assemblyCode();
 
         assertThat(readerArgument(code)).as("#3285 (seam): the support's committed-cursor reader must not be the node's local kvStore read")
                                         .isNotEqualTo(LOCAL_READER);
+        assertThat(readerArgument(code)).as("#3285 (seam): the support is handed the node's one authoritative reader").isEqualTo(AUTHORITY);
+        assertThat(code).as("#3285 (seam): the authoritative reader is the role-chosen read over the consensus read, with the local read for a core")
+                        .containsOnlyOnce("committedCursorAuthority=CommittedCursorRead.byRole(forwardingCluster,committedCursorReader,committedCursorRead);");
+    }
+
+    /// #3285 (R4, seam). A worker's projection learns the group's committed cursor by a pull through the same instance.
+    @Test
+    void theAssembly_followsTheCommittedCursorThroughTheAuthoritativeRead() {
+        assertThat(NodeDepartureWiringTest.assemblyCode()).as("#3285 (R4, seam): the hook's follow tick reads through the authoritative reader")
+                                                          .containsOnlyOnce("streamClusterCursorStore.followCommittedCursors(committedCursorAuthority)");
     }
 
     /// The sixth argument of the one `ProjectionNodeSupport.projectionNodeSupport(...)` call. The count is asserted first, so a moved

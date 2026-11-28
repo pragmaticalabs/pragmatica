@@ -8,6 +8,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.pragmatica.aether.node.projection.ProjectionRegistry.Registration;
+import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamCursorCheckpointKey;
@@ -44,6 +46,14 @@ import org.slf4j.LoggerFactory;
 /// **Limit (#3736):** LIVE here means the rebuild is over for the group, not that this node's model is complete. The old
 /// store goes LIVE over a model the rebuild's reset cleared, and leaving REBUILDING is not model completeness (`read()`
 /// never gates); nothing in this change fixes that, #3736 tracks it.
+///
+/// **A worker learns it by reading (#3285).** A worker's replica excludes cursor checkpoints and delivers no `ValuePut` for one, so
+/// [#onCheckpointPut] never fires there and a worker-hosted store whose assignment moved away mid-rebuild would stay REBUILDING.
+/// [#followCommittedCursors] is the pull counterpart, run on a tick: for every partition of a hosted projection that is REBUILDING
+/// it reads the group's committed cursor through the node's authoritative [CommittedCursorRead] and reports what it found exactly
+/// as the notification would. Strategy FER (degrade forward): an unreadable read reports nothing and the next tick reads again, so
+/// the cost of a failed read is promptness only; an ABSENT answer reports nothing either, never "none committed". Pinned by
+/// `DurableProjectionRebuildTest.workerOldStore_assignmentMovedAwayMidRebuild_followsTheGroupsCommittedCursor`.
 ///
 /// The hook never fails, delays or reorders the commit: the report hangs off the commit's own promise,
 /// its failure is absorbed — logged once per `(group, partition)`, counted on [#reportFailures] — and the
@@ -157,6 +167,38 @@ public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
         if (put.cause().key() instanceof StreamCursorCheckpointKey key && put.cause().value() instanceof StreamCursorCheckpointValue value) {
             reportCommitted(key, value);
         }
+    }
+
+    /// #3285: one tick of the pull counterpart of [#onCheckpointPut] (class doc). Reads only for partitions a hosted projection
+    /// reports REBUILDING, so a node whose projections are all LIVE sends nothing.
+    @Contract
+    public void followCommittedCursors(CommittedCursorRead reader) {
+        registry.registrations()
+                .forEach(registration -> followRegistration(registration, reader));
+    }
+
+    @Contract
+    private void followRegistration(Registration registration, CommittedCursorRead reader) {
+        registry.groupIdOf(registration)
+                .onSuccess(group -> followRebuilding(registration, group, reader));
+    }
+
+    @Contract
+    private void followRebuilding(Registration registration, String group, CommittedCursorRead reader) {
+        registration.handle()
+                    .replayStatus()
+                    .onSuccess(status -> status.rebuilding()
+                                               .keySet()
+                                               .forEach(partition -> followPartition(StreamCursorCheckpointKey.streamCursorCheckpointKey(registration.topicStream(),
+                                                                                                                                         partition,
+                                                                                                                                         group),
+                                                                                     reader)));
+    }
+
+    @Contract
+    private void followPartition(StreamCursorCheckpointKey key, CommittedCursorRead reader) {
+        reader.read(key)
+              .onSuccess(committed -> committed.onPresent(value -> reportCommitted(key, value)));
     }
 
     /// FER (degrade forward): a refused or throwing report is absorbed, counted and logged once, never propagated into

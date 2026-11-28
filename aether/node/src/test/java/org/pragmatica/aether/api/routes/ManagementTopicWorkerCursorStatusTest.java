@@ -7,10 +7,11 @@ package org.pragmatica.aether.api.routes;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Stream;
 
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.node.projection.ProjectionNodeSupport;
+import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.aether.node.stream.StreamConsumerManager.ConsumerStatus;
 import org.pragmatica.aether.node.stream.StreamConsumerManager.PartitionAssignment;
@@ -27,11 +28,11 @@ import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.http.routing.Route;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,16 +42,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 
-/// #3285 (R3): `TOPICS_GROUPS` reports a partition's committed cursor from `node.kvStore()`. On a worker that read is the worker's
-/// replica, which the production [ReplicaFilter] cuts of every cursor checkpoint, so the row reads "no cursor committed" for a
-/// group the core committed at offset 7. The node here is a WORKER VIEW over a store the core committed into: `getTyped` answers
-/// from the committed map unless the production filter excludes the key, the same cut `ClusterCursorStoreTest.WorkerForwarding`
-/// applies. The committed map stands for the core's applier state (the route reads only through `getTyped`).
+/// #3285 (R3): `TOPICS_GROUPS` reports a partition's committed cursor through the node's authoritative read, never from
+/// `node.kvStore()`. On a worker that mirror is the worker's replica, which the production [ReplicaFilter] cuts of every cursor
+/// checkpoint, so a local read would present "no cursor committed" for a group the core committed at offset 7. The node here is a
+/// WORKER VIEW over a store the core committed into: `getTyped` answers from the committed map unless the production filter
+/// excludes the key, the same cut `ClusterCursorStoreTest.WorkerForwarding` applies; the authoritative read is the production
+/// `CommittedCursorRead.byRole` whose remote arm answers from that map, as a forwarded Get answers from the core. The committed map
+/// stands for the core's applier state.
 ///
-/// The tripwire pins today's row; the twin, `@Disabled("#3285 lane B")`, pins the invariant (a row never presents an empty local
-/// read as the committed cursor) in its strongest form: the row carries the core's cursor. Lane B reads it through the node's
-/// authoritative reader, which `ManageableNode` does not expose yet, so lane B adds that seam to this fixture's node. If lane B
-/// chooses an explicit "unknown" row instead, it rewrites the twin to that marker; the strong form is the author's guess.
+/// A read that fails is not "none committed": the row says it could not read (`committedCursorUnreadable`).
 class ManagementTopicWorkerCursorStatusTest {
     private static final String TOPIC_STREAM = "topic:ns:events:1.0.0";
     private static final String GROUP = "app#onEvent";
@@ -60,18 +60,8 @@ class ManagementTopicWorkerCursorStatusTest {
     private static final RewindEpoch CORE_EPOCH = RewindEpoch.rewindEpoch(1L, 1L, 1L);
     private static final long CORE_OFFSET = 7L;
 
-    @Test
-    void topicsGroups_overAWorkerView_reportsNoCommittedCursor_forAGroupTheCoreCommitted_today() {
-        var row = rowOver(workerView());
-
-        assertThat(row.committedCursor()).as("TRIPWIRE #3285 (R3), today's behaviour: the worker's local read is empty, so the row reads 'none committed'."
-                                             + " When the route reads authoritatively, enable topicsGroups_overAWorkerView_reportsTheCoresCommittedCursor and delete this test")
-                                         .isEqualTo(Option.none());
-        assertThat(row.committedEpoch()).as("TRIPWIRE #3285 (R3): the epoch is the absent-value default").isEmpty();
-    }
-
-    /// Control for the tripwire's instrument: the same store seen as a core reports the committed cursor, so the empty row above comes
-    /// from the cut and not from the fixture.
+    /// Control for the instrument: the same store seen as a core reports the committed cursor from its own state, so the worker's row
+    /// below carries the cursor because of the authoritative read, not because of the fixture.
     @Test
     void topicsGroups_overACoreView_reportsTheCommittedCursor() {
         var row = rowOver(coreView());
@@ -80,8 +70,7 @@ class ManagementTopicWorkerCursorStatusTest {
         assertThat(row.committedEpoch()).isEqualTo(CORE_EPOCH.toString());
     }
 
-    /// #3285 (R3) twin. Mutation for lane B: restore the local read and this goes red.
-    @Disabled("#3285 lane B")
+    /// #3285 (R3). Mutation: read the node's `kvStore()` again and this goes red (the worker's mirror is cut).
     @Test
     void topicsGroups_overAWorkerView_reportsTheCoresCommittedCursor() {
         var row = rowOver(workerView());
@@ -91,6 +80,17 @@ class ManagementTopicWorkerCursorStatusTest {
         assertThat(row.committedEpoch()).isEqualTo(CORE_EPOCH.toString());
     }
 
+    /// #3285 (R3), the degrade: an unreadable committed cursor is reported as unreadable, with its cause, and as no cursor and no
+    /// epoch; it is never the "none committed" an absent value reads as.
+    @Test
+    void topicsGroups_whenTheCommittedCursorIsUnreadable_saysSoInsteadOfNoneCommitted() {
+        var row = rowOver(node(workerView(), _ -> Causes.cause("no core peer answered the read").promise()));
+
+        assertThat(row.committedCursorUnreadable()).isEqualTo("no core peer answered the read");
+        assertThat(row.committedCursor()).isEqualTo(Option.none());
+        assertThat(row.committedEpoch()).isEmpty();
+    }
+
     private final StreamPartitionManager manager = StreamPartitionManager.streamPartitionManager();
 
     @AfterEach
@@ -98,8 +98,12 @@ class ManagementTopicWorkerCursorStatusTest {
         manager.close();
     }
 
-    private TopicRoutes.TopicGroupPartition rowOver(KVStore<AetherKey, AetherValue> view) {
-        var response = RouteProbe.run(routes(view), ManagementRoute.TOPICS_GROUPS, List.of("ns", "events", "1.0.0", "groups"), Map.<String, List<String>> of())
+    private TopicRoutes.TopicGroupPartition rowOver(View view) {
+        return rowOver(node(view, view.remote()));
+    }
+
+    private TopicRoutes.TopicGroupPartition rowOver(ManageableNode node) {
+        var response = RouteProbe.run(TopicRoutes.topicRoutes(() -> node).routes(), ManagementRoute.TOPICS_GROUPS, List.of("ns", "events", "1.0.0", "groups"), Map.<String, List<String>> of())
                                  .onFailure(cause -> fail("the route must answer: " + cause.message()))
                                  .map(TopicRoutes.TopicGroupsResponse.class::cast)
                                  .unwrap();
@@ -120,20 +124,28 @@ class ManagementTopicWorkerCursorStatusTest {
         return state;
     }
 
-    private static KVStore<AetherKey, AetherValue> coreView() {
+    /// A node's view of the committed state: its own mirror, and the authoritative read that answers from the core's state.
+    private record View(KVStore<AetherKey, AetherValue> mirror, boolean worker, CommittedCursorRead remote) {}
+
+    private static View coreView() {
         return viewOver(coreState(), false);
     }
 
-    private static KVStore<AetherKey, AetherValue> workerView() {
+    private static View workerView() {
         return viewOver(coreState(), true);
     }
 
     @SuppressWarnings("unchecked")
-    private static KVStore<AetherKey, AetherValue> viewOver(Map<AetherKey, AetherValue> state, boolean worker) {
-        var view = (KVStore<AetherKey, AetherValue>) mock(KVStore.class);
+    private static View viewOver(Map<AetherKey, AetherValue> state, boolean worker) {
+        var mirror = (KVStore<AetherKey, AetherValue>) mock(KVStore.class);
 
-        when(view.getTyped(any(), any())).thenAnswer(call -> readThrough(state, worker, (AetherKey) call.getArgument(0), (Class<?>) call.getArgument(1)));
-        return view;
+        when(mirror.getTyped(any(), any())).thenAnswer(call -> readThrough(state, worker, (AetherKey) call.getArgument(0), (Class<?>) call.getArgument(1)));
+
+        return new View(mirror,
+                        worker,
+                        key -> Promise.success(Option.option(state.get(key))
+                                                     .filter(StreamCursorCheckpointValue.class::isInstance)
+                                                     .map(StreamCursorCheckpointValue.class::cast)));
     }
 
     private static Option<?> readThrough(Map<AetherKey, AetherValue> state, boolean worker, AetherKey key, Class<?> type) {
@@ -142,18 +154,22 @@ class ManagementTopicWorkerCursorStatusTest {
                : Option.option(state.get(key)).filter(type::isInstance);
     }
 
-    private Stream<Route<?>> routes(KVStore<AetherKey, AetherValue> view) {
+    private ManageableNode node(View view, CommittedCursorRead remote) {
         var node = mock(ManageableNode.class);
         var consumers = mock(StreamConsumerManager.class);
+        var support = mock(ProjectionNodeSupport.class);
 
         when(consumers.topicGroupStatuses(TOPIC_STREAM)).thenReturn(List.of(status()));
-        when(node.kvStore()).thenReturn(view);
+        when(support.committedCursorRead()).thenReturn(CommittedCursorRead.byRole(() -> view.worker(),
+                                                                                  key -> view.mirror().getTyped(key, StreamCursorCheckpointValue.class),
+                                                                                  remote));
+        when(node.kvStore()).thenReturn(view.mirror());
         when(node.streamConsumerManager()).thenReturn(consumers);
-        when(node.projectionNodeSupport()).thenReturn(Option.none());
+        when(node.projectionNodeSupport()).thenReturn(Option.some(support));
         when(node.self()).thenReturn(SELF);
         stubStream(node);
 
-        return TopicRoutes.topicRoutes(() -> node).routes();
+        return node;
     }
 
     private void stubStream(ManageableNode node) {

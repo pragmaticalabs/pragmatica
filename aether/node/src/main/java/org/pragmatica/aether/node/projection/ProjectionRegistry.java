@@ -106,6 +106,9 @@ public interface ProjectionRegistry {
 
     List<Registration> registrations(String topicStream);
 
+    /// Every registration on this node, whatever its stream (#3285: the cursor follow visits the hosted projections).
+    List<Registration> registrations();
+
     static ProjectionRegistry projectionRegistry(Supplier<List<TopicSubscription>> subscriptions) {
         return new RegistryState(subscriptions);
     }
@@ -206,6 +209,11 @@ public interface ProjectionRegistry {
                                 .distinct()
                                 .sorted()
                                 .toList();
+        }
+
+        @Override
+        public List<Registration> registrations() {
+            return List.copyOf(registrations.values());
         }
 
         @Override

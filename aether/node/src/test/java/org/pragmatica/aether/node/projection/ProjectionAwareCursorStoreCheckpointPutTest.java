@@ -212,6 +212,11 @@ class ProjectionAwareCursorStoreCheckpointPutTest {
         public List<Registration> registrations(String topicStream) {
             return List.of();
         }
+
+        @Override
+        public List<Registration> registrations() {
+            return List.of();
+        }
     }
 
     private static final class NoDelegate implements ConsumerCursorStore {
