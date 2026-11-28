@@ -20,6 +20,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
 
@@ -124,6 +125,29 @@ class IssueSideTest {
         assertThat(w.present(new ActivationDirectiveKey(core))).as("the core join issued its directive").isTrue();
         assertThat(w.stored(new DirectiveReceiptKey(core))).as("the receipt of the issue")
                   .isEqualTo(org.pragmatica.lang.Option.some(CORE_RECEIPT));
+    }
+
+    @Test
+    void coreJoin_writesTheCoreDirective_notTheWorkerOne() {
+        var w = world();
+        var core = node("issue-side-core-5");
+
+        w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)));
+        w.h.advanceBySeconds(10);
+        assertThat(w.stored(new ActivationDirectiveKey(core))).as("the issued directive is the core's")
+                  .isEqualTo(Option.some(ActivationDirectiveValue.core()));
+    }
+
+    @Test
+    void coreJoinUnderABoundId_draftsNoDirective() {
+        var core = node("issue-side-core-6");
+        var w = MbWorld.world(CORE_1, CORE_2, CORE_3).activate();
+
+        w.h.seedQuietly(new DirectiveReceiptKey(core), CORE_RECEIPT);
+        w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)));
+        w.h.advanceBySeconds(10);
+        assertThat(w.present(new ActivationDirectiveKey(core))).as("no directive under the bound id").isFalse();
+        assertThat(w.h.submits(SubmitKind.DIRECTIVE)).as("no directive transaction").isEmpty();
     }
 
     // -- the original #3828 cases ------------------------------------------------------------------------------------------------------------

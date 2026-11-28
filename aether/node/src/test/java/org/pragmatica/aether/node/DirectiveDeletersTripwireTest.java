@@ -42,6 +42,7 @@ class DirectiveDeletersTripwireTest {
     private static final Pattern REMOVAL = Pattern.compile("Remove<|addRemoval\\(|Option\\.none\\(\\)\\)|removal\\(");
     private static final Path AETHER = Path.of("..");
     private static final Map<String, String> RECEIPT_FROZEN = Map.ofEntries(Map.entry("RetirementUnit.java", "the one deleter: the receipt leaves with the record and the directive, each at its exact value (#3828)"),
+                                                                             Map.entry("Directory.java", "fsm2: the issuer; names the receipt key for its expected-absent put (#3828), never a removal"),
                                                                              Map.entry("Indexer.java", "fsm2: the mirror of committed removes of the receipt, a reader"),
                                                                              Map.entry("Outbox.java", "fsm2: re-reads the expected value of a draft's receipt key, a reader"),
                                                                              Map.entry("Fsm2Routes.java", "the FSM2 KV routes, a reader"),
