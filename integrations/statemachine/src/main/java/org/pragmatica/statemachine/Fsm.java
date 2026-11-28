@@ -76,7 +76,9 @@ public final class Fsm<S extends FsmState<S, E>, E> {
     private final FsmTags tags;
     private final AtomicReference<Entered<S>> currentState;
     private final FsmObserver<S, E> observer;
+
     private final ThreadLocal<Option<Queue<Step<E>>>> openFrame = ThreadLocal.withInitial(Option::none);
+
     private final AtomicLong frameBreaches = new AtomicLong(0);
 
     private Fsm(FsmTags tags, FsmObserver<S, E> observer) {
@@ -217,9 +219,7 @@ public final class Fsm<S extends FsmState<S, E>, E> {
     public void dispatch(Option<OwnerLifetime> origin, E event) {
         var step = Step.step(origin, event);
 
-        openFrame.get()
-                 .onPresent(frame -> frame.add(step))
-                 .onEmpty(() -> runAndDrain(step));
+        openFrame.get().onPresent(frame -> frame.add(step)).onEmpty(() -> runAndDrain(step));
     }
 
     /// The same operation as [`#dispatch(Object)`], kept until its callers move to it.
