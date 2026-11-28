@@ -35,8 +35,8 @@ class V2174bDeltaTest {
         w.h.deliverTogether(new ClusterInput.WorkerJoin(w1, w.admit(w1, 21L)),
                             new ClusterInput.WorkerJoin(w2, w.admit(w2, 22L)));
         assertThat(w.h.submits(SubmitKind.DIRECTIVE)).as("precondition: one joint directive write").hasSize(1);
-        assertThat(w.h.submits(SubmitKind.DIRECTIVE).getFirst().transaction().mutations()).as("precondition: it carries both directives and the mint")
-                                                                                        .hasSize(3);
+        assertThat(w.h.submits(SubmitKind.DIRECTIVE).getFirst().transaction().mutations()).as("precondition: it carries both directives, their two receipts and the mint")
+                                                                                        .hasSize(5);
         w.h.held.clear();
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
         w.h.advance(120_000L);

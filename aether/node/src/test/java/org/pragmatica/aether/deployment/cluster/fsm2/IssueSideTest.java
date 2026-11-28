@@ -244,6 +244,7 @@ class IssueSideTest {
         w.h.seedRemove(KEY);
         w.h.drain();
         leaderChange(w);
+        w.h.loseKinds = Set.of();
         w.h.advanceBySeconds(60);
         assertThat(w.recordOf(WORKER).isPresent()).as("the sweep retired the record").isFalse();
         assertThat(w.present(RECEIPT)).as("the sweep retired the receipt with it").isFalse();

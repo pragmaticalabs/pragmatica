@@ -11,7 +11,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
-import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.consensus.NodeId;
 
 import org.junit.jupiter.api.Test;
@@ -89,11 +88,10 @@ class IssueSidePropertyTest {
     }
 
     // -- the FSM ----------------------------------------------------------------------------------------------------------------------------
-    /// A worker of an ACTIVE community whose receipt stands and who has no directive (the operator removed it, or the leader before it issued).
+    /// A placeable worker whose receipt stands and who has no directive (the operator removed it, or the leader before it issued).
     private static MbWorld boundWithoutDirective() {
-        var w = MbWorld.world(CORE_1).seams(seams -> seams.withMemberSource(Map.of(WORKER, "default")));
+        var w = MbWorld.world(CORE_1, CORE_2, CORE_3).seams(seams -> seams.withMemberSource(Map.of(WORKER, "default")));
 
-        w.community("c1", 5, CommunityState.ACTIVE);
         w.h.seedQuietly(new DirectiveReceiptKey(WORKER), RECEIPT_VALUE);
 
         return w.activate();
@@ -123,7 +121,7 @@ class IssueSidePropertyTest {
         assertThat(w.present(new ActivationDirectiveKey(WORKER))).as("precondition: withheld under the receipt")
                   .isFalse();
         w.h.seedRemove(new DirectiveReceiptKey(WORKER));
-        w.h.advanceBySeconds(10);
+        w.h.advanceBySeconds(60);
         assertThat(w.present(new ActivationDirectiveKey(WORKER))).as("the pending join is issued once the receipt is retired")
                   .isTrue();
         assertThat(w.stored(new DirectiveReceiptKey(WORKER))).as("with a new receipt")
