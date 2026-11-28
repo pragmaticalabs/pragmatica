@@ -197,7 +197,11 @@ class DurableProjectionRebuildTest {
     /// as the forwarded Get does; the local arm (a core) is this node's own committed state.
     private final CommittedCursorRead authority = CommittedCursorRead.byRole(workerView::get,
                                                                              this::committed,
-                                                                             key -> Promise.success(coreCommitted(key)));
+                                                                             this::remoteAnswer);
+    /// #3285: faults of the remote arm for the tests that pin what a reader does with a read that fails or answers absent: while
+    /// set, the remote arm fails with the cause, or answers "absent" (a key the core holds, read as not found).
+    private final AtomicReference<Cause> remoteFault = new AtomicReference<>();
+    private final AtomicBoolean remoteAbsent = new AtomicBoolean(false);
     private final List<Promise<List<Object>>> epochReads = new CopyOnWriteArrayList<>();
     /// #3853: when above zero, [#reconcileAndReturnUnit] counts it down and makes the node a forwarding one once it reaches zero, so the
     /// first passes of [#passUntilEpochReadsSent] send no read.
@@ -906,6 +910,34 @@ class DurableProjectionRebuildTest {
         assertThat(minted.isStrictlyAfter(committedRewind)).as("#3285 (R2): minted %s must be strictly after the committed %s", minted, committedRewind).isTrue();
     }
 
+    /// #3285 (R2, failure input): a mint whose committed-epoch read FAILS fails with that cause; it is never taken as "none committed",
+    /// which would mint an epoch the applier refuses silently. Mutation: recover the failed read to an absent answer; the mint succeeds.
+    @Test
+    void workerMint_whenTheCommittedReadIsUnreadable_failsWithThatCause_notAsNoneCommitted() throws InterruptedException {
+        committedRewindOnTheCore();
+        workerView.set(true);
+        remoteFault.set(Causes.cause("committed read down"));
+        var minted = projection.replayCursor().mintRewindToken(1L).await();
+
+        assertThat(minted.isFailure()).as("an unreadable read fails the mint: %s", minted).isTrue();
+        assertThat(minted.fold(Cause::message, _ -> "")).contains("committed read down");
+    }
+
+    /// #3285 (R1, failure input): the rewind witness whose read answers ABSENT (no notification, no committed record found) reports the
+    /// rewind as not committed; absent is never committed. Mutation: treat an absent read as committed; the rebuild then reports Success.
+    @Test
+    void workerRebuild_whenTheAuthoritativeReadAnswersAbsent_reportsTheRewindNotCommitted() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        awaitCommittedCursor(6L, 20_000);
+        workerView.set(true);
+        remoteAbsent.set(true);
+        var outcome = projection.rebuild().await();
+
+        assertThat(outcome.isFailure()).as("an absent read is not a committed rewind: %s", outcome).isTrue();
+        assertThat(outcome.fold(Cause::message, _ -> "")).contains("not committed");
+    }
+
     private RewindEpoch committedRewindOnTheCore() throws InterruptedException {
         publishAll(1, 6);
         awaitModel(123456L, 15_000);
@@ -1160,6 +1192,16 @@ class DurableProjectionRebuildTest {
     }
 
     /// What the core's applier holds, whatever this node's view is.
+    private Promise<Option<StreamCursorCheckpointValue>> remoteAnswer(StreamCursorCheckpointKey key) {
+        var fault = remoteFault.get();
+
+        return fault != null
+               ? fault.promise()
+               : Promise.success(remoteAbsent.get()
+                                 ? Option.<StreamCursorCheckpointValue> none()
+                                 : coreCommitted(key));
+    }
+
     private Option<StreamCursorCheckpointValue> coreCommitted(StreamCursorCheckpointKey key) {
         return kv.getTyped(key, StreamCursorCheckpointValue.class);
     }

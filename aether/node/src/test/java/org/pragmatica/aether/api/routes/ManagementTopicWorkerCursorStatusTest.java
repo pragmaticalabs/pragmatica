@@ -118,7 +118,7 @@ class ManagementTopicWorkerCursorStatusTest {
     /// What the core's applier committed: one cursor checkpoint, at the epoch and offset above.
     private static Map<AetherKey, AetherValue> coreState() {
         var state = new ConcurrentHashMap<AetherKey, AetherValue>();
-        var token = AssignmentToken.assignmentToken(CONSUMER, Epoch.ZERO);
+        var token = AssignmentToken.assignmentToken(CONSUMER, Epoch.ZERO, Option.none());
 
         state.put(StreamCursorCheckpointKey.streamCursorCheckpointKey(TOPIC_STREAM, PARTITION, GROUP),
                   StreamCursorCheckpointValue.streamCursorCheckpointValue(CORE_OFFSET, token, CORE_EPOCH));
