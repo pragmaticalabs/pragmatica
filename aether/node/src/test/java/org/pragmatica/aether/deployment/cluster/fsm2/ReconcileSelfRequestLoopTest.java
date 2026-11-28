@@ -79,6 +79,31 @@ class ReconcileSelfRequestLoopTest {
         assertThat(w.present(new ActivationDirectiveKey(core))).as("a superseded core gets no directive").isFalse();
     }
 
+    // Red when: a pass re-evaluating a non-assignable core join that no receipt holds back requests its own successor (Directory.assignCore:
+    // the join is NOT held back, so every pass reaches it; the production input that the guard in Reconcile.request refuses).
+    @Test
+    void seedCoreWithNoReceipt_nodeJoinedDrainsTheMailbox() {
+        var core = node("seed-core-15");
+        var w = MbWorld.worldWithSeeds(Set.of(core), CORE_1, CORE_2, CORE_3).activate();
+
+        assertThatCode(() -> w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)))).as("the mailbox drains: a pass queues no pass of its own")
+                                                                                                    .doesNotThrowAnyException();
+        w.h.advanceBySeconds(10);
+        assertThat(w.present(new ActivationDirectiveKey(core))).as("a seed core gets no directive").isFalse();
+    }
+
+    // Red when: as above, for a superseded id.
+    @Test
+    void supersededCoreWithNoReceipt_nodeJoinedDrainsTheMailbox() {
+        var core = node("superseded-core-16");
+        var w = MbWorld.world(CORE_1, CORE_2, CORE_3).seams(seams -> seams.withSuperseded(Set.of(core))).activate();
+
+        assertThatCode(() -> w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)))).as("the mailbox drains: a pass queues no pass of its own")
+                                                                                                    .doesNotThrowAnyException();
+        w.h.advanceBySeconds(10);
+        assertThat(w.present(new ActivationDirectiveKey(core))).as("a superseded core gets no directive").isFalse();
+    }
+
     // Red when: the fix drains the mailbox by dropping the held join, so the receipt's removal (Handlers:150) never issues it.
     @Test
     void heldBackCoreJoin_isIssuedAfterItsReceiptIsRemoved() {
