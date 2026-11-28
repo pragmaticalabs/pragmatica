@@ -322,11 +322,11 @@ public final class NettySwimTransport implements SwimTransport {
                                                         ch.pipeline().addLast(inboundHandler(handler));
                                                     }
                                                 });
-
         var bound = bootstrap.bind(port).sync().channel();
 
         channel.set(option(bound));
-        LOG.info("SWIM transport started on port {}", ((InetSocketAddress) bound.localAddress()).getPort());
+        LOG.info("SWIM transport started on port {}",
+                 ((InetSocketAddress) bound.localAddress()).getPort());
     }
 
     /// Exception lifting restored (#929 verification round 1). `stopChannel` calls
