@@ -1264,6 +1264,20 @@ public sealed interface StreamAssembly {
                                 ProjectionNodeSupport projectionNodeSupport,
                                 ConsensusBatchCounters consensusBatchCounters) {}
 
+    /// #3285 (R4): schedules the projection's committed-cursor pull on a worker and on no other node. `workerRole` is true on a node whose
+    /// replica excludes `StreamCursorCheckpointKey` and so receives no put notification for a checkpoint; a core receives it, and the
+    /// notification already delivers the cursor, so a tick there would be a second way. The handle goes through `defer`, which cancels it on
+    /// shutdown like every other periodic task of the assembly.
+    @Contract
+    static void cursorFollowTick(boolean workerRole,
+                                 Runnable follow,
+                                 TimeSpan interval,
+                                 Consumer<Supplier<ScheduledFuture<?>>> defer) {
+        if (workerRole) {
+            defer.accept(() -> SharedScheduler.scheduleAtFixedRate(follow, interval));
+        }
+    }
+
     /// The committed owner source, the linearizable owner serve pipeline, the forward handler and read router, the consumer and projection machinery and the streaming coordinator.
     static StreamServingOutputs streamServing(StreamServingInputs in) {
         var config = in.config();
@@ -1485,10 +1499,13 @@ public sealed interface StreamAssembly {
         // so a node whose assignment moved away mid-rebuild leaves REBUILDING on the new assignee's committed cursor.
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class,
                                                  streamClusterCursorStore::onCheckpointPut));
-        // #3285: a worker receives no put notification for a checkpoint, so the hook above also PULLS the group's committed cursor for
-        // each hosted projection that is rebuilding, on the reconcile cadence, through the same authoritative read.
-        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(() -> streamClusterCursorStore.followCommittedCursors(committedCursorAuthority),
-                                                               STREAM_CONSUMER_RECONCILE_INTERVAL));
+        // #3285: the pull counterpart of the route above, scheduled ONLY on a worker (role fixed at assembly: workerSwitch ran before
+        // this stage and the worker role is immutable). A worker's replica excludes StreamCursorCheckpointKey (ReplicaFilter), so it is
+        // sent no put notification for a checkpoint; a core receives it, and a tick there would be a second way to learn the same cursor.
+        cursorFollowTick(forwardingCluster.getAsBoolean(),
+                         () -> streamClusterCursorStore.followCommittedCursors(committedCursorAuthority),
+                         STREAM_CONSUMER_RECONCILE_INTERVAL,
+                         defer);
         // A rebuild's rewind record counts as committed once its accepted-put notification is seen here; a
         // read-back alone is overtaken by the restarted consumer's first checkpoint at the same epoch.
         var rewindWitness = CommitWitness.commitWitness();

@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -26,6 +27,7 @@ import org.pragmatica.aether.endpoint.TopicSubscriptionRegistry;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.SliceInvoker;
 import org.pragmatica.aether.node.SlotPasses;
+import org.pragmatica.aether.node.assembly.StreamAssembly;
 import org.pragmatica.aether.node.stream.ClusterCursorStore;
 import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.ConsumerAssignmentWriter;
@@ -203,7 +205,12 @@ class DurableProjectionRebuildTest {
     private final AtomicInteger passesBeforeForwarding = new AtomicInteger();
     /// The runtime as the manager sees it, so a test can count the manager's abandons (a rewind restart abandons).
     private StreamConsumerRuntime managedRuntime;
-    private ScheduledFuture<?> followTick;
+    /// #3285 (R4): the follow tick as `StreamAssembly.cursorFollowTick` schedules it: what it hands to `defer` is held here and armed by
+    /// [#startFollowTick], as the node's periodic tasks arm it; [#tearDown] cancels the armed handles, as the node's stop does.
+    private final List<Supplier<ScheduledFuture<?>>> deferredTicks = new CopyOnWriteArrayList<>();
+    private final List<ScheduledFuture<?>> armedTicks = new CopyOnWriteArrayList<>();
+    /// #3285 (R4): every read the follow tick issued through the node's authoritative read.
+    private final AtomicInteger followReads = new AtomicInteger();
     private ExecutorService consensus;
     private KVStore<AetherKey, AetherValue> kv;
     private StreamPartitionManager partitions;
@@ -273,8 +280,21 @@ class DurableProjectionRebuildTest {
         manager.reconcile();
         awaitAssignment(5_000);
         manager.reconcile();
-        // #3285: the twin of StreamAssembly's tick, at a pace a test can wait on; it reads only for a REBUILDING partition.
-        followTick = SharedScheduler.scheduleAtFixedRate(() -> hook.followCommittedCursors(authority), TimeSpan.timeSpan(100).millis());
+    }
+
+    /// #3285 (R4): the production tick, through production's own scheduling decision, at a pace a test can wait on. A worker
+    /// schedules one that reads only for a REBUILDING partition; a core schedules nothing.
+    private void startFollowTick(boolean workerRole) {
+        StreamAssembly.cursorFollowTick(workerRole,
+                                        () -> hook.followCommittedCursors(this::countedAuthorityRead),
+                                        TimeSpan.timeSpan(100).millis(),
+                                        deferredTicks::add);
+        deferredTicks.forEach(armer -> armedTicks.add(armer.get()));
+    }
+
+    private Promise<Option<StreamCursorCheckpointValue>> countedAuthorityRead(StreamCursorCheckpointKey key) {
+        followReads.incrementAndGet();
+        return authority.read(key);
     }
 
     private void awaitAssignment(long maxMs) throws InterruptedException {
@@ -304,7 +324,7 @@ class DurableProjectionRebuildTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        followTick.cancel(false);
+        armedTicks.forEach(tick -> tick.cancel(false));
         manager.stop();
         runtime.close();
         partitions.close();
@@ -897,6 +917,31 @@ class DurableProjectionRebuildTest {
 
         applyNow(checkpoint(3L, rewound));
         awaitNextOffset(3L, 5_000);
+        assertThat(deferredTicks).as("a worker schedules exactly one follow tick").hasSize(1);
+        assertThat(followReads.get()).as("the follow came from the tick's authoritative read").isPositive();
+    }
+
+    /// #3285 (R4, failure input): a CORE with a REBUILDING projection whose assignment moved away learns the group's committed cursor from
+    /// the put notification, and issues zero follow reads: it schedules no tick, since a tick there would be a second way. Mutation:
+    /// schedule the tick on every node (`cursorFollowTick` ignoring `workerRole`); the tick then reads while the store is REBUILDING.
+    @Test
+    void coreOldStore_assignmentMovedAwayMidRebuild_learnsTheCursorFromTheNotification_andIssuesNoFollowRead() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        manager.stop();
+        runtime.close();
+        projection.rebuild().await().onFailure(cause -> fail("rebuild refused: " + cause.message()));
+        var rewound = NodeReplayCursor.epochOf(replayStatus().currentRewind().unwrap());
+
+        startFollowTick(false);
+        applyNow(assignmentTo(OTHER));
+        applyNow(checkpoint(3L, rewound));
+        awaitNextOffset(3L, 5_000);
+        Thread.sleep(500);
+
+        assertThat(replayStatus().rebuilding()).as("control: still REBUILDING, so a tick would have read").containsOnlyKeys(PARTITION);
+        assertThat(deferredTicks).as("a core schedules no follow tick").isEmpty();
+        assertThat(followReads.get()).as("a core issues no follow read").isZero();
     }
 
     /// The rebuild ran with the core's view (what a fixed worker rebuild leaves behind), then this node became a worker and the
@@ -910,6 +955,7 @@ class DurableProjectionRebuildTest {
         var rewound = NodeReplayCursor.epochOf(replayStatus().currentRewind().unwrap());
 
         workerView.set(true);
+        startFollowTick(true);
         applyNow(assignmentTo(OTHER));
 
         return rewound;
