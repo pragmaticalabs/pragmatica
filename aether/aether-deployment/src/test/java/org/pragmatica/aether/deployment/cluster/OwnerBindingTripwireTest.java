@@ -35,11 +35,11 @@ import org.pragmatica.serialization.Serializer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #3828 part B, the owner-binding ruling (`s56/ruling-3828-owner-binding.md`): a mutation of a `DirectiveReceiptKey` exists only inside a
+/// #3873, the owner binding (withdrawn from #3828 part B by `s56/ruling-3828-owner-binding-r2.md`): a mutation of a `DirectiveReceiptKey` exists only inside a
 /// transaction that the receipt's owner built (the issue builder or `RetirementUnit`). The applier admits a receipt removal today by its SHAPE,
 /// whoever authored it, so each failure input of the ruling is ADMITTED at this head. Each input is a pair:
 /// - an ENABLED tripwire that asserts the current admission, with a failure message that names what to enable;
-/// - the real assertion (REFUSED, the receipt stays) beside it, `@Disabled` until the owner-bound variant lands.
+/// - the real assertion (REFUSED, the receipt stays) beside it, `@Disabled` until the owner binding (#3873) lands.
 ///
 /// The forge probes are ported from `ProbeV3860hTest` (`forge_liveReceiptAlone_...` and `forge_liveAdmittedUnit_...`). The generic writers are
 /// the transaction shapes of `BackupRestoreCoordinator.transaction` (anchored at `BackupRestoreKey`) and `RollbackManager` (anchored at its
@@ -48,7 +48,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The must-stay-admitted controls (the owner's whole unit, and record plus receipt) are `ReceiptWriterTripwireTest`'s
 /// `theOwnersRetirementOf*` rows.
 class OwnerBindingTripwireTest {
-    private static final String ENABLE = "ENABLE the @Disabled twin %s and DELETE this tripwire when the owner-bound receipt variant lands (#3828 part B, ruling 2).";
+    private static final String ENABLE = "ENABLE the @Disabled twin %s and DELETE this tripwire when the owner binding lands (#3873; #3828 part B withdrew it, s56/ruling-3828-owner-binding-r2.md).";
     private static final NodeId CORE = new NodeId("core-1");
     private static final NodeId N = new NodeId("worker-7");
     private static final LeaderValue LEADER = new LeaderValue(CORE, 1);
@@ -86,7 +86,7 @@ class OwnerBindingTripwireTest {
         assertThat(store.get(RECEIPT)).as(ENABLE.formatted("forgeLiveReceiptAlone_isRefused")).isEqualTo(Option.none());
     }
 
-    @Disabled("#3828 part B: enable with the owner-bound receipt variant; admitted today by shape (ProbeV3860hTest :66)")
+    @Disabled("#3873: enable with the owner binding; admitted today by shape (ProbeV3860hTest :66)")
     @Test
     void forgeLiveReceiptAlone_isRefused() {
         ReceiptInertness.plant(store, RECEIPT, RECEIPT_VALUE);
@@ -109,7 +109,7 @@ class OwnerBindingTripwireTest {
         assertThat(store.get(RECEIPT)).as(ENABLE.formatted("forgeLiveAdmittedUnit_isRefused")).isEqualTo(Option.none());
     }
 
-    @Disabled("#3828 part B: enable with the owner-bound receipt variant; admitted today by shape (ProbeV3860hTest :80)")
+    @Disabled("#3873: enable with the owner binding; admitted today by shape (ProbeV3860hTest :80)")
     @Test
     void forgeLiveAdmittedUnit_isRefused() {
         plantLiveUnit();
@@ -133,7 +133,7 @@ class OwnerBindingTripwireTest {
         assertThat(store.get(RECEIPT)).as(ENABLE.formatted("backupRestoreShapedTransactionNamingAReceipt_isRefused")).isEqualTo(Option.none());
     }
 
-    @Disabled("#3828 part B: enable with the owner-bound receipt variant; admitted today by shape (BackupRestoreCoordinator.transaction)")
+    @Disabled("#3873: enable with the owner binding; admitted today by shape (BackupRestoreCoordinator.transaction)")
     @Test
     void backupRestoreShapedTransactionNamingAReceipt_isRefused() {
         ReceiptInertness.plant(store, RECEIPT, RECEIPT_VALUE);
@@ -156,7 +156,7 @@ class OwnerBindingTripwireTest {
         assertThat(store.get(RECEIPT)).as(ENABLE.formatted("rollbackShapedTransactionNamingAReceipt_isRefused")).isEqualTo(Option.none());
     }
 
-    @Disabled("#3828 part B: enable with the owner-bound receipt variant; admitted today by shape (RollbackManager.rollbackTransaction)")
+    @Disabled("#3873: enable with the owner binding; admitted today by shape (RollbackManager.rollbackTransaction)")
     @Test
     void rollbackShapedTransactionNamingAReceipt_isRefused() {
         ReceiptInertness.plant(store, RECEIPT, RECEIPT_VALUE);
