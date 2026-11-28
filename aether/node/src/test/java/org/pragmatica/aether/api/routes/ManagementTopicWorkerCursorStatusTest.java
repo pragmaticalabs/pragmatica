@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.projection.ProjectionNodeSupport;
+import org.pragmatica.aether.node.projection.ProjectionRegistry;
 import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.aether.node.stream.StreamConsumerManager.ConsumerStatus;
@@ -160,6 +161,8 @@ class ManagementTopicWorkerCursorStatusTest {
         var support = mock(ProjectionNodeSupport.class);
 
         when(consumers.topicGroupStatuses(TOPIC_STREAM)).thenReturn(List.of(status()));
+        // No projection is hosted here: the row's projection state is UNKNOWN, and the route reads the registry to find that out.
+        when(support.registry()).thenReturn(ProjectionRegistry.projectionRegistry(List::of));
         when(support.committedCursorRead()).thenReturn(CommittedCursorRead.byRole(() -> view.worker(),
                                                                                   key -> view.mirror().getTyped(key, StreamCursorCheckpointValue.class),
                                                                                   remote));
