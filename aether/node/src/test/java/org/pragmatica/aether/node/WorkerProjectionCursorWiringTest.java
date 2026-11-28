@@ -43,7 +43,7 @@ class WorkerProjectionCursorWiringTest {
     @Test
     void theAssembly_followsTheCommittedCursorThroughTheAuthoritativeRead() {
         assertThat(NodeDepartureWiringTest.assemblyCode()).as("#3285 (R4, seam): the hook's follow tick reads through the authoritative reader")
-                                                          .containsOnlyOnce("streamClusterCursorStore.followCommittedCursors(committedCursorAuthority)");
+                                                          .containsOnlyOnce("cursorFollowTick(forwardingCluster.getAsBoolean(),()->streamClusterCursorStore.followCommittedCursors(committedCursorAuthority),STREAM_CONSUMER_RECONCILE_INTERVAL,defer);");
     }
 
     /// The sixth argument of the one `ProjectionNodeSupport.projectionNodeSupport(...)` call. The count is asserted first, so a moved
