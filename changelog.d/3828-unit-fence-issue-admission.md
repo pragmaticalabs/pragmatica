@@ -1,0 +1,3 @@
+### Changed (2026-11-28 — #3828: the unit fence admits the issue's receipt put)
+- **The applier refused every put of a `RetiredWithUnit` key**, so the leader could never write the directive receipt beside the directive. The fence is now one table over every mutation of such a key: a put expected absent is admitted only beside a present put of the key's declared issue mate (`RetiredWithUnit.issueMate`, `ActivationDirectiveKey(n)` for `DirectiveReceiptKey(n)`); a replacement is never admitted; the removal rule is unchanged. `[verified: aether-deployment ReceiptWriterTripwireTest, integrations/cluster KVStoreUnitFenceTableTest]`
+- Not claimed: the author of the transaction (#3873).

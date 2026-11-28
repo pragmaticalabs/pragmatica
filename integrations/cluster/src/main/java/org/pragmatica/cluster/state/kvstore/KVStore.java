@@ -622,9 +622,10 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// only as the issue, expected absent and beside a present put of the key's issue mate; a replacement never. Any other key is admitted without a look.
     private boolean unitAdmits(KVCommand.LeaderTransaction<K, V> transaction, KVCommand.Mutation<K, V> mutation) {
         return switch (mutation.key()) {
-            case RetiredWithUnit member -> mutation.replacement()
-                                                   .fold(() -> retiresWithItsUnit(transaction, member),
-                                                         _ -> issuesWithItsMate(transaction, mutation, member));
+            case RetiredWithUnit member -> mutation.replacement().fold(() -> retiresWithItsUnit(transaction, member),
+                                                                       _ -> issuesWithItsMate(transaction,
+                                                                                              mutation,
+                                                                                              member));
             default -> true;
         };
     }
@@ -640,7 +641,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                       RetiredWithUnit member) {
         return mutation.expected()
                        .isEmpty() && member.issueMate()
-                                           .fold(() -> false, mate -> putsPresent(transaction, mate));
+                                           .fold(() -> false,
+                                                 mate -> putsPresent(transaction, mate));
     }
 
     /// A mate is covered when the transaction removes it, or witnesses it absent (a witness the applier already compared to committed storage).

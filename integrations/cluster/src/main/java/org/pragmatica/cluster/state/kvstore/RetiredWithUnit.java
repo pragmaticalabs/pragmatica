@@ -1,8 +1,8 @@
 package org.pragmatica.cluster.state.kvstore;
 
-import org.pragmatica.lang.Option;
-
 import java.util.List;
+
+import org.pragmatica.lang.Option;
 
 
 /// Marker for a KEY that is written only as a member of a unit (#3860, #3828): the committed value is never replaced, it enters the store only
