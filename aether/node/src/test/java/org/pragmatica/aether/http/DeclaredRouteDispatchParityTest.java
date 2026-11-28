@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry;
 import org.pragmatica.aether.slice.kvstore.RouteState;
+import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
@@ -115,7 +116,7 @@ class DeclaredRouteDispatchParityTest {
                                                  Option.none(),
                                                  Option.none(),
                                                  Option.none(),
-                                                 Option.<org.pragmatica.aether.update.DeploymentManager>none());
+                                                 Option.<DeploymentManager>none());
 
         TlsProbe.requireStarted(server.start().await(), "app listener");
 
@@ -203,7 +204,6 @@ class DeclaredRouteDispatchParityTest {
         publish(table);
         var mismatches = new ArrayList<String>();
         var counts = new int[Outcome.values().length];
-        var propagatingInputs = new ArrayList<String>();
 
         for (var method : METHODS) {
             for (var path : PATHS) {
@@ -211,16 +211,12 @@ class DeclaredRouteDispatchParityTest {
                 var oncePublished = outcomeOf(serving, method, path);
 
                 counts[oncePublished.ordinal()]++;
-                if (oncePublished == Outcome.PROPAGATING) {
-                    propagatingInputs.add(method + " " + path);
-                }
                 if ((whileLoading == Outcome.LOADING) != (oncePublished == Outcome.SERVED)) {
                     mismatches.add(method + " " + path + ": declared answers " + whileLoading + ", published answers " + oncePublished);
                 }
             }
         }
 
-        System.out.println("PARITY-INFO propagating=" + counts[Outcome.PROPAGATING.ordinal()] + " " + propagatingInputs);
         assertThat(mismatches).as("every request the view and the dispatch answer differently").isEmpty();
         assertThat(counts[Outcome.SERVED.ordinal()]).as("control: the table has requests a route serves").isPositive();
         assertThat(counts[Outcome.NOT_FOUND.ordinal()]).as("control: the table has requests no route serves").isPositive();
