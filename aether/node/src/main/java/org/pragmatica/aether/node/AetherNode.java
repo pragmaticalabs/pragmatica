@@ -5160,7 +5160,13 @@ public interface AetherNode extends ManageableNode {
                                                   .onRemove(AetherKey.NodeRoutesKey.class,
                                                             httpRouteRegistry::onNodeRoutesRemove)
                                                   .onRemove(AetherKey.NodeRoutesKey.class,
-                                                            appHttpServer::onNodeRoutesRemove);
+                                                            appHttpServer::onNodeRoutesRemove)
+                                                  // #3389: the declared-route table feeds the 503-while-loading answer. The same builder serves workers,
+                                                  // whose replica carries the key (ReplicaFilter does not exclude it), so a worker answers as a core does.
+                                                  .onPut(AetherKey.DeclaredRouteKey.class,
+                                                         appHttpServer::onDeclaredRoutePut)
+                                                  .onRemove(AetherKey.DeclaredRouteKey.class,
+                                                            appHttpServer::onDeclaredRouteRemove);
         // B21 (spec 1.6.1, R-1.6.6): under FSM2 the same readers follow the current observed rows; the endpoint registry, a traffic
         // reader, also drops every endpoint of a node with a committed DEPARTED record.
         deploymentWiring.registerReaders(kvRouterBuilder,
