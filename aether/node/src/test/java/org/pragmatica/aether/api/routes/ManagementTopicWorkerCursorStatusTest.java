@@ -4,9 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api.routes;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
@@ -35,6 +37,7 @@ import org.pragmatica.lang.Promise;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -60,6 +63,8 @@ class ManagementTopicWorkerCursorStatusTest {
     private static final NodeId CONSUMER = NodeId.nodeId("node-2").unwrap();
     private static final RewindEpoch CORE_EPOCH = RewindEpoch.rewindEpoch(1L, 1L, 1L);
     private static final long CORE_OFFSET = 7L;
+    private static final Map<Integer, Long> ONE_PARTITION = Map.of(PARTITION, CORE_OFFSET);
+    private static final Map<Integer, Long> THREE_PARTITIONS = Map.of(PARTITION, CORE_OFFSET, 1, 9L, 2, 4L);
 
     /// Control for the instrument: the same store seen as a core reports the committed cursor from its own state, so the worker's row
     /// below carries the cursor because of the authoritative read, not because of the fixture.
@@ -92,6 +97,41 @@ class ManagementTopicWorkerCursorStatusTest {
         assertThat(row.committedEpoch()).isEmpty();
     }
 
+    /// #3883 (R3, m9). Each row reads ITS partition's checkpoint: three partitions committed at three different offsets, listed out of
+    /// order. Mutation: key every row's read at partition 0 and the rows of partitions 1 and 2 carry partition 0's offset.
+    @Test
+    void topicsGroups_overSeveralPartitions_eachRowCarriesItsOwnPartitionsCursor() {
+        var rows = rowsOverThreePartitions();
+        var cursors = rows.stream().collect(Collectors.toMap(TopicRoutes.TopicGroupPartition::partition, TopicRoutes.TopicGroupPartition::committedCursor));
+
+        assertThat(cursors).as("each partition's row carries the offset its own checkpoint committed")
+                           .isEqualTo(Map.of(0, Option.some(7L), 1, Option.some(9L), 2, Option.some(4L)));
+    }
+
+    /// #3883 (R3, m8). The rows are ordered by partition whatever order the assignments arrive in (here 2, 0, 1). Mutation: reverse the
+    /// sort, or drop it, and the operator reads the partitions out of order.
+    @Test
+    void topicsGroups_overSeveralPartitions_listsTheRowsInPartitionOrder() {
+        var rows = rowsOverThreePartitions();
+
+        assertThat(rows.stream().map(TopicRoutes.TopicGroupPartition::partition).toList()).containsExactly(0, 1, 2);
+    }
+
+    /// #3883 (R3): the row's read has its own bound, shorter than the forwarding node's 30 s apply timeout. A read that never answers
+    /// (a black-holed core peer) degrades to the unreadable column with the timeout as its cause, within the route's bound.
+    /// Mutation: drop the bound and the route waits on the read forever, so the test's timeout fails it.
+    @Test
+    @Timeout(20)
+    void topicsGroups_whenTheCommittedCursorReadNeverAnswers_saysUnreadableWithinTheRouteBound() {
+        var startedAt = System.nanoTime();
+        var row = rowOver(node(workerView(), _ -> Promise.<Option<StreamCursorCheckpointValue>> promise()));
+        var waited = Duration.ofNanos(System.nanoTime() - startedAt);
+
+        assertThat(row.committedCursorUnreadable()).contains("timed out");
+        assertThat(row.committedCursor()).isEqualTo(Option.none());
+        assertThat(waited).as("the route's own bound, well under the 30 s forwarded-apply timeout").isLessThan(Duration.ofSeconds(15));
+    }
+
     private final StreamPartitionManager manager = StreamPartitionManager.streamPartitionManager();
 
     @AfterEach
@@ -99,29 +139,47 @@ class ManagementTopicWorkerCursorStatusTest {
         manager.close();
     }
 
+    private List<TopicRoutes.TopicGroupPartition> rowsOverThreePartitions() {
+        var view = workerView(THREE_PARTITIONS);
+
+        return rowsOver(node(view, view.remote(), threePartitionStatus()));
+    }
+
     private TopicRoutes.TopicGroupPartition rowOver(View view) {
         return rowOver(node(view, view.remote()));
     }
 
     private TopicRoutes.TopicGroupPartition rowOver(ManageableNode node) {
+        var rows = rowsOver(node);
+
+        assertThat(rows).as("control: the partition is listed").hasSize(1);
+
+        return rows.getFirst();
+    }
+
+    private List<TopicRoutes.TopicGroupPartition> rowsOver(ManageableNode node) {
         var response = RouteProbe.run(TopicRoutes.topicRoutes(() -> node).routes(), ManagementRoute.TOPICS_GROUPS, List.of("ns", "events", "1.0.0", "groups"), Map.<String, List<String>> of())
                                  .onFailure(cause -> fail("the route must answer: " + cause.message()))
                                  .map(TopicRoutes.TopicGroupsResponse.class::cast)
                                  .unwrap();
 
         assertThat(response.groups()).as("control: the group is listed").hasSize(1);
-        assertThat(response.groups().getFirst().partitions()).as("control: the partition is listed").hasSize(1);
 
-        return response.groups().getFirst().partitions().getFirst();
+        return response.groups().getFirst().partitions();
     }
 
     /// What the core's applier committed: one cursor checkpoint, at the epoch and offset above.
     private static Map<AetherKey, AetherValue> coreState() {
+        return coreState(ONE_PARTITION);
+    }
+
+    /// One checkpoint per partition, each at its own offset (partition 0 at [#CORE_OFFSET]).
+    private static Map<AetherKey, AetherValue> coreState(Map<Integer, Long> offsets) {
         var state = new ConcurrentHashMap<AetherKey, AetherValue>();
         var token = AssignmentToken.assignmentToken(CONSUMER, Epoch.ZERO, Option.none());
 
-        state.put(StreamCursorCheckpointKey.streamCursorCheckpointKey(TOPIC_STREAM, PARTITION, GROUP),
-                  StreamCursorCheckpointValue.streamCursorCheckpointValue(CORE_OFFSET, token, CORE_EPOCH));
+        offsets.forEach((partition, offset) -> state.put(StreamCursorCheckpointKey.streamCursorCheckpointKey(TOPIC_STREAM, partition, GROUP),
+                                                         StreamCursorCheckpointValue.streamCursorCheckpointValue(offset, token, CORE_EPOCH)));
         return state;
     }
 
@@ -133,7 +191,11 @@ class ManagementTopicWorkerCursorStatusTest {
     }
 
     private static View workerView() {
-        return viewOver(coreState(), true);
+        return workerView(ONE_PARTITION);
+    }
+
+    private static View workerView(Map<Integer, Long> offsets) {
+        return viewOver(coreState(offsets), true);
     }
 
     @SuppressWarnings("unchecked")
@@ -156,11 +218,15 @@ class ManagementTopicWorkerCursorStatusTest {
     }
 
     private ManageableNode node(View view, CommittedCursorRead remote) {
+        return node(view, remote, status());
+    }
+
+    private ManageableNode node(View view, CommittedCursorRead remote, ConsumerStatus status) {
         var node = mock(ManageableNode.class);
         var consumers = mock(StreamConsumerManager.class);
         var support = mock(ProjectionNodeSupport.class);
 
-        when(consumers.topicGroupStatuses(TOPIC_STREAM)).thenReturn(List.of(status()));
+        when(consumers.topicGroupStatuses(TOPIC_STREAM)).thenReturn(List.of(status));
         // No projection is hosted here: the row's projection state is UNKNOWN, and the route reads the registry to find that out.
         when(support.registry()).thenReturn(ProjectionRegistry.projectionRegistry(List::of));
         when(support.committedCursorRead()).thenReturn(CommittedCursorRead.byRole(() -> view.worker(),
@@ -184,7 +250,18 @@ class ManagementTopicWorkerCursorStatusTest {
         when(node.streamPartitionManager()).thenReturn(manager);
     }
 
+    /// Partitions 2, 0, 1: the order the assignments arrive in is not the partition order.
+    private static ConsumerStatus threePartitionStatus() {
+        return status(List.of(new PartitionAssignment(2, Option.some(CONSUMER), Option.some(CONSUMER)),
+                              new PartitionAssignment(PARTITION, Option.some(CONSUMER), Option.some(CONSUMER)),
+                              new PartitionAssignment(1, Option.some(CONSUMER), Option.some(CONSUMER))));
+    }
+
     private static ConsumerStatus status() {
+        return status(List.of(new PartitionAssignment(PARTITION, Option.some(CONSUMER), Option.some(CONSUMER))));
+    }
+
+    private static ConsumerStatus status(List<PartitionAssignment> assignments) {
         return new ConsumerStatus(TOPIC_STREAM,
                                   "topic",
                                   "app",
@@ -196,7 +273,7 @@ class ManagementTopicWorkerCursorStatusTest {
                                   Option.none(),
                                   List.of(),
                                   List.of(),
-                                  List.of(new PartitionAssignment(PARTITION, Option.some(CONSUMER), Option.some(CONSUMER))),
+                                  assignments,
                                   Option.none());
     }
 }

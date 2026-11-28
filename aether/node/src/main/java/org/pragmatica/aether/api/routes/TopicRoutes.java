@@ -40,6 +40,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -66,6 +67,10 @@ public final class TopicRoutes implements RouteSource {
     private static final String UNKNOWN = "UNKNOWN";
     private static final String LIVE = "LIVE";
     private static final String REBUILDING = "REBUILDING";
+    /// #3883 (R3): the bound on a row's committed-cursor read. A worker's read is forwarded to a core peer under the forwarding node's
+    /// 30 s apply timeout (`ForwardingClusterNode.FORWARD_APPLY_TIMEOUT`); a status route that waited that long on a black-holed
+    /// peer would stall the whole response for a column the other columns do not depend on, so the read gets its own, shorter bound.
+    private static final TimeSpan COMMITTED_CURSOR_READ_TIMEOUT = TimeSpan.timeSpan(5).seconds();
 
     private final Supplier<ManageableNode> nodeSupplier;
 
@@ -208,7 +213,9 @@ public final class TopicRoutes implements RouteSource {
     /// The committed cursor of one partition as the node's authoritative read answers it (#3285), never from the node's own KV
     /// mirror. FER (degrade forward): a read that fails does not fail the status route, whose other columns do not depend on it;
     /// the row says it could not read (`committedCursorUnreadable`), and claims neither a cursor nor "none committed". Pinned by
-    /// `ManagementTopicWorkerCursorStatusTest.topicsGroups_whenTheCommittedCursorIsUnreadable_saysSoInsteadOfNoneCommitted`.
+    /// `ManagementTopicWorkerCursorStatusTest.topicsGroups_whenTheCommittedCursorIsUnreadable_saysSoInsteadOfNoneCommitted`. A read that
+    /// does not answer within [#COMMITTED_CURSOR_READ_TIMEOUT] is the same degrade (the timeout is its cause), pinned by
+    /// `ManagementTopicWorkerCursorStatusTest.topicsGroups_whenTheCommittedCursorReadNeverAnswers_saysUnreadableWithinTheRouteBound`.
     private static Promise<TopicGroupPartition> partitionRow(ManageableNode node,
                                                              String topicStream,
                                                              String group,
@@ -218,6 +225,7 @@ public final class TopicRoutes implements RouteSource {
         var key = StreamCursorCheckpointKey.streamCursorCheckpointKey(topicStream, assignment.partition(), group);
 
         return committedCursorRead(node).read(key)
+                                  .timeout(COMMITTED_CURSOR_READ_TIMEOUT)
                                   .map(Committed::read)
                                   .recover(Committed::unreadable)
                                   .map(committed -> partitionRow(assignment, held, replay, committed));

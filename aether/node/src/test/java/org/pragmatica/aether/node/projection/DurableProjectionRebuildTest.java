@@ -85,6 +85,7 @@ import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
@@ -99,6 +100,7 @@ import org.pragmatica.testing.PollUntil;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -890,7 +892,7 @@ class DurableProjectionRebuildTest {
         publishAll(1, 6);
         awaitModel(123456L, 15_000);
         awaitCommittedCursor(6L, 20_000);
-        workerView.set(true);
+        becomeWorker();
         var outcome = projection.rebuild().await();
 
         assertThat(outcome.isSuccess()).as("#3285 (1): a worker-hosted rebuild whose rewind committed on the core completes; got %s", outcome).isTrue();
@@ -904,7 +906,7 @@ class DurableProjectionRebuildTest {
     void workerMint_afterACommittedRewind_isStrictlyNewerThanTheCommittedEpoch() throws InterruptedException {
         var committedRewind = committedRewindOnTheCore();
 
-        workerView.set(true);
+        becomeWorker();
         var minted = NodeReplayCursor.epochOf(projection.replayCursor().mintRewindToken(1L).await().unwrap());
 
         assertThat(minted.isStrictlyAfter(committedRewind)).as("#3285 (R2): minted %s must be strictly after the committed %s", minted, committedRewind).isTrue();
@@ -915,7 +917,7 @@ class DurableProjectionRebuildTest {
     @Test
     void workerMint_whenTheCommittedReadIsUnreadable_failsWithThatCause_notAsNoneCommitted() throws InterruptedException {
         committedRewindOnTheCore();
-        workerView.set(true);
+        becomeWorker();
         remoteFault.set(Causes.cause("committed read down"));
         var minted = projection.replayCursor().mintRewindToken(1L).await();
 
@@ -930,12 +932,65 @@ class DurableProjectionRebuildTest {
         publishAll(1, 6);
         awaitModel(123456L, 15_000);
         awaitCommittedCursor(6L, 20_000);
-        workerView.set(true);
+        becomeWorker();
         remoteAbsent.set(true);
         var outcome = projection.rebuild().await();
 
         assertThat(outcome.isFailure()).as("an absent read is not a committed rewind: %s", outcome).isTrue();
         assertThat(outcome.fold(Cause::message, _ -> "")).contains("not committed");
+    }
+
+    /// #3883 TRIPWIRE for #3885 (the class: a plain Put returns no outcome for the write itself, so a worker has no evidence of its
+    /// own write). The same-epoch overtake on a WORKER: the rewind record commits, the restarted consumer's checkpoint at the same
+    /// epoch overtakes it before the worker's authoritative read is answered, and the worker, which is sent no put notification,
+    /// judges the write by the read's value. It asserts TODAY's behaviour (`RewindNotCommitted` for a rewind that committed). When
+    /// #3885 gives the write its own outcome, this goes red: delete it and enable [#workerRebuild_whenAConsumerCheckpointOvertakesTheRewindRecordBeforeTheRead_isStillCommitted].
+    @Test
+    void workerRebuild_whenAConsumerCheckpointOvertakesTheRewindRecordBeforeTheRead_tripwire_reportsNotCommittedToday() throws InterruptedException {
+        var outcome = workerRebuildOvertakenBeforeTheRead();
+
+        assertThat(outcome.isFailure()).as("#3885 tripwire: today a worker reports a committed rewind as not committed; if this is red, enable the twin and delete this: %s", outcome).isTrue();
+        assertThat(outcome.fold(Cause::message, _ -> "")).contains("not committed");
+    }
+
+    /// #3883 / #3885: the assertion the tripwire above stands in for. A rewind that committed is reported committed on a worker.
+    @Disabled("#3885: a worker has no evidence of its own write; enable when the write's own outcome is the evidence")
+    @Test
+    void workerRebuild_whenAConsumerCheckpointOvertakesTheRewindRecordBeforeTheRead_isStillCommitted() throws InterruptedException {
+        var outcome = workerRebuildOvertakenBeforeTheRead();
+
+        assertThat(outcome.isSuccess()).as("the rewind committed; an overtaking checkpoint at its epoch must not read as not committed: %s", outcome).isTrue();
+    }
+
+    /// The overtake is forced on the consensus thread (the fixture's `afterRewind` seam, a direct `kv.process`: awaiting an apply from
+    /// that thread would wait on its own queue), as the core twin `rewindCommitted_thenOvertakenByTheRestartedConsumersCheckpoint_...`
+    /// forces it. Its two controls hold in both callers: the rewind record committed, then the core held the overtaking checkpoint.
+    private Result<Unit> workerRebuildOvertakenBeforeTheRead() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        awaitCommittedCursor(6L, 20_000);
+        becomeWorker();
+        var rewindRecordCommitted = new AtomicReference<Boolean>();
+
+        afterRewind.set(() -> {
+            var record = coreCommitted(CHECKPOINT_KEY).unwrap();
+
+            rewindRecordCommitted.set(record.rewind());
+            kv.process(kv.createBatch(List.of(checkpoint(record.committedOffset(), record.rewindEpoch()))));
+        });
+        var outcome = projection.rebuild().await(TimeSpan.timeSpan(60).seconds());
+
+        assertThat(rewindRecordCommitted.get()).as("control: the rewind record itself committed, then was overtaken").isTrue();
+        assertThat(coreCommitted(CHECKPOINT_KEY).unwrap().rewind()).as("control: the core now holds the overtaking checkpoint").isFalse();
+
+        return outcome;
+    }
+
+    /// This node becomes a worker in the state production reaches: its reads and notifications are cut by the replica filter, and its
+    /// epoch source is the forwarding one (`forwardingEpochs`), as `StreamAssembly` builds it on a worker.
+    private void becomeWorker() {
+        workerView.set(true);
+        forwardingEpochs.set(true);
     }
 
     private RewindEpoch committedRewindOnTheCore() throws InterruptedException {
@@ -993,7 +1048,7 @@ class DurableProjectionRebuildTest {
         projection.rebuild().await().onFailure(cause -> fail("rebuild refused: " + cause.message()));
         var rewound = NodeReplayCursor.epochOf(replayStatus().currentRewind().unwrap());
 
-        workerView.set(true);
+        becomeWorker();
         applyNow(assignmentTo(OTHER));
 
         return rewound;
