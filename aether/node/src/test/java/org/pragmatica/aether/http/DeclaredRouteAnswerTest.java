@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry;
 import org.pragmatica.aether.slice.kvstore.RouteState;
+import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
@@ -61,7 +62,7 @@ class DeclaredRouteAnswerTest {
                                              Option.none(),
                                              Option.none(),
                                              Option.none(),
-                                             Option.<org.pragmatica.aether.update.DeploymentManager>none());
+                                             Option.<DeploymentManager>none());
         TlsProbe.requireStarted(server.start().await(), "app listener");
     }
 
