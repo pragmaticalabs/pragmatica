@@ -5,10 +5,6 @@
 package org.pragmatica.aether.forge;
 
 import java.io.IOException;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.nio.file.Path;
@@ -16,14 +12,12 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ThreadLocalRandom;
 
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.node.backup.RestoreGate;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Cause;
@@ -61,10 +55,8 @@ class RestoreWindowMintForgeTest {
     /// #2817: probed, not fixed. The old literals (33900/34000/34100) sat inside the Linux ephemeral range
     /// (32768-60999), where any concurrent module's outbound connection can hold the port ("Failed to bind to port
     /// 34100"). This scan is below that floor; step 10 (the probe binds every port of a candidate, so an overlapping block is skipped). Registered in TEST_PORT_ALLOCATION.md.
-    private static final int FIRST_CANDIDATE_BASE = 10400;
-    private static final int LAST_CANDIDATE_BASE = 10800;
-    private static final int CANDIDATE_STEP = 10;
-    /// The probe releases each port before the cluster binds it, so a start can still lose one to a concurrent process.
+    private static final ForgeTestPorts.Range PORTS = new ForgeTestPorts.Range(10400, 10800, 10, NODES, MGMT_OFFSET, APP_OFFSET);
+    /// The reservation is released at the cluster start, so a start can still lose a port to a concurrent process.
     private static final int START_ATTEMPTS = 5;
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
@@ -93,7 +85,8 @@ class RestoreWindowMintForgeTest {
         var attempted = new HashSet<Integer>();
 
         for (int attempt = 1; attempt <= START_ATTEMPTS; attempt++) {
-            var base = freeBasePort(attempted);
+            var block = ForgeTestPorts.reserve(PORTS, attempted);
+            var base = block.base();
 
             attempted.add(base);
             cluster = emberCluster(NODES, base, base + MGMT_OFFSET, base + APP_OFFSET, "rwm");
@@ -101,7 +94,7 @@ class RestoreWindowMintForgeTest {
                                         Map.of(CONFIG_API_KEY,
                                                ApiKeyEntry.apiKeyEntry("forge-2718-config", Set.of("service"), "ADMIN")));
             cluster.withKvBackup(tempDir.resolve("nodes"), remote.toString(), RestoreMode.AUTO);
-            var starting = cluster.start();
+            var starting = block.handOver(cluster::start);
             var outcome = starting.await(LifecycleAwait.LIFECYCLE_BOUND).fold(Cause::message, _ -> "started");
 
             if ("started".equals(outcome)) {
@@ -122,59 +115,6 @@ class RestoreWindowMintForgeTest {
 
     private static boolean isBindCollision(String startFailure) {
         return startFailure.contains("Address already in use") || startFailure.contains("BindException") || startFailure.contains("Failed to bind");
-    }
-
-    /// The scan starts at a random candidate and wraps, so concurrent runs that probe at the same moment do not all
-    /// take the lowest free block and collide in lockstep.
-    private static int freeBasePort(Set<Integer> excluded) {
-        var candidates = (LAST_CANDIDATE_BASE - FIRST_CANDIDATE_BASE) / CANDIDATE_STEP + 1;
-        var start = ThreadLocalRandom.current().nextInt(candidates);
-
-        for (int i = 0; i < candidates; i++) {
-            var base = FIRST_CANDIDATE_BASE + (start + i) % candidates * CANDIDATE_STEP;
-
-            if (!excluded.contains(base) && blockIsFree(base)) {
-                return base;
-            }
-        }
-
-        throw new AssertionError("no free port block between " + FIRST_CANDIDATE_BASE + " and " + LAST_CANDIDATE_BASE);
-    }
-
-    private static boolean blockIsFree(int base) {
-        for (int slot = 0; slot < NODES; slot++) {
-            if (! (udpFree(base + slot) && tcpFree(base + slot) && udpFree(base + slot + CoreSwimHealthDetector.SWIM_PORT_OFFSET) && tcpFree(base + MGMT_OFFSET + slot) && tcpFree(base + APP_OFFSET + slot))) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static boolean tcpFree(int port) {
-        try (var socket = new ServerSocket()) {
-            socket.setReuseAddress(false);
-            socket.bind(loopback(port));
-
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private static boolean udpFree(int port) {
-        try (var socket = new DatagramSocket(null)) {
-            socket.setReuseAddress(false);
-            socket.bind(loopback(port));
-
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private static InetSocketAddress loopback(int port) {
-        return new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
     }
 
     @AfterAll
