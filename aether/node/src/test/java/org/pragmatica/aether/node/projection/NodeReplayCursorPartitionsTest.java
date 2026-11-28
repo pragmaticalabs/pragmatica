@@ -127,7 +127,8 @@ class NodeReplayCursorPartitionsTest {
     }
 
     /// One partition. Before this writer's batch is applied, another writer's put of the SAME record is accepted and notified (so the
-    /// witness sees it); this writer's put then carries an equal epoch and is refused.
+    /// witness sees it) and then overtaken by a checkpoint at the same epoch (so the committed value is no longer the record, and a
+    /// read-back alone would say "refused"); this writer's put then carries an equal epoch and is refused.
     private Result<Unit> rewindRefusedAfterAnotherWritersEqualValue() {
         var range = new ReplayRange(Map.of(0, new PartitionRange(0L, 5L)));
         var cursor = cursorWriting(1, commands -> {
@@ -137,9 +138,11 @@ class NodeReplayCursorPartitionsTest {
         });
         var outcome = cursor.rewind(range, FIRST_REWIND).await();
 
-        assertThat(committed.get(key(0))).as("control: the other writer's record is the committed one").isNotNull();
-        assertThat(committed.get(key(0)).rewindEpoch()).as("control: at this write's epoch, so this write was refused as not strictly newer")
-                                                       .isEqualTo(NodeReplayCursor.epochOf(FIRST_REWIND));
+        var held = committed.get(key(0));
+
+        assertThat(held.rewind()).as("control: the committed value is the overtaking checkpoint, not a rewind record").isFalse();
+        assertThat(held.rewindEpoch()).as("control: at this write's epoch, so this write was refused as not strictly newer")
+                                      .isEqualTo(NodeReplayCursor.epochOf(FIRST_REWIND));
 
         return outcome;
     }
@@ -148,6 +151,7 @@ class NodeReplayCursorPartitionsTest {
         if (command instanceof KVCommand.Put<AetherKey, ?> put && put.key() instanceof StreamCursorCheckpointKey key && put.value() instanceof StreamCursorCheckpointValue value) {
             accept(key, value);
             witness.onPut(new ValuePut<>(new KVCommand.Put<AetherKey, AetherValue>(key, value), Option.none()));
+            accept(key, StreamCursorCheckpointValue.streamCursorCheckpointValue(value.committedOffset() + 1L, ASSIGNMENT.token(), value.rewindEpoch()));
         }
     }
 
