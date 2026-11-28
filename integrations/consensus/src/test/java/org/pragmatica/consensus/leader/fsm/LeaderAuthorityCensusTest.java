@@ -74,6 +74,7 @@ class LeaderAuthorityCensusTest {
                                                       "LeaderElectionFsm.Machine.inbound()",
                                                       // builders of a NEW machine and a NEW executor
                                                       "LeaderElectionFsm.leaderElectionFsm()",
+                                                      "LeaderElectionFsm.machine()",
                                                       "SerialExecutor.serialExecutor()",
                                                       // inert after the one grant: a later claim is refused and counted
                                                       "LeaderElectionContext.claimInbound()");
