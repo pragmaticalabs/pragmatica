@@ -45,7 +45,7 @@ import static org.awaitility.Awaitility.await;
 /// A request the dispatch hands to the forwarder is not always served: when no sibling's shape matches it, `RouteInfo.servingShape` falls back
 /// to the whole base ("the host would answer 404", `HttpRouteRegistry` :181-185) and the host answers the 404 itself. That hand-off is the
 /// outcome `HANDED_OFF_UNSERVED`, told from a served one by the published route's own `matchingShape`; the view answers 404 for it, as the host
-/// will.
+/// will. `matchingShape` alone admits any path to an arity-0 route, so a route is asked only for a path under its own prefix.
 class DeclaredRouteDispatchParityTest {
     private static final Artifact ARTIFACT = Artifact.artifact("org.test:orders:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("parity-self").unwrap();
@@ -156,18 +156,23 @@ class DeclaredRouteDispatchParityTest {
     }
 
     private static Outcome handedOff(AppHttpServer server, String method, String path) {
-        var normalizedPath = path.endsWith("/")
-                             ? path
-                             : path + "/";
+        var normalizedPath = slashed(path);
         var hostServes = server.currentRouteTable()
                                .remoteRoutes()
                                .stream()
                                .filter(route -> route.httpMethod().equalsIgnoreCase(method))
+                               .filter(route -> normalizedPath.startsWith(slashed(route.pathPrefix())))
                                .anyMatch(route -> route.matchingShape(normalizedPath).isPresent());
 
         return hostServes
                ? Outcome.SERVED
                : Outcome.HANDED_OFF_UNSERVED;
+    }
+
+    private static String slashed(String path) {
+        return path.endsWith("/")
+               ? path
+               : path + "/";
     }
 
     private static Outcome propagating(RecordedDispatch.Answer answer, String method, String path) {
