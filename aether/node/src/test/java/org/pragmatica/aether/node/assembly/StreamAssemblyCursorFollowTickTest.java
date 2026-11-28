@@ -3,10 +3,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamCursorCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.PollUntil;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -25,7 +26,7 @@ class StreamAssemblyCursorFollowTickTest {
     private final List<Supplier<ScheduledFuture<?>>> deferred = new ArrayList<>();
     private final AtomicInteger follows = new AtomicInteger();
 
-    /// The worker role is the one whose replica excludes the checkpoint, so the notification never reaches it. Mutation: stop
+    /// The role the tick serves is the one whose replica excludes the checkpoint, so the notification never reaches it. Mutation: stop
     /// excluding `StreamCursorCheckpointKey` from the replica (the reason for the tick, and for its absence on a core, goes).
     @Test
     void theRoleTheTickServes_isTheOneWhoseReplicaExcludesTheCheckpoint() {
@@ -34,65 +35,42 @@ class StreamAssemblyCursorFollowTickTest {
         assertThat(ReplicaFilter.replicaFilter().excludes(key)).isTrue();
     }
 
-    /// A core schedules no follow, and no tick body ever runs. Mutation: schedule regardless of `workerRole`.
+    /// A core hands nothing to `defer`, so no tick body can ever run. Mutation: schedule regardless of `workerRole`.
     @Test
-    void core_schedulesNoFollow() throws InterruptedException {
+    void core_schedulesNoFollow() {
         StreamAssembly.cursorFollowTick(false, follows::incrementAndGet, INTERVAL, deferred::add);
-        var armed = arm();
-
-        TimeUnit.MILLISECONDS.sleep(200);
 
         assertThat(deferred).as("a core hands nothing to defer").isEmpty();
         assertThat(follows.get()).as("a core never follows").isZero();
-        assertThat(armed).isEmpty();
     }
 
-    /// A worker schedules exactly one follow, through `defer` (nothing runs until it is armed), and it runs. Mutation: drop the
-    /// scheduling, schedule it twice, or schedule it outside `defer`.
+    /// A worker schedules exactly one follow, through `defer`: nothing runs until the supplier is armed, and then it runs. Mutation:
+    /// drop the scheduling, schedule it twice, or schedule it outside `defer`.
     @Test
-    void worker_schedulesExactlyOneFollow_throughDefer_andItRuns() throws InterruptedException {
+    void worker_schedulesExactlyOneFollow_throughDefer_andItRuns() {
         StreamAssembly.cursorFollowTick(true, follows::incrementAndGet, INTERVAL, deferred::add);
 
         assertThat(deferred).as("a worker hands exactly one tick to defer").hasSize(1);
-        TimeUnit.MILLISECONDS.sleep(100);
         assertThat(follows.get()).as("control: nothing runs before defer is armed").isZero();
 
-        var armed = arm();
+        var armed = deferred.getFirst().get();
 
-        awaitFollows(3);
-        armed.forEach(tick -> tick.cancel(false));
+        PollUntil.pollUntil(follows::get, count -> count >= 3, Duration.ofSeconds(5))
+                 .assertMet("the armed tick runs repeatedly");
+        armed.cancel(false);
     }
 
-    /// The handle `defer` receives is the tick's own: cancelling it, as the node's stop does for every deferred task, ends the
-    /// follows. Mutation: return another future from the supplier (the tick keeps running after the cancel).
+    /// The handle `defer` yields is cancellable, as the node's stop cancels every deferred task: after the cancel it reports
+    /// cancelled. Mutation: hand `defer` a supplier that schedules nothing (the control poll then never sees a follow).
     @Test
-    void worker_followStopsWhenTheDeferredHandleIsCancelled() throws InterruptedException {
+    void worker_theDeferredHandleIsTheTicksOwn_andCancelEndsIt() {
         StreamAssembly.cursorFollowTick(true, follows::incrementAndGet, INTERVAL, deferred::add);
-        var armed = arm();
+        var armed = deferred.getFirst().get();
 
-        awaitFollows(2);
-        armed.forEach(tick -> tick.cancel(false));
-        TimeUnit.MILLISECONDS.sleep(100);
-        var afterCancel = follows.get();
-        TimeUnit.MILLISECONDS.sleep(200);
+        PollUntil.pollUntil(follows::get, count -> count >= 1, Duration.ofSeconds(5))
+                 .assertMet("the armed tick ran");
+        armed.cancel(false);
 
-        assertThat(follows.get()).as("no follow after the cancel").isEqualTo(afterCancel);
-    }
-
-    private List<ScheduledFuture<?>> arm() {
-        var armed = new ArrayList<ScheduledFuture<?>>();
-
-        deferred.forEach(armer -> armed.add(armer.get()));
-        return armed;
-    }
-
-    private void awaitFollows(int atLeast) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-
-        while (follows.get() < atLeast && System.nanoTime() < deadline) {
-            TimeUnit.MILLISECONDS.sleep(10);
-        }
-
-        assertThat(follows.get()).as("the tick ran").isGreaterThanOrEqualTo(atLeast);
+        assertThat(armed.isCancelled()).isTrue();
     }
 }

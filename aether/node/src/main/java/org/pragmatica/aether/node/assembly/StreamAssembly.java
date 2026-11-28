@@ -1408,7 +1408,9 @@ public sealed interface StreamAssembly {
         // #3285: the ONE committed-cursor read for every reader that is not the commit path (the rewind witness and mint, the
         // topic status route, the projection's cursor follow): the consensus read on a worker, the local read on a core. Never
         // `committedCursorReader`, which reads this node's mirror and is empty for every checkpoint on a worker.
-        var committedCursorAuthority = CommittedCursorRead.byRole(forwardingCluster, committedCursorReader, committedCursorRead);
+        var committedCursorAuthority = CommittedCursorRead.byRole(forwardingCluster,
+                                                                  committedCursorReader,
+                                                                  committedCursorRead);
         var streamClusterCursorStore = ProjectionAwareCursorStore.projectionAwareCursorStore(ClusterCursorStore.clusterCursorStore(streamCursorStore,
                                                                                                                                    config.self(),
                                                                                                                                    committedCursorReader,

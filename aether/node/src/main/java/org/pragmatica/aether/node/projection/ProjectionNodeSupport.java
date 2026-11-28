@@ -30,7 +30,6 @@ public interface ProjectionNodeSupport {
     /// Cursor reports the hosted projections refused or threw on, node-wide, since boot
     /// ([ProjectionAwareCursorStore]).
     long cursorReportFailures();
-
     /// #3285: the node's one committed-cursor read ([CommittedCursorRead#byRole]): the same instance the replay cursor's witness and
     /// mint read through, and the topic status route's only cursor source. Never the node's local KV mirror, which a worker's
     /// replica leaves empty for every checkpoint.

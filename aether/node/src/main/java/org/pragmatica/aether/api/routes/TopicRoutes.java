@@ -218,9 +218,9 @@ public final class TopicRoutes implements RouteSource {
         var key = StreamCursorCheckpointKey.streamCursorCheckpointKey(topicStream, assignment.partition(), group);
 
         return committedCursorRead(node).read(key)
-                                        .map(Committed::read)
-                                        .recover(Committed::unreadable)
-                                        .map(committed -> partitionRow(assignment, held, replay, committed));
+                                  .map(Committed::read)
+                                  .recover(Committed::unreadable)
+                                  .map(committed -> partitionRow(assignment, held, replay, committed));
     }
 
     private static CommittedCursorRead committedCursorRead(ManageableNode node) {
@@ -233,7 +233,8 @@ public final class TopicRoutes implements RouteSource {
     private record Committed(Option<Long> cursor, String epoch, String unreadable) {
         static Committed read(Option<StreamCursorCheckpointValue> checkpoint) {
             return new Committed(checkpoint.map(StreamCursorCheckpointValue::committedOffset),
-                                 checkpoint.map(value -> value.rewindEpoch().toString()).or(""),
+                                 checkpoint.map(value -> value.rewindEpoch()
+                                                              .toString()).or(""),
                                  "");
         }
 
