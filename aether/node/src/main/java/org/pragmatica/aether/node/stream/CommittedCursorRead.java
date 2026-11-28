@@ -88,6 +88,19 @@ public interface CommittedCursorRead {
         Promise<List<Option<StreamCursorCheckpointValue>>> read(List<StreamCursorCheckpointKey> keys);
     }
 
+    /// #3285: the ONE committed-cursor read of a node, chosen per read by its current role: a forwarding node (a worker, whose
+    /// replica excludes checkpoints) takes `remote`, the consensus-ordered read; a core node answers from its own committed state
+    /// through `localReader`, as [#committedEpochs] does. Every reader of committed cursor state that is not the commit path
+    /// itself (the rewind witness, the rewind mint, the topic status row, the projection's cursor follow) takes this and nothing
+    /// else, so an absent local value is never reported as "none committed" on a node that does not hold the key.
+    static CommittedCursorRead byRole(BooleanSupplier forwarding,
+                                      Fn1<Option<StreamCursorCheckpointValue>, StreamCursorCheckpointKey> localReader,
+                                      CommittedCursorRead remote) {
+        return key -> forwarding.getAsBoolean()
+                      ? remote.read(key)
+                      : Promise.success(localReader.apply(key));
+    }
+
     /// A read that is never wired: every answer is UNREADABLE, so a node built without the read never starts a worker
     /// consumer at its reset point.
     static CommittedCursorRead unwired() {

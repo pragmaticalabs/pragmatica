@@ -1391,6 +1391,10 @@ public sealed interface StreamAssembly {
         BooleanSupplier forwardingCluster = () -> switchableCluster.current() instanceof ForwardingClusterNode;
         var committedCursorReads = CommittedCursorRead.consensusReads(commands -> switchableCluster.<Object> apply(commands));
         var committedCursorRead = CommittedCursorRead.consensusRead(commands -> switchableCluster.<Object> apply(commands));
+        // #3285: the ONE committed-cursor read for every reader that is not the commit path (the rewind witness and mint, the
+        // topic status route, the projection's cursor follow): the consensus read on a worker, the local read on a core. Never
+        // `committedCursorReader`, which reads this node's mirror and is empty for every checkpoint on a worker.
+        var committedCursorAuthority = CommittedCursorRead.byRole(forwardingCluster, committedCursorReader, committedCursorRead);
         var streamClusterCursorStore = ProjectionAwareCursorStore.projectionAwareCursorStore(ClusterCursorStore.clusterCursorStore(streamCursorStore,
                                                                                                                                    config.self(),
                                                                                                                                    committedCursorReader,
@@ -1481,6 +1485,10 @@ public sealed interface StreamAssembly {
         // so a node whose assignment moved away mid-rebuild leaves REBUILDING on the new assignee's committed cursor.
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class,
                                                  streamClusterCursorStore::onCheckpointPut));
+        // #3285: a worker receives no put notification for a checkpoint, so the hook above also PULLS the group's committed cursor for
+        // each hosted projection that is rebuilding, on the reconcile cadence, through the same authoritative read.
+        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(() -> streamClusterCursorStore.followCommittedCursors(committedCursorAuthority),
+                                                               STREAM_CONSUMER_RECONCILE_INTERVAL));
         // A rebuild's rewind record counts as committed once its accepted-put notification is seen here; a
         // read-back alone is overtaken by the restarted consumer's first checkpoint at the same epoch.
         var rewindWitness = CommitWitness.commitWitness();
@@ -1495,7 +1503,7 @@ public sealed interface StreamAssembly {
                                                                                 streamConsumerOwnership::partitionCount,
                                                                                 PartitionBounds.routed(streamReadRouter),
                                                                                 cursorCommandWriter,
-                                                                                committedCursorReader,
+                                                                                committedCursorAuthority,
                                                                                 committedConsumerAssignments,
                                                                                 epochSources.incarnation()::current,
                                                                                 rewindWitness);

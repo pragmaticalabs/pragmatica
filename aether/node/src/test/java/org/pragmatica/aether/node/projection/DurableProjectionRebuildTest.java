@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -86,6 +87,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.FrameworkCodecs;
@@ -96,7 +98,6 @@ import org.pragmatica.testing.PollUntil;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -191,12 +192,18 @@ class DurableProjectionRebuildTest {
     /// production [ReplicaFilter] (a worker's replica holds no cursor checkpoint and gets no put notification for one), while
     /// the commands still apply on the real core applier [#kv] through [#applyAll], as a forwarded batch does.
     private final AtomicBoolean workerView = new AtomicBoolean(false);
+    /// #3285: the node's committed-cursor read as production builds it: the remote arm (a worker) answers from the core's applier,
+    /// as the forwarded Get does; the local arm (a core) is this node's own committed state.
+    private final CommittedCursorRead authority = CommittedCursorRead.byRole(workerView::get,
+                                                                             this::committed,
+                                                                             key -> Promise.success(coreCommitted(key)));
     private final List<Promise<List<Object>>> epochReads = new CopyOnWriteArrayList<>();
     /// #3853: when above zero, [#reconcileAndReturnUnit] counts it down and makes the node a forwarding one once it reaches zero, so the
     /// first passes of [#passUntilEpochReadsSent] send no read.
     private final AtomicInteger passesBeforeForwarding = new AtomicInteger();
     /// The runtime as the manager sees it, so a test can count the manager's abandons (a rewind restart abandons).
     private StreamConsumerRuntime managedRuntime;
+    private ScheduledFuture<?> followTick;
     private ExecutorService consensus;
     private KVStore<AetherKey, AetherValue> kv;
     private StreamPartitionManager partitions;
@@ -241,7 +248,7 @@ class DurableProjectionRebuildTest {
                                                               _ -> Option.some(1),
                                                               PartitionBounds.routed(StreamReadRouter.localOnly(partitions)),
                                                               this::applyAll,
-                                                              this::committed,
+                                                              authority,
                                                               this::committedAssignment,
                                                               () -> INCARNATION,
                                                               witness);
@@ -266,6 +273,8 @@ class DurableProjectionRebuildTest {
         manager.reconcile();
         awaitAssignment(5_000);
         manager.reconcile();
+        // #3285: the twin of StreamAssembly's tick, at a pace a test can wait on; it reads only for a REBUILDING partition.
+        followTick = SharedScheduler.scheduleAtFixedRate(() -> hook.followCommittedCursors(authority), TimeSpan.timeSpan(100).millis());
     }
 
     private void awaitAssignment(long maxMs) throws InterruptedException {
@@ -295,6 +304,7 @@ class DurableProjectionRebuildTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        followTick.cancel(false);
         manager.stop();
         runtime.close();
         partitions.close();
@@ -836,36 +846,13 @@ class DurableProjectionRebuildTest {
     // ---- #3285: a worker's view of the cursor -------------------------------------------------
     //
     // `workerView` cuts this node's reads and notifications by the production ReplicaFilter; the core applier is the real one. Each
-    // reader below has an ENABLED tripwire pinning what it does today and a `@Disabled("#3285 lane B")` twin asserting the invariant
-    // (no reader presents a local read or a local notification as the committed cursor). Lane B enables a twin and deletes its
-    // tripwire; this fixture builds `support` and the manager by hand, so lane B hands them the authoritative read here the way
-    // `StreamAssembly` does (pinned in `WorkerProjectionCursorWiringTest`).
+    // test below pins the invariant: no reader presents a local read or a local notification as the committed cursor. The fixture
+    // builds `support` and the hook's follow tick by hand and hands them [#authority], built by the production
+    // `CommittedCursorRead.byRole` the way `StreamAssembly` builds it (pinned in `WorkerProjectionCursorWiringTest`); its remote
+    // arm answers from the core's applier, as a forwarded Get does.
 
-    /// #3285 (1) tripwire. The rewind record commits on the core, but its `ValuePut` never reaches a worker and the worker's
-    /// read-back finds no cursor: the rebuild is reported as not committed, with "<absent>" for the epoch. ENABLE
-    /// `workerRebuild_rewindIsWitnessedByTheAuthoritativeRead_completes` and DELETE this test when the witness is the authoritative read.
-    @Test
-    void workerRebuild_witnessedOnlyByLocalNotificationAndLocalReadBack_isRefusedAsNotCommitted_today() throws InterruptedException {
-        publishAll(1, 6);
-        awaitModel(123456L, 15_000);
-        awaitCommittedCursor(6L, 20_000);
-        workerView.set(true);
-        var outcome = projection.rebuild().await();
-
-        assertThat(coreCommitted(CHECKPOINT_KEY).filter(record -> record.rewindEpoch().isStrictlyAfter(RewindEpoch.NONE)).isPresent())
-                  .as("control: the core's applier accepted the rewind record, so the refusal below is the worker's blindness")
-                  .isTrue();
-        assertThat(outcome.isFailure()).as("TRIPWIRE #3285 (1), today's behaviour: the worker cannot witness a rewind that committed; got %s."
-                                           + " When the witness is authoritative, enable workerRebuild_rewindIsWitnessedByTheAuthoritativeRead_completes and delete this test",
-                                           outcome)
-                  .isTrue();
-        assertThat(outcome.fold(Cause::message, _ -> "")).contains("was not committed").contains("<absent>");
-    }
-
-    /// #3285 (1) twin. The same worker rebuild completes: the rewind that the core committed is witnessed by the authoritative read
-    /// (or the forwarded verdict), not by a notification the worker never receives. Mutation for lane B: restore the notification-only
-    /// witness and this goes red.
-    @Disabled("#3285 lane B")
+    /// #3285 (1). A worker rebuild completes: the rewind that the core committed is witnessed by the authoritative read, not by a
+    /// notification the worker never receives. Mutation: restore the local read as the witness's source and this goes red.
     @Test
     void workerRebuild_rewindIsWitnessedByTheAuthoritativeRead_completes() throws InterruptedException {
         publishAll(1, 6);
@@ -880,26 +867,7 @@ class DurableProjectionRebuildTest {
                   .isTrue();
     }
 
-    /// #3285 (R2) tripwire. After a committed rewind, a worker's mint reads no committed epoch (absent local value taken as "none
-    /// committed") and mints an epoch that is NOT strictly newer, which the applier refuses silently: every later rebuild on the
-    /// worker is refused the same way. ENABLE `workerMint_afterACommittedRewind_isStrictlyNewerThanTheCommittedEpoch` and DELETE this
-    /// test when the mint reads committed epochs authoritatively.
-    @Test
-    void workerMint_afterACommittedRewind_readsNoCommittedEpoch_andMintsANonNewerOne_today() throws InterruptedException {
-        var committedRewind = committedRewindOnTheCore();
-
-        workerView.set(true);
-        var minted = NodeReplayCursor.epochOf(projection.replayCursor().mintRewindToken(1L).await().unwrap());
-
-        assertThat(minted.isStrictlyAfter(committedRewind)).as("TRIPWIRE #3285 (R2), today's behaviour: the worker mints %s, which is not strictly after the committed %s."
-                                                              + " When the mint is authoritative, enable workerMint_afterACommittedRewind_isStrictlyNewerThanTheCommittedEpoch and delete this test",
-                                                              minted,
-                                                              committedRewind)
-                  .isFalse();
-    }
-
-    /// #3285 (R2) twin. The mint on a worker is strictly newer than the epoch the core committed.
-    @Disabled("#3285 lane B")
+    /// #3285 (R2). The mint on a worker is strictly newer than the epoch the core committed.
     @Test
     void workerMint_afterACommittedRewind_isStrictlyNewerThanTheCommittedEpoch() throws InterruptedException {
         var committedRewind = committedRewindOnTheCore();
@@ -921,31 +889,8 @@ class DurableProjectionRebuildTest {
         return committedRewind;
     }
 
-    /// #3285 (R4) tripwire. The #1400 report is notification-driven: the group's committed cursor on a worker is never announced to the
-    /// projection, so a worker-hosted store whose assignment moved away mid-rebuild stays REBUILDING (a liveness gap, not a wrong answer).
-    /// The control proves the instrument: with the node a core again, the same checkpoint class moves the store. ENABLE
-    /// `workerOldStore_assignmentMovedAwayMidRebuild_followsTheGroupsCommittedCursor` and DELETE this test when the cursor is learned
-    /// without a local notification.
-    @Test
-    void workerOldStore_assignmentMovedAwayMidRebuild_neverHearsTheCommittedCursor_today() throws InterruptedException {
-        var rewound = movedAwayMidRebuildOnAWorker();
-
-        applyNow(checkpoint(3L, rewound));
-        var followed = PollUntil.pollUntil(this::nextOffset, offset -> offset.filter(value -> value == 3L).isPresent(), Duration.ofMillis(1_000));
-
-        assertThat(followed.met()).as("TRIPWIRE #3285 (R4), today's behaviour: no notification reaches the worker, so the store stays at the rewind offset"
-                                      + " for the whole bounded poll (%s). When the committed cursor is learned authoritatively, enable"
-                                      + " workerOldStore_assignmentMovedAwayMidRebuild_followsTheGroupsCommittedCursor and delete this test",
-                                      followed.describe("next replay offset 3"))
-                  .isFalse();
-        workerView.set(false);
-        applyNow(checkpoint(4L, rewound));
-        awaitNextOffset(4L, 10_000);
-    }
-
-    /// #3285 (R4) twin. A worker-hosted store follows the group's committed cursor (the same shape as
+    /// #3285 (R4). A worker-hosted store follows the group's committed cursor (the same shape as
     /// `assignmentMovedAwayMidRebuild_oldStoreLeavesRebuilding_whenTheGroupsCommittedCursorPassesTheHead`).
-    @Disabled("#3285 lane B")
     @Test
     void workerOldStore_assignmentMovedAwayMidRebuild_followsTheGroupsCommittedCursor() throws InterruptedException {
         var rewound = movedAwayMidRebuildOnAWorker();

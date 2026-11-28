@@ -88,6 +88,11 @@ class ProjectionAwareCursorStoreLateCommitTest {
             public List<Registration> registrations(String topicStream) {
                 return List.of();
             }
+
+            @Override
+            public List<Registration> registrations() {
+                return List.of();
+            }
         };
         var store = ProjectionAwareCursorStore.projectionAwareCursorStore(lateDelegate(new CommitOutcome.Persisted()), registry);
 
@@ -154,6 +159,11 @@ class ProjectionAwareCursorStoreLateCommitTest {
 
             @Override
             public List<Registration> registrations(String topicStream) {
+                return List.of();
+            }
+
+            @Override
+            public List<Registration> registrations() {
                 return List.of();
             }
         };
