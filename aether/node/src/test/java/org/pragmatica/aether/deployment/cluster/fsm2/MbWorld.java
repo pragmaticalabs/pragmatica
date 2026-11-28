@@ -281,8 +281,11 @@ final class MbWorld {
         return this;
     }
 
-    /// Activate, then deliver the first seam sample (what `SeamPoller.start` does right after a `Rebuild`): the model has then taken a
-    /// sample after the `Rebuild` snapshot, the bar a genuinely empty placement audience must clear before it is told (#3870).
+    /// Activate, then deliver a sample identical to the `Rebuild` snapshot. This is a HARNESS order, not a production one (#3870 r2 F2): `SeamPoller.start`
+    /// runs at node start, not after a `Rebuild`, and `SeamPoller.deliverIfChanged` delivers only a sample that differs from the last delivered one, so
+    /// production delivers this sample only when the seams changed between the poller's last delivery and the `Rebuild`. Tests that use it skip the
+    /// no-sample path; that path is `UnwiredReadinessTest`. #3870 r2 lane B: once `sampledAfterRebuild` no longer gates the audience event, replace
+    /// every use with `activate()` (the invariant needs no sample); keep it only where a test needs a sample to arrive.
     MbWorld activateSampled() {
         h.activate();
         h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
