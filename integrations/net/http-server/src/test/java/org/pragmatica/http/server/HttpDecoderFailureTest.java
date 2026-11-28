@@ -18,7 +18,6 @@ package org.pragmatica.http.server;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,14 +40,14 @@ class HttpDecoderFailureTest {
 
     @BeforeEach
     void start() {
-        port = freeTcpPort();
-        server = (NettyHttpServer) NettyHttpServer.create(HttpServerConfig.httpServerConfig("decoder-failure", port),
+        server = (NettyHttpServer) NettyHttpServer.create(HttpServerConfig.httpServerConfig("decoder-failure", 0),
                                                           (request, response) -> {
                                                               invocations.incrementAndGet();
                                                               response.okText("handled");
                                                           })
                                                   .await(timeSpan(10).seconds())
                                                   .unwrap();
+        port = server.port();
     }
 
     @AfterEach
@@ -107,13 +106,5 @@ class HttpDecoderFailureTest {
         }
 
         return out.toString(StandardCharsets.ISO_8859_1);
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
     }
 }

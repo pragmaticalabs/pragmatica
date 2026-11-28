@@ -17,7 +17,6 @@
 package org.pragmatica.http.server;
 
 import java.io.IOException;
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -202,10 +201,10 @@ class HttpRequestTrailersTest {
 
         @BeforeEach
         void start() {
-            port = freeUdpPort();
-            server = Http3Server.create(HttpServerConfig.httpServerConfig("trailers-h3", port), serverSsl(), recorder)
+            server = Http3Server.create(HttpServerConfig.httpServerConfig("trailers-h3", 0), serverSsl(), recorder)
                                 .await(timeSpan(10).seconds())
                                 .unwrap();
+            port = server.port();
             clientGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         }
 
@@ -402,14 +401,6 @@ class HttpRequestTrailersTest {
             assertThat(requests).as("exactly one request was dispatched").hasSize(1);
 
             return requests.getFirst();
-        }
-    }
-
-    private static int freeUdpPort() {
-        try (var socket = new DatagramSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
         }
     }
 }

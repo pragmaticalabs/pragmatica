@@ -18,7 +18,6 @@ package org.pragmatica.http.server;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -47,16 +46,15 @@ class HttpReadTimeoutTest {
 
     private void start(BiConsumer<HttpRequest, ResponseWriter> handler) {
         start(handler,
-              HttpServerConfig.httpServerConfig("read-timeout", freeTcpPort())
+              HttpServerConfig.httpServerConfig("read-timeout", 0)
                               .withReadTimeout(timeSpan(READ_TIMEOUT_MS).millis()));
     }
 
     private void start(BiConsumer<HttpRequest, ResponseWriter> handler, HttpServerConfig config) {
-        port = config.port();
-
         server = (NettyHttpServer) NettyHttpServer.create(config, handler)
                                                   .await(timeSpan(10).seconds())
                                                   .unwrap();
+        port = server.port();
     }
 
     @AfterEach
@@ -136,7 +134,7 @@ class HttpReadTimeoutTest {
                   invocations.incrementAndGet();
                   response.okText("handled");
               },
-              HttpServerConfig.httpServerConfig("min-rate", freeTcpPort())
+              HttpServerConfig.httpServerConfig("min-rate", 0)
                               .withReadTimeout(timeSpan(10).seconds())
                               .withBodyRateLimit(BodyRateLimit.bodyRateLimit(1000,
                                                                              timeSpan(300).millis(),
@@ -182,13 +180,5 @@ class HttpReadTimeoutTest {
         }
 
         return out.toString(StandardCharsets.ISO_8859_1);
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
     }
 }

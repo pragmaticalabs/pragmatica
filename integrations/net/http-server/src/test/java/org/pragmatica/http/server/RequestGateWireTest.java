@@ -18,7 +18,6 @@ package org.pragmatica.http.server;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -91,10 +90,10 @@ class RequestGateWireTest {
     };
 
     private void start() {
-        var config = HttpServerConfig.httpServerConfig("ingest-gate", freeTcpPort()).withClassifier(classifier);
+        var config = HttpServerConfig.httpServerConfig("ingest-gate", 0).withClassifier(classifier);
 
-        port = config.port();
         server = (NettyHttpServer) NettyHttpServer.create(config, handler).await(timeSpan(10).seconds()).unwrap();
+        port = server.port();
     }
 
     @AfterEach
@@ -480,14 +479,6 @@ class RequestGateWireTest {
             thread.join(10_000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        }
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
         }
     }
 }

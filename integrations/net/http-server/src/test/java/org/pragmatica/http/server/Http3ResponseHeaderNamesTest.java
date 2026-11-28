@@ -16,8 +16,6 @@
 
 package org.pragmatica.http.server;
 
-import java.io.IOException;
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -59,8 +57,7 @@ class Http3ResponseHeaderNamesTest {
 
     @BeforeEach
     void start() {
-        port = freeUdpPort();
-        server = Http3Server.create(HttpServerConfig.httpServerConfig("h3-header-names", port),
+        server = Http3Server.create(HttpServerConfig.httpServerConfig("h3-header-names", 0),
                                     QuicSslContextFactory.createSelfSignedServer(Http3.supportedApplicationProtocols())
                                                          .flatMap(LiveTls::liveQuicTls)
                                                          .unwrap(),
@@ -68,6 +65,7 @@ class Http3ResponseHeaderNamesTest {
                                                   .header("X-Trace-Id", "abc").header("X-Other", "v").ok("{}"))
                             .await(timeSpan(10).seconds())
                             .unwrap();
+        port = server.port();
         clientGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
     }
 
@@ -189,14 +187,6 @@ class Http3ResponseHeaderNamesTest {
         public void channelInactive(ChannelHandlerContext ctx) {
             response.complete(new DefaultHttp3HeadersFrame().headers());
             ctx.fireChannelInactive();
-        }
-    }
-
-    private static int freeUdpPort() {
-        try (var socket = new DatagramSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
         }
     }
 }

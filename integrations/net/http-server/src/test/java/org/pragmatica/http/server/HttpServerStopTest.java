@@ -17,8 +17,6 @@
 package org.pragmatica.http.server;
 
 import java.io.IOException;
-import java.net.DatagramSocket;
-import java.net.ServerSocket;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -53,8 +51,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// reproductions: the ticket's premise ("stop() resolves before the groups terminate") was false — the old code
 /// already listened on the termination future — so the ordering and rebind tests were GREEN at base. The wedged
 /// loop tests were RED at base (it hung), and the bind-failure test was RED at base (the groups were still live
-/// when the create failed). Ports come from the OS (bound to 0, then released), so the tests do not collide
-/// with other modules running concurrently (#939).
+/// when the create failed). Ports come from the OS: a server binds port 0 and the test reads the port it bound (the rebind tests reuse the
+/// port their own first server released), so the tests do not collide with other modules running concurrently (#939).
 class HttpServerStopTest {
     /// Channel-close bound + group-termination bound (with its caller-side slack), plus slack.
     private static final long STOP_BOUND_MS = ServerShutdown.CHANNEL_CLOSE_TIMEOUT_MS + ServerShutdown.SHUTDOWN_TIMEOUT_MS
@@ -66,7 +64,7 @@ class HttpServerStopTest {
         /// GREEN at base (guard). The resolve-early mutation reddens it.
         @Test
         void stop_resolvesOnlyAfterTheOwnedGroupsTerminate() throws InterruptedException {
-            var server = startH1(freeTcpPort());
+            var server = startH1(0);
             var release = new CountDownLatch(1);
             var blocking = new CountDownLatch(1);
 
@@ -94,9 +92,10 @@ class HttpServerStopTest {
         /// GREEN at base (guard): the port is free the moment stop() resolved.
         @Test
         void stop_releasesThePort_soTheSamePortRebindsRightAfter() {
-            var port = freeTcpPort();
+            var first = startH1(0);
+            var port = first.port();
 
-            assertThat(startH1(port).stop().await(timeSpan(STOP_BOUND_MS).millis()).isSuccess()).isTrue();
+            assertThat(first.stop().await(timeSpan(STOP_BOUND_MS).millis()).isSuccess()).isTrue();
             assertThat(startH1(port).stop().await(timeSpan(STOP_BOUND_MS).millis()).isSuccess())
                 .as("a second server bound the same port right after stop() resolved, and stopped")
                 .isTrue();
@@ -106,7 +105,7 @@ class HttpServerStopTest {
         /// bounded, so the groups are still asked to shut down and stop() fails typed within the bound.
         @Test
         void stop_withAWedgedBossLoop_asksBothGroupsToShutDown_andFailsWithinTheBound() throws InterruptedException {
-            var server = startH1(freeTcpPort());
+            var server = startH1(0);
 
             assertStopBoundedWhileWedged(server::stop,
                                          server.bossGroup().unwrap().next(),
@@ -118,7 +117,7 @@ class HttpServerStopTest {
         /// reporting success.
         @Test
         void stop_withAWedgedWorkerLoop_reportsTheTerminationFailure() throws InterruptedException {
-            var server = startH1(freeTcpPort());
+            var server = startH1(0);
 
             assertStopBoundedWhileWedged(server::stop,
                                          server.workerGroup().unwrap().next(),
@@ -132,7 +131,7 @@ class HttpServerStopTest {
             var worker = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
 
             try {
-                var server = NettyHttpServer.createShared(HttpServerConfig.httpServerConfig("stop-shared", freeTcpPort()),
+                var server = NettyHttpServer.createShared(HttpServerConfig.httpServerConfig("stop-shared", 0),
                                                           NO_HANDLER,
                                                           boss,
                                                           worker)
@@ -172,7 +171,7 @@ class HttpServerStopTest {
         /// stop take at least that long.
         @Test
         void stop_ownedGroups_completesWellUnderTheDefaultQuietPeriod() {
-            var server = startH1(freeTcpPort());
+            var server = startH1(0);
             var started = System.nanoTime();
 
             assertThat(server.stop().await(timeSpan(STOP_BOUND_MS).millis()).isSuccess()).isTrue();
@@ -187,7 +186,7 @@ class HttpServerStopTest {
         /// still shut down and terminate.
         @Test
         void stop_channelCloseFails_reportsThatFailure_andStillTerminatesTheGroups() {
-            var server = startH1(freeTcpPort());
+            var server = startH1(0);
 
             server.serverChannel()
                   .unwrap()
@@ -214,7 +213,7 @@ class HttpServerStopTest {
         /// GREEN at base (guard). The resolve-early mutation reddens it.
         @Test
         void stop_resolvesOnlyAfterTheOwnedGroupTerminates() throws InterruptedException {
-            var server = startH3(freeUdpPort());
+            var server = startH3(0);
             var release = new CountDownLatch(1);
             var blocking = new CountDownLatch(1);
 
@@ -238,9 +237,10 @@ class HttpServerStopTest {
         /// GREEN at base (guard).
         @Test
         void stop_releasesThePort_soTheSamePortRebindsRightAfter() {
-            var port = freeUdpPort();
+            var first = startH3(0);
+            var port = first.port();
 
-            assertThat(startH3(port).stop().await(timeSpan(STOP_BOUND_MS).millis()).isSuccess()).isTrue();
+            assertThat(first.stop().await(timeSpan(STOP_BOUND_MS).millis()).isSuccess()).isTrue();
             assertThat(startH3(port).stop().await(timeSpan(STOP_BOUND_MS).millis()).isSuccess())
                 .as("a second server bound the same UDP port right after stop() resolved, and stopped")
                 .isTrue();
@@ -250,7 +250,7 @@ class HttpServerStopTest {
         /// group never terminates. Both are bounded, and stop() fails typed within the bound.
         @Test
         void stop_withTheChannelLoopWedged_asksTheGroupToShutDown_andFailsWithinTheBound() throws InterruptedException {
-            var server = startH3(freeUdpPort());
+            var server = startH3(0);
 
             assertStopBoundedWhileWedged(server::stop,
                                          server.serverChannel().unwrap().eventLoop(),
@@ -348,22 +348,6 @@ class HttpServerStopTest {
             release.await(30, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        }
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    private static int freeUdpPort() {
-        try (var socket = new DatagramSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
         }
     }
 }

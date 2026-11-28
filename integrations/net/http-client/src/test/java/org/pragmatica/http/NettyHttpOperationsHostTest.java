@@ -17,8 +17,6 @@
 
 package org.pragmatica.http;
 
-import java.io.IOException;
-import java.net.DatagramSocket;
 import java.net.URI;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
@@ -122,9 +120,7 @@ class NettyHttpOperationsHostTest {
         }
 
         private int startServerAndClient() {
-            var port = freeUdpPort();
-
-            server = HttpServer.http3Server(HttpServerConfig.httpServerConfig("client-host-h3", port),
+            server = HttpServer.http3Server(HttpServerConfig.httpServerConfig("client-host-h3", 0),
                                             QuicSslContextFactory.createSelfSignedServer(Http3.supportedApplicationProtocols())
                                                                  .unwrap(),
                                             recorder)
@@ -135,7 +131,7 @@ class NettyHttpOperationsHostTest {
                                                                                   .applicationProtocols(Http3.supportedApplicationProtocols())
                                                                                   .build());
 
-            return port;
+            return server.port();
         }
     }
 
@@ -144,14 +140,6 @@ class NettyHttpOperationsHostTest {
                      .await(timeSpan(10).seconds())
                      .map(HttpResult::statusCode)
                      .or(-1);
-    }
-
-    private static int freeUdpPort() {
-        try (var socket = new DatagramSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
     }
 
     /// A GET carrying exactly the headers the caller gave.
