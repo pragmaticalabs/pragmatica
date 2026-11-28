@@ -141,9 +141,12 @@ class IssueSideTest {
     @Test
     void coreJoinUnderABoundId_draftsNoDirective() {
         var core = node("issue-side-core-6");
-        var w = MbWorld.world(CORE_1, CORE_2, CORE_3).activate();
+        var bound = MbWorld.world(CORE_1, CORE_2, CORE_3);
 
-        w.h.seedQuietly(new DirectiveReceiptKey(core), CORE_RECEIPT);
+        bound.h.seedQuietly(new DirectiveReceiptKey(core), CORE_RECEIPT);
+
+        var w = bound.activate();
+
         w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)));
         w.h.advanceBySeconds(10);
         assertThat(w.present(new ActivationDirectiveKey(core))).as("no directive under the bound id").isFalse();
