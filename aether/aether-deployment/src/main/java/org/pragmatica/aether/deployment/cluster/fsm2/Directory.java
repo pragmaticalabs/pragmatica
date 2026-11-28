@@ -277,12 +277,9 @@ public sealed interface Directory {
         if (assignable) {
             putDirective(m, node, ActivationDirectiveValue.core(), List.of());
         }
-        // #3828: a withheld issue queued nothing, and the pending join is re-driven by the reconcile pass itself: requesting a pass from
-        // here would make each pass enqueue the next one, a loop that never lets the mailbox drain.
-        if (!assignable || mayIssue(m.receipts, node)) {
-            Reconcile.request(m, ctx);
-        }
-
+        // #3828/#3884: no request from here. A withheld issue (a bound receipt, a seed or superseded id) changes nothing a later pass reads, so
+        // a pass requested from this call would enqueue the next one, a loop that never lets the mailbox drain. The queued directive's
+        // commit requests its own pass (onDirectivePut); a held-back join waits for its receipt's removal (Handlers; `Joins#retryPending` skips it until then).
         return Placement.cores(m).isEmpty()
                ? Joins.retryAllocation(m, ctx)
                : m;

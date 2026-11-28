@@ -15,7 +15,6 @@ import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.testlogging.SourceWalk;
@@ -43,12 +42,16 @@ class DirectiveDeletersTripwireTest {
     private static final Pattern REMOVAL = Pattern.compile("Remove<|addRemoval\\(|Option\\.none\\(\\)\\)|removal\\(");
     private static final Path AETHER = Path.of("..");
     private static final Map<String, String> RECEIPT_FROZEN = Map.ofEntries(Map.entry("RetirementUnit.java", "the one deleter: the receipt leaves with the record and the directive, each at its exact value (#3828)"),
-                                                                             Map.entry("Directory.java", "fsm2: the issuer; names the receipt key for its expected-absent put (#3828), never a removal"),
-                                                                             Map.entry("Indexer.java", "fsm2: the mirror of committed removes of the receipt, a reader"),
+                                                                                                                                                          Map.entry("Indexer.java", "fsm2: the mirror of committed removes of the receipt, a reader"),
                                                                              Map.entry("Outbox.java", "fsm2: re-reads the expected value of a draft's receipt key, a reader"),
                                                                              Map.entry("Fsm2Routes.java", "the FSM2 KV routes, a reader"),
                                                                              Map.entry("AetherKey.java", "the key type's declaration, no removal of its own"),
                                                                              Map.entry("AetherValue.java", "the value type's declaration, no removal of its own"));
+    /// #3884 F3: the file-granular listing of Directory.java hid any new receipt removal in it. Directory names the receipt key only in
+    /// its import and `receiptMutation`, the issuer's expected-absent Put (#3828); the one removal it carries (`unit.removals()`, Directory:168) goes through
+    /// `RetirementUnit#removals` and names no key. The scan drops the sanctioned region and flags what is left.
+    private static final Map<String, Pattern> RECEIPT_SITES = Map.of("Directory.java",
+                                                                      Pattern.compile("import [^;]*DirectiveReceiptKey;|private static KVCommand\\.Mutation<AetherKey, AetherValue> receiptMutation\\([^}]*\\}"));
     private static final Map<String, String> FROZEN = Map.ofEntries(Map.entry("ClusterDeploymentState.java", "LEGACY: deletes the directive at NodeRemoved (B9), unbound under FSM2"),
                                                                      Map.entry("ClusterDeploymentManager.java", "LEGACY: the onActivationDirectiveRemove route target (B1), a reader"),
                                                                      Map.entry("ClusterDeploymentEvents.java", "LEGACY: the remove event type, a reader"),
@@ -136,13 +139,20 @@ class DirectiveDeletersTripwireTest {
         return found;
     }
 
+    /// The receipt scan only: the text of `file` without the region its [#RECEIPT_SITES] entry sanctions.
+    private static String withoutSanctionedSites(Path file, String text, String key) {
+        return "DirectiveReceiptKey".equals(key) && RECEIPT_SITES.containsKey(file.getFileName().toString())
+               ? RECEIPT_SITES.get(file.getFileName().toString()).matcher(text).replaceAll("")
+               : text;
+    }
+
     private static boolean namesAndRemoves(Path file) {
         return namesAndRemoves(file, "ActivationDirectiveKey");
     }
 
     private static boolean namesAndRemoves(Path file, String key) {
         try {
-            var text = Files.readString(file, StandardCharsets.UTF_8);
+            var text = withoutSanctionedSites(file, Files.readString(file, StandardCharsets.UTF_8), key);
 
             return text.contains(key) && REMOVAL.matcher(text).find();
         } catch (IOException e) {
@@ -192,22 +202,7 @@ class DirectiveDeletersTripwireTest {
         assertThat(RECEIPT_FROZEN).doesNotContainKey("Lifecycle.java");
     }
 
-    // TRIPWIRE: asserts today's blindness (F3 of #3884). Red when RECEIPT_FROZEN narrows from the file to the sanctioned site: then delete
-    // this test and enable aNewReceiptRemovalInDirectory_isFlagged.
-    @Test
-    void aNewReceiptRemovalInDirectory_isNotSeenToday(@TempDir Path temp) throws IOException {
-        var unchanged = plantDirectory(temp.resolve("unchanged"), "");
-        var mutant = plantDirectory(temp.resolve("a3"), NEW_RECEIPT_REMOVAL);
-
-        assertThat(receiptDeleters(mutant)).as("control: the scan reaches the planted Directory.java").containsExactly("Directory.java");
-        assertThat(unlistedReceiptDeleters(unchanged)).as("control: the real Directory.java is listed").isEmpty();
-        assertThat(unlistedReceiptDeleters(mutant)).as("TRIPWIRE: the scan sees a new receipt removal in Directory. Delete this test and enable "
-                                                       + "DirectiveDeletersTripwireTest#aNewReceiptRemovalInDirectory_isFlagged")
-                                                   .isEmpty();
-    }
-
-    @Disabled("enable when RECEIPT_FROZEN's Directory.java entry narrows from the file to the one sanctioned site (#3884 F3), and move the "
-              + "scan's flagging into the site-aware helper: unlistedReceiptDeleters is the file-granular one")
+    // Red when: RECEIPT_FROZEN lists Directory.java again, or the scan stops dropping only the sanctioned region.
     @Test
     void aNewReceiptRemovalInDirectory_isFlagged(@TempDir Path temp) throws IOException {
         var unchanged = plantDirectory(temp.resolve("unchanged"), "");

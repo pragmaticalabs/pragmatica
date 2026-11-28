@@ -15,7 +15,25 @@ import java.util.Map;
 /// (6) orphans, (6b) orphan targets (CF-8), (7) the departure backstop, (8) divergence, (9) completion repair, (10) garbage collection.
 public sealed interface Reconcile {
     /// R-3.1.5: at most one reconcile is queued; the flag is cleared when it is handled.
+    /// #3884: called while a pass runs it is refused, because a pass reading an unchanged model must not cause another pass; the one legal
+    /// request from inside a pass is the one that carries the [Edge] the pass took ([#request(ClusterModel, Ctx, Edge)]).
+    /// The throw is the CTO-ruled enforcer of the invariant (a violated programming contract, never a business outcome), narrowly suppressed
+    /// as `SchemaPolicy` does for its own invariant: no intent annotation covers a throw.
+    @SuppressWarnings("JBCT-EX-01")
     static ClusterModel request(ClusterModel m, Ctx ctx) {
+        if (m.inPass) {
+            throw new IllegalStateException("Reconcile.request inside Reconcile.run without an Edge: a pass must not request its own successor (#3884)");
+        }
+
+        return enqueue(m, ctx);
+    }
+
+    /// A request from inside a pass, licensed by the [Edge] the pass took: the transition it follows changed the model a later pass reads.
+    static ClusterModel request(ClusterModel m, Ctx ctx, Edge edge) {
+        return enqueue(m, ctx);
+    }
+
+    private static ClusterModel enqueue(ClusterModel m, Ctx ctx) {
         if (!m.reconcileQueued) {
             m.reconcileQueued = true;
             ctx.emit(new ClusterEffect.Enqueue(new ClusterInput.Reconcile()));
@@ -45,6 +63,14 @@ public sealed interface Reconcile {
     /// ```
     static ClusterModel run(ClusterModel m, Ctx ctx) {
         m.reconcileQueued = false;
+        m.inPass = true;
+        pass(m, ctx);
+        m.inPass = false;
+
+        return m;
+    }
+
+    private static ClusterModel pass(ClusterModel m, Ctx ctx) {
         if (Lifecycle.isSuspended(m, ctx)) {
             return m;
         }

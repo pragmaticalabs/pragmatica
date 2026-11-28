@@ -74,14 +74,15 @@ public sealed interface DepartureFlow {
     private static ClusterModel depart(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause, boolean inferred) {
         var admission = m.admissions.get(node).or(Admission.UNKNOWN);
         var expected = m.records.get(node);
+        var before = m.departing;
 
-        m.departing = m.departing.put(node,
-                                      new PendingDeparture(admission,
-                                                           expected,
-                                                           Option.some(cause),
-                                                           inferred,
-                                                           ctx.monoNs(),
-                                                           admissionEpochInFlight(m, node)));
+        m.departing = before.put(node,
+                                 new PendingDeparture(admission,
+                                                      expected,
+                                                      Option.some(cause),
+                                                      inferred,
+                                                      ctx.monoNs(),
+                                                      admissionEpochInFlight(m, node)));
         dropGoalsOf(m, node);
         dropPendingJoin(m, ctx, node);
         Directory.policyGone(m, ctx, node);
@@ -92,7 +93,8 @@ public sealed interface DepartureFlow {
 
         Outbox.direct(m, departureDraft(m, ctx, node, admission, expected, cause, inferred, 0));
 
-        return Reconcile.request(m, ctx);
+        return Edge.entered(before, m.departing, node).fold(() -> Reconcile.request(m, ctx),
+                                                            edge -> Reconcile.request(m, ctx, edge));
     }
 
     /// A leaving node's pending join is dropped; one reported unmatched is closed with the reason subject-gone (D.6 row 13).

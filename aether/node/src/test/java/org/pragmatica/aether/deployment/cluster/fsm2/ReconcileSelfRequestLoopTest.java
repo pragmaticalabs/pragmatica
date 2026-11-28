@@ -96,4 +96,24 @@ class ReconcileSelfRequestLoopTest {
         assertThat(w.present(directive)).as("the receipt's removal releases the held join: its directive is issued").isTrue();
         assertThat(w.h.model().receipts.containsKey(core)).as("the issue binds the id again").isTrue();
     }
+
+    // Red when: a pass re-evaluates a held-back join (Joins.retryPending): the evaluation re-adds the core to `joined`, which the test removed
+    // after the join was held. Control: a join that is NOT held back (its directive is in flight) is re-evaluated by the same pass.
+    @Test
+    void aPassDoesNotReEvaluateAHeldBackJoin_butDoesReEvaluateAnInFlightOne() {
+        var held = node("held-core-13");
+        var inFlight = node("inflight-core-14");
+        var w = receiptBoundDirectiveRemoved(MbWorld.world(CORE_1, CORE_2, CORE_3), held);
+
+        w.h.deliver(new ClusterInput.NodeJoined(held, w.admit(held, TOKEN)));
+        w.h.step(new ClusterInput.NodeJoined(inFlight, w.admit(inFlight, TOKEN + 1)));
+        assertThat(w.h.model().pendingJoins.containsKey(held)).as("precondition: the held join is pending").isTrue();
+        assertThat(w.h.model().pendingJoins.containsKey(inFlight)).as("precondition: the in-flight join is pending").isTrue();
+        w.h.model().joined = w.h.model().joined.remove(held).remove(inFlight);
+
+        w.h.step(new ClusterInput.Reconcile());
+
+        assertThat(w.h.model().joined.contains(inFlight)).as("control: the pass re-evaluated the join that is not held back").isTrue();
+        assertThat(w.h.model().joined.contains(held)).as("the pass left the held-back join alone: its blocking fact did not change").isFalse();
+    }
 }
