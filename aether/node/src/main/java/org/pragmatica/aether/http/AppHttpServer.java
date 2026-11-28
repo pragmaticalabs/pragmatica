@@ -60,8 +60,10 @@ import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector.Settl
 import org.pragmatica.aether.metrics.observability.HttpRequestObserver;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.HttpNodeRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
@@ -141,6 +143,15 @@ public interface AppHttpServer {
 
     @Contract
     void onNodeRoutesRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove);
+
+    /// A committed declared-route row (#3389): the node's read-only view of the table answers a request no route resolves for.
+    /// The default is for servers that keep none (test doubles).
+    @Contract
+    default void onDeclaredRoutePut(ValuePut<DeclaredRouteKey, DeclaredRouteValue> valuePut) {}
+
+    /// A committed removal of a declared-route row (#3389).
+    @Contract
+    default void onDeclaredRouteRemove(ValueRemove<DeclaredRouteKey, DeclaredRouteValue> valueRemove) {}
 
     @MessageReceiver
     @Contract
@@ -979,6 +990,14 @@ class AppHttpServerAdapter implements AppHttpServer {
         log.debug("NodeRoutesKey removed, rebuilding router");
         publishRouteTable();
     }
+
+    @Override
+    @Contract
+    public void onDeclaredRoutePut(ValuePut<DeclaredRouteKey, DeclaredRouteValue> valuePut) {}
+
+    @Override
+    @Contract
+    public void onDeclaredRouteRemove(ValueRemove<DeclaredRouteKey, DeclaredRouteValue> valueRemove) {}
 
     // ---- The ingest gate: what the listener does with a request on its head, before any body byte is read ----
     /// Decides from the request HEAD alone, on HTTP/1.1 and HTTP/3 alike, in the order the handler decides it: the health
