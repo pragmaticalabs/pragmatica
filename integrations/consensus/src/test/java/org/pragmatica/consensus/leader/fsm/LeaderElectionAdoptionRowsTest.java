@@ -29,13 +29,14 @@ import static org.pragmatica.consensus.fsm.Observations.seq;
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeaderOnDrainer;
 
 /// #3846 §C (a'): the election's KV pull adopts only a commit the election admits (`adoptsInElection`), so the tick's
-/// choice between ADOPT and PROPOSE is decided by the one predicate the `LeaderCommitted` arm decides by. Three rows of
+/// choice between ADOPT and PROPOSE is decided by the one predicate the `LeaderCommitted` arm decides by. Four rows of
 /// the memo's failure-input table, driven in production order through the leader-FSM harness (a sequenced commit is
 /// observed, then dispatched; every delay is 60 s, so the test dispatches the `ElectionTick` itself):
 ///
 /// - stale record: `ReElecting` entered at baseline N; the KV still holds the killed leader's `LC(L, N)`. The pull
 ///   refuses it, so the first tick PROPOSES. A pull wider than the arm would dispatch it, the arm would refuse it, and no
 ///   proposal would follow: every survivor holds the same record and no leader is ever elected (the wedge).
+/// - stale record, first election (`Electing` entered at baseline N): the same refusal, the same proposal.
 /// - fresh record: the KV holds `LC(M, N+1)` and the node observed N+1. The pull adopts it and the tick does not propose.
 /// - waiting form: `QuorumWaiting` pulls through `kvCommitToAdopt`, which filters exactly what `adoptLeaderUnconditionally`
 ///   refuses, so a record of a leader absent from the stored view, newer than the adopted one, ends in `Led(L)`.
@@ -99,6 +100,29 @@ class LeaderElectionAdoptionRowsTest {
         assertThat(h.state()).as("the stale record N <= baseline N is not adopted")
                              .isInstanceOf(LeaderElectionState.ReElecting.class);
         assertThat(proposals.get()).as("the tick proposes within one tick: a refused record must not suppress the proposal")
+                                   .isEqualTo(1);
+        OnDrainer.dispatch(h, new ClusterFsmEvent.Shutdown());
+    }
+
+    @Test
+    void electingTick_kvHoldsTheStaleRecordAtTheEntryBaseline_proposes() {
+        var h = harness();
+        OnDrainer.dispatch(h, new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.dispatch(h, new ClusterFsmEvent.NodeAdded(SELF, List.of(SELF, PEER), seq()));
+        var ctx = ((LeaderElectionState) h.state()).ctx();
+        OnDrainer.run(ctx, () -> ctx.observeViewSequence(N));
+        OnDrainer.dispatch(h, new LeaderElectionEvents.ConsensusReady());
+        OnDrainer.dispatch(h, new LeaderElectionEvents.KvSyncGraceTimeout());
+        assertThat(h.state()).as("instrument: the grace fall-through entered Electing")
+                             .isInstanceOf(LeaderElectionState.Electing.class);
+        assertThat(((LeaderElectionState.Electing) h.state()).entryBaseline()).as("instrument: baseline N").isEqualTo(N);
+        kv.set(Option.some(new LeaderCommitted(KILLED, N)));
+
+        OnDrainer.dispatch(h, new ElectionTick());
+
+        assertThat(h.state()).as("the record at the baseline is not adopted")
+                             .isInstanceOf(LeaderElectionState.Electing.class);
+        assertThat(proposals.get()).as("the Electing tick proposes too: a refused record must not suppress the proposal")
                                    .isEqualTo(1);
         OnDrainer.dispatch(h, new ClusterFsmEvent.Shutdown());
     }
