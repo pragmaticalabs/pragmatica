@@ -288,6 +288,7 @@ class ReceiptWriterTripwireTest {
     @Test
     void anIssuedUnit_isRetiredByTheOwnersRemoval() {
         process(List.of(transaction(put(), directivePut(GONE))));
+        assertThat(store.get(RECEIPT)).as("precondition: the issue committed the receipt").isEqualTo(Option.some(RECEIPT_VALUE));
         var unit = RetirementUnit.retirementUnit(store::get, GONE);
 
         var results = process(List.of(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(RECEIPT, "owner-unit-after-issue", LEADER, unit.witnesses(), unit.removals())));
