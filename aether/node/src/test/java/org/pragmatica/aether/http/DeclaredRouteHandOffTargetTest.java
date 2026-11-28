@@ -53,6 +53,7 @@ class DeclaredRouteHandOffTargetTest {
     private static final NodeId LONG_HOST = NodeId.nodeId("handoff-long").unwrap();
 
     private final List<NodeId> sentTo = new CopyOnWriteArrayList<>();
+    private final HttpRouteRegistry registry = HttpRouteRegistry.httpRouteRegistry();
     private AppHttpServer server;
 
     @BeforeEach
@@ -67,7 +68,7 @@ class DeclaredRouteHandOffTargetTest {
         server = AppHttpServer.appHttpServer(AppHttpConfig.insecureAppHttpConfig(0),
                                              ForwardingTimeouts.forwardingTimeouts(),
                                              SELF,
-                                             HttpRouteRegistry.httpRouteRegistry(),
+                                             registry,
                                              Option.none(),
                                              Option.some(network),
                                              Option.some(serializer),
@@ -95,7 +96,8 @@ class DeclaredRouteHandOffTargetTest {
         return Promise.promise();
     }
 
-    /// One node hosting one route, replicated the way a node publishes it: into the server's registry and its route snapshot.
+    /// One node hosting one route, replicated the way a node publishes it: into the registry and the server's route snapshot (the snapshot is
+    /// rebuilt on the server's own node-routes notification, asynchronously, so the setup waits for it).
     private void publish(NodeId host, String template) {
         var identity = RouteIdentity.ofTemplate("GET", template);
         var entry = new RouteEntry(identity.method(),
@@ -112,6 +114,7 @@ class DeclaredRouteHandOffTargetTest {
         var put = new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(host, ARTIFACT), NodeRoutesValue.nodeRoutesValue(List.of(entry))),
                                  Option.<NodeRoutesValue>none());
 
+        registry.onNodeRoutesPut(put);
         server.onNodeRoutesPut(put);
     }
 
