@@ -152,4 +152,36 @@ class UnwiredReadinessTest {
         w.refreshSeams(seams -> seams.withReady(Option.some(Set.of())));
         assertThat(w.h.warns(OPEN)).as("sample 2: the view exists and is empty, told without waiting for a tick").hasSize(1);
     }
+
+    /// Red when: `Placement.cores` lists a counted core while the view is unwired (`none`), so the target places on a view that has observed
+    /// nothing (#3870 mutant p4: `none` lists everyone). The silent-wait tests above pass either way, because a placing audience raises nothing.
+    @Test
+    void readerCores_readyUnwired_placesNothing_untilTheViewExists() {
+        var w = readyUnwired(coreOnly()).activate();
+
+        w.h.advance(60_000L);
+        assertThat(hosts(w.h, ORDERS)).as("an unwired view lists nobody").isEmpty();
+        w.refreshSeams(seams -> seams.withReady(Option.some(CORES)));
+        w.h.advance(60_000L);
+        assertThat(hosts(w.h, ORDERS)).as("the view exists and lists the cores").hasSize(1);
+    }
+
+    /// Red when: `Placement.mainWorkers` lists a worker while the view is unwired (#3870 mutant p7: the workers' filter ignores `ready`).
+    @Test
+    void readerMainWorkers_readyUnwired_placesNothing_untilTheViewExists() {
+        var w = readyUnwired(workersOnlyActiveCommunity()).activate();
+
+        w.h.advance(60_000L);
+        assertThat(hosts(w.h, ORDERS)).as("an unwired view lists nobody").isEmpty();
+        w.refreshSeams(seams -> seams.withReady(Option.some(Set.of(W1, W2, W3))));
+        w.h.advance(60_000L);
+        assertThat(hosts(w.h, ORDERS)).as("the view exists and lists the workers").hasSize(1);
+    }
+
+    /// Red when: `Seams.UNWIRED` carries an empty readiness view instead of `none` (#3870 mutant s2): every FSM that has not been handed
+    /// a view would read an empty audience.
+    @Test
+    void unwiredSeams_readyIsNone() {
+        assertThat(Seams.UNWIRED.ready()).isEqualTo(Option.none());
+    }
 }
