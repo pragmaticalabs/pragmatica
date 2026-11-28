@@ -82,6 +82,16 @@ class DeclaredRouteViewTest {
         assertThat(view.statesOf("POST", "/orders/17")).isEmpty();
     }
 
+    /// Red when: the row's method is not the key's (`ofTemplate` fed a fixed "GET"): a non-GET row would answer a GET and never its own method.
+    @Test
+    void method_aNonGetRowMatchesItsOwnMethodAndNoOther() {
+        put("POST", "/orders/{id}", DECLARED);
+
+        assertThat(view.statesOf("POST", "/orders/17")).containsExactly(DECLARED);
+        assertThat(view.statesOf("GET", "/orders/17")).isEmpty();
+        assertThat(view.statesOf("DELETE", "/orders/17")).isEmpty();
+    }
+
     @Test
     void spacerRoute_matchesOnlyAPathThatNamesItsLiteral() {
         put("GET", "/orders/{id}/lines", DECLARED);

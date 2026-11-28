@@ -7,6 +7,7 @@ package org.pragmatica.aether.node;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
@@ -104,8 +105,39 @@ class AetherNodeDeclaredRouteWiringBootTest {
                                                                                    .isEmpty());
     }
 
+    /// The worker half of the wiring ruling (#3389, ruling (5)): `collectRouteEntries` is one builder for every role, and a worker's replica carries the
+    /// key, so a worker's committed declared-route rows reach its server too. The node is booted as a worker (`role=worker` on its own roster entry, the
+    /// same test `AetherNode.configuredWorker` applies), and the control asserts it is one.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void worker_committedDeclaredRoutePutAndRemove_reachTheServersView_throughTheNodesRouter() throws Exception {
+        var view = bootedNodesView(Map.of(NodeInfo.LABEL_ROLE, "worker"));
+
+        assertThat(view.statesOf("GET", "/orders/17")).as("control: nothing is declared before the put is routed").isEmpty();
+
+        node.route(new ValuePut<>(new KVCommand.Put<>(KEY, ROW), Option.none()));
+
+        await().atMost(STEP_BOUND)
+               .untilAsserted(() -> assertThat(view.statesOf("GET", "/orders/17")).as("a DeclaredRouteKey put routed on a worker's bus must reach its server")
+                                                                                   .containsExactly(ROW.state()));
+
+        node.route(new ValueRemove<>(new KVCommand.Remove<>(KEY), Option.some(ROW)));
+
+        await().atMost(STEP_BOUND)
+               .untilAsserted(() -> assertThat(view.statesOf("GET", "/orders/17")).as("a DeclaredRouteKey removal routed on a worker's bus must reach its server")
+                                                                                   .isEmpty());
+    }
+
     private DeclaredRouteView bootedNodesView() throws Exception {
-        node = AetherNode.aetherNode(minimalConfig(tempDir), () -> {})
+        return bootedNodesView(Map.of());
+    }
+
+    private DeclaredRouteView bootedNodesView(Map<String, String> labels) throws Exception {
+        var config = minimalConfig(tempDir, labels);
+
+        assertThat(AetherNode.configuredWorker(config)).as("control: the booted node is a worker exactly when its roster entry says so")
+                                                       .isEqualTo(labels.containsKey(NodeInfo.LABEL_ROLE));
+        node = AetherNode.aetherNode(config, () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         node.start()
@@ -122,9 +154,9 @@ class AetherNodeDeclaredRouteWiringBootTest {
 
     /// The #858 single-node boot fixture: `self` in `coreNodes`, mutual self-signed QUIC TLS, management
     /// and app HTTP off.
-    private static AetherNodeConfig minimalConfig(Path storageRoot) {
+    private static AetherNodeConfig minimalConfig(Path storageRoot, Map<String, String> labels) {
         var self = NodeId.nodeId("declared-route-wiring-boot-" + UUID.randomUUID()).unwrap();
-        var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
+        var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap(), labels);
 
         return AetherNodeConfig.builder()
                                 .self(self)
