@@ -42,6 +42,8 @@ class LeaderSinkScanTest {
     /// own handle (`nodeLifetime.dispatch`, the same `EpisodeHandle.dispatch` shape as the State rows), no longer a wrapper row.
     /// Lane C2 adds `LeaderPreVote.verdict > dispatch`: the scan reads call names, and that call is `EpisodeHandle.dispatch` (the
     /// suspicion handle's own route, which reaches the FSM only through `dispatchIfLive`, a WRAPPER_SET row), not `Fsm.dispatch`.
+    /// L0 (#3846 C2/C3) adds `adoptElectionCommitFromKv > dispatch` and `adoptOrPropose > dispatch`: the electing pulls,
+    /// both `EpisodeHandle.dispatch` through `electionCommitToAdopt`; `adoptLeaderFromKvIfPresent` stays for the waiting poll.
     /// Lane St's calls through the episode in scope (`handlerEpisode(tx)`, `entryEpisode`) are the same shape and joined this set the
     /// same way: the ten `LeaderElectionState` rows are `EpisodeHandle.dispatch`, which reaches the FSM only through `dispatchIfLive`.
     private static final Map<String, Integer> SINK_SET = Map.ofEntries(Map.entry(CTX_KEY + "EpisodeHandle.serialized > execute", 2),
@@ -58,7 +60,9 @@ class LeaderSinkScanTest {
                                                                        Map.entry(STATE_KEY + "followUpKvLeader > followUp", 1),
                                                                        Map.entry("LeaderPreVote.java:LeaderPreVote.verdict > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "AwaitingKvSync.armGraceTimer > dispatch", 1),
+                                                                       Map.entry(STATE_KEY + "adoptElectionCommitFromKv > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "adoptLeaderFromKvIfPresent > dispatch", 1),
+                                                                       Map.entry(STATE_KEY + "adoptOrPropose > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "checkLeaderLease > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "electLocallyOnTick > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "holdLeaderToView > dispatch", 1),

@@ -205,8 +205,10 @@ class LeaderProposalInFlightTest {
 
     /// #1797 F1: a tick whose own KV-pull adoption moves the FSM to `Led` (the commit was observed but its
     /// `LeaderCommitted` had not reached the FSM) must not then propose from the state it just left. Before
-    /// the re-check the same handler proposed again on the exited record, whose timeout lives on a dead
-    /// record — the guard leaked and the next `ReElecting` could not propose until another node committed.
+    /// the pull decided the tick the same handler proposed again on the exited record, whose timeout lives on a dead
+    /// record — the guard leaked and the next `ReElecting` could not propose until another node committed. Since #3846 C3
+    /// the tick proposes only when the election's pull (`electionCommitToAdopt`) dispatched nothing, so no re-check of
+    /// the entry is needed after the proposal guard.
     @Test
     void electing_tickWhoseAdoptionLeavesTheState_proposesNothingFromTheLeftState() throws InterruptedException {
         var proposals = new CopyOnWriteArrayList<Long>();

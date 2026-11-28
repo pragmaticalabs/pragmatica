@@ -120,9 +120,11 @@ class LeaderKvFollowUpTest {
     /// entry inside the same task. The tick's election then runs from a state that was left: it must elect nothing, or the
     /// first node of the view (SELF) replaces the leader the pull just adopted (PEER). `runIfLive` cannot see it: the entry
     /// was live when the task started. The handle's own check ([LeaderElectionContext#refusedDispatchesForTest]) would
-    /// still refuse the late `LeaderCommitted`, so the held leader alone does not pin the guard `!episode.isCurrent()` of
-    /// `electLocallyOnTick` (mutant t13 of #3846 survived on it): the refusal count does. With the guard the tick stops
-    /// before it dispatches, so nothing is refused.
+    /// still refuse the late `LeaderCommitted`, so the held leader alone does not pin it (mutant t13 of #3846 survived on
+    /// the guard `!episode.isCurrent()` of `electLocallyOnTick`): the refusal count does. #3846 C3/C4 deleted that guard:
+    /// the tick arm proposes (here: elects) only when its KV pull dispatched nothing (`adoptOrPropose`), so the tick stops
+    /// before `electLocallyOnTick` and nothing is refused. This is C4's test: the unconditional-`trySubmitProposal` mutant
+    /// (propose after a dispatching pull) makes the tick elect SELF over the adopted PEER and goes red here.
     @Test
     void electingTick_whoseKvPullAdoptsTheLeader_electsNothingFromTheLeftEntry() {
         var fsm = fsm(Option.none(), LeaderElectionContext::awaitingKvSync);

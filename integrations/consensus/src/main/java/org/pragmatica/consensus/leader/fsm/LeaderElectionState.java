@@ -418,7 +418,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// Data-carrying state. Fresh instance per entry; holds the eagerly-scheduled first-tick
     /// `ScheduledFuture` plus an [`AtomicReference`] for subsequent reschedules (proposal retries,
     /// topology changes), a separate slot for the in-flight proposal-timeout dispatcher, AND an
-    /// independent peer-observation `ScheduledFuture` that calls [`#adoptLeaderFromKvIfPresent`]
+    /// independent peer-observation `ScheduledFuture` that calls [`#adoptElectionCommitFromKv`]
     /// at [`LeaderElectionContext#peerObservationInterval`] cadence. The observation timer is
     /// independent of `proposalInFlight` — it fires regardless of whether a self-proposal is in
     /// flight, so a peer-committed leader that arrives during the proposal window is observed
@@ -451,13 +451,14 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         @Override
         public void onEntered(EpisodeHandle episode) {
             tickFuture.set(scheduleStaircaseFirstTick(ctx, episode, "Electing", Option.none()));
-            observationFuture.set(SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> adoptLeaderFromKvIfPresent(ctx,
-                                                                                                                          episode)),
+            observationFuture.set(SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> adoptElectionCommitFromKv(ctx,
+                                                                                                                         episode,
+                                                                                                                         entryBaseline)),
                                                                       ctx.peerObservationInterval()));
             ctx.clearProposalInFlight();
             ctx.resetElectionRetryCount();
             ctx.resetStuckElectionCount();
-            followUpKvLeader(ctx, episode);
+            followUpKvLeader(ctx, episode, entryBaseline);
         }
 
         @Override
@@ -483,10 +484,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             switch (event) {
                 case LeaderElectionEvents.PassiveDirectory directory -> tx.transitionTo(new Passive(ctx,
                                                                                                     directory.members()));
-                case ElectionTick _ -> tx.handle(() -> {
-                    adoptLeaderFromKvIfPresent(ctx, episode);
-                    trySubmitProposal(ctx, episode, this);
-                });
+                case ElectionTick _ -> tx.handle(() -> adoptOrPropose(ctx, episode, this, entryBaseline));
                 case ProposalSettled ps -> tx.handle(() -> handleProposalSettled(ctx, episode, this, ps));
                 case LeaderCommitted lc -> adoptLeaderIfPostElectionCommit(ctx, lc, entryBaseline, "Electing", tx);
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.quorumLost());
@@ -945,13 +943,14 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         @Override
         public void onEntered(EpisodeHandle episode) {
             tickFuture.set(scheduleStaircaseFirstTick(ctx, episode, "ReElecting", suspect));
-            observationFuture.set(SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> adoptLeaderFromKvIfPresent(ctx,
-                                                                                                                          episode)),
+            observationFuture.set(SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> adoptElectionCommitFromKv(ctx,
+                                                                                                                         episode,
+                                                                                                                         entryBaseline)),
                                                                       ctx.peerObservationInterval()));
             ctx.clearProposalInFlight();
             ctx.resetStuckElectionCount();
             clearLeaderAndNotify(ctx);
-            followUpKvLeader(ctx, episode);
+            followUpKvLeader(ctx, episode, entryBaseline);
         }
 
         @Override
@@ -977,10 +976,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             switch (event) {
                 case LeaderElectionEvents.PassiveDirectory directory -> tx.transitionTo(new Passive(ctx,
                                                                                                     directory.members()));
-                case ElectionTick _ -> tx.handle(() -> {
-                    adoptLeaderFromKvIfPresent(ctx, episode);
-                    trySubmitProposal(ctx, episode, this);
-                });
+                case ElectionTick _ -> tx.handle(() -> adoptOrPropose(ctx, episode, this, entryBaseline));
                 case ProposalSettled ps -> tx.handle(() -> handleProposalSettled(ctx, episode, this, ps));
                 case LeaderCommitted lc -> adoptLeaderIfPostElectionCommit(ctx, lc, entryBaseline, "ReElecting", tx);
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.quorumLost());
@@ -1304,9 +1300,10 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// adoption here.
     ///
     /// ```tla LeaderAdmission:V_PushElecting
-    /// \* Electing / ReElecting in cluster mode: adopted (FIX 1, no view test) iff the observed committed sequence postdates
-    /// \* the entry baseline and, with "adseq", the commit is not older than the adopted leader (skippedAsOlderThanAdopted);
-    /// \* a pre-election or older commit is skipped. recordAdoptedSequence records the sequence.
+    /// \* Electing / ReElecting in cluster mode: adopted (FIX 1, no view test) iff adoptsInElection holds (#3846 C1): the
+    /// \* observed committed sequence postdates the entry baseline and, with "adseq", the commit is not older than the
+    /// \* adopted leader (isOlderThanAdopted); a pre-election or older commit is skipped. recordAdoptedSequence records the
+    /// \* sequence. The one predicate is also the filter of the KV pull (electionCommitToAdopt, E_Pull).
     /// V_PushElecting(r) == /\ st = "electing"
     ///                      /\ PushStep(r)
     ///                      /\ IF obsSeq' > base /\ ~VotingSkips(r)
@@ -1320,62 +1317,78 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                                                         long entryBaseline,
                                                         String stateLabel,
                                                         TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
-        if (ctx.isLocalMode()) {
-            adoptLocalCommit(ctx, event, stateLabel, tx);
+        if (!adoptsInElection(ctx, event, entryBaseline)) {
+            logElectionSkip(ctx, event, entryBaseline, stateLabel);
 
             return;
         }
 
-        var committed = ctx.committedViewSequence();
+        logElectionAdoption(ctx, event, entryBaseline, stateLabel);
+        recordAdoptedSequence(ctx, event);
+        tx.transitionTo(Led.fresh(ctx, event.leader()));
+    }
 
-        if (committed <= entryBaseline) {
+    /// The one admission predicate of an election (#3846 C1), pure: what `Electing` / `ReElecting` adopts, decided
+    /// here and nowhere else. The step ([#adoptLeaderIfPostElectionCommit]) and the KV pull
+    /// ([#electionCommitToAdopt]) both decide by it, so a pull never dispatches what the step would refuse.
+    /// Cluster mode: the observed committed sequence postdates the entry baseline and the commit is not older than the
+    /// adopted leader ([#isOlderThanAdopted]). Local mode (#3092 I3): local mode never advances the committed sequence,
+    /// so the sequence gate would skip every local commit and leave an electing node leaderless; a local commit is
+    /// adopted iff its leader is in the applied eligible view (I2's admission half, [#isInStoredView]; the post-change
+    /// half is [#holdLeaderToView]): without it a KV-pull commit of the evicted leader's stale `LeaderKey` would be
+    /// admitted, dropped on `Led` entry and re-pulled by `ReElecting`'s entry, recursing on the dispatching thread.
+    private static boolean adoptsInElection(LeaderElectionContext ctx, LeaderCommitted event, long entryBaseline) {
+        return ctx.isLocalMode()
+               ? isInStoredView(ctx, event.leader())
+               : ctx.committedViewSequence() > entryBaseline && !isOlderThanAdopted(ctx, event);
+    }
+
+    /// The skip log of [#adoptLeaderIfPostElectionCommit]: names which half of [#adoptsInElection] refused.
+    private static void logElectionSkip(LeaderElectionContext ctx,
+                                        LeaderCommitted event,
+                                        long entryBaseline,
+                                        String stateLabel) {
+        if (ctx.isLocalMode()) {
+            logAbsentFromView(ctx, event, stateLabel);
+
+            return;
+        }
+
+        if (ctx.committedViewSequence() <= entryBaseline) {
             log.info("{}: skipping STALE LeaderCommitted({}) — committed viewSequence {} <= election "
                     + "entryBaseline {} (pre-election commit; awaiting a fresh post-election commit)",
                      stateLabel,
                      event.leader(),
-                     committed,
+                     ctx.committedViewSequence(),
                      entryBaseline);
 
             return;
         }
 
-        if (skippedAsOlderThanAdopted(ctx, event, stateLabel)) {
+        logOlderThanAdopted(ctx, event, stateLabel);
+    }
+
+    private static void logElectionAdoption(LeaderElectionContext ctx,
+                                            LeaderCommitted event,
+                                            long entryBaseline,
+                                            String stateLabel) {
+        if (ctx.isLocalMode()) {
+            log.info("{}: adopting local-mode LeaderCommitted({}) — no commit sequence exists in local mode",
+                     stateLabel,
+                     event.leader());
+
             return;
         }
 
         log.info("{}: adopting post-election LeaderCommitted({}) — committed viewSequence {} > " + "entryBaseline {}",
                  stateLabel,
                  event.leader(),
-                 committed,
+                 ctx.committedViewSequence(),
                  entryBaseline);
-        recordAdoptedSequence(ctx, event);
-        tx.transitionTo(Led.fresh(ctx, event.leader()));
-    }
-
-    /// #3092 I3: local mode never advances the committed sequence, so the sequence gate would skip every local commit
-    /// and leave an electing node leaderless. A local commit is adopted iff its leader is in the applied eligible view:
-    /// every local election names the first node of that view (I1), and a KV-pull commit of a leader the view no
-    /// longer holds (the evicted leader's stale `LeaderKey`) is skipped. This is I2's admission half (the post-change
-    /// half is [#holdLeaderToView]; both read [#isInStoredView]): without it the post-change site would still drop such
-    /// a tenure on `Led` entry, but `ReElecting`'s entry re-pulls the same stale `LeaderKey`, so admit -> drop ->
-    /// re-pull would recurse on the dispatching thread.
-    private static void adoptLocalCommit(LeaderElectionContext ctx,
-                                         LeaderCommitted event,
-                                         String stateLabel,
-                                         TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
-        if (!admittedToView(ctx, event, stateLabel)) {
-            return;
-        }
-
-        log.info("{}: adopting local-mode LeaderCommitted({}) — no commit sequence exists in local mode",
-                 stateLabel,
-                 event.leader());
-        recordAdoptedSequence(ctx, event);
-        tx.transitionTo(Led.fresh(ctx, event.leader()));
     }
 
     /// I2's admission half, the one in-view test a commit passes before it is adopted where I2 decides at admission
-    /// (a local commit, [#adoptLocalCommit]; a passive observation, [#observeCommittedLeader], #3581): a leader absent
+    /// (an electing node's local commit, [#adoptsInElection]; a passive observation, [#observeCommittedLeader], #3581): a leader absent
     /// from the stored view is skipped, so a later re-read of the same commit cannot re-admit what the post-change site
     /// [#holdLeaderToView] dropped. Returns `true` iff the leader is in the stored view.
     private static boolean admittedToView(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
@@ -1383,12 +1396,16 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             return true;
         }
 
+        logAbsentFromView(ctx, event, stateLabel);
+
+        return false;
+    }
+
+    private static void logAbsentFromView(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
         log.info("{}: skipping LeaderCommitted({}) — absent from the applied view {}",
                  stateLabel,
                  event.leader(),
                  ctx.currentTopology());
-
-        return false;
     }
 
     /// The one staleness rule of every sequenced adoption (#3588 finding A; `Passive`'s rule since #3581): a commit that
@@ -1415,14 +1432,18 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             return false;
         }
 
+        logOlderThanAdopted(ctx, event, stateLabel);
+
+        return true;
+    }
+
+    private static void logOlderThanAdopted(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
         log.info("{}: skipping STALE LeaderCommitted({}, seq={}) — older than the adopted sequence {} of leader {}",
                  stateLabel,
                  event.leader(),
                  event.viewSequence(),
                  ctx.adoptedViewSequence(),
                  ctx.lastAdoptedLeader());
-
-        return true;
     }
 
     /// Records the sequence at which a leader is being adopted into [`Led`], the fence reference
@@ -1445,27 +1466,53 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// for the current leader was already applied). KV is the cluster's source of truth — pulling
     /// it once per state-entry and once per election tick guarantees the FSM cannot stay in
     /// `Electing` while consensus has already named a leader visible to this node's local KV.
+    /// This form is the waiting states' poll ([#pollConsensusAndKv]); the electing states pull through
+    /// [#electionCommitToAdopt] ([#adoptElectionCommitFromKv], [#adoptOrPropose], [#followUpKvLeader]).
     private static void adoptLeaderFromKvIfPresent(LeaderElectionContext ctx, EpisodeHandle episode) {
         kvCommitToAdopt(ctx).onPresent(episode::dispatch);
     }
 
     /// The hook form of [#adoptLeaderFromKvIfPresent] (#3587, `FsmState`): the KV leader to adopt is this entry's
     /// follow-up, delivered after the transition completes.
-    private static void followUpKvLeader(LeaderElectionContext ctx, EpisodeHandle episode) {
-        kvCommitToAdopt(ctx).onPresent(episode::followUp);
+    private static void followUpKvLeader(LeaderElectionContext ctx, EpisodeHandle episode, long entryBaseline) {
+        electionCommitToAdopt(ctx, entryBaseline).onPresent(episode::followUp);
     }
 
-    /// The KV pull's one decision: the committed record the KV-Store holds, with its own sequence (#3588 F1), unless it
+    /// The peer-observation timer's pull of an electing node (#3846 C2): [#adoptLeaderFromKvIfPresent] through
+    /// [#electionCommitToAdopt], so it dispatches only a commit the election admits.
+    private static void adoptElectionCommitFromKv(LeaderElectionContext ctx,
+                                                  EpisodeHandle episode,
+                                                  long entryBaseline) {
+        electionCommitToAdopt(ctx, entryBaseline).onPresent(episode::dispatch);
+    }
+
+    /// The tick arm of `Electing` / `ReElecting` (#3846 C3): the election's KV pull decides between ADOPT and PROPOSE.
+    /// A commit the election admits is dispatched and no proposal follows; with none, the tick proposes. The stale
+    /// pre-election record of the killed leader is not admitted, so it proposes: the pull is never wider than the arm's
+    /// admission, and no commit the step would refuse can suppress the proposal (the wedge of #1797 F1 and of r5 (a)).
+    private static void adoptOrPropose(LeaderElectionContext ctx,
+                                       EpisodeHandle episode,
+                                       LeaderElectionState owner,
+                                       long entryBaseline) {
+        electionCommitToAdopt(ctx, entryBaseline).onPresent(episode::dispatch)
+                             .onEmpty(() -> trySubmitProposal(ctx, episode, owner));
+    }
+
+    /// The waiting states' KV pull: the committed record the KV-Store holds, with its own sequence (#3588 F1), unless it
     /// names the leader already held or is older than the adopted leader ([#isOlderThanAdopted]). A record the adoption
-    /// would refuse is never a follow-up, so an entry hook that finds one falls through to its own no-leader branch.
+    /// would refuse is never a follow-up, so an entry hook that finds one falls through to its own no-leader branch. The
+    /// waiting arms ([#adoptLeaderUnconditionally]) refuse exactly what this filters, so the pull is not wider than the arm.
+    /// The electing states pull through [#electionCommitToAdopt], the same record filtered by the election's admission.
     ///
     /// ```tla LeaderAdmission:E_Pull
-    /// \* The electing states' KV pull (Electing / ReElecting: the entry follow-up, followUpKvLeader; the tick and the
-    /// \* peer-observation timer, adoptLeaderFromKvIfPresent), cluster mode: the pulled commit (KvRec: with "kvseq" the
-    /// \* record with its own sequence, #3588 F1; without it sequence-less), unless it names the held leader or is older
-    /// \* than the adopted one (KvTakes), goes through the LeaderCommitted arm, adoptLeaderIfPostElectionCommit: adopted
-    /// \* iff the observed committed sequence postdates the entry baseline and the commit is not skipped as older. A pull
-    /// \* this refuses changes nothing. The waiting states' use of this decision is V_Grace; a local-mode pull is not modelled (package-info, Abstractions).
+    /// \* The electing states' KV pull (Electing / ReElecting: the entry follow-up, followUpKvLeader; the tick, adoptOrPropose;
+    /// \* and the peer-observation timer, adoptElectionCommitFromKv), cluster mode, through electionCommitToAdopt (#3846 C2):
+    /// \* the pulled commit (KvRec: with "kvseq" the record with its own sequence, #3588 F1; without it sequence-less),
+    /// \* unless it names the held leader or is older than the adopted one (KvTakes), and only if adoptsInElection admits it
+    /// \* (the observed committed sequence postdates the entry baseline and the commit is not skipped as older), goes through
+    /// \* the LeaderCommitted arm, adoptLeaderIfPostElectionCommit, which decides by the same predicate, so the arm adopts it.
+    /// \* A pull the election refuses dispatches nothing, and the tick proposes. The waiting states' use of kvCommitToAdopt
+    /// \* (no election filter) is V_Grace; a local-mode pull is not modelled (package-info, Abstractions).
     /// E_Pull == /\ st = "electing"
     ///           /\ ~Local
     ///           /\ KvTakes
@@ -1482,14 +1529,25 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     ///           /\ UNCHANGED <<view, vseq, kv, pend, obsSeq, base, adm, env, hi, removed, suspect>>
     /// ```
     private static Option<LeaderCommitted> kvCommitToAdopt(LeaderElectionContext ctx) {
+        return kvCommitCandidate(ctx).onPresent(commit -> logKvAdoption(ctx, commit.leader()));
+    }
+
+    /// The pull of the three electing sites (#3846 C2): [#kvCommitToAdopt]'s record filtered by [#adoptsInElection], the
+    /// admission predicate of the arm that handles it. Filtering the candidate before the adoption log keeps a record
+    /// the election refuses out of the "Adopting leader from KV-Store" log.
+    private static Option<LeaderCommitted> electionCommitToAdopt(LeaderElectionContext ctx, long entryBaseline) {
+        return kvCommitCandidate(ctx).filter(commit -> adoptsInElection(ctx, commit, entryBaseline))
+                                .onPresent(commit -> logKvAdoption(ctx,
+                                                                   commit.leader()));
+    }
+
+    private static Option<LeaderCommitted> kvCommitCandidate(LeaderElectionContext ctx) {
         return ctx.currentLeaderFromKvSupplier()
                   .get()
                   .filter(commit -> ctx.currentLeader()
                                        .filter(commit.leader()::equals)
                                        .isEmpty())
-                  .filter(commit -> !isOlderThanAdopted(ctx, commit))
-                  .onPresent(commit -> logKvAdoption(ctx,
-                                                     commit.leader()));
+                  .filter(commit -> !isOlderThanAdopted(ctx, commit));
     }
 
     private static void logKvAdoption(LeaderElectionContext ctx, NodeId leader) {
@@ -1640,15 +1698,16 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
 
     /// #3092 I3: in local mode (no proposal handler) a tick elects the way every local path does, by committing the
     /// first node of the applied eligible view ([LeaderElectionContext#localLeaderCandidate()]), so a leaderless
-    /// electing state makes progress on its own ticks. A tick whose KV pull already moved the FSM elects nothing.
+    /// electing state makes progress on its own ticks. A tick whose KV pull dispatched a commit never reaches here ([#adoptOrPropose]).
     ///
     /// ```tla LeaderAdmission:L_Tick
-    /// \* I3, local mode: a leaderless electing state's tick commits the first node of the stored view and adoptLocalCommit
-    /// \* admits it (in view, no sequence gate; the mutant "seqgatelocal" puts it behind the cluster gate local mode never
+    /// \* I3, local mode: a leaderless electing state's tick commits the first node of the stored view and
+    /// \* adoptsInElection admits it (in view, no sequence gate; the mutant "seqgatelocal" puts it behind the cluster gate local mode never
     /// \* passes); Led's local entry (leftTheViewOnLocalEntry) keeps it (the view is read in the same step); the
     /// \* sequence-less commit records its sequence through recordAdoptedSequence. The conjunct st = "electing" is enforced
-    /// \* twice (#3846): the tick runs only through the entry's episode handle, which refuses it unless that entry's identity
-    /// \* is still the Fsm's current entry, and the guard `episode.isCurrent()` re-checks the entry; a stale tick is a no-op.
+    /// \* by the entry's episode handle (#3846): the tick runs only through it, and it refuses the tick unless that entry's
+    /// \* identity is still the Fsm's current entry; a stale tick is a no-op. The tick arm proposes only when its KV pull
+    /// \* dispatched nothing (adoptOrPropose), so the FSM has not moved within the arm and no in-arm guard re-checks the entry.
     /// L_Tick == /\ Local
     ///           /\ st = "electing"
     ///           /\ view # {}
@@ -1664,10 +1723,6 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     private static void electLocallyOnTick(LeaderElectionContext ctx,
                                            EpisodeHandle episode,
                                            LeaderElectionState owner) {
-        if (!episode.isCurrent()) {
-            return;
-        }
-
         ctx.localLeaderCandidate()
            .onPresent(leader -> episode.dispatch(new LeaderCommitted(leader)))
            .onEmpty(() -> rescheduleOnEmptyLocalView(ctx, episode, owner));
@@ -1733,16 +1788,6 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             // in-flight proposal.
             log.warn("triggerElection swallowed by GUARD[proposal-in-flight]: a proposal is "
                     + "already in flight — skipping (timeout will reschedule)");
-
-            return;
-        }
-
-        if (!episode.isCurrent()) {
-            // #1797 F1: a tick's own KV-pull adoption moved the FSM out of `owner` before this point;
-            // `owner.onExit` already cleared the guard, `tryStartProposal` just re-set it, and a proposal
-            // sent from the left state would store its timeout on a dead record (so nothing ever
-            // releases the guard) and double-propose the round the commit already settled.
-            ctx.clearProposalInFlight();
 
             return;
         }
