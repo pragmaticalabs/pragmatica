@@ -37,7 +37,9 @@ class ReceiptWriterTripwireTest {
     private static final DirectiveReceiptValue RECEIPT_VALUE = DirectiveReceiptValue.directiveReceiptValue("worker");
 
     /// Real assertion (K3): a draft that puts a receipt is flushed into a `Submit` (the outbox does not look at keys), and the applier that
-    /// receives it refuses it, so no receipt is stored.
+    /// receives it refuses it, so no receipt is stored. The draft hits row 1 of the unit fence's table (#3828): a put expected absent, with no
+    /// present put of the directive of the same node in the transaction, so no issue mate. A draft that IS the issue is admitted (see
+    /// `aether-deployment` `ReceiptWriterTripwireTest.theIssue_...`); every other draft stays refused.
     @Test
     void anOutboxDraftThatPutsAReceipt_isRefusedByTheApplier() {
         var store = leaderStore();

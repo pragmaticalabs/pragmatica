@@ -45,7 +45,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the owner's guards. The owner control stays green: the retirement of a unit that holds a receipt must keep working.
 ///
 /// Receipts are PLANTED (`ReceiptInertness.plant`, the replica effect writer), never put through a transaction, because the applier
-/// refuses every receipt put, the fixture's included.
+/// refuses a receipt put that is not the issue's shape (a present put of the directive of the same node beside it, #3828), and a fixture needs
+/// a receipt without one.
 class ReceiptWriterTripwireTest {
     private static final NodeId CORE = new NodeId("core-1");
     private static final NodeId GONE = new NodeId("worker-9");
@@ -204,6 +205,98 @@ class ReceiptWriterTripwireTest {
         assertThat(store.get(RECEIPT)).isEqualTo(Option.some(RECEIPT_VALUE));
     }
 
+    // -- the issue (#3828): the unit fence's table row "Put, expected absent" ------------------------------------------------------------------
+
+    /// Table row 1, ADMITTED: the issue, a receipt put expected absent beside a present put of the directive of the same node id.
+    @Test
+    void theIssue_aReceiptPutBesideItsDirectivePut_isAcceptedAndBothAreStored() {
+        var results = process(List.of(transaction(put(), directivePut(GONE))));
+
+        assertThat(accepted(results)).as("the issue is accepted").isTrue();
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.some(RECEIPT_VALUE));
+        assertThat(store.get(new ActivationDirectiveKey(GONE))).isEqualTo(Option.some(ActivationDirectiveValue.worker()));
+    }
+
+    /// Table row 1, REFUSED: the receipt put names no directive put at all.
+    @Test
+    void anIssueWithNoDirectivePut_isRefusedAtTheReceipt() {
+        var results = process(List.of(transaction(put())));
+
+        assertThat(refusedAtTheReceipt(results)).as("the receipt put has no issue mate in the transaction").isTrue();
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+    }
+
+    /// Table row 1, REFUSED: the directive put is another node's, so it is not this receipt's issue mate.
+    @Test
+    void aReceiptPutBesideAnotherNodesDirectivePut_isRefusedAtTheReceipt() {
+        var results = process(List.of(transaction(put(), directivePut(OTHER))));
+
+        assertThat(refusedAtTheReceipt(results)).isTrue();
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+        assertThat(store.get(new ActivationDirectiveKey(OTHER))).as("the refused transaction changed nothing").isEqualTo(Option.none());
+    }
+
+    /// Table row 1, REFUSED: the directive of the node is REMOVED in the transaction, not put.
+    @Test
+    void aReceiptPutBesideItsDirectiveRemoval_isRefusedAtTheReceipt() {
+        ReceiptInertness.plant(store, new ActivationDirectiveKey(GONE), ActivationDirectiveValue.worker());
+
+        var results = process(List.of(transaction(put(), new KVCommand.Mutation<>(new ActivationDirectiveKey(GONE), Option.some(ActivationDirectiveValue.worker()), Option.none()))));
+
+        assertThat(refusedAtTheReceipt(results)).isTrue();
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+        assertThat(store.get(new ActivationDirectiveKey(GONE))).as("the refused transaction changed nothing").isEqualTo(Option.some(ActivationDirectiveValue.worker()));
+    }
+
+    /// Table row 1, REFUSED: the directive put rides in ANOTHER transaction of the batch; the mate must be in the same transaction.
+    @Test
+    void aReceiptPutWhoseDirectivePutIsInAnotherTransaction_isRefusedAtTheReceipt() {
+        var results = process(List.of(transaction(put()), transaction(directivePut(GONE))));
+
+        assertThat(refusedAtTheReceipt(results)).isTrue();
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+    }
+
+    /// Table row 2, REFUSED: a receipt put expected present (a replacement), even beside a directive put.
+    @Test
+    void aReceiptReplacementBesideADirectivePut_isRefusedAtTheReceipt() {
+        seedReceipt();
+
+        var results = process(List.of(transaction(new KVCommand.Mutation<>(RECEIPT, Option.some(RECEIPT_VALUE), Option.some(DirectiveReceiptValue.directiveReceiptValue("core"))),
+                                                  directivePut(GONE))));
+
+        assertThat(refusedAtTheReceipt(results)).isTrue();
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.some(RECEIPT_VALUE));
+    }
+
+    /// The expected-value fence (design 4.1): an issue racing a present receipt is refused (kind EXPECTED), and nothing of it is applied.
+    @Test
+    void anIssueOverAPresentReceipt_isRefusedByTheExpectedValueFence() {
+        seedReceipt();
+
+        var results = process(List.of(transaction(put(), directivePut(GONE))));
+
+        assertThat(accepted(results)).isFalse();
+        assertThat(results).filteredOn(KVCommand.TransactionResult.class::isInstance)
+                           .map(KVCommand.TransactionResult.class::cast)
+                           .allSatisfy(result -> assertThat(result.refusal().map(KVCommand.Refusal::kind)).isEqualTo(Option.some(KVCommand.RefusalKind.EXPECTED)));
+        assertThat(store.get(new ActivationDirectiveKey(GONE))).as("the directive of the refused issue is not written").isEqualTo(Option.none());
+    }
+
+    /// Table row 3 control: a removal that is admitted today (the owner's retirement of a whole unit) is still admitted after the issue's receipt
+    /// was committed by an issue, and the retirement leaves no receipt.
+    @Test
+    void anIssuedUnit_isRetiredByTheOwnersRemoval() {
+        process(List.of(transaction(put(), directivePut(GONE))));
+        var unit = RetirementUnit.retirementUnit(store::get, GONE);
+
+        var results = process(List.of(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(RECEIPT, "owner-unit-after-issue", LEADER, unit.witnesses(), unit.removals())));
+
+        assertThat(accepted(results)).as("the owner's retirement of an issued unit is accepted").isTrue();
+        assertThat(store.get(RECEIPT)).isEqualTo(Option.none());
+        assertThat(store.get(new ActivationDirectiveKey(GONE))).isEqualTo(Option.none());
+    }
+
     // -- K2, bare commands (E4, E5): refused by the existing LeaderAuthorized arm; these are controls that must stay refused -------------
 
     /// Control (E4): a bare `Put` of the receipt value is dropped by the applier's LeaderAuthorized arm, and must stay dropped.
@@ -283,8 +376,13 @@ class ReceiptWriterTripwireTest {
         return new KVCommand.Mutation<>(AetherKey.AutoHealStateKey.SINGLETON, Option.none(), Option.some(AetherValue.AutoHealStateValue.autoHealStateValue(false, "tripwire")));
     }
 
-    private static KVCommand<AetherKey> transaction(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
-        return new KVCommand.LeaderTransaction<AetherKey, AetherValue>(mutation.key(), "tx-" + System.nanoTime(), LEADER, List.of(), List.of(mutation));
+    @SafeVarargs
+    private static KVCommand<AetherKey> transaction(KVCommand.Mutation<AetherKey, AetherValue>... mutations) {
+        return new KVCommand.LeaderTransaction<AetherKey, AetherValue>(mutations[0].key(), "tx-" + System.nanoTime(), LEADER, List.of(), List.of(mutations));
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> directivePut(NodeId node) {
+        return new KVCommand.Mutation<>(new ActivationDirectiveKey(node), Option.none(), Option.some(ActivationDirectiveValue.worker()));
     }
 
     private void seedReceipt() {
