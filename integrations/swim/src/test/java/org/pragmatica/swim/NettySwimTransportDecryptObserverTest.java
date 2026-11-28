@@ -31,7 +31,6 @@ class NettySwimTransportDecryptObserverTest {
 
     @Test
     void unknownKeyDatagram_isReportedWithItsSender_andAnOpenableOneAsDecrypted() throws Exception {
-        var port = freeUdpPort();
         var transport = NettySwimTransport.nettySwimTransport(mock(Serializer.class),
                                                               mock(Deserializer.class),
                                                               AesGcmGossipEncryptor.aesGcmGossipEncryptor(HELD_KEY, 1).unwrap())
@@ -40,7 +39,9 @@ class NettySwimTransportDecryptObserverTest {
         transport.decryptObserver(recording());
 
         try (var sender = HeldPort.udp()) {
-            assertThat(transport.start(port, (_, _) -> {}).await().isSuccess()).isTrue();
+            assertThat(transport.start(0, (_, _) -> {}).await().isSuccess()).isTrue();
+
+            var port = transport.boundPort().unwrap();
 
             send(sender, port, AesGcmGossipEncryptor.aesGcmGossipEncryptor(ROTATED_KEY, 2).unwrap().encrypt(PAYLOAD).unwrap());
             awaitEvents(1);
@@ -58,7 +59,6 @@ class NettySwimTransportDecryptObserverTest {
     /// Junk that is not a datagram of this cluster at all (bad authentication under a held key id) is neither: it is not a key divergence.
     @Test
     void authenticationFailureUnderAHeldKeyId_isNotReportedAsUnknownKey() throws Exception {
-        var port = freeUdpPort();
         var transport = NettySwimTransport.nettySwimTransport(mock(Serializer.class),
                                                               mock(Deserializer.class),
                                                               AesGcmGossipEncryptor.aesGcmGossipEncryptor(HELD_KEY, 1).unwrap())
@@ -67,7 +67,9 @@ class NettySwimTransportDecryptObserverTest {
         transport.decryptObserver(recording());
 
         try (var sender = HeldPort.udp()) {
-            assertThat(transport.start(port, (_, _) -> {}).await().isSuccess()).isTrue();
+            assertThat(transport.start(0, (_, _) -> {}).await().isSuccess()).isTrue();
+
+            var port = transport.boundPort().unwrap();
 
             var tampered = AesGcmGossipEncryptor.aesGcmGossipEncryptor(HELD_KEY, 1).unwrap().encrypt(PAYLOAD).unwrap();
 
@@ -87,14 +89,15 @@ class NettySwimTransportDecryptObserverTest {
     /// naming the sender.
     @Test
     void undecryptableDatagram_stillLogsOneWarnPerDatagram_naming_theSender() throws Exception {
-        var port = freeUdpPort();
         var transport = NettySwimTransport.nettySwimTransport(mock(Serializer.class),
                                                               mock(Deserializer.class),
                                                               AesGcmGossipEncryptor.aesGcmGossipEncryptor(HELD_KEY, 1).unwrap())
                                           .unwrap();
 
         try (var sender = HeldPort.udp(); var log = org.pragmatica.testlogging.LogCapture.capture(NettySwimTransport.class, org.apache.logging.log4j.Level.WARN, true)) {
-            assertThat(transport.start(port, (_, _) -> {}).await().isSuccess()).isTrue();
+            assertThat(transport.start(0, (_, _) -> {}).await().isSuccess()).isTrue();
+
+            var port = transport.boundPort().unwrap();
 
             for (var i = 0; i < 3; i++) {
                 send(sender, port, AesGcmGossipEncryptor.aesGcmGossipEncryptor(ROTATED_KEY, 2).unwrap().encrypt(PAYLOAD).unwrap());
@@ -128,12 +131,6 @@ class NettySwimTransportDecryptObserverTest {
 
     private static void send(DatagramSocket sender, int port, byte[] datagram) throws Exception {
         sender.send(new DatagramPacket(datagram, datagram.length, InetAddress.getLoopbackAddress(), port));
-    }
-
-    private static int freeUdpPort() throws Exception {
-        try (var socket = new DatagramSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private static byte[] filled(byte value) {
