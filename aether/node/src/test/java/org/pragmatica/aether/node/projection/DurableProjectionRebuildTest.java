@@ -211,6 +211,8 @@ class DurableProjectionRebuildTest {
     private final List<ScheduledFuture<?>> armedTicks = new CopyOnWriteArrayList<>();
     /// #3285 (R4): every read the follow tick issued through the node's authoritative read.
     private final AtomicInteger followReads = new AtomicInteger();
+    /// #3285 (R4): how many times the armed tick has asked for the node's role, that is, how many times it has fired.
+    private final AtomicInteger tickRoleChecks = new AtomicInteger();
     private ExecutorService consensus;
     private KVStore<AetherKey, AetherValue> kv;
     private StreamPartitionManager partitions;
@@ -280,16 +282,23 @@ class DurableProjectionRebuildTest {
         manager.reconcile();
         awaitAssignment(5_000);
         manager.reconcile();
+        // #3285 (R4): the tick is armed at assembly on a node that is still a core; a test that makes it a worker does so afterwards.
+        startFollowTick();
     }
 
-    /// #3285 (R4): the production tick, through production's own scheduling decision, at a pace a test can wait on. A worker
-    /// schedules one that reads only for a REBUILDING partition; a core schedules nothing.
-    private void startFollowTick(boolean workerRole) {
-        StreamAssembly.cursorFollowTick(workerRole,
+    /// #3285 (R4): the production tick, through production's own scheduling decision, at a pace a test can wait on. It is armed on every
+    /// node and follows, for a REBUILDING partition only, while [#workerView] says the node is a worker at that tick.
+    private void startFollowTick() {
+        StreamAssembly.cursorFollowTick(this::countedWorkerRole,
                                         () -> hook.followCommittedCursors(this::countedAuthorityRead),
                                         TimeSpan.timeSpan(100).millis(),
                                         deferredTicks::add);
         deferredTicks.forEach(armer -> armedTicks.add(armer.get()));
+    }
+
+    private boolean countedWorkerRole() {
+        tickRoleChecks.incrementAndGet();
+        return workerView.get();
     }
 
     private Promise<Option<StreamCursorCheckpointValue>> countedAuthorityRead(StreamCursorCheckpointKey key) {
@@ -917,13 +926,13 @@ class DurableProjectionRebuildTest {
 
         applyNow(checkpoint(3L, rewound));
         awaitNextOffset(3L, 5_000);
-        assertThat(deferredTicks).as("a worker schedules exactly one follow tick").hasSize(1);
+        assertThat(deferredTicks).as("one follow tick, armed at assembly").hasSize(1);
         assertThat(followReads.get()).as("the follow came from the tick's authoritative read").isPositive();
     }
 
     /// #3285 (R4, failure input): a CORE with a REBUILDING projection whose assignment moved away learns the group's committed cursor from
-    /// the put notification, and issues zero follow reads: it schedules no tick, since a tick there would be a second way. Mutation:
-    /// schedule the tick on every node (`cursorFollowTick` ignoring `workerRole`); the tick then reads while the store is REBUILDING.
+    /// the put notification, and issues zero follow reads although the armed tick fires meanwhile: a read there would be a second way.
+    /// Mutation: follow regardless of the role (`followOnWorker` without its guard); the tick then reads while the store is REBUILDING.
     @Test
     void coreOldStore_assignmentMovedAwayMidRebuild_learnsTheCursorFromTheNotification_andIssuesNoFollowRead() throws InterruptedException {
         publishAll(1, 6);
@@ -933,13 +942,13 @@ class DurableProjectionRebuildTest {
         projection.rebuild().await().onFailure(cause -> fail("rebuild refused: " + cause.message()));
         var rewound = NodeReplayCursor.epochOf(replayStatus().currentRewind().unwrap());
 
-        startFollowTick(false);
         applyNow(assignmentTo(OTHER));
         applyNow(checkpoint(3L, rewound));
         awaitNextOffset(3L, 5_000);
 
         assertThat(replayStatus().rebuilding()).as("control: still REBUILDING, so a tick would have read").containsOnlyKeys(PARTITION);
-        assertThat(deferredTicks).as("a core schedules no follow tick: nothing can read, whenever it would have fired").isEmpty();
+        PollUntil.pollUntil(tickRoleChecks::get, count -> count >= 3, Duration.ofSeconds(10))
+                 .assertMet("control: the armed tick fired on the core, so a read would have happened");
         assertThat(followReads.get()).as("a core issues no follow read").isZero();
     }
 
@@ -954,7 +963,6 @@ class DurableProjectionRebuildTest {
         var rewound = NodeReplayCursor.epochOf(replayStatus().currentRewind().unwrap());
 
         workerView.set(true);
-        startFollowTick(true);
         applyNow(assignmentTo(OTHER));
 
         return rewound;

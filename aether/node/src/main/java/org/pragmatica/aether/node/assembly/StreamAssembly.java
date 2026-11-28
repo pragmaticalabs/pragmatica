@@ -1264,17 +1264,29 @@ public sealed interface StreamAssembly {
                                 ProjectionNodeSupport projectionNodeSupport,
                                 ConsensusBatchCounters consensusBatchCounters) {}
 
-    /// #3285 (R4): schedules the projection's committed-cursor pull on a worker and on no other node. `workerRole` is true on a node whose
-    /// replica excludes `StreamCursorCheckpointKey` and so receives no put notification for a checkpoint; a core receives it, and the
-    /// notification already delivers the cursor, so a tick there would be a second way. The handle goes through `defer`, which cancels it on
-    /// shutdown like every other periodic task of the assembly.
+    /// #3285 (R4): schedules the projection's committed-cursor pull on every node, through `defer`, which cancels it on shutdown like
+    /// every other periodic task of the assembly. The pull runs exactly when the node is a worker AT THAT TICK ([#cursorFollow]): the
+    /// role is not fixed at assembly, because an `ActivationDirective` WORKER switches a node assembled as a core to the forwarding
+    /// cluster at runtime.
     @Contract
-    static void cursorFollowTick(boolean workerRole,
+    static void cursorFollowTick(BooleanSupplier workerRole,
                                  Runnable follow,
                                  TimeSpan interval,
                                  Consumer<Supplier<ScheduledFuture<?>>> defer) {
-        if (workerRole) {
-            defer.accept(() -> SharedScheduler.scheduleAtFixedRate(follow, interval));
+        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(cursorFollow(workerRole, follow), interval));
+    }
+
+    /// One tick of the pull: `follow` runs when `workerRole` says the node is a worker now, and does nothing otherwise. A worker's
+    /// replica excludes `StreamCursorCheckpointKey` (ReplicaFilter), so it is sent no put notification for a checkpoint; a core receives
+    /// it, and a read there would be a second way to learn the same cursor.
+    static Runnable cursorFollow(BooleanSupplier workerRole, Runnable follow) {
+        return () -> followOnWorker(workerRole, follow);
+    }
+
+    @Contract
+    private static void followOnWorker(BooleanSupplier workerRole, Runnable follow) {
+        if (workerRole.getAsBoolean()) {
+            follow.run();
         }
     }
 
@@ -1501,10 +1513,11 @@ public sealed interface StreamAssembly {
         // so a node whose assignment moved away mid-rebuild leaves REBUILDING on the new assignee's committed cursor.
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class,
                                                  streamClusterCursorStore::onCheckpointPut));
-        // #3285: the pull counterpart of the route above, scheduled ONLY on a worker (role fixed at assembly: workerSwitch ran before
-        // this stage and the worker role is immutable). A worker's replica excludes StreamCursorCheckpointKey (ReplicaFilter), so it is
-        // sent no put notification for a checkpoint; a core receives it, and a tick there would be a second way to learn the same cursor.
-        cursorFollowTick(forwardingCluster.getAsBoolean(),
+        // #3285: the pull counterpart of the route above. The tick is scheduled on every node and follows only while the node is a
+        // worker at that tick: the role is not fixed at assembly (an ActivationDirective WORKER switches a core to forwarding at
+        // runtime, WorkerHierarchyAssembly.activateWorkerMode). A worker's replica excludes StreamCursorCheckpointKey (ReplicaFilter),
+        // so it is sent no put notification for a checkpoint; a core receives it, and a read there would be a second way.
+        cursorFollowTick(forwardingCluster,
                          () -> streamClusterCursorStore.followCommittedCursors(committedCursorAuthority),
                          STREAM_CONSUMER_RECONCILE_INTERVAL,
                          defer);
