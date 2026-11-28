@@ -931,12 +931,13 @@ class DurableProjectionRebuildTest {
         var rewound = movedAwayMidRebuildOnAWorker();
 
         applyNow(checkpoint(3L, rewound));
-        TimeUnit.MILLISECONDS.sleep(1_000);
+        var followed = PollUntil.pollUntil(this::nextOffset, offset -> offset.filter(value -> value == 3L).isPresent(), Duration.ofMillis(1_000));
 
-        assertThat(nextOffset()).as("TRIPWIRE #3285 (R4), today's behaviour: no notification reaches the worker, so the store stays at the rewind offset."
-                                    + " When the committed cursor is learned authoritatively, enable"
-                                    + " workerOldStore_assignmentMovedAwayMidRebuild_followsTheGroupsCommittedCursor and delete this test")
-                  .isEqualTo(Option.some(0L));
+        assertThat(followed.met()).as("TRIPWIRE #3285 (R4), today's behaviour: no notification reaches the worker, so the store stays at the rewind offset"
+                                      + " for the whole bounded poll (%s). When the committed cursor is learned authoritatively, enable"
+                                      + " workerOldStore_assignmentMovedAwayMidRebuild_followsTheGroupsCommittedCursor and delete this test",
+                                      followed.describe("next replay offset 3"))
+                  .isFalse();
         workerView.set(false);
         applyNow(checkpoint(4L, rewound));
         awaitNextOffset(4L, 10_000);
