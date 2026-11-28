@@ -60,9 +60,12 @@ import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector.Settl
 import org.pragmatica.aether.metrics.observability.HttpRequestObserver;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.HttpNodeRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
+import org.pragmatica.aether.slice.kvstore.RouteState;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
@@ -141,6 +144,15 @@ public interface AppHttpServer {
 
     @Contract
     void onNodeRoutesRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove);
+
+    /// A committed declared-route row (#3389): the node's read-only view of the table answers a request no route resolves for.
+    /// The default is for servers that keep none (test doubles).
+    @Contract
+    default void onDeclaredRoutePut(ValuePut<DeclaredRouteKey, DeclaredRouteValue> valuePut) {}
+
+    /// A committed removal of a declared-route row (#3389).
+    @Contract
+    default void onDeclaredRouteRemove(ValueRemove<DeclaredRouteKey, DeclaredRouteValue> valueRemove) {}
 
     @MessageReceiver
     @Contract
@@ -358,6 +370,9 @@ class AppHttpServerAdapter implements AppHttpServer {
     }
 
     private final AtomicLong routeNotReadyRejections = new AtomicLong();
+    /// #3389: this node's read-only view of the declared-route table, the one source `answerNoRouteFound` reads. A worker's replica
+    /// carries the rows too (ReplicaFilter does not exclude the key), so a worker answers as a core does.
+    private final DeclaredRouteView declaredRoutes = DeclaredRouteView.declaredRouteView();
 
     /// #1456 test seam: runs between the bind completing and the just-bound server being published to
     /// the FSM, so a test can hold a start inside that window and call `stop()` there. The window is
@@ -978,6 +993,18 @@ class AppHttpServerAdapter implements AppHttpServer {
     public void onNodeRoutesRemove(ValueRemove<NodeRoutesKey, NodeRoutesValue> valueRemove) {
         log.debug("NodeRoutesKey removed, rebuilding router");
         publishRouteTable();
+    }
+
+    @Override
+    @Contract
+    public void onDeclaredRoutePut(ValuePut<DeclaredRouteKey, DeclaredRouteValue> valuePut) {
+        declaredRoutes.onPut(valuePut);
+    }
+
+    @Override
+    @Contract
+    public void onDeclaredRouteRemove(ValueRemove<DeclaredRouteKey, DeclaredRouteValue> valueRemove) {
+        declaredRoutes.onRemove(valueRemove);
     }
 
     // ---- The ingest gate: what the listener does with a request on its head, before any body byte is read ----
@@ -1612,6 +1639,18 @@ class AppHttpServerAdapter implements AppHttpServer {
             return;
         }
 
+        if (declaredRouteStillLoading(method, request.path())) {
+            log.info("503 declared route loading: {} {} [{}]", method, request.path(), requestId);
+            response.header("Retry-After", String.valueOf(RETRY_AFTER_SECONDS));
+            sendProblem(response,
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        "Route is declared and still loading; retry after a moment",
+                        request.path(),
+                        requestId);
+
+            return;
+        }
+
         log.warn("No route found for {} {} [{}]", method, request.path(), requestId);
         sendProblem(response,
                     HttpStatus.NOT_FOUND,
@@ -1620,9 +1659,31 @@ class AppHttpServerAdapter implements AppHttpServer {
                     requestId);
     }
 
+    /// How long a client waits before it retries a declared route that is still loading (#3389, owner ruling Q4: 2 s). A short fixed
+    /// hint, not a measured deploy time: a retry that lands before the route is served meets the same 503 with the same hint, so the
+    /// figure bounds how often a waiting client asks, and no longer wait is promised by it.
+    private static final int RETRY_AFTER_SECONDS = 2;
     private static final long ROUTE_NOT_READY_LOG_EVERY_NTH = 100L;
     private static final String NODE_STARTING_REASON = "Node starting, routes not yet synchronized";
     private static final String NODE_QUIESCED_REASON = "Node quiesced: no quorum";
+
+    /// The ONE read of the declared-route table for a request no route resolves for (#3389): a request is told to retry while any
+    /// declared route it reaches is still loading. A row that failed terminally, or no row, is the ordinary 404.
+    private boolean declaredRouteStillLoading(String method, String path) {
+        return declaredRoutes.statesOf(method, path)
+                             .stream()
+                             .anyMatch(AppHttpServerAdapter::loading);
+    }
+
+    /// Exhaustive on purpose, no `default`: a new [RouteState] must fail to compile here until it decides what a request for it gets.
+    /// `Published` is still loading here because this node found no route to serve it: the deploy is not terminal (accepted, Q3).
+    private static boolean loading(RouteState state) {
+        return switch (state) {
+            case RouteState.Declared _ -> true;
+            case RouteState.Published _ -> true;
+            case RouteState.Failed _ -> false;
+        };
+    }
 
     private String notReadyReason() {
         return context.isQuiesced()

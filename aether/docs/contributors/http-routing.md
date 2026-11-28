@@ -77,6 +77,20 @@ interface HttpRoutePublisher {
 }
 ```
 
+### DeclaredRouteView
+
+`DeclaredRouteView` (aether-invoke, next to `HttpRouteRegistry`) is a node's read-only view of the declared-route table (#3389):
+`AetherNode` feeds it from the KV router (`onDeclaredRoutePut` / `onDeclaredRouteRemove` on `AppHttpServer`; the same builder
+serves workers, and `ReplicaFilter` does not exclude `DeclaredRouteKey`). `statesOf(method, path)` returns the `RouteState` of
+every row the request reaches, matching with `RouteIdentity.ofTemplate` and `RouteShapeSelector`, so no second matcher exists.
+
+`AppHttpServer.answerNoRouteFound` reads it after the two route-not-ready 503 branches and before the 404, in ONE exhaustive
+switch over `RouteState` (no `default`: a new variant must fail to compile there). `Declared` and `Published` answer 503 with
+`Retry-After: 2` (`RETRY_AFTER_SECONDS`), `Failed` and no row answer 404.
+
+**LEGACY engine:** it never writes `declared-route/` rows (the writers are FSM2-only), so the view stays empty and the lookup
+answers as it did before.
+
 ### AppHttpServer
 
 Main HTTP server that routes requests to local slices or forwards to remote nodes.
@@ -249,7 +263,8 @@ private void cleanupStaleHttpRoutes() {
 
 | Scenario | HTTP Status | Description |
 |----------|-------------|-------------|
-| No route found | 404 | Route not in registry |
+| No route found | 404 | Route not in registry, and no declared route that matches is still loading |
+| Declared route still loading | 503 | `Retry-After: 2`; a matching `DeclaredRouteKey` row is `Declared` or `Published` and no node serves it yet |
 | No connected nodes | 503 | All nodes for route are disconnected |
 | Forward failed | 503 | All attempts failed; the detail says whether anything may have been applied (know 14a3606152) |
 | Request too large to forward | 413 | Encoded request exceeds the cluster frame limit; nothing sent |

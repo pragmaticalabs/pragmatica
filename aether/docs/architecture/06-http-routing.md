@@ -164,13 +164,35 @@ New leader scans for stale routes during reconciliation - any `HttpNodeRouteKey`
 
 | Scenario | HTTP Status |
 |----------|-------------|
-| No route found | 404 |
+| No route found, and no declared route that is still loading matches | 404 |
+| No route found, but a declared route that matches is still loading | 503 with `Retry-After: 2` |
 | No connected nodes for route | 503 |
 | All retry attempts exhausted | 503 (detail says whether anything may have been applied) |
 | Request too large to forward | 413 |
 | Response too large to forward | 502 |
 | Serialization error | 500 |
 | Remote processing error | Forwarded status |
+
+## Declared Routes: 503 While a Route Is Loading
+
+A request no route resolves for is answered from the declared-route table (`DeclaredRouteKey` rows the leader writes from the
+blueprint, #3389), not by guessing from the local router. Each node, workers included, keeps a read-only view of the table and
+reads it in one exhaustive switch over `RouteState` once the two route-not-ready checks have passed:
+
+| Row state | Answer |
+|-----------|--------|
+| `Declared` (a blueprint declares it, no node published it) | 503, `Retry-After: 2` |
+| `Published` with no node serving it yet | 503, `Retry-After: 2` (the deploy is not terminal) |
+| `Failed` (the deploy failed terminally) | 404 |
+| no row, or no row matching the method and path | 404 |
+
+A row matches a request by the registry's own rules: the method (case-insensitive), the template's prefix at a segment boundary, and
+the template's shape (parameter count and literal segments) under `RouteShapeSelector`. A template with no parameter matches its own
+path only. A blueprint removed while its routes are `Declared`, or a republish that drops a route, removes the rows, so the answer
+returns to 404.
+
+**LEGACY engine:** the table is written by the FSM2 deployment engine only. Under LEGACY it stays empty, the view finds no row and
+every request answers exactly as before (404).
 
 ## Related Documents
 
