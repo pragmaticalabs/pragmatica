@@ -4,10 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,6 +30,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /// #3858 round 2, invariant 1: a planned-departure mark ends only when the life it was created for is over,
 /// ordered against that life's DEAD edge; it is created only while that edge has not consumed it; it is dropped early only on
@@ -82,7 +84,8 @@ class PlannedDepartureMarkWindowTest {
         var fsm = MembershipFsm.membershipFsm();
         var alerts = alertManager();
         var aggregator = Mockito.mock(ClusterEventAggregator.class);
-        var warnings = new ArrayList<Object>();
+        // The sink hands each warning off to its own virtual thread, so the list is written from another thread.
+        var warnings = new CopyOnWriteArrayList<Object>();
         var notifier = NodeDepartureNotifier.nodeDepartureNotifier(aggregator, alerts, SELF, OperatorWarningSink.handingOffTo(warnings::add));
 
         fsm.onReachableDeath(notifier::onConfirmedDeparture);
@@ -207,7 +210,9 @@ class PlannedDepartureMarkWindowTest {
 
         var run = r1Run(w, () -> w.fsm().onJoinGraceExpired(NODE));
 
-        assertThat(w.warnings()).as("instrument: the never-joined consumer ran (node-never-joined raised once)").hasSize(1);
+        await().atMost(Duration.ofSeconds(10))
+               .untilAsserted(() -> assertThat(w.warnings()).as("instrument: the never-joined consumer ran (node-never-joined raised once)")
+                                                            .hasSize(1));
         Mockito.verifyNoInteractions(w.aggregator());
 
         return run;
