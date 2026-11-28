@@ -26,8 +26,9 @@ import org.pragmatica.lang.Unit;
 ///
 /// A row matches a request when the request path starts with the template's normalized prefix at a segment boundary, and the
 /// template's shape ([RouteIdentity#ofTemplate]) admits the request path under [RouteShapeSelector], the rule the runtime matcher
-/// selects a route with. A template naming no parameter is the one exception to the selector's prefix tolerance: that tolerance exists
-/// for static-file routes that consume the remainder themselves, and a blueprint declares a literal route, so it matches its own path only.
+/// selects a route with, prefix tolerance of a zero-parameter route included: once the row is Published the registry routes `/orders/17`
+/// to `GET /orders`, so while it is Declared the view reports that row for it too. There is ONE matcher rule; the view and the runtime
+/// answer the same request the same way (`DeclaredRouteViewParityTest`).
 ///
 /// The LEGACY deployment engine never writes the table, so under it the view stays empty and every query answers "no state".
 public interface DeclaredRouteView {
@@ -70,11 +71,9 @@ public interface DeclaredRouteView {
             }
 
             private boolean admits(String requestPath) {
-                return identity.arity() == 0
-                       ? requestPath.equals(identity.prefix())
-                       : RouteShapeSelector.select(List.of(this),
-                                                   requestPath)
-                                           .isPresent();
+                return RouteShapeSelector.select(List.of(this),
+                                                 requestPath)
+                                         .isPresent();
             }
         }
         record view(Map<DeclaredRouteKey, Row> rows) implements DeclaredRouteView {

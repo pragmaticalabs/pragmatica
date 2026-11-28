@@ -24,6 +24,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.lang.Option;
@@ -46,6 +47,7 @@ class DeclaredRouteLookupTest {
     private static final String ATTEMPT_2 = "attempt-2";
     /// The Retry-After the declared-route 503 carries, in seconds.
     private static final String RETRY_AFTER = "2";
+    private static final DeclaredRoute CUSTOMERS = DeclaredRoute.declaredRoute("GET", "/customers");
     private static final DeclaredRoute ONE = DeclaredRoute.declaredRoute("GET", "/orders/{id}");
 
     private final ReplicaFilter replicaFilter = ReplicaFilter.replicaFilter();
@@ -188,17 +190,21 @@ class DeclaredRouteLookupTest {
         assertAnswers("GET", "/orders/17", 404, Option.none());
     }
 
-    /// Input 2, the other way a slice leaves a blueprint: a republish that no longer declares the route removes its row.
+    /// Input 2, the other way a slice leaves a blueprint: a republish that no longer declares the routes removes their rows. The kept route
+    /// (`/customers`) shares no prefix with them: a kept `GET /orders` would route `/orders/17` by prefix (as the registry does once
+    /// Published), so that request would stay 503 for a reason other than the dropped row.
     @Test
     void removal_aRepublishWithoutTheRouteAnswers404ForIt() throws Exception {
         declare(ATTEMPT_1, LIST, GET_ONE);
-        h.seed(new AppBlueprintKey(APP_ID), blueprintOf(ATTEMPT_2, LIST));
+        h.seed(new AppBlueprintKey(APP_ID), blueprintOf(ATTEMPT_2, CUSTOMERS));
         h.drain();
         assertThat(committed(h, GET_ONE)).as("control: the leader removed the row of the dropped route").isEqualTo(Option.none());
-        assertThat(committed(h, LIST)).as("control: the kept route is declared again on the new attempt")
+        assertThat(committed(h, LIST)).as("control: the leader removed the row of the other dropped route").isEqualTo(Option.none());
+        assertThat(committed(h, CUSTOMERS)).as("control: the kept route is declared on the new attempt")
                   .isEqualTo(Option.some(declared(ATTEMPT_2)));
         assertAnswers("GET", "/orders/17", 404, Option.none());
-        assertAnswers("GET", "/orders", 503, Option.some(RETRY_AFTER));
+        assertAnswers("GET", "/orders", 404, Option.none());
+        assertAnswers("GET", "/customers", 503, Option.some(RETRY_AFTER));
     }
 
     /// Input 3. Red when: a redeploy after `Failed` stays 404 (the new attempt re-declares the row; the view must follow the put).
@@ -230,6 +236,28 @@ class DeclaredRouteLookupTest {
     void mismatch_theMethodIsMatchedWithoutRegardToCase() throws Exception {
         declare(ATTEMPT_1, ONE);
         assertAnswers("get", "/orders/17", 503, Option.some(RETRY_AFTER));
+    }
+
+    /// The parity input (#3389): `GET /orders` declared, a request for `/orders/17`. The registry routes it to that route by prefix once
+    /// it is Published, so while it is Declared it must answer 503, not 404. Red when: the view gives a zero-parameter template its own path only.
+    @Test
+    void prefix_aZeroParameterRouteAnswers503ForADeeperPathToo() throws Exception {
+        declare(ATTEMPT_1, LIST);
+        assertAnswers("GET", "/orders", 503, Option.some(RETRY_AFTER));
+        assertAnswers("GET", "/orders/17", 503, Option.some(RETRY_AFTER));
+        assertAnswers("GET", "/ordersx", 404, Option.none());
+    }
+
+    /// A request reaches two rows in different states: one still loading, one failed. ANY loading row makes the answer 503 (the failed row
+    /// does not veto it). The rows are delivered by hand to the lookup's listener; the leader's own writes move every row of an attempt together.
+    /// Red when: the lookup needs ALL reached rows to be loading.
+    @Test
+    void mixed_aFailedRowDoesNotVetoALoadingOneTheRequestAlsoReaches() throws Exception {
+        declare(ATTEMPT_1, LIST, GET_ONE);
+        deliverPut(new ValuePut<>(new KVCommand.Put<>(key(GET_ONE), failed(ATTEMPT_1, "boom")), Option.none()));
+        assertAnswers("GET", "/orders/17", 503, Option.some(RETRY_AFTER));
+        deliverPut(new ValuePut<>(new KVCommand.Put<>(key(LIST), failed(ATTEMPT_1, "boom")), Option.none()));
+        assertAnswers("GET", "/orders/17", 404, Option.none());
     }
 
     /// Input 5. Red when: the worker's replica does not carry the rows (a filter that EXCLUDES the key) or the worker does not read them: the

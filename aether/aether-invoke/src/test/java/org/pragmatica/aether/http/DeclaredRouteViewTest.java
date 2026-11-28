@@ -55,12 +55,14 @@ class DeclaredRouteViewTest {
     }
 
     @Test
-    void literalRoute_matchesItsOwnPathOnly() {
+    void literalRoute_matchesItsOwnPathAndEveryPathBelowIt() {
         put("GET", "/orders", DECLARED);
 
         assertThat(view.statesOf("GET", "/orders")).containsExactly(DECLARED);
         assertThat(view.statesOf("GET", "/orders/")).containsExactly(DECLARED);
-        assertThat(view.statesOf("GET", "/orders/17")).isEmpty();
+        assertThat(view.statesOf("GET", "/orders/17")).containsExactly(DECLARED);
+        assertThat(view.statesOf("GET", "/orders/17/lines")).containsExactly(DECLARED);
+        assertThat(view.statesOf("GET", "/ordersx")).isEmpty();
     }
 
     @Test
@@ -86,6 +88,16 @@ class DeclaredRouteViewTest {
 
         assertThat(view.statesOf("GET", "/orders/17/lines")).containsExactly(DECLARED);
         assertThat(view.statesOf("GET", "/orders/17/notes")).isEmpty();
+    }
+
+    /// The hosting router matches a spacer by the slot it was declared at; so does the view (Row carries `spacerSlots`). `/users/edit/42`
+    /// names the literal at the wrong slot, so it does not reach `/users/{id}/edit`.
+    @Test
+    void spacerRoute_isMatchedByPositionNotMembership() {
+        put("GET", "/users/{id}/edit", DECLARED);
+
+        assertThat(view.statesOf("GET", "/users/42/edit")).containsExactly(DECLARED);
+        assertThat(view.statesOf("GET", "/users/edit/42")).isEmpty();
     }
 
     @Test
