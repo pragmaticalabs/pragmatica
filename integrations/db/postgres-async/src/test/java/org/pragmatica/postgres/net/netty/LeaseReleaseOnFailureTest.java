@@ -51,6 +51,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #3635, ReleaseChain invariant: every resource that holds a lease is released on EVERY outcome of every step before it.
 /// One test per provision or close step whose failure used to skip the release after it (rows R4-R8 of the PR table).
 class LeaseReleaseOnFailureTest {
+    /// A connect target no listener can ever hold: no socket can listen on port 0, so a connect to it fails at the connect
+    /// step (ECONNREFUSED on Linux) whatever the load, with no port picked and closed first (#1826). Replaces a bound-then-released port, which another process
+    /// could have taken between the release and the connect.
+    private static final int NO_LISTENER_PORT = 0;
     private static final TimeSpan GUARD = TimeSpan.fromDuration(Duration.ofSeconds(10));
     private static final Duration BOUND = Duration.ofSeconds(10);
 
@@ -123,7 +127,7 @@ class LeaseReleaseOnFailureTest {
     @Test
     void failedChannelCreation_releasesTheStreamLease() throws IOException {
         var released = new AtomicInteger();
-        var stream = new NettyPgProtocolStream(new InetSocketAddress("127.0.0.1", closedPort()),
+        var stream = new NettyPgProtocolStream(new InetSocketAddress("127.0.0.1", NO_LISTENER_PORT),
                                                "127.0.0.1",
                                                SslConfig.disabled(),
                                                StandardCharsets.UTF_8,
@@ -141,7 +145,7 @@ class LeaseReleaseOnFailureTest {
     @Test
     void refusedConnect_releasesTheStreamLeaseExactlyOnce() throws Exception {
         var released = new AtomicInteger();
-        var stream = streamTo(closedPort(), released);
+        var stream = streamTo(NO_LISTENER_PORT, released);
         var bothSignalled = new CountDownLatch(1);
 
         assertThat(stream.connect(new StartupMessage("u", "d")).await(GUARD).isFailure()).isTrue();
@@ -155,7 +159,7 @@ class LeaseReleaseOnFailureTest {
     @Test
     void closeBeforeConnect_releasesTheStreamLeaseExactlyOnce() throws IOException {
         var released = new AtomicInteger();
-        var stream = streamTo(closedPort(), released);
+        var stream = streamTo(NO_LISTENER_PORT, released);
 
         assertThat(stream.close().await(GUARD).isSuccess()).isTrue();
         assertThat(stream.close().await(GUARD).isSuccess()).isTrue();
@@ -249,12 +253,6 @@ class LeaseReleaseOnFailureTest {
         groups.add(group);
 
         return group;
-    }
-
-    private static int closedPort() throws IOException {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     /// Reads the startup message and never answers: the connect stays in flight with an active channel.
