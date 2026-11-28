@@ -320,7 +320,7 @@ final class Fsm2Harness implements AutoCloseable {
                                             this::selfReadied,
                                             new EffectTranslator.Targets(SELF, events::add, () -> OperatorWarningSink.handingOffTo(warnings::add), registry, _ -> {}),
                                             new SeamPoller.Sources(this::countedCores,
-                                                                   () -> Set.of(SELF, PEER),
+                                                                   () -> Option.some(Set.of(SELF, PEER)),
                                                                    Set::of,
                                                                    () -> Option.some(Set.of(SELF, PEER)),
                                                                    () -> Option.some(Set.of(SELF, PEER)),

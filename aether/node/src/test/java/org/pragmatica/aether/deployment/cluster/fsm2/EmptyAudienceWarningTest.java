@@ -42,7 +42,7 @@ class EmptyAudienceWarningTest {
         }
 
         w.h.seedQuietly(new GovernorAnnouncementKey("east-w-0"), roster(workers[0], false, workers));
-        w.activateSampled();
+        w.activate();
 
         return w;
     }
@@ -209,24 +209,24 @@ class EmptyAudienceWarningTest {
         w.h.loseKinds = lose;
         w.directive(W1, worker("east-w-0")).directive(W2, worker("east-w-0")).directive(W3, worker("east-w-0"));
         w.h.seedQuietly(new GovernorAnnouncementKey("east-w-0"), roster(W1, false, W1, W2, W3));
-        w.activateSampled();
+        w.activate();
 
         return w;
     }
 
-    /// Red when: a pass on the `Rebuild` snapshot, before any seam sample, tells an empty audience (#3870): on a clean deploy the readiness view
-    /// does not exist yet at that pass, so the event would open and close inside one startup window on every deploy (two `WARNINGS`
-    /// transactions, a false signal).
+    /// Red when: a pass that reads an UNWIRED readiness view tells an empty audience (#3870): on a clean deploy the view has observed nothing
+    /// at the first pass, so the event would open and close inside one startup window on every deploy (two `WARNINGS` transactions, a false
+    /// signal). An unwired view is not an empty one: the pass waits, and the view arriving with ready cores raises nothing ever.
     @Test
-    void coreOnly_beforeTheFirstSample_raisesNothing_andReadyArrivingWithTheSampleRaisesNothingEver() {
+    void coreOnly_readyUnwired_raisesNothing_andReadyArrivingWithTheSampleRaisesNothingEver() {
         var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
                        .target(ORDERS, 1, "CORE_ONLY")
-                       .seams(seams -> seams.withReady(Set.of()))
+                       .seams(seams -> seams.withReady(Option.none()))
                        .activate();
 
         w.h.deliver(new ClusterInput.Reconcile());
         w.h.deliver(new ClusterInput.Reconcile());
-        assertThat(w.h.warns(OPEN)).as("the Rebuild snapshot is not a reading of the audience").isEmpty();
+        assertThat(w.h.warns(OPEN)).as("an unwired view is not a reading of the audience").isEmpty();
         w.refreshSeams(seams -> seams.withReady(Set.of(CORE_1, CORE_2, CORE_3)));
         w.h.deliver(new ClusterInput.Reconcile());
         assertThat(w.h.warns(OPEN)).isEmpty();
@@ -235,19 +235,19 @@ class EmptyAudienceWarningTest {
         assertThat(hosts(w.h, ORDERS)).hasSize(1);
     }
 
-    /// Red when: the audience that is still empty at the first sample stays silent, or waits for a later tick instead of the pass the
-    /// first sample requests (#3870: the held pass is re-run by the flag flip, never lost).
+    /// Red when: a sample identical to the one the FSM already holds requests a Reconcile pass (#3870 round 1 mutant l4: the pass requested on
+    /// every sample). Only a changed counting, ready or draining view requests one, so a steady cluster is not re-reconciled every 5 s.
     @Test
-    void coreOnly_firstSampleLeavesItEmpty_raisesOnThePassThatSampleRequests() {
+    void anIdenticalSample_requestsNoPass() {
         var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
                        .target(ORDERS, 1, "CORE_ONLY")
-                       .seams(seams -> seams.withReady(Set.of()))
                        .activate();
 
-        w.h.deliver(new ClusterInput.Reconcile());
-        assertThat(w.h.warns(OPEN)).isEmpty();
         w.refreshSeams(seams -> seams);
-        assertThat(w.h.warns(OPEN)).hasSize(1);
+        var passes = w.h.effects(ClusterEffect.Enqueue.class).size();
+
+        w.refreshSeams(seams -> seams);
+        assertThat(w.h.effects(ClusterEffect.Enqueue.class)).as("a second identical sample requests no pass").hasSize(passes);
     }
 
     /// Red when: a policy other than WORKERS_ONLY that computes an empty audience (CORE_ONLY with no ready core) stays silent: the one
@@ -257,7 +257,7 @@ class EmptyAudienceWarningTest {
         var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
                        .target(ORDERS, 1, "CORE_ONLY")
                        .seams(seams -> seams.withReady(Set.of()))
-                       .activateSampled();
+                       .activate();
 
         w.h.deliver(new ClusterInput.Reconcile());
         w.h.deliver(new ClusterInput.Reconcile());
@@ -278,7 +278,7 @@ class EmptyAudienceWarningTest {
         w.h.holdKinds = Set.of(ClusterModel.SubmitKind.COMMUNITY);
         w.directive(W1, worker("east-w-0")).directive(W2, worker("east-w-0")).directive(W3, worker("east-w-0"));
         w.h.seedQuietly(new GovernorAnnouncementKey("east-w-0"), roster(W1, false, W1, W2, W3));
-        w.activateSampled();
+        w.activate();
         w.h.deliver(new ClusterInput.Reconcile());
         assertThat(w.h.warns(OPEN)).hasSize(1);
     }
@@ -340,7 +340,7 @@ class EmptyAudienceWarningTest {
 
         w.directive(W1, worker("east-w-0"));
         w.h.seedQuietly(new GovernorAnnouncementKey("east-w-0"), roster(W1, false, W1));
-        w.activateSampled();
+        w.activate();
         w.h.deliver(new ClusterInput.Reconcile());
         assertThat(w.h.warns(OPEN).getFirst().message())
             .contains("(3 eligible cores; communities: east-w-0 FORMING with 1 live, east-w-1 FORMING with 0 live).");
@@ -374,7 +374,7 @@ class EmptyAudienceWarningTest {
 
         w.directive(W1, worker("east-w-0")).directive(W2, worker("east-w-0")).directive(W3, worker("east-w-0"));
         w.h.seedQuietly(new GovernorAnnouncementKey("east-w-0"), roster(W1, false, W1, W2, W3));
-        w.activateSampled();
+        w.activate();
         w.h.deliver(new ClusterInput.Reconcile());
         assertThat(w.h.warns(OPEN)).as("ACTIVE with the floor met: nothing is in flight, the empty audience is told").hasSize(1);
     }
@@ -388,7 +388,7 @@ class EmptyAudienceWarningTest {
 
         w.directive(W1, worker("east-w-0")).directive(W2, worker("east-w-0")).directive(W3, worker("east-w-0"));
         w.h.seedQuietly(new GovernorAnnouncementKey("east-w-0"), roster(W1, false, W1, W2, W3));
-        w.activateSampled();
+        w.activate();
 
         return w;
     }

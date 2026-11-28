@@ -3839,7 +3839,9 @@ public interface AetherNode extends ManageableNode {
                                                                                                                     deploymentMeters,
                                                                                                                     datasource -> schemaOrchestrator.migrateIfNeeded(datasource)),
                                                                                        new SeamPoller.Sources(cdmCoreCountedMembersSupplier,
-                                                                                                              stableCdmReadyNodesSupplier,
+                                                                                                              () -> readyView(metricsCollector.reportedStates(),
+                                                                                                                              nodeReportedStateHolder,
+                                                                                                                              config.self()),
                                                                                                               stableCdmDrainingNodesSupplier,
                                                                                                               () -> Option.option(membershipFsmRef.get()).map(MembershipFsm::coreMembers),
                                                                                                               () -> Option.some(communityHealthRuntime.aliveNodes(membershipFsm.dhtRoutableMembers())),
@@ -4172,6 +4174,22 @@ public interface AetherNode extends ManageableNode {
         }
 
         return matching;
+    }
+
+    /// #3870: the READY set as the cluster FSM reads it. `none` until the readiness view has observed anything: no node has reported (the
+    /// leader's pong fan holds no entry before its first `recordReadiness`, ClusterSyncPongSignalFan.java:246) and the local holder is not
+    /// READY. An unwired view is not an empty one: `none` makes every FSM reader wait, and only `some(empty)` is an empty audience. The
+    /// view returns to `none` if every entry is swept (silence from all peers) and self is not READY: evidence lost, the FSM waits.
+    static Option<Set<NodeId>> readyView(Map<NodeId, NodeReportedState> states,
+                                         NodeReportedStateHolder selfHolder,
+                                         NodeId self) {
+        return Option.some(states)
+                     .filter(observed -> hasObservation(observed, selfHolder))
+                     .map(observed -> nodesReporting(observed, selfHolder, self, NodeReportedState.READY));
+    }
+
+    private static boolean hasObservation(Map<NodeId, NodeReportedState> states, NodeReportedStateHolder selfHolder) {
+        return ! states.isEmpty() || matches(selfHolder.current(), NodeReportedState.READY);
     }
 
     @Contract

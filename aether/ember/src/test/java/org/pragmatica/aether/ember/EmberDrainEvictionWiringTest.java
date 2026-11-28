@@ -232,7 +232,7 @@ class EmberDrainEvictionWiringTest {
                      .map(system -> system.clusterInterpreter().state())
                      .filter(state -> state instanceof ClusterState.Active)
                      .map(state -> ((ClusterState.Active) state).model().seams())
-                     .map(seams -> seams.countedCores().size() == CLUSTER_SIZE && seams.ready().size() == CLUSTER_SIZE)
+                     .map(seams -> seams.countedCores().size() == CLUSTER_SIZE && seams.ready().map(ready -> ready.size() == CLUSTER_SIZE).or(false))
                      .or(false);
     }
 

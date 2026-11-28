@@ -281,18 +281,6 @@ final class MbWorld {
         return this;
     }
 
-    /// Activate, then deliver a sample identical to the `Rebuild` snapshot. This is a HARNESS order, not a production one (#3870 r2 F2): `SeamPoller.start`
-    /// runs at node start, not after a `Rebuild`, and `SeamPoller.deliverIfChanged` delivers only a sample that differs from the last delivered one, so
-    /// production delivers this sample only when the seams changed between the poller's last delivery and the `Rebuild`. Tests that use it skip the
-    /// no-sample path; that path is `UnwiredReadinessTest`. #3870 r2 lane B: once `sampledAfterRebuild` no longer gates the audience event, replace
-    /// every use with `activate()` (the invariant needs no sample); keep it only where a test needs a sample to arrive.
-    MbWorld activateSampled() {
-        h.activate();
-        h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
-
-        return this;
-    }
-
     /// Activate with a DEPARTED worker record still carrying its directive: since #3193 C17b retires that directive, so the state
     /// exists only until C17b commits. Only the CLEANUP submission is lost here, which models the join arriving first.
     MbWorld activateBeforeC17b() {

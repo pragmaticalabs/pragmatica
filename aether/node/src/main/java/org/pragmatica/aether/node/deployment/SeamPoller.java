@@ -37,7 +37,7 @@ import static org.pragmatica.lang.Option.some;
 /// different threads, and a sample taken before a removal but enqueued after the sample that follows it would put a stale view behind the
 /// newer one.
 ///
-/// **Unwired values** stay `none` (`coreView`, `localAlive`) or empty (the rest), as in `Seams.UNWIRED`: the caller passes the suppliers it
+/// **Unwired values** stay `none` (`ready`, `coreView`, `localAlive`) or empty (the rest), as in `Seams.UNWIRED`: the caller passes the suppliers it
 /// has. `coreView` is `MembershipFsm.coreMembers()` (H-2 ruled): it feeds the core liveness evidence (R-2.11 (b)) and the deferral of C17b for
 /// a liveness-pending core (G-4); `none` would make both no-ops.
 public final class SeamPoller {
@@ -45,7 +45,7 @@ public final class SeamPoller {
 
     /// Where the seams come from. Each supplier is read on the sampling thread and must be cheap and thread-safe.
     public record Sources(Supplier<Set<NodeId>> countedCores,
-                          Supplier<Set<NodeId>> ready,
+                          Supplier<Option<Set<NodeId>>> ready,
                           Supplier<Set<NodeId>> draining,
                           Supplier<Option<Set<NodeId>>> coreView,
                           Supplier<Option<Set<NodeId>>> localAlive,
