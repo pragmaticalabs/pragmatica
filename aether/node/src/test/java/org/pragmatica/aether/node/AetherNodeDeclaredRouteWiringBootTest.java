@@ -107,7 +107,9 @@ class AetherNodeDeclaredRouteWiringBootTest {
 
     /// The worker half of the wiring ruling (#3389, ruling (5)): `collectRouteEntries` is one builder for every role, and a worker's replica carries the
     /// key, so a worker's committed declared-route rows reach its server too. The node is booted as a worker (`role=worker` on its own roster entry, the
-    /// same test `AetherNode.configuredWorker` applies), and the control asserts it is one.
+    /// same test `AetherNode.configuredWorker` applies), and the control asserts it is one. A lone worker never completes `start()`: its SWIM announce is
+    /// held until a core commits its activation directive ("worker-assignment-overdue" in the boot log), and there is no core here. The wiring under
+    /// test is assembled by the factory and `start()` is issued, so the test does not await a start that no single node can finish.
     @Test
     @Timeout(value = 120, unit = SECONDS)
     void worker_committedDeclaredRoutePutAndRemove_reachTheServersView_throughTheNodesRouter() throws Exception {
@@ -140,9 +142,12 @@ class AetherNodeDeclaredRouteWiringBootTest {
         node = AetherNode.aetherNode(config, () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
-        node.start()
-            .await(START_BOUND)
-            .onFailure(cause -> fail("start() must succeed: " + cause.message()));
+        var started = node.start();
+
+        if (!AetherNode.configuredWorker(config)) {
+            started.await(START_BOUND)
+                   .onFailure(cause -> fail("start() must succeed: " + cause.message()));
+        }
 
         var server = node.appHttpServer();
         var field = server.getClass().getDeclaredField("declaredRoutes");

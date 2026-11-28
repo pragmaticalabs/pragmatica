@@ -36,7 +36,7 @@ class DeclaredRouteAnswerTest {
     private static final Artifact ARTIFACT = Artifact.artifact("org.test:orders:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("answer-self").unwrap();
     private static final String LOADING_DETAIL = "Route is declared and still loading; retry after a moment";
-    private static final String STARTING_DETAIL = "Node starting, routes not yet synchronized";
+    private static final String QUIESCED_DETAIL = "Node quiesced: no quorum";
     private static final String PROPAGATING_DETAIL = "Route table propagating; retry after a moment";
 
     private final HttpRouteRegistry registry = HttpRouteRegistry.httpRouteRegistry();
@@ -103,19 +103,21 @@ class DeclaredRouteAnswerTest {
     }
 
     /// The first 503 of `answerNoRouteFound` (a publisher is present and the node is not route-ready) comes BEFORE the declared-route lookup:
-    /// a node still synchronizing answers that it is starting, with no retry hint of the declared kind, though the row is Declared. Once the
-    /// quorum is established the same request answers the declared 503 (the control: the row was visible all along). Red when: the declared
-    /// lookup is moved ahead of the barrier.
+    /// a node that lost its quorum (not route-ready) answers that it is quiesced, with no retry hint of the declared kind, though the row is
+    /// Declared. Once the quorum is established again the same request answers the declared 503 (the control: the row was visible all along).
+    /// Red when: the declared lookup is moved ahead of the barrier.
     @Test
-    void notReady_theNodeStartingAnswerComesBeforeTheDeclaredOne() {
+    void notReady_theQuiescedAnswerComesBeforeTheDeclaredOne() {
         startServer(Option.some(new HostsNothingRoutePublisher()));
         declare("/orders/{id}");
-        var starting = RecordedDispatch.dispatch(server, "GET", "/orders/17");
+        server.onQuorumStateChange(ClusterStateNotification.passive());
+        var quiesced = RecordedDispatch.dispatch(server, "GET", "/orders/17");
 
-        assertThat(starting).as("exactly one response").hasSize(1);
-        assertThat(starting.getFirst().status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-        assertThat(starting.getFirst().body()).contains(STARTING_DETAIL).doesNotContain(LOADING_DETAIL);
-        assertThat(starting.getFirst().headers()).as("the starting answer carries no declared-route retry hint").doesNotContainKey("Retry-After");
+        assertThat(server.isRouteReady()).as("control: the node is not route-ready, with a publisher present").isFalse();
+        assertThat(quiesced).as("exactly one response").hasSize(1);
+        assertThat(quiesced.getFirst().status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(quiesced.getFirst().body()).contains(QUIESCED_DETAIL).doesNotContain(LOADING_DETAIL);
+        assertThat(quiesced.getFirst().headers()).as("the quiesced answer carries no declared-route retry hint").doesNotContainKey("Retry-After");
 
         server.onQuorumStateChange(ClusterStateNotification.active());
         var ready = RecordedDispatch.dispatch(server, "GET", "/orders/17");

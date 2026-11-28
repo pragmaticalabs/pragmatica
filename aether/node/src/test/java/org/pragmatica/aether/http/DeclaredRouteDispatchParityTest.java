@@ -41,6 +41,11 @@ import static org.awaitility.Awaitility.await;
 /// server lacks, so the answer is 503 "HTTP forwarding not available". The registry's own matcher (`TreeMap.floorEntry`) is a third rule that
 /// the dispatch does not use; a request it routes differently surfaces as "Route table propagating" on the serving side, which is not a
 /// route serving it.
+///
+/// A request the dispatch hands to the forwarder is not always served: when no sibling's shape matches it, `RouteInfo.servingShape` falls back
+/// to the whole base ("the host would answer 404", `HttpRouteRegistry` :181-185) and the host answers the 404 itself. That hand-off is the
+/// outcome `HANDED_OFF_UNSERVED`, told from a served one by the published route's own `matchingShape`; the view answers 404 for it, as the host
+/// will.
 class DeclaredRouteDispatchParityTest {
     private static final Artifact ARTIFACT = Artifact.artifact("org.test:orders:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("parity-self").unwrap();
@@ -126,6 +131,7 @@ class DeclaredRouteDispatchParityTest {
     private enum Outcome {
         LOADING,
         SERVED,
+        HANDED_OFF_UNSERVED,
         PROPAGATING,
         NOT_FOUND
     }
@@ -145,8 +151,23 @@ class DeclaredRouteDispatchParityTest {
         return answer.mentions(LOADING)
                ? Outcome.LOADING
                : answer.mentions(SERVED)
-                 ? Outcome.SERVED
+                 ? handedOff(server, method, path)
                  : propagating(answer, method, path);
+    }
+
+    private static Outcome handedOff(AppHttpServer server, String method, String path) {
+        var normalizedPath = path.endsWith("/")
+                             ? path
+                             : path + "/";
+        var hostServes = server.currentRouteTable()
+                               .remoteRoutes()
+                               .stream()
+                               .filter(route -> route.httpMethod().equalsIgnoreCase(method))
+                               .anyMatch(route -> route.matchingShape(normalizedPath).isPresent());
+
+        return hostServes
+               ? Outcome.SERVED
+               : Outcome.HANDED_OFF_UNSERVED;
     }
 
     private static Outcome propagating(RecordedDispatch.Answer answer, String method, String path) {
@@ -199,7 +220,7 @@ class DeclaredRouteDispatchParityTest {
                               identity.spacerSlots());
     }
 
-    private void assertParity(List<Route> table) {
+    private int[] assertParity(List<Route> table) {
         declare(table);
         publish(table);
         var mismatches = new ArrayList<String>();
@@ -220,6 +241,8 @@ class DeclaredRouteDispatchParityTest {
         assertThat(mismatches).as("every request the view and the dispatch answer differently").isEmpty();
         assertThat(counts[Outcome.SERVED.ordinal()]).as("control: the table has requests a route serves").isPositive();
         assertThat(counts[Outcome.NOT_FOUND.ordinal()]).as("control: the table has requests no route serves").isPositive();
+
+        return counts;
     }
 
     /// Red when: the view's matcher and the dispatch matcher (`findMatchingRemoteRoute`, longest prefix then serving shape) give a request
@@ -233,6 +256,9 @@ class DeclaredRouteDispatchParityTest {
     /// Red when: as above, over a table that mixes methods and has no zero-parameter GET base, so a sibling is told apart by its own shape.
     @Test
     void mixedTable_theViewAnswersWhereTheDispatchServes() {
-        assertParity(MIXED_TABLE);
+        var counts = assertParity(MIXED_TABLE);
+
+        assertThat(counts[Outcome.HANDED_OFF_UNSERVED.ordinal()]).as("control: the table has requests the dispatch hands on that no shape serves")
+                                                                  .isPositive();
     }
 }
