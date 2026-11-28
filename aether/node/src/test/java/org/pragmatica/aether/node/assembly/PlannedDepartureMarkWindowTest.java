@@ -10,9 +10,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.pragmatica.aether.api.AlertManager;
@@ -355,5 +357,140 @@ class PlannedDepartureMarkWindowTest {
         assertThat(w.fsm().memberStates()).as("instrument: the node is DEAD").containsEntry(NODE, "Dead");
         assertThat(w.alerts().hasAnnouncedDeparture(NODE)).as("C2: a mark created after the consumer ran").isFalse();
         assertThat(w.alerts().trackedDrainNodes()).as("C2: tracking after the DEAD edge").isZero();
+    }
+
+    // ---- Residuals F-a and F-b (#3871): the mark is keyed by node id, not by life. Each is an ENABLED tripwire asserting today's
+    // behaviour, and the real assertion sits beside it, @Disabled("#3871"). When #3871 lands, the tripwire goes red naming it: enable the
+    // real test and delete the tripwire. ----
+
+    private static long announcedDepartures(World w) {
+        return Mockito.mockingDetails(w.aggregator())
+                      .getInvocations()
+                      .stream()
+                      .filter(invocation -> invocation.getMethod()
+                                                      .getName()
+                                                      .equals("onAnnouncedDeparture"))
+                      .count();
+    }
+
+    private static void secondLifeDrainedAndFirstSeenInItsWindow(World w, boolean tickBetweenLives) {
+        w.tick(Set.of(NODE), T0);
+        w.fsm().onSwimDeparted(NODE, 1L);
+        assertThat(announcedDepartures(w)).as("instrument: the first life's departure was announced").isEqualTo(1);
+        w.fsm().onSwimHealthy(NODE, 2L);
+        assertThat(w.fsm().memberStates().get(NODE)).as("instrument: the node rejoined").isNotEqualTo("Dead");
+
+        if (tickBetweenLives) {
+            w.tick(Set.of(), T0 + 5);
+        }
+
+        var firstSighting = new AtomicBoolean(true);
+
+        w.fsm().onConfirmedDeparture(departed -> {
+            if (firstSighting.compareAndSet(true, false)) {
+                w.tick(Set.of(departed), T0 + 10);
+            }
+        });
+        w.fsm().onSwimDeparted(NODE, 2L);
+        assertThat(w.fsm().memberStates()).as("instrument: the second life is DEAD").containsEntry(NODE, "Dead");
+        assertThat(firstSighting.get()).as("instrument: the window hook ran").isFalse();
+    }
+
+    /// F-a control: one empty record tick while the second life lives releases the settled id, so the second life's first sighting inside
+    /// its DEAD window is a planned departure. Green before and after #3871.
+    @Test
+    void faControl_tickBetweenLives_secondLifesFirstSightingInItsWindow_isPlanned() {
+        var w = world(true);
+
+        secondLifeDrainedAndFirstSeenInItsWindow(w, true);
+
+        assertThat(announcedDepartures(w)).as("control: both lives announced").isEqualTo(2);
+        assertThat(w.alerts().getActiveNodeHealthAlerts()).as("control: a planned departure raised no CRITICAL").isEmpty();
+    }
+
+    /// F-a tripwire: today the settled id belongs to the node, not to its life, and only a tick that samples the gap between lives releases
+    /// it. With no tick between lives the second life's first drain record, seen inside its DEAD window, is refused: the departure is
+    /// reported as a failure with a CRITICAL. The direction is the stated safe one (spurious, never silent). Red when #3871 changes it.
+    @Test
+    void faTripwire_noTickBetweenLives_secondLifesFirstSightingInItsWindow_isStillRefusedToday() {
+        var w = world(true);
+
+        secondLifeDrainedAndFirstSeenInItsWindow(w, false);
+
+        assertThat(announcedDepartures(w)).as("F-a changed (#3871): the second life is now announced; enable faNoTick_* and delete this tripwire")
+                                          .isEqualTo(1);
+        assertThat(w.alerts().getActiveNodeHealthAlerts()).as("F-a changed (#3871): no CRITICAL is raised; enable faNoTick_* and delete this tripwire")
+                                                          .isNotEmpty();
+    }
+
+    /// F-a, the real assertion (#3871): the second life's planned departure is announced and raises no CRITICAL, tick or no tick.
+    @Disabled("#3871")
+    @Test
+    void faNoTick_noTickBetweenLives_secondLifesFirstSightingInItsWindow_isPlanned() {
+        var w = world(true);
+
+        secondLifeDrainedAndFirstSeenInItsWindow(w, false);
+
+        assertThat(announcedDepartures(w)).as("F-a: the second life's planned departure was announced").isEqualTo(2);
+        assertThat(w.alerts().getActiveNodeHealthAlerts()).as("F-a: the second life's planned departure raised CRITICAL").isEmpty();
+    }
+
+    /// A drain that was cancelled (node back in Member) and whose edge-created mark no record ever stamped. The records name the node
+    /// again only as an empty set; the drain-ended predicate is true, as the node is Member again.
+    private static World cancelledEdgeDrain(boolean recordSawIt) {
+        var w = world(true);
+
+        w.fsm().onDrainRequested(NODE);
+        assertThat(w.fsm().memberStates().get(NODE)).as("instrument: DEPARTING").isEqualTo("Departing");
+        assertThat(w.alerts().hasAnnouncedDeparture(NODE)).as("instrument: the edge created the mark").isTrue();
+
+        if (recordSawIt) {
+            tickDrainEnded(w, Set.of(NODE), T0);
+        }
+
+        w.fsm().onSwimHealthy(NODE, 2L);
+        assertThat(w.fsm().memberStates().get(NODE)).as("instrument: the drain was cancelled, the node is Member again").isEqualTo("Member");
+        tickDrainEnded(w, Set.of(), T0 + 1);
+        tickDrainEnded(w, Set.of(), T0 + 1 + 2 * AlertManager.DRAIN_OMISSION_GRACE_MS);
+        w.alerts().forgetDepartureMarks(NODE, w.fsm()::noDeadEdgePending);
+
+        return w;
+    }
+
+    private static void tickDrainEnded(World w, Set<NodeId> drainSet, long nowMs) {
+        w.alerts().observeDrainSet(drainSet, SELF, nowMs, _ -> true, w.holdsDeadLife());
+    }
+
+    /// F-b control: a record named the node once (it stamped the mark), so the age-out ends the cancelled drain's mark. Green before and
+    /// after #3871.
+    @Test
+    void fbControl_recordStampedCancelledDrain_markEnds() {
+        var w = cancelledEdgeDrain(true);
+
+        assertThat(w.alerts().hasAnnouncedDeparture(NODE)).as("control: the stamped mark aged out").isFalse();
+        assertThat(w.alerts().onNodeFailed(NODE, SELF)).as("control: a later crash is not consumed as planned").isFalse();
+    }
+
+    /// F-b tripwire: today an edge-created mark carries no record stamp, the age-out ends only stamped marks, and the handshake of a node
+    /// the FSM still tracks ends nothing. On a drain cancelled before any record named the node the mark survives, and a LATER real crash
+    /// of that node is consumed as planned (no CRITICAL). Red when #3871 changes it.
+    @Test
+    void fbTripwire_edgeOnlyMarkOnACancelledDrain_survivesTodayAndConsumesALaterCrash() {
+        var w = cancelledEdgeDrain(false);
+
+        assertThat(w.alerts().hasAnnouncedDeparture(NODE)).as("F-b changed (#3871): the edge-only mark ends; enable fbEdgeOnly_* and delete this tripwire")
+                                                          .isTrue();
+        assertThat(w.alerts().onNodeFailed(NODE, SELF)).as("F-b changed (#3871): a later crash is no longer consumed as planned; enable fbEdgeOnly_* and delete this tripwire")
+                                                       .isTrue();
+    }
+
+    /// F-b, the real assertion (#3871): the cancelled drain's mark ends, and a later crash is a failure.
+    @Disabled("#3871")
+    @Test
+    void fbEdgeOnly_edgeOnlyMarkOnACancelledDrain_endsBeforeALaterCrash() {
+        var w = cancelledEdgeDrain(false);
+
+        assertThat(w.alerts().hasAnnouncedDeparture(NODE)).as("F-b: the edge-only mark survived cancel + grace + handshake").isFalse();
+        assertThat(w.alerts().onNodeFailed(NODE, SELF)).as("F-b: a later unplanned crash was consumed as planned").isFalse();
     }
 }
