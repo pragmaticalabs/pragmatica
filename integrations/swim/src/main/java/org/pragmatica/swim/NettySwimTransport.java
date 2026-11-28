@@ -154,6 +154,12 @@ public final class NettySwimTransport implements SwimTransport {
     }
 
     @Override
+    public Option<Integer> boundPort() {
+        return channel.get()
+                      .map(ch -> ((InetSocketAddress) ch.localAddress()).getPort());
+    }
+
+    @Override
     @Contract
     public void blackhole(boolean enabled) {
         blackholed = enabled;
@@ -316,9 +322,11 @@ public final class NettySwimTransport implements SwimTransport {
                                                         ch.pipeline().addLast(inboundHandler(handler));
                                                     }
                                                 });
+        var bound = bootstrap.bind(port).sync().channel();
 
-        channel.set(option(bootstrap.bind(port).sync().channel()));
-        LOG.info("SWIM transport started on port {}", port);
+        channel.set(option(bound));
+        LOG.info("SWIM transport started on port {}",
+                 ((InetSocketAddress) bound.localAddress()).getPort());
     }
 
     /// Exception lifting restored (#929 verification round 1). `stopChannel` calls

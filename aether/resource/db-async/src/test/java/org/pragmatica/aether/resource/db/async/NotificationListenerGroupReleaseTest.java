@@ -6,6 +6,7 @@ package org.pragmatica.aether.resource.db.async;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +33,9 @@ import org.pragmatica.postgres.net.PreparedStatement;
 import org.pragmatica.postgres.net.Transaction;
 import org.pragmatica.testing.PollUntil;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
@@ -44,11 +47,20 @@ class NotificationListenerGroupReleaseTest {
     private static final TimeSpan GUARD = TimeSpan.fromDuration(Duration.ofSeconds(10));
     private static final long THREADS_GONE_MILLIS = 10_000;
 
+    private ServerSocket deadEndpoint;
+
+    @AfterEach
+    void closeDeadEndpoint() throws IOException {
+        if (deadEndpoint != null) {
+            deadEndpoint.close();
+        }
+    }
+
     @Test
     void failedConnect_releasesTheOwnedEventLoopGroup() throws IOException, InterruptedException {
         var before = eventLoopThreads();
         var config = databaseConnectorConfigBuilder().withName("listener-refused")
-                                                   .withAsyncUrl("postgresql://127.0.0.1:" + refusedPort() + "/db")
+                                                   .withAsyncUrl("postgresql://127.0.0.1:" + deadEndpointPort() + "/db")
                                                    .withUsername("u")
                                                    .withPassword("p")
                                                    .build()
@@ -57,7 +69,7 @@ class NotificationListenerGroupReleaseTest {
         var outcome = NotificationListenerFactory.provisionWith(config, List.of("c"))
                                                  .await(GUARD);
 
-        assertThat(outcome.isFailure()).as("connect to a refused port fails").isTrue();
+        assertThat(outcome.isFailure()).as("connect to an endpoint that closes every connection fails").isTrue();
 
         var leaked = awaitNoNewEventLoopThreads(before);
 
@@ -124,9 +136,29 @@ class NotificationListenerGroupReleaseTest {
         assertThat(events).containsExactly("connection.close", "connectible.close");
     }
 
-    private static int refusedPort() throws IOException {
-        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return server.getLocalPort();
+    /// A loopback endpoint that is a connect failure by construction (#1826, as `DeadEndpoint` in the cli tests, #3558): it holds
+    /// its own port from bind to close, accepts every connection and closes it unanswered, so the client always fails and no port
+    /// is picked, released and rebound by anyone else.
+    private int deadEndpointPort() throws IOException {
+        deadEndpoint = HeldPort.tcp(50, InetAddress.getLoopbackAddress());
+        var endpoint = deadEndpoint;
+
+        Thread.ofVirtual().start(() -> closeEveryConnection(endpoint));
+
+        return endpoint.getLocalPort();
+    }
+
+    private static void closeEveryConnection(ServerSocket endpoint) {
+        while (!endpoint.isClosed()) {
+            acceptAndClose(endpoint);
+        }
+    }
+
+    private static void acceptAndClose(ServerSocket endpoint) {
+        try (Socket _ = endpoint.accept()) {
+            // closed unanswered by the try block
+        } catch (IOException _) {
+            // closed while accepting: the loop condition ends the thread
         }
     }
 

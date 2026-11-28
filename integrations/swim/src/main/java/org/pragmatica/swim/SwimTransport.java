@@ -18,6 +18,7 @@ package org.pragmatica.swim;
 import java.net.InetSocketAddress;
 
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -26,8 +27,14 @@ import org.pragmatica.lang.Unit;
 public interface SwimTransport {
     /// Send a message to the given target address.
     Promise<Unit> send(InetSocketAddress target, SwimMessage message);
-    /// Start listening for incoming messages on the given port.
+    /// Start listening for incoming messages on the given port; port 0 lets the OS choose, and [#boundPort()] reports it.
     Promise<Unit> start(int port, SwimMessageHandler handler);
+
+    /// The port the transport is actually bound to (the OS-assigned one when `start` was given port 0); empty before a successful
+    /// `start`, after `stop`, and for a transport that binds nothing.
+    default Option<Integer> boundPort() {
+        return Option.none();
+    }
 
     /// Test-only: toggle silent-death fault injection on the SWIM UDP plane.
     /// When enabled, outbound sends are dropped and inbound datagrams are discarded

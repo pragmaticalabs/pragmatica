@@ -44,6 +44,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #3635 (L3): the event-loop group a builder creates for itself is released when the Connectibles it built are closed,
 /// whatever the connect outcome was; a supplied shared group is never released.
 class NettyConnectibleBuilderGroupReleaseTest {
+    /// A connect target no listener can ever hold: no socket can listen on port 0, so a connect to it fails at the connect
+    /// step (ECONNREFUSED on Linux) whatever the load, with no port picked and closed first (#1826). Replaces a bound-then-released port, which another process
+    /// could have taken between the release and the connect.
+    private static final int NO_LISTENER_PORT = 0;
     private static final TimeSpan GUARD = TimeSpan.fromDuration(Duration.ofSeconds(10));
 
     private final List<ServerSocket> servers = new ArrayList<>();
@@ -65,7 +69,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
 
     @Test
     void close_terminatesOwnedGroup_afterRefusedConnect() throws IOException {
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
         var pool = builder.pool();
 
         assertThat(pool.getConnection().await(GUARD).isFailure()).isTrue();
@@ -98,7 +102,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
 
     @Test
     void close_resolves_whenTheGroupWasAlreadyShutDown() throws IOException {
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
         var plain = builder.plain();
 
         assertThat(plain.getConnection().await(GUARD).isFailure()).isTrue();
@@ -113,7 +117,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
     @Test
     void close_leavesSuppliedGroupRunning() throws IOException {
         var shared = sharedGroup();
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
 
         builder.eventLoopGroup(shared);
         var pool = builder.pool();
@@ -129,7 +133,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
 
     @Test
     void group_isReleasedWithTheLastConnectible() throws IOException {
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
         var pool = builder.pool();
         var plain = builder.plain();
 
@@ -146,7 +150,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
 
     @Test
     void closedConnectible_cannotStartAnotherGroup() throws IOException {
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
         var plain = builder.plain();
 
         assertThat(plain.getConnection().await(GUARD).isFailure()).isTrue();
@@ -163,7 +167,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
 
     @Test
     void builder_startsFreshGroup_afterTheLastRelease() throws IOException {
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
         var first = builder.plain();
 
         assertThat(first.getConnection().await(GUARD).isFailure()).isTrue();
@@ -184,7 +188,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
 
     @Test
     void repeatedClose_doesNotReleaseTwice() throws IOException {
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
         var pool = builder.pool();
         var plain = builder.plain();
 
@@ -259,7 +263,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
 
     @Test
     void failedConnect_releasesTheStreamLease() throws IOException {
-        var builder = builderTo(closedPort());
+        var builder = builderTo(NO_LISTENER_PORT);
         var plain = builder.plain();
 
         assertThat(plain.getConnection().await(GUARD).isFailure()).isTrue();
@@ -272,7 +276,7 @@ class NettyConnectibleBuilderGroupReleaseTest {
     void unresolvableHost_releasesTheStreamLease() throws IOException {
         var builder = new NettyConnectibleBuilder();
 
-        builder.hostname("no-such-host.invalid").port(closedPort()).username("u").password("p").database("d");
+        builder.hostname("no-such-host.invalid").port(NO_LISTENER_PORT).username("u").password("p").database("d");
         var plain = builder.plain();
 
         assertThat(plain.getConnection().await(GUARD).isFailure()).isTrue();
@@ -322,12 +326,6 @@ class NettyConnectibleBuilderGroupReleaseTest {
         sharedGroups.add(group);
 
         return group;
-    }
-
-    private static int closedPort() throws IOException {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private final CountDownLatch acceptedLatch = new CountDownLatch(1);

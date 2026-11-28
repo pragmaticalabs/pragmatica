@@ -19,7 +19,6 @@ package org.pragmatica.net.tcp;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.util.List;
@@ -32,7 +31,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.net.tcp.ServerConfig.serverConfig;
 
 /// A server whose TLS configuration cannot be built refuses to start instead of silently serving (or dialling) in plain
-/// text. Ports come from the OS so the tests do not collide with other modules running concurrently (#939).
+/// text. The control binds port 0 and reads `server.port()`, so the tests do not collide with other modules running concurrently (#939).
 ///
 /// "Nothing listens after the refusal" is evidenced by the subject, not by probing a port another process can take (#3321):
 /// the refusing tests HOLD the port themselves, so a server that reached its bind step would fail with a bind error instead
@@ -77,13 +76,12 @@ class ServerTlsFailClosedTest {
     /// Control, so the refusal is not "TLS never works": a buildable TLS configuration starts and listens.
     @Test
     void start_selfSignedServerTls_starts() {
-        var port = freeTcpPort();
-        var outcome = Server.server(serverConfig("tls-ok", port, TlsConfig.selfSignedServer()), List::of)
+        var outcome = Server.server(serverConfig("tls-ok", 0, TlsConfig.selfSignedServer()), List::of)
                             .await(timeSpan(10).seconds());
 
         assertThat(outcome.isSuccess()).isTrue();
         outcome.onSuccess(server -> {
-            assertThat(connects(port)).as("control: the listener is up").isTrue();
+            assertThat(connects(server.port())).as("control: the listener is up").isTrue();
             server.stop(() -> org.pragmatica.lang.Promise.success(org.pragmatica.lang.Unit.unit()))
                   .await(timeSpan(15).seconds());
         });
@@ -95,14 +93,6 @@ class ServerTlsFailClosedTest {
             return true;
         } catch (IOException refused) {
             return false;
-        }
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
         }
     }
 }
