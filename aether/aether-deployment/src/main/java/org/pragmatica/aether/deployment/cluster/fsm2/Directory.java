@@ -277,8 +277,11 @@ public sealed interface Directory {
         if (assignable) {
             putDirective(m, node, ActivationDirectiveValue.core(), List.of());
         }
-
-        Reconcile.request(m, ctx);
+        // #3828: a withheld issue queued nothing, and the pending join is re-driven by the reconcile pass itself: requesting a pass from
+        // here would make each pass enqueue the next one, a loop that never lets the mailbox drain.
+        if (!assignable || mayIssue(m.receipts, node)) {
+            Reconcile.request(m, ctx);
+        }
 
         return Placement.cores(m).isEmpty()
                ? Joins.retryAllocation(m, ctx)
