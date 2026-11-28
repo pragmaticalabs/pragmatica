@@ -105,7 +105,6 @@ public interface ProjectionRegistry {
     }
 
     List<Registration> registrations(String topicStream);
-
     /// Every registration on this node, whatever its stream (#3285: the cursor follow visits the hosted projections).
     List<Registration> registrations();
 

@@ -173,14 +173,12 @@ public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
     /// reports REBUILDING, so a node whose projections are all LIVE sends nothing.
     @Contract
     public void followCommittedCursors(CommittedCursorRead reader) {
-        registry.registrations()
-                .forEach(registration -> followRegistration(registration, reader));
+        registry.registrations().forEach(registration -> followRegistration(registration, reader));
     }
 
     @Contract
     private void followRegistration(Registration registration, CommittedCursorRead reader) {
-        registry.groupIdOf(registration)
-                .onSuccess(group -> followRebuilding(registration, group, reader));
+        registry.groupIdOf(registration).onSuccess(group -> followRebuilding(registration, group, reader));
     }
 
     @Contract
@@ -197,8 +195,7 @@ public record ProjectionAwareCursorStore(ConsumerCursorStore delegate,
 
     @Contract
     private void followPartition(StreamCursorCheckpointKey key, CommittedCursorRead reader) {
-        reader.read(key)
-              .onSuccess(committed -> committed.onPresent(value -> reportCommitted(key, value)));
+        reader.read(key).onSuccess(committed -> committed.onPresent(value -> reportCommitted(key, value)));
     }
 
     /// FER (degrade forward): a refused or throwing report is absorbed, counted and logged once, never propagated into

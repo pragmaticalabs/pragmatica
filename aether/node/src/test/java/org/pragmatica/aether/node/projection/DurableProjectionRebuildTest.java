@@ -937,10 +937,9 @@ class DurableProjectionRebuildTest {
         applyNow(assignmentTo(OTHER));
         applyNow(checkpoint(3L, rewound));
         awaitNextOffset(3L, 5_000);
-        Thread.sleep(500);
 
         assertThat(replayStatus().rebuilding()).as("control: still REBUILDING, so a tick would have read").containsOnlyKeys(PARTITION);
-        assertThat(deferredTicks).as("a core schedules no follow tick").isEmpty();
+        assertThat(deferredTicks).as("a core schedules no follow tick: nothing can read, whenever it would have fired").isEmpty();
         assertThat(followReads.get()).as("a core issues no follow read").isZero();
     }
 

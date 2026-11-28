@@ -179,9 +179,9 @@ public record NodeReplayCursor(String topicStream,
     /// silently).
     private Promise<RewindToken> mint(String group, int count, long generation) {
         return committedIncarnation().async()
-                                     .flatMap(incarnation -> newestCommitted(group, count).map(newest -> nextToken(newest,
-                                                                                                                  incarnation,
-                                                                                                                  generation)));
+                                   .flatMap(incarnation -> newestCommitted(group, count).map(newest -> nextToken(newest,
+                                                                                                                 incarnation,
+                                                                                                                 generation)));
     }
 
     private Promise<RewindEpoch> newestCommitted(String group, int count) {
@@ -321,10 +321,9 @@ public record NodeReplayCursor(String topicStream,
                                                           token))
                              .toList();
 
-        return Promise.allOf(refused)
-                      .flatMap(results -> Result.allOf(results)
-                                                .mapToUnit()
-                                                .async());
+        return Promise.allOf(refused).flatMap(results -> Result.allOf(results)
+                                                               .mapToUnit()
+                                                               .async());
     }
 
     private Promise<Unit> checkCommitted(String group,
@@ -334,7 +333,11 @@ public record NodeReplayCursor(String topicStream,
                                          RewindToken token) {
         return watch.seen()
                ? Promise.unitPromise()
-               : read(group, partition).flatMap(committed -> committedOrRefused(group, partition, record, token, committed));
+               : read(group, partition).flatMap(committed -> committedOrRefused(group,
+                                                                                partition,
+                                                                                record,
+                                                                                token,
+                                                                                committed));
     }
 
     private Promise<Unit> committedOrRefused(String group,
