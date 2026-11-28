@@ -16,18 +16,19 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-/// The follow-up drain of [Fsm] (#3605 ruling): a dispatch returns only after every follow-up queued by its completed
-/// transition is dispatched, FIFO; a throwing follow-up stops neither its later siblings nor the rest of an enclosing
-/// follow-up frame, the first throwable is rethrown after the queue empties, later ones suppressed; a handler that throws
-/// delivers none of its own follow-ups; a dispatch nested directly in a handler rethrows to that handler; a
-/// VirtualMachineError is never deferred (#3605 round-4 rulings 1-2). Each test names the property it pins; all of it runs on the test thread.
+/// The follow-up drain of [Fsm] (#3605 ruling): a top-level dispatch returns only after every step queued by its completed
+/// transition is run, FIFO; a throwing step stops neither its later siblings nor the rest of an enclosing
+/// frame, the first throwable is rethrown after the queue empties, later ones suppressed; a handler that throws
+/// delivers none of its own queued steps; a dispatch made in a handler is queued, never nested, so the handler sees no
+/// outcome and nothing is rethrown to it (#3846 Q1); a VirtualMachineError is never deferred (#3605 round-4 ruling 2).
+/// Each test names the property it pins; all of it runs on the test thread.
 class FsmFollowUpDrainTest {
     enum Ev { GO, A, B, BOOM, NEST, FAN, SPLIT, KABOOM, Y, KABOOM2, X, TWICE, SAME, Z, CHECKED, SNEAKY, W,
-              NEST_CATCH, NEST_PROPAGATE, NEST_BOOM, OOPS, Q, NEXT, DONE, GO_VM, OOPS2, DEEP, VM, LATE, DEEP_LATE,
+              NEST_CATCH, NEST_PROPAGATE, NEST_BOOM, OOPS, Q, GO_VM, OOPS2, DEEP, VM, LATE, DEEP_LATE,
               GO_AE, AE, AFTER_AE }
 
-    /// The states and the FSM of one test. `seen` is what a handler's code after a nested dispatch observed;
-    /// `caught` is what a handler caught from a nested dispatch; `shared` is the one exception instance two follow-ups
+    /// The states and the FSM of one test. `seen` is what a handler's code after an in-step dispatch observed;
+    /// `caught` is what a handler caught from an in-step dispatch (always nothing: it is queued); `shared` is the one exception instance two follow-ups
     /// throw.
     static final class Ctx {
         Fsm<St, Ev> fsm;
@@ -49,9 +50,6 @@ class FsmFollowUpDrainTest {
         final St sw = new St(this, "SW");
         final St pq = new St(this, "PQ");
         final St rb = new St(this, "RB");
-        final St qd = new St(this, "QD");
-        final St after = new St(this, "AFTER");
-        final St done = new St(this, "DONE");
         final St v = new St(this, "V");
         final St deep = new St(this, "DEEP");
         final St late = new St(this, "LATE");
@@ -81,12 +79,9 @@ class FsmFollowUpDrainTest {
                 case "CHECKED:SNEAKY" -> sneakyThrow(new IOException("checked, thrown sneakily"));
                 case "CHECKED:W" -> tx.transitionTo(ctx.sw);
                 case "S0:NEST_CATCH" -> nestCatching(tx);
-                case "S0:NEST_PROPAGATE" -> nestPropagating(tx);
+                case "S0:NEST_PROPAGATE" -> throwingAfterQueuing(tx);
                 case "PQ:NEST_BOOM" -> tx.transitionTo(ctx.rb);
                 case "RB:OOPS" -> throw new IllegalStateException("nested follow-up throws");
-                case "RB:Q" -> tx.transitionTo(ctx.qd);
-                case "QD:NEXT" -> tx.transitionTo(ctx.after);
-                case "AFTER:DONE" -> tx.transitionTo(ctx.done);
                 case "S0:GO_VM" -> tx.transitionTo(ctx.v);
                 case "V:OOPS2" -> throw new IllegalStateException("earlier non-VM follow-up failure");
                 case "V:DEEP" -> tx.transitionTo(ctx.deep);
@@ -99,15 +94,15 @@ class FsmFollowUpDrainTest {
             }
         }
 
-        /// A handler that dispatches nested, then records the state its own code sees after that dispatch returned.
+        /// A handler that dispatches in-step, then records the state its own code sees after that dispatch returned.
         private void nest(TransitionRequest<St, Ev> tx) {
             ctx.fsm.dispatch(Ev.GO);
             ctx.seen = ctx.fsm.current();
             tx.ignore();
         }
 
-        /// A handler that transitions to PQ (whose entry queues Q in this handler's frame), dispatches nested, and
-        /// catches what that dispatch rethrows.
+        /// A handler that transitions to PQ (whose entry queues Q in this handler's frame), dispatches NEST_BOOM in-step,
+        /// and catches what that dispatch rethrows (nothing: the dispatch is queued).
         private void nestCatching(TransitionRequest<St, Ev> tx) {
             tx.transitionTo(ctx.pq);
             try {
@@ -117,10 +112,10 @@ class FsmFollowUpDrainTest {
             }
         }
 
-        /// The same handler, letting the nested dispatch's rethrow propagate.
-        private void nestPropagating(TransitionRequest<St, Ev> tx) {
-            tx.transitionTo(ctx.pq);
-            ctx.fsm.dispatch(Ev.NEST_BOOM);
+        /// A handler that transitions to S1 (whose hooks queue A and B in this handler's frame) and then throws.
+        private void throwingAfterQueuing(TransitionRequest<St, Ev> tx) {
+            tx.transitionTo(ctx.s1);
+            throw new IllegalStateException("handler throws after queuing");
         }
 
         @Override
@@ -142,7 +137,6 @@ class FsmFollowUpDrainTest {
                 case "CHECKED" -> followUpAll(Ev.SNEAKY, Ev.W);
                 case "PQ" -> followUpAll(Ev.Q);
                 case "RB" -> followUpAll(Ev.OOPS);
-                case "AFTER" -> followUpAll(Ev.DONE);
                 case "V" -> followUpAll(Ev.OOPS2, Ev.DEEP, Ev.LATE);
                 case "DEEP" -> followUpAll(Ev.VM, Ev.DEEP_LATE);
                 case "ERRS" -> followUpAll(Ev.AE, Ev.AFTER_AE);
@@ -192,16 +186,19 @@ class FsmFollowUpDrainTest {
         assertThat(ctx.fsm.current()).isSameAs(ctx.sb);
     }
 
-    /// Every dispatch opens its own frame: a dispatch nested inside a handler delivers its own follow-ups before it
-    /// returns, so the handler's code after it sees their outcome.
+    /// A dispatch made in a handler is queued in the handler's frame, not run nested (#3846 Q1): the handler's code
+    /// after it sees no outcome (the state is still S0), and the queued event runs, with its own follow-ups, after the
+    /// handler returns and before the top-level dispatch does.
     @Test
-    void nestedDispatchInAHandler_deliversItsOwnFollowUpsBeforeItReturns() {
+    void dispatchInAHandler_isQueued_handlerSeesNoOutcome_runsAfterTheHandlerReturns() {
         var ctx = fresh();
 
         ctx.fsm.dispatch(Ev.NEST);
-        assertThat(ctx.seen).as("the handler's code after the nested dispatch sees its follow-ups' outcome")
-                            .isSameAs(ctx.sb);
-        assertThat(transitions).containsExactly("S0->S1", "S1->SA", "SA->SB");
+        assertThat(ctx.seen).as("the handler's code after the in-step dispatch sees no outcome: it did not run yet")
+                            .isSameAs(ctx.s0);
+        assertThat(transitions).as("the queued GO ran after the handler, with its own follow-ups")
+                               .containsExactly("S0->S1", "S1->SA", "SA->SB");
+        assertThat(ctx.fsm.current()).isSameAs(ctx.sb);
     }
 
     /// FAN queues [SPLIT, X]; SPLIT queues [KABOOM, Y]; KABOOM throws "first"; Y queues [KABOOM2], which throws
@@ -274,45 +271,46 @@ class FsmFollowUpDrainTest {
                                      .isSameAs(ctx.sa);
     }
 
-    /// A dispatch nested directly in a handler is the handler's call (#3605 round-4 ruling 1): its follow-up OOPS
-    /// throws, the nested drain rethrows it to the handler, the handler catches it and returns, and Q (queued in the
-    /// handler's frame by its completed transition to PQ) is then delivered.
+    /// A dispatch made in a handler is queued, so no throwable of the step it starts is rethrown to the handler (#3846
+    /// Q1; at the head the nested drain rethrew it, #3605 round-4 ruling 1): the handler catches nothing. The frame holds
+    /// [Q, NEST_BOOM] in that order; Q is ignored in PQ, NEST_BOOM moves PQ to RB, whose entry queues OOPS, which
+    /// throws. The throwable surfaces at the top-level dispatch, after the queue is empty.
     @Test
-    void handlerNestedDispatchWhoseFollowUpThrows_handlerSeesIt_andCatchingIt_keepsItsFrame() {
+    void handlerQueuedDispatchWhoseStepThrows_handlerCatchesNothing_theThrowSurfacesAtTheTopLevelDispatch() {
         var ctx = fresh();
 
-        ctx.fsm.dispatch(Ev.NEST_CATCH);
+        var thrown = catchThrowable(() -> ctx.fsm.dispatch(Ev.NEST_CATCH));
 
-        assertThat(ctx.caught).as("the nested dispatch rethrew its follow-up's throwable to the handler")
-                              .isInstanceOf(IllegalStateException.class)
-                              .hasMessage("nested follow-up throws");
-        assertThat(transitions).containsExactly("S0->PQ", "PQ->RB", "RB->QD");
-        assertThat(ctx.fsm.current()).isSameAs(ctx.qd);
+        assertThat(ctx.caught).as("nothing was rethrown to the handler: its dispatch only queued").isNull();
+        assertThat(thrown).as("the step's throwable surfaces at the top-level drain")
+                          .isInstanceOf(IllegalStateException.class)
+                          .hasMessage("nested follow-up throws");
+        assertThat(transitions).containsExactly("S0->PQ", "PQ->RB");
+        assertThat(ctx.fsm.current()).isSameAs(ctx.rb);
     }
 
-    /// The same handler lets the rethrow propagate, so it is a throwing handler (#3605 round-4 ruling 1): its frame's
-    /// follow-up Q is discarded, the thread's frame is restored (a followUp outside a dispatch runs at once), and a
-    /// later dispatch delivers its own follow-ups as usual.
+    /// A handler that queues steps (its transition's hooks queue A and B) and then throws delivers none of them
+    /// (the head's drop rule, kept): the throw propagates before the drain, the thread's frame is restored (a followUp
+    /// outside a dispatch runs at once), and a later dispatch is unaffected.
     @Test
-    void handlerNestedDispatchWhoseFollowUpThrows_propagated_discardsTheFrame_restoresIt_laterDispatchUnaffected() {
+    void handlerThatQueuesAndThenThrows_discardsTheFrame_restoresIt_laterDispatchUnaffected() {
         var ctx = fresh();
 
         var thrown = catchThrowable(() -> ctx.fsm.dispatch(Ev.NEST_PROPAGATE));
 
         assertThat(thrown).isInstanceOf(IllegalStateException.class)
-                          .hasMessage("nested follow-up throws");
-        assertThat(transitions).as("Q, queued in the propagating handler's frame, is not delivered")
-                               .containsExactly("S0->PQ", "PQ->RB");
-        assertThat(ctx.fsm.current()).isSameAs(ctx.rb);
+                          .hasMessage("handler throws after queuing");
+        assertThat(transitions).as("A and B, queued in the throwing handler's frame, are not delivered")
+                               .containsExactly("S0->S1");
+        assertThat(ctx.fsm.current()).isSameAs(ctx.s1);
 
-        ctx.fsm.followUp(Ev.Q);
+        ctx.fsm.followUp(Ev.A);
         assertThat(ctx.fsm.current()).as("the frame was restored, so a followUp outside a dispatch ran at once")
-                                     .isSameAs(ctx.qd);
+                                     .isSameAs(ctx.sa);
 
-        ctx.fsm.dispatch(Ev.NEXT);
-        assertThat(ctx.fsm.current()).as("a later dispatch delivers its own follow-up DONE")
-                                     .isSameAs(ctx.done);
-        assertThat(transitions).containsExactly("S0->PQ", "PQ->RB", "RB->QD", "QD->AFTER", "AFTER->DONE");
+        ctx.fsm.dispatch(Ev.B);
+        assertThat(ctx.fsm.current()).as("a later dispatch is unaffected").isSameAs(ctx.sb);
+        assertThat(transitions).containsExactly("S0->S1", "S1->SA", "SA->SB");
     }
 
     /// A VirtualMachineError is never deferred (#3605 round-4 ruling 2): V queues [OOPS2, DEEP, LATE]; OOPS2 throws an

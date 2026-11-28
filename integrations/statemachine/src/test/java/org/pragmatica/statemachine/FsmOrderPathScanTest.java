@@ -38,23 +38,28 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-/// #3846 scan S2 (memo r3 §2.4): the internal order paths of the statemachine. Every call of `dispatch`, `followUp`
-/// and `handleInFrame` in Fsm.java and TransitionRequest.java, keyed by its ENCLOSING METHOD (never by a line), is an
-/// EXACT committed set. A new path into the dispatch frame (a new caller of `handleInFrame`, a second
-/// `fsm.dispatch` in TransitionRequest) turns this red; lane S may move code, and a new key needs a new row in the
-/// memo's paths table (§1).
+/// #3846 scan S2 (memo r3 §2.4): the internal order paths of the statemachine. Every call of `dispatch`, `followUp`,
+/// `runAndDrain`, `startStep` and `handleInFrame` in Fsm.java and TransitionRequest.java, keyed by its ENCLOSING
+/// METHOD (never by a line), is an EXACT committed set. A new path into the dispatch frame (a new caller of
+/// `handleInFrame`, which only `startStep` may be; a new caller of `startStep`, which only `runAndDrain` may be; a
+/// second `fsm.dispatch` in TransitionRequest) turns this red, because every step must start at the one start check
+/// (#3846 INV-T). Lane S may move code, and a new key needs a new row in the memo's paths table (§1).
 ///
 /// Positive control: a fixture source with one planted `fsm.dispatch(event)` inside `ignore`, scanned through the
 /// same entry point, must be reported. A scan without its control is not evidence.
 class FsmOrderPathScanTest {
     private static final Path MAIN = Path.of("src/main/java/org/pragmatica/statemachine");
-    private static final Set<String> NAMES = Set.of("dispatch", "followUp", "handleInFrame");
+    private static final Set<String> NAMES = Set.of("dispatch", "followUp", "runAndDrain", "startStep", "handleInFrame");
 
-    /// Head set at lane S (#3846 frame check): the frame check adds no path (`requireFrame` calls none of the three names),
-    /// so the set equals the one before it. Entries move only with a change of the order paths.
-    private static final Map<String, Integer> HEAD_SET = Map.of("Fsm:Fsm.dispatch > handleInFrame", 1,
+    /// Head set at lane L1 (#3846 A1/A4): a step runs only through `runAndDrain` (a top-level dispatch, or one drained
+    /// step), which reaches the handler only through `startStep`, the one start check. Entries move only with a change
+    /// of the order paths.
+    private static final Map<String, Integer> HEAD_SET = Map.of("Fsm:Fsm.dispatch > dispatch", 1,
+                                                                "Fsm:Fsm.dispatch > runAndDrain", 1,
                                                                 "Fsm:Fsm.followUp > dispatch", 1,
-                                                                "Fsm:Fsm.dispatchRecordingFailure > dispatch", 1,
+                                                                "Fsm:Fsm.runAndDrain > startStep", 1,
+                                                                "Fsm:Fsm.runRecordingFailure > runAndDrain", 1,
+                                                                "Fsm:Fsm.startStep > handleInFrame", 1,
                                                                 "TransitionRequest:TransitionRequest.transitionTo > dispatch", 1);
 
     @Test
@@ -102,6 +107,19 @@ class FsmOrderPathScanTest {
         var sources = Map.of("Fsm", planted, "TransitionRequest", Files.readString(MAIN.resolve("TransitionRequest.java")));
 
         assertThat(scan(sources)).containsEntry("Fsm:Fsm.plantedFrame > handleInFrame", 1);
+    }
+
+    @Test
+    void positiveControl_aPlantedStartStepCaller_isReported() throws IOException {
+        var fsm = Files.readString(MAIN.resolve("Fsm.java"));
+        var planted = fsm.substring(0, fsm.lastIndexOf('}'))
+                      + "\n    void plantedStart(Step<E> step) { startStep(step, new java.util.ArrayDeque<>()); }\n}\n";
+        var sources = Map.of("Fsm", planted, "TransitionRequest", Files.readString(MAIN.resolve("TransitionRequest.java")));
+        var actual = scan(sources);
+
+        assertThat(actual).containsEntry("Fsm:Fsm.plantedStart > startStep", 1);
+        assertThat(catchThrowable(() -> assertThat(actual).containsExactlyInAnyOrderEntriesOf(HEAD_SET)))
+            .isInstanceOf(AssertionError.class);
     }
 
     private static Map<String, Integer> scan(Map<String, String> sources) {

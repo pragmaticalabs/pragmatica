@@ -57,7 +57,9 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
     /// a state record it kept (no production handler does today, #3846). The new entry has its own lifetime and the old
     /// entry's lifetime has ended, though the record reference is the same.
     public boolean reenter(S saved) {
-        return fsm.tryAdvance(saved, saved, () -> {});
+        var entry = fsm.entered();
+
+        return entry.state() == saved && fsm.tryAdvance(entry, saved, () -> {});
     }
 
     /// Dispatch multiple events concurrently to exercise CAS contention. Returns after all
@@ -105,6 +107,11 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
         return observer.handled();
     }
 
+    /// The events whose step was refused at its start because its origin was no longer current.
+    public List<E> staleSteps() {
+        return observer.staleSteps();
+    }
+
     public record Transition<S>(S from, S to) {}
 
     public record CasLoss<S>(S expected, S actual) {}
@@ -118,6 +125,7 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
         private final List<CasLoss<S>> casLosses = new CopyOnWriteArrayList<>();
         private final List<Ignored<S, E>> ignored = new CopyOnWriteArrayList<>();
         private final List<Handled<S, E>> handled = new CopyOnWriteArrayList<>();
+        private final List<E> staleSteps = new CopyOnWriteArrayList<>();
 
         @Override
         public void onTransition(FsmTags tags, S from, S to) {
@@ -139,6 +147,11 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
             handled.add(new Handled<>(state, event));
         }
 
+        @Override
+        public void onStaleStep(FsmTags tags, E event) {
+            staleSteps.add(event);
+        }
+
         List<Transition<S>> transitions() {
             return List.copyOf(transitions);
         }
@@ -153,6 +166,10 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
 
         List<Handled<S, E>> handled() {
             return List.copyOf(handled);
+        }
+
+        List<E> staleSteps() {
+            return List.copyOf(staleSteps);
         }
     }
 }
