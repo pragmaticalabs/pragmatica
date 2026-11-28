@@ -16,9 +16,7 @@
 
 package org.pragmatica.net.tcp;
 
-import java.io.IOException;
-import java.net.DatagramSocket;
-import java.net.ServerSocket;
+import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -37,8 +35,9 @@ import static org.pragmatica.net.tcp.ServerConfig.serverConfig;
 
 /// #1610: `stop()` resolves only once the server has actually stopped — the event loop groups have
 /// TERMINATED and the TCP and UDP ports are released — not merely once their shutdown was requested.
-/// Ports come from the OS (bound to 0, then released) so the tests do not collide with other modules
-/// running concurrently (#939).
+/// Every server binds port 0 and the test reads the port the server reports (`port()`, the UDP channel's local address), so the
+/// tests do not collide with other modules running concurrently (#939) and never pick a port, close it and rebind it later
+/// (#1826). The one rebind, in the release test, is the subject: it reuses the ports the first server actually bound.
 class ServerStopTest {
     /// Channel-close bound + group-termination bound, plus slack.
     private static final long STOP_BOUND_MS = Server.CHANNEL_CLOSE_TIMEOUT_MS + Server.SHUTDOWN_TIMEOUT_MS + 1_000L + 3_000L;
@@ -46,7 +45,7 @@ class ServerStopTest {
 
     @Test
     void stop_resolvesOnlyAfterTheEventLoopGroupsTerminate() throws InterruptedException {
-        var server = start(serverConfig("stop-order", freeTcpPort()));
+        var server = start(serverConfig("stop-order", 0));
         var release = new CountDownLatch(1);
         var blocking = new CountDownLatch(1);
 
@@ -72,14 +71,16 @@ class ServerStopTest {
 
     @Test
     void stop_releasesTheTcpAndUdpPorts_soTheSamePortsRebindRightAfter() {
-        var port = freeTcpAndUdpPort();
-        var config = serverConfig("stop-rebind", port).withUdpPort(port);
-        var first = start(config);
+        var first = start(serverConfig("stop-rebind", 0).withUdpPort(0));
 
         assertThat(first.udpChannel().isPresent()).as("control: the first server bound UDP").isTrue();
+
+        var tcpPort = first.port();
+        var udpPort = ((InetSocketAddress) first.udpChannel().unwrap().localAddress()).getPort();
+
         assertThat(first.stop(() -> Promise.success(Unit.unit())).await(timeSpan(10).seconds()).isSuccess()).isTrue();
 
-        var second = start(config);
+        var second = start(serverConfig("stop-rebind", tcpPort).withUdpPort(udpPort));
 
         try {
             assertThat(second.udpChannel().isPresent()).as("the UDP port is free the moment stop() resolved").isTrue();
@@ -92,7 +93,7 @@ class ServerStopTest {
     /// shutdown is still requested and `stop()` fails typed within the bound instead of hanging.
     @Test
     void stop_withAWedgedBossLoop_asksBothGroupsToShutDown_andFailsWithinTheBound() throws InterruptedException {
-        var server = start(serverConfig("stop-wedged-boss", freeTcpPort()));
+        var server = start(serverConfig("stop-wedged-boss", 0));
 
         assertStopBoundedWhileWedged(server, server.bossGroup().next());
     }
@@ -101,8 +102,7 @@ class ServerStopTest {
     /// waited for the UDP close.
     @Test
     void stop_withAWedgedUdpLoop_asksBothGroupsToShutDown_andFailsWithinTheBound() throws InterruptedException {
-        var port = freeTcpAndUdpPort();
-        var server = start(serverConfig("stop-wedged-udp", port).withUdpPort(port));
+        var server = start(serverConfig("stop-wedged-udp", 0).withUdpPort(0));
 
         assertThat(server.udpChannel().isPresent()).as("control: UDP bound").isTrue();
         assertStopBoundedWhileWedged(server, server.udpChannel().unwrap().eventLoop());
@@ -152,27 +152,5 @@ class ServerStopTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    /// A port free for both TCP and UDP at the moment of the check.
-    private static int freeTcpAndUdpPort() {
-        for (int attempt = 0; attempt < 20; attempt++) {
-            var candidate = freeTcpPort();
-
-            try (var udp = new DatagramSocket(candidate)) {
-                return candidate;
-            } catch (IOException e) {
-                // taken for UDP; try another
-            }
-        }
-        throw new AssertionError("no port free for both TCP and UDP");
     }
 }
