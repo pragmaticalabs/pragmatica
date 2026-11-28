@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.metrics;
 
+import java.lang.management.ManagementFactory;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -11,6 +12,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -18,6 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// no request can join a pin that is half-way out of the live slot. The probe holds the monitor on purpose: a request for
 /// `PAUSED` is suspended inside the registry's read of the boot token, which runs under the monitor. A write of another node
 /// that finishes meanwhile did not take the monitor. A write that is excluded finishes after the request is let go.
+/// The detector asks whose monitor the writer is blocked on (`ThreadInfo.getLockInfo()`, compared with the registry's own identity), not
+/// merely that it is BLOCKED: a writer parked on a `ConcurrentHashMap` bin lock is BLOCKED too (#3858 round 3, inv2 E2).
 class DrainCommandRegistryMonitorTest {
     private static final NodeId PAUSED = NodeId.nodeId("paused").unwrap();
     private static final NodeId OTHER = NodeId.nodeId("other").unwrap();
@@ -53,7 +57,7 @@ class DrainCommandRegistryMonitorTest {
         var writer = new AtomicReference<Thread>();
         var other = CompletableFuture.runAsync(() -> runRecording(write, writer));
 
-        assertThat(blocksOnTheMonitor(other, writer)).as("the write ran while a request held the registry's monitor").isTrue();
+        assertThat(blocksOnTheRegistryMonitor(other, writer)).as("the write ran while a request held the registry's monitor").isTrue();
 
         letGo.complete(null);
         other.orTimeout(5, TimeUnit.SECONDS).join();
@@ -65,13 +69,13 @@ class DrainCommandRegistryMonitorTest {
         write.accept(registry);
     }
 
-    /// Decided by the writer's own state, never by a pause: `true` once it is blocked on a monitor, `false` once it finished
-    /// without blocking. A slow host cannot turn an unexcluded write into a pass.
-    private static boolean blocksOnTheMonitor(CompletableFuture<Void> write, AtomicReference<Thread> writer) {
+    /// Decided by the writer's own state, never by a pause: `true` once it is blocked on the registry's monitor, `false` once it
+    /// finished without blocking. A slow host cannot turn an unexcluded write into a pass.
+    private boolean blocksOnTheRegistryMonitor(CompletableFuture<Void> write, AtomicReference<Thread> writer) {
         var deadline = System.nanoTime() + DECIDE_NANOS;
 
         while (!write.isDone() && System.nanoTime() < deadline) {
-            if (isBlocked(writer.get())) {
+            if (isBlockedOnTheRegistry(writer.get())) {
                 return true;
             }
             Thread.onSpinWait();
@@ -79,8 +83,14 @@ class DrainCommandRegistryMonitorTest {
         return false;
     }
 
-    private static boolean isBlocked(Thread thread) {
-        return thread != null && thread.getState() == Thread.State.BLOCKED;
+    private boolean isBlockedOnTheRegistry(Thread thread) {
+        return Option.option(thread)
+                     .map(Thread::threadId)
+                     .flatMap(id -> Option.option(ManagementFactory.getThreadMXBean().getThreadInfo(id)))
+                     .filter(info -> info.getThreadState() == Thread.State.BLOCKED)
+                     .flatMap(info -> Option.option(info.getLockInfo()))
+                     .filter(lock -> lock.getIdentityHashCode() == System.identityHashCode(registry))
+                     .isPresent();
     }
 
     @Test
