@@ -5,6 +5,7 @@
 
 package org.pragmatica.aether.node.assembly;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -42,11 +43,11 @@ import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.NodeAddress;
 
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -125,7 +126,7 @@ class CoreRetirementCallSiteTest {
         when(replacements.retirementProtected()).thenReturn(Set.of());
         when(replacements.voterSwaps()).thenReturn(Map.of());
 
-        var registry = mock(DrainCommandRegistry.class);
+        var registry = mock(DrainCommandRegistry.class, ABSENT_OPTIONS);
         var deferred = new ArrayList<Supplier<ScheduledFuture<?>>>();
         var outputs = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,
                                                                                                   store,
@@ -152,10 +153,27 @@ class CoreRetirementCallSiteTest {
         var task = deferred.getFirst().get();
 
         try {
-            verify(registry, timeout(10_000)).requestDrain(MATURE);
+            // The wait polls the mock's invocation log from OUTSIDE the mock: `verify(.., timeout(..))` polls inside the intercepted call,
+            // so on a registry whose public method is `synchronized` the test thread holds the mock's monitor and the manager's real
+            // call blocks on it (#3858 R2: the registry keeps one visible hold per call; the test is the consumer that adapts).
+            await().atMost(Duration.ofSeconds(10))
+                   .until(() -> requestedAsManager(registry, MATURE));
+            verify(registry).requestDrain(MATURE, DrainCommandRegistry.Requester.MANAGER);
+            verify(registry, never()).requestDrain(eq(YOUNG), any(DrainCommandRegistry.Requester.class));
             verify(registry, never()).requestDrain(YOUNG);
         } finally {
             task.cancel(false);
         }
+    }
+
+    private static boolean requestedAsManager(DrainCommandRegistry registry, NodeId target) {
+        return Mockito.mockingDetails(registry)
+                      .getInvocations()
+                      .stream()
+                      .anyMatch(invocation -> invocation.getMethod()
+                                                        .getName()
+                                                        .equals("requestDrain") && List.of(invocation.getArguments())
+                                                                                       .equals(List.of(target,
+                                                                                                       DrainCommandRegistry.Requester.MANAGER)));
     }
 }

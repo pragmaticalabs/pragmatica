@@ -28,6 +28,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -215,5 +216,53 @@ class NodeDepartureNotifierTest {
         assertThat(event.details()).containsEntry("subject", DEAD.id());
         assertThat(f.events()).noneMatch(e -> e instanceof ClusterEvent.NodeFailed);
         assertThat(f.alerts().getActiveNodeHealthAlerts()).isEmpty();
+    }
+
+    /// #2315: a DEAD state is not drain-ended evidence, so the mark a drain record created for a node that dies never-reachable
+    /// ends here, in the death's own consumer. Without it the mark and its tracking entry outlive the node. Deleting the
+    /// `consumeDepartureMarks` call in [`NodeDepartureNotifier#onNeverJoined`] turns this red.
+    @Test
+    void neverJoined_endsTheMarkAndTheTrackingTheDrainRecordCreated() {
+        var f = Fixture.create();
+        f.alerts().observeDrainSet(Set.of(DEAD), SELF, 0L, _ -> false, _ -> false);
+        assertThat(f.alerts().trackedDrainNodes()).as("control: the drain record created the tracking").isEqualTo(1);
+
+        f.notifier().onNeverJoined(DEAD);
+
+        assertThat(f.alerts().hasAnnouncedDeparture(DEAD)).isFalse();
+        assertThat(f.alerts().trackedDrainNodes()).isZero();
+    }
+
+    /// #3858 round 3 (E2): the event is routed by the consume's OWN answer, never by an earlier read of the mark. A writer between a
+    /// separate read and the consume would split the event from the alert. The mock answers `hasAnnouncedDeparture` false and the
+    /// consume true: reading the mark first (mutant n01) routes the event as a failure while the alert stays suppressed.
+    @Test
+    void confirmedDeparture_routesTheEventByTheConsumeAnswer_notByAnEarlierRead() {
+        var alerts = Mockito.mock(AlertManager.class);
+        var aggregator = Mockito.mock(ClusterEventAggregator.class);
+        var notifier = NodeDepartureNotifier.nodeDepartureNotifier(aggregator, alerts, SELF, OperatorWarningSink.handingOffTo(_ -> {}));
+
+        Mockito.when(alerts.hasAnnouncedDeparture(DEAD)).thenReturn(false);
+        Mockito.when(alerts.onNodeFailed(DEAD, SELF)).thenReturn(true);
+        notifier.onConfirmedDeparture(DEAD);
+
+        Mockito.verify(aggregator).onAnnouncedDeparture(DEAD);
+        Mockito.verify(aggregator, Mockito.never()).onConfirmedDeparture(DEAD);
+    }
+
+    /// The same routing, the other way: the consume answers false while the mark read says announced (a writer that ended the mark
+    /// between the two). The consume is authoritative, so the event is the failure.
+    @Test
+    void confirmedDeparture_routesAnUnplannedConsumeAsAFailure_evenWhenAnEarlierReadSaidAnnounced() {
+        var alerts = Mockito.mock(AlertManager.class);
+        var aggregator = Mockito.mock(ClusterEventAggregator.class);
+        var notifier = NodeDepartureNotifier.nodeDepartureNotifier(aggregator, alerts, SELF, OperatorWarningSink.handingOffTo(_ -> {}));
+
+        Mockito.when(alerts.hasAnnouncedDeparture(DEAD)).thenReturn(true);
+        Mockito.when(alerts.onNodeFailed(DEAD, SELF)).thenReturn(false);
+        notifier.onConfirmedDeparture(DEAD);
+
+        Mockito.verify(aggregator).onConfirmedDeparture(DEAD);
+        Mockito.verify(aggregator, Mockito.never()).onAnnouncedDeparture(DEAD);
     }
 }
