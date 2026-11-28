@@ -62,7 +62,7 @@ class SeamPollerTest {
 
     private SeamPoller poller() {
         return SeamPoller.seamPoller(new SeamPoller.Sources(counted::get,
-                                                            counted::get,
+                                                            () -> Option.some(counted.get()),
                                                             Set::of,
                                                             coreView::get,
                                                             localAlive::get,
@@ -145,7 +145,7 @@ class SeamPollerTest {
         var supersededSet = Set.of(SELF, OTHER);
         var sources = Map.of(PEER, "source-of-peer");
         var poller = SeamPoller.seamPoller(new SeamPoller.Sources(() -> countedSet,
-                                                                  () -> readySet,
+                                                                  () -> Option.some(readySet),
                                                                   () -> drainingSet,
                                                                   () -> Option.some(Set.of(SELF, PEER)),
                                                                   () -> Option.some(Set.of(PEER, OTHER)),
@@ -159,7 +159,7 @@ class SeamPollerTest {
         var seams = poller.sample();
 
         assertThat(seams.countedCores()).isEqualTo(countedSet);
-        assertThat(seams.ready()).isEqualTo(readySet);
+        assertThat(seams.ready()).isEqualTo(Option.some(readySet));
         assertThat(seams.draining()).isEqualTo(drainingSet);
         assertThat(seams.coreView()).isEqualTo(Option.some(Set.of(SELF, PEER)));
         assertThat(seams.localAlive()).isEqualTo(Option.some(Set.of(PEER, OTHER)));
@@ -177,7 +177,7 @@ class SeamPollerTest {
             order.add("sample");
 
             return Set.of(SELF);
-        }, Set::of, Set::of, coreView::get, localAlive::get, Set::of, Map::of, Set::of, Set::of, node -> 0L), sink, clock);
+        }, Option::none, Set::of, coreView::get, localAlive::get, Set::of, Map::of, Set::of, Set::of, node -> 0L), sink, clock);
         var inputs = MembershipInputs.membershipInputs(input -> order.add("deliver:" + input.getClass().getSimpleName()),
                                                        AdmissionSeam.admissionSeam(node -> 0L, node -> 0L),
                                                        poller);
@@ -195,7 +195,7 @@ class SeamPollerTest {
         var release = new CountDownLatch(1);
         var calls = new AtomicInteger();
         Supplier<Set<NodeId>> slowFirst = () -> sampleSlowFirst(calls, entered, release);
-        var poller = SeamPoller.seamPoller(new SeamPoller.Sources(slowFirst, Set::of, Set::of, coreView::get, localAlive::get, Set::of, Map::of, Set::of, Set::of, node -> 0L), sink, clock);
+        var poller = SeamPoller.seamPoller(new SeamPoller.Sources(slowFirst, Option::none, Set::of, coreView::get, localAlive::get, Set::of, Map::of, Set::of, Set::of, node -> 0L), sink, clock);
         var older = Thread.ofPlatform().start(poller::poll);
 
         assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();

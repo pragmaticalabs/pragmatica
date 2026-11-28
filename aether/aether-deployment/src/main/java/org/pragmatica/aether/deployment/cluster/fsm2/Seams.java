@@ -14,7 +14,10 @@ import org.pragmatica.lang.Option;
 /// The read seams of the cluster FSM (spec CI-15, CI-15c): an immutable snapshot of what membership and the local
 /// wiring say, delivered with the input that needs it (R-3.1.1) and never read from inside the transition function.
 ///
-/// - `countedCores`, `ready`, `draining`: the placement audience (B-034, B-035).
+/// - `countedCores`, `draining`: the placement audience (B-034, B-035).
+/// - `ready`: the third audience input (B-034, B-035), `none` while the readiness view has not observed anything (#3870): an unwired view is
+///   not an empty one, so every reader waits on `none` and only a wired empty view is an empty audience. The `none` is produced where the
+///   view is built (`AetherNode.readyView`), never by a consumer.
 /// - `coreView`: membership's current **core** member set (`MembershipFsm.coreMembers()`), `none` while the seam is unwired (R-2.15; C10). It
 ///   also feeds the core liveness evidence (R-2.11 (b)) and the deferral of C17b for a liveness-pending core (G-4); `none` makes both no-ops.
 /// - `localAlive`: the leader's local alive view, `none` while the supplier is unwired (R-2.15, M8-2).
@@ -24,7 +27,7 @@ import org.pragmatica.lang.Option;
 ///   one and a joining core is not yet one. `Absence.classOf` unions it with the boot-time `Settings.seedCores`, so a core absent from the boot
 ///   topology snapshot (cloud discovery) is classed CORE once the cluster admits it, and stays CORE after it departs (DEAD members stay tracked).
 public record Seams(Set<NodeId> countedCores,
-                    Set<NodeId> ready,
+                    Option<Set<NodeId>> ready,
                     Set<NodeId> draining,
                     Option<Set<NodeId>> coreView,
                     Option<Set<NodeId>> localAlive,
@@ -32,7 +35,7 @@ public record Seams(Set<NodeId> countedCores,
                     Map<NodeId, String> memberSource,
                     Set<NodeId> coreRoleMembers) {
     public static final Seams UNWIRED = new Seams(Set.of(),
-                                                  Set.of(),
+                                                  Option.none(),
                                                   Set.of(),
                                                   Option.none(),
                                                   Option.none(),
@@ -42,7 +45,7 @@ public record Seams(Set<NodeId> countedCores,
 
     public Seams {
         countedCores = Set.copyOf(countedCores);
-        ready = Set.copyOf(ready);
+        ready = ready.map(Set::copyOf);
         draining = Set.copyOf(draining);
         coreView = coreView.map(Set::copyOf);
         localAlive = localAlive.map(Set::copyOf);
@@ -52,7 +55,7 @@ public record Seams(Set<NodeId> countedCores,
     }
 
     public static Seams seams(Set<NodeId> countedCores,
-                              Set<NodeId> ready,
+                              Option<Set<NodeId>> ready,
                               Set<NodeId> draining,
                               Option<Set<NodeId>> coreView,
                               Option<Set<NodeId>> localAlive,
@@ -66,7 +69,12 @@ public record Seams(Set<NodeId> countedCores,
         return new Seams(value, ready, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers);
     }
 
+    /// A readiness view that exists and holds `value`.
     public Seams withReady(Set<NodeId> value) {
+        return withReady(Option.some(value));
+    }
+
+    public Seams withReady(Option<Set<NodeId>> value) {
         return new Seams(countedCores, value, draining, coreView, localAlive, superseded, memberSource, coreRoleMembers);
     }
 

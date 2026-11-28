@@ -327,7 +327,7 @@ final class EquivalenceOracle {
 
     private static Seams seams(Set<NodeId> liveCores) {
         return Seams.seams(liveCores,
-                           liveCores,
+                           Option.some(liveCores),
                            Set.of(),
                            Option.some(liveCores),
                            Option.some(liveCores),

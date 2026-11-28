@@ -214,6 +214,42 @@ class EmptyAudienceWarningTest {
         return w;
     }
 
+    /// Red when: a pass that reads an UNWIRED readiness view tells an empty audience (#3870): on a clean deploy the view has observed nothing
+    /// at the first pass, so the event would open and close inside one startup window on every deploy (two `WARNINGS` transactions, a false
+    /// signal). An unwired view is not an empty one: the pass waits, and the view arriving with ready cores raises nothing ever.
+    @Test
+    void coreOnly_readyUnwired_raisesNothing_andReadyArrivingWithTheSampleRaisesNothingEver() {
+        var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
+                       .target(ORDERS, 1, "CORE_ONLY")
+                       .seams(seams -> seams.withReady(Option.none()))
+                       .activate();
+
+        w.h.deliver(new ClusterInput.Reconcile());
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.warns(OPEN)).as("an unwired view is not a reading of the audience").isEmpty();
+        w.refreshSeams(seams -> seams.withReady(Set.of(CORE_1, CORE_2, CORE_3)));
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.warns(OPEN)).isEmpty();
+        assertThat(w.h.warns(CLOSE)).as("nothing opened, so nothing closes").isEmpty();
+        assertThat(w.h.submits(ClusterModel.SubmitKind.WARNINGS)).as("no WARNINGS transaction on a clean start").isEmpty();
+        assertThat(hosts(w.h, ORDERS)).hasSize(1);
+    }
+
+    /// Red when: a sample identical to the one the FSM already holds requests a Reconcile pass (#3870 round 1 mutant l4: the pass requested on
+    /// every sample). Only a changed counting, ready or draining view requests one, so a steady cluster is not re-reconciled every 5 s.
+    @Test
+    void anIdenticalSample_requestsNoPass() {
+        var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
+                       .target(ORDERS, 1, "CORE_ONLY")
+                       .activate();
+
+        w.refreshSeams(seams -> seams);
+        var passes = w.h.effects(ClusterEffect.Enqueue.class).size();
+
+        w.refreshSeams(seams -> seams);
+        assertThat(w.h.effects(ClusterEffect.Enqueue.class)).as("a second identical sample requests no pass").hasSize(passes);
+    }
+
     /// Red when: a policy other than WORKERS_ONLY that computes an empty audience (CORE_ONLY with no ready core) stays silent: the one
     /// site covers every policy kind.
     @Test

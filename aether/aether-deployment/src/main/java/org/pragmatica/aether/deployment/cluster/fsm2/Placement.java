@@ -150,8 +150,14 @@ public sealed interface Placement {
     /// #3815: a committed target whose audience is empty is not placed, and the operator is told once per episode (`placement-audience-empty`,
     /// closed by `placement-audience-available`). FER (degrade forward): the target stays unplaced; the floor is not lowered here, because it
     /// is the DHT replication factor. Guarantee: the stall is visible, never silent. Mechanism: the committed open set of `Warnings`.
+    ///
+    /// #3870: an unwired view is not an empty one. The audience reads `ready`, which is `none` until the readiness view has observed anything
+    /// (a `Rebuild` snapshot can take it before the first pong), so an empty audience read from an unwired view is not a stall and the event
+    /// waits: a clean deploy would otherwise open and close it inside one startup window. No sample-timing condition: the sample that wires
+    /// the view differs from `none`, so `Lifecycle.onSeams` requests the pass that tells a genuinely empty audience.
     private static ClusterModel emptyAudience(ClusterModel m, Ctx ctx, ArtifactBase base, PlacementPolicy policy) {
-        return activationInFlight(m, ctx, policy)
+        return m.seams.ready()
+                      .isEmpty() || activationInFlight(m, ctx, policy)
                ? m
                : Warnings.raise(m,
                                 Warnings.EMPTY_AUDIENCE,
@@ -323,11 +329,18 @@ public sealed interface Placement {
     }
 
     // -- the audience ----------------------------------------------------------------------------------------------
+    /// A node the readiness view lists. An unwired view (`none`) lists nobody: the reader waits, and `emptyAudience` does not tell it.
+    private static boolean isReady(ClusterModel m, NodeId node) {
+        return m.seams.ready()
+                      .map(ready -> ready.contains(node))
+                      .or(false);
+    }
+
     /// Allocatable cores: counted, ready and not draining (B-034, B-035), and counting (not departed, not departing).
     static List<NodeId> cores(ClusterModel m) {
         return Rows.byId(m.seams.countedCores()
                                 .stream()
-                                .filter(m.seams.ready()::contains)
+                                .filter(node -> isReady(m, node))
                                 .filter(node -> !m.seams.draining()
                                                         .contains(node))
                                 .filter(node -> Rows.counts(m, node))
@@ -340,7 +353,7 @@ public sealed interface Placement {
                                            .stream()
                                            .flatMap(List::stream)
                                            .distinct()
-                                           .filter(m.seams.ready()::contains)
+                                           .filter(node -> isReady(m, node))
                                            .filter(node -> !m.seams.draining()
                                                                    .contains(node))
                                            .toList());
