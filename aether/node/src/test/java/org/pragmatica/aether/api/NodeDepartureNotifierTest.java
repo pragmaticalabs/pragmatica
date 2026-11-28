@@ -232,4 +232,37 @@ class NodeDepartureNotifierTest {
         assertThat(f.alerts().hasAnnouncedDeparture(DEAD)).isFalse();
         assertThat(f.alerts().trackedDrainNodes()).isZero();
     }
+
+    /// #3858 round 3 (E2): the event is routed by the consume's OWN answer, never by an earlier read of the mark. A writer between a
+    /// separate read and the consume would split the event from the alert. The mock answers `hasAnnouncedDeparture` false and the
+    /// consume true: reading the mark first (mutant n01) routes the event as a failure while the alert stays suppressed.
+    @Test
+    void confirmedDeparture_routesTheEventByTheConsumeAnswer_notByAnEarlierRead() {
+        var alerts = Mockito.mock(AlertManager.class);
+        var aggregator = Mockito.mock(ClusterEventAggregator.class);
+        var notifier = NodeDepartureNotifier.nodeDepartureNotifier(aggregator, alerts, SELF, OperatorWarningSink.handingOffTo(_ -> {}));
+
+        Mockito.when(alerts.hasAnnouncedDeparture(DEAD)).thenReturn(false);
+        Mockito.when(alerts.onNodeFailed(DEAD, SELF)).thenReturn(true);
+        notifier.onConfirmedDeparture(DEAD);
+
+        Mockito.verify(aggregator).onAnnouncedDeparture(DEAD);
+        Mockito.verify(aggregator, Mockito.never()).onConfirmedDeparture(DEAD);
+    }
+
+    /// The same routing, the other way: the consume answers false while the mark read says announced (a writer that ended the mark
+    /// between the two). The consume is authoritative, so the event is the failure.
+    @Test
+    void confirmedDeparture_routesAnUnplannedConsumeAsAFailure_evenWhenAnEarlierReadSaidAnnounced() {
+        var alerts = Mockito.mock(AlertManager.class);
+        var aggregator = Mockito.mock(ClusterEventAggregator.class);
+        var notifier = NodeDepartureNotifier.nodeDepartureNotifier(aggregator, alerts, SELF, OperatorWarningSink.handingOffTo(_ -> {}));
+
+        Mockito.when(alerts.hasAnnouncedDeparture(DEAD)).thenReturn(true);
+        Mockito.when(alerts.onNodeFailed(DEAD, SELF)).thenReturn(false);
+        notifier.onConfirmedDeparture(DEAD);
+
+        Mockito.verify(aggregator).onConfirmedDeparture(DEAD);
+        Mockito.verify(aggregator, Mockito.never()).onAnnouncedDeparture(DEAD);
+    }
 }

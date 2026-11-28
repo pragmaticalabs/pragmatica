@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -56,7 +58,7 @@ class PlannedDepartureMarkWindowTest {
     private static final long T0 = 1_000_000L;
     private static final long AFTER_THE_OMISSION_GRACE = T0 + AlertManager.DRAIN_OMISSION_GRACE_MS;
 
-    private record World(MembershipFsm fsm, AlertManager alerts, ClusterEventAggregator aggregator) {
+    private record World(MembershipFsm fsm, AlertManager alerts, ClusterEventAggregator aggregator, List<Object> warnings) {
         Predicate<NodeId> drainEnded() {
             return DrainAssembly.nodeReadyAgain(() -> Map.of()).or(DrainAssembly.nodeUntracked(fsm));
         }
@@ -78,7 +80,8 @@ class PlannedDepartureMarkWindowTest {
         var fsm = MembershipFsm.membershipFsm();
         var alerts = alertManager();
         var aggregator = Mockito.mock(ClusterEventAggregator.class);
-        var notifier = NodeDepartureNotifier.nodeDepartureNotifier(aggregator, alerts, SELF, OperatorWarningSink.handingOffTo(_ -> {}));
+        var warnings = new ArrayList<Object>();
+        var notifier = NodeDepartureNotifier.nodeDepartureNotifier(aggregator, alerts, SELF, OperatorWarningSink.handingOffTo(warnings::add));
 
         fsm.onReachableDeath(notifier::onConfirmedDeparture);
         fsm.onNeverReachableDeath(notifier::onNeverJoined);
@@ -86,10 +89,12 @@ class PlannedDepartureMarkWindowTest {
         if (everReachable) {
             fsm.onSwimHealthy(NODE, 1L);
         } else {
-            fsm.onPeerConnected(NODE);
+            // `onPeerConnected` latches `everReachable` (PeerConnected -> latchReachable), which would make the death a REACHABLE one.
+            // A disconnect creates the tracking and leaves the latch unset, so the join-grace reap takes the never-reachable edge.
+            fsm.onPeerDisconnected(NODE);
         }
 
-        return new World(fsm, alerts, aggregator);
+        return new World(fsm, alerts, aggregator, warnings);
     }
 
     @SuppressWarnings("unchecked")
@@ -198,7 +203,12 @@ class PlannedDepartureMarkWindowTest {
     private World r1NeverReachableRun() {
         var w = world(false);
 
-        return r1Run(w, () -> w.fsm().onJoinGraceExpired(NODE));
+        var run = r1Run(w, () -> w.fsm().onJoinGraceExpired(NODE));
+
+        assertThat(w.warnings()).as("instrument: the never-joined consumer ran (node-never-joined raised once)").hasSize(1);
+        Mockito.verifyNoInteractions(w.aggregator());
+
+        return run;
     }
 
     /// Red when: the mark and stamp re-created after their consumer ran outlive the node (a tracked DEAD node is never drain-ended,
