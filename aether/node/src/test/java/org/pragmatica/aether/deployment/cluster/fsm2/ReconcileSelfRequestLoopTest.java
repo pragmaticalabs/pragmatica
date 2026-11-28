@@ -79,29 +79,32 @@ class ReconcileSelfRequestLoopTest {
         assertThat(w.present(new ActivationDirectiveKey(core))).as("a superseded core gets no directive").isFalse();
     }
 
-    // Red when: a pass re-evaluating a non-assignable core join that no receipt holds back requests its own successor (Directory.assignCore:
-    // the join is NOT held back, so every pass reaches it; the production input that the guard in Reconcile.request refuses).
+    // Red when: the pass that re-evaluates a released join requests its own successor (Directory.assignCore, a non-assignable id): the receipt's
+    // removal wakes the held-back join, the join's evaluation withholds the issue (a seed core gets no directive) and so changes nothing a later pass reads.
     @Test
-    void seedCoreWithNoReceipt_nodeJoinedDrainsTheMailbox() {
+    void seedCoreWhoseReceiptIsRemoved_theWakePassDrainsTheMailbox() {
         var core = node("seed-core-15");
-        var w = MbWorld.worldWithSeeds(Set.of(core), CORE_1, CORE_2, CORE_3).activate();
+        var w = seedCoreAfterDirectiveRemoval(core);
 
-        assertThatCode(() -> w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)))).as("the mailbox drains: a pass queues no pass of its own")
-                                                                                                    .doesNotThrowAnyException();
-        w.h.advanceBySeconds(10);
+        assertThatCode(() -> releaseHeldJoin(w, core)).as("the mailbox drains: the wake pass queues no pass of its own").doesNotThrowAnyException();
         assertThat(w.present(new ActivationDirectiveKey(core))).as("a seed core gets no directive").isFalse();
     }
 
     // Red when: as above, for a superseded id.
     @Test
-    void supersededCoreWithNoReceipt_nodeJoinedDrainsTheMailbox() {
+    void supersededCoreWhoseReceiptIsRemoved_theWakePassDrainsTheMailbox() {
         var core = node("superseded-core-16");
-        var w = MbWorld.world(CORE_1, CORE_2, CORE_3).seams(seams -> seams.withSuperseded(Set.of(core))).activate();
+        var w = supersededCoreAfterDirectiveRemoval(core);
 
-        assertThatCode(() -> w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)))).as("the mailbox drains: a pass queues no pass of its own")
-                                                                                                    .doesNotThrowAnyException();
-        w.h.advanceBySeconds(10);
+        assertThatCode(() -> releaseHeldJoin(w, core)).as("the mailbox drains: the wake pass queues no pass of its own").doesNotThrowAnyException();
         assertThat(w.present(new ActivationDirectiveKey(core))).as("a superseded core gets no directive").isFalse();
+    }
+
+    private static void releaseHeldJoin(MbWorld w, NodeId core) {
+        w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)));
+        w.h.advanceBySeconds(10);
+        w.h.seedRemove(new DirectiveReceiptKey(core));
+        w.h.drain();
     }
 
     // Red when: the fix drains the mailbox by dropping the held join, so the receipt's removal (Handlers:150) never issues it.
