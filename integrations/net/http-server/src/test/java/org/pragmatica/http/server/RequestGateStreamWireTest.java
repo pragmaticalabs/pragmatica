@@ -18,7 +18,6 @@ package org.pragmatica.http.server;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -91,13 +90,13 @@ class RequestGateStreamWireTest {
     }
 
     private void start() {
-        var config = HttpServerConfig.httpServerConfig("stream-gate", freeTcpPort()).withClassifier(classifier);
+        var config = HttpServerConfig.httpServerConfig("stream-gate", 0).withClassifier(classifier);
 
-        port = config.port();
         server = (NettyHttpServer) NettyHttpServer.create(config,
                                                           (_, response) -> response.okText("aggregated"))
                                                   .await(timeSpan(10).seconds())
                                                   .unwrap();
+        port = server.port();
     }
 
     @AfterEach
@@ -493,13 +492,5 @@ class RequestGateStreamWireTest {
         }
 
         return out.toString(StandardCharsets.ISO_8859_1);
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
     }
 }

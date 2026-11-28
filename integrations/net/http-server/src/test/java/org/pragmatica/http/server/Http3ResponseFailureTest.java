@@ -17,7 +17,6 @@
 package org.pragmatica.http.server;
 
 import java.io.IOException;
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
@@ -261,11 +260,9 @@ class Http3ResponseFailureTest {
     }
 
     private void start(BiConsumer<HttpRequest, ResponseWriter> handler, Option<Supplier<ChannelHandler>> interceptor) {
-        port = freeUdpPort();
-
         var group = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
 
-        server = Http3Server.bind(HttpServerConfig.httpServerConfig("h3-failure", port),
+        server = Http3Server.bind(HttpServerConfig.httpServerConfig("h3-failure", 0),
                                   QuicSslContextFactory.createSelfSignedServer(Http3.supportedApplicationProtocols())
                                                        .flatMap(LiveTls::liveQuicTls)
                                                        .unwrap(),
@@ -275,6 +272,7 @@ class Http3ResponseFailureTest {
                                   interceptor)
                             .await(timeSpan(10).seconds())
                             .unwrap();
+        port = server.port();
     }
 
     private record Outcome(String status, String end, long elapsedMs, int headersFrames) {}
@@ -359,14 +357,6 @@ class Http3ResponseFailureTest {
         public void channelInactive(ChannelHandlerContext ctx) {
             end.complete("inactive");
             ctx.fireChannelInactive();
-        }
-    }
-
-    private static int freeUdpPort() {
-        try (var socket = new DatagramSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new AssertionError(e);
         }
     }
 }

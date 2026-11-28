@@ -15,7 +15,6 @@
  */
 package org.pragmatica.http.server;
 
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
@@ -105,14 +104,9 @@ public final class StreamingIngestProbe {
     }
 
     private static String overHttp1(RequestClassifier classifier, long size) throws Exception {
-        int port;
-
-        try (var probe = new ServerSocket(0)) {
-            port = probe.getLocalPort();
-        }
-
-        var config = HttpServerConfig.httpServerConfig("probe-h1", port).withClassifier(classifier);
+        var config = HttpServerConfig.httpServerConfig("probe-h1", 0).withClassifier(classifier);
         var server = NettyHttpServer.create(config, (_, writer) -> writer.okText("aggregated")).await(timeSpan(10).seconds()).unwrap();
+        var port = server.port();
 
         try (var socket = new Socket("127.0.0.1", port)) {
             socket.setSoTimeout(120_000);

@@ -16,8 +16,6 @@
 
 package org.pragmatica.http.server;
 
-import java.io.IOException;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -52,17 +50,19 @@ class HttpServerTlsStartupTest {
 
     /// RED at rc4: the failed TLS build was swallowed and the listener opened in plain text.
     @Test
-    void start_unbuildableTls_failsWithTypedCauseNamingTlsAndConfig() {
-        var port = freeTcpPort();
-        var outcome = HttpServer.httpServer(brokenTls("mgmt-tls", port), (_, writer) -> writer.okText("must not serve"))
-                                .await(timeSpan(WAIT_MS).millis());
+    void start_unbuildableTls_failsWithTypedCauseNamingTlsAndConfig() throws Exception {
+        try (var held = HeldPort.tcp()) {
+            var port = held.getLocalPort();
+            var outcome = HttpServer.httpServer(brokenTls("mgmt-tls", port), (_, writer) -> writer.okText("must not serve"))
+                                    .await(timeSpan(WAIT_MS).millis());
 
-        outcome.onSuccess(HttpServer::stop);
-        assertThat(outcome.isFailure()).as("startup must fail, not fall back to plain HTTP").isTrue();
-        outcome.onFailure(cause -> {
-            assertThat(cause).isInstanceOf(HttpServerError.TlsFailed.class);
-            assertThat(cause.message()).contains("TLS").contains("mgmt-tls").contains("port " + port);
-        });
+            outcome.onSuccess(HttpServer::stop);
+            assertThat(outcome.isFailure()).as("startup must fail, not fall back to plain HTTP").isTrue();
+            outcome.onFailure(cause -> {
+                assertThat(cause).isInstanceOf(HttpServerError.TlsFailed.class);
+                assertThat(cause.message()).contains("TLS").contains("mgmt-tls").contains("port " + port);
+            });
+        }
     }
 
     /// RED at rc4 (the plain-HTTP listener answers): the refusal precedes the bind. The test HOLDS the port, so a server that
@@ -83,21 +83,25 @@ class HttpServerTlsStartupTest {
 
     /// Owned event loops are released before the TLS failure is reported, like a failed bind.
     @Test
-    void createOwning_unbuildableTls_terminatesOwnedGroupsBeforeReporting() {
+    void createOwning_unbuildableTls_terminatesOwnedGroupsBeforeReporting() throws Exception {
         EventLoopGroup boss = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         EventLoopGroup worker = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         var groups = Set.of(boss, worker);
         var terminatedAtFailure = new AtomicReference<Boolean>();
-        var outcome = NettyHttpServer.createOwning(brokenTls("owning-tls", freeTcpPort()), (_, _) -> {}, boss, worker)
-                                     .fold(result -> {
-                                         result.onFailure(_ -> terminatedAtFailure.set(groups.stream()
-                                                                                              .allMatch(EventLoopGroup::isTerminated)));
-                                         return Promise.resolved(result);
-                                     })
-                                     .await(timeSpan(WAIT_MS).millis());
 
-        assertThat(outcome.isFailure()).as("control: startup refused").isTrue();
-        outcome.onFailure(cause -> assertThat(cause).isInstanceOf(HttpServerError.TlsFailed.class));
+        try (var held = HeldPort.tcp()) {
+            var outcome = NettyHttpServer.createOwning(brokenTls("owning-tls", held.getLocalPort()), (_, _) -> {}, boss, worker)
+                                         .fold(result -> {
+                                             result.onFailure(_ -> terminatedAtFailure.set(groups.stream()
+                                                                                                  .allMatch(EventLoopGroup::isTerminated)));
+                                             return Promise.resolved(result);
+                                         })
+                                         .await(timeSpan(WAIT_MS).millis());
+
+            assertThat(outcome.isFailure()).as("control: startup refused").isTrue();
+            outcome.onFailure(cause -> assertThat(cause).isInstanceOf(HttpServerError.TlsFailed.class));
+        }
+
         assertThat(terminatedAtFailure.get()).as("owned groups terminated when the failure was reported").isTrue();
     }
 
@@ -134,21 +138,23 @@ class HttpServerTlsStartupTest {
 
     /// Each half valid, the key from another certificate: the context would build and then complete no handshake.
     @Test
-    void start_keyDoesNotMatchCertificate_failsInsteadOfOpeningADeadTlsListener() {
+    void start_keyDoesNotMatchCertificate_failsInsteadOfOpeningADeadTlsListener() throws Exception {
         var certificateOwner = bundle("startup-cert-node");
         var keyOwner = bundle("startup-key-node");
         var identity = new TlsConfig.Identity.FromProvider(certificateOwner.certificatePem(), keyOwner.privateKeyPem());
-        var port = freeTcpPort();
-        var config = HttpServerConfig.httpServerConfig("mismatch-tls", port)
-                                     .withTls(new TlsConfig.Server(identity, org.pragmatica.lang.Option.none()));
-        var outcome = HttpServer.httpServer(config, (_, writer) -> writer.okText("must not serve")).await(timeSpan(WAIT_MS).millis());
 
-        outcome.onSuccess(HttpServer::stop);
-        assertThat(outcome.isFailure()).as("startup must refuse the mismatched pair").isTrue();
-        outcome.onFailure(cause -> {
-            assertThat(cause).isInstanceOf(HttpServerError.TlsFailed.class);
-            assertThat(cause.message()).contains("does not match");
-        });
+        try (var held = HeldPort.tcp()) {
+            var config = HttpServerConfig.httpServerConfig("mismatch-tls", held.getLocalPort())
+                                         .withTls(new TlsConfig.Server(identity, org.pragmatica.lang.Option.none()));
+            var outcome = HttpServer.httpServer(config, (_, writer) -> writer.okText("must not serve")).await(timeSpan(WAIT_MS).millis());
+
+            outcome.onSuccess(HttpServer::stop);
+            assertThat(outcome.isFailure()).as("startup must refuse the mismatched pair").isTrue();
+            outcome.onFailure(cause -> {
+                assertThat(cause).isInstanceOf(HttpServerError.TlsFailed.class);
+                assertThat(cause.message()).contains("does not match");
+            });
+        }
     }
 
     private static org.pragmatica.net.tcp.security.CertificateBundle bundle(String nodeId) {
@@ -156,13 +162,5 @@ class HttpServerTlsStartupTest {
                                                                             .unwrap()
                                                                             .issueCertificate(nodeId, "localhost")
                                                                             .unwrap();
-    }
-
-    private static int freeTcpPort() {
-        try (var socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        }
     }
 }

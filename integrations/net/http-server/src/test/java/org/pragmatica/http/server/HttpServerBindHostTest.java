@@ -45,6 +45,7 @@ import org.pragmatica.http.HttpRequest;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.QuicSslContextFactory;
+import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assumptions.assumeThat;
@@ -198,20 +199,24 @@ class HttpServerBindHostTest {
         /// reports, and nothing listens on the port. Bind only: no packet leaves the machine.
         @Test
         void notOurAddress_failsTheBind_namingTheHost_andNothingListens() throws IOException {
-            var port = freeTcpPort();
-            var boss = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
-            var worker = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
-            var outcome = NettyHttpServer.createOwning(HttpServerConfig.httpServerConfig("bind-h1-not-ours", port)
-                                                                       .withBindHost(NOT_OURS),
-                                                       ANSWER_OK,
-                                                       boss,
-                                                       worker)
-                                         .await(timeSpan(10).seconds());
+            // #1826: the port is held from the pick until just before the probe, so nothing else can take it while the start fails
+            try (var held = HeldPort.tcp()) {
+                var port = held.getLocalPort();
+                var boss = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+                var worker = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
+                var outcome = NettyHttpServer.createOwning(HttpServerConfig.httpServerConfig("bind-h1-not-ours", port)
+                                                                           .withBindHost(NOT_OURS),
+                                                           ANSWER_OK,
+                                                           boss,
+                                                           worker)
+                                             .await(timeSpan(10).seconds());
 
-            assertThat(outcome.isFailure()).as("the start fails").isTrue();
-            outcome.onFailure(cause -> assertBindFailedNaming(cause, NOT_OURS, port));
-            assertThat(Set.<EventLoopGroup> of(boss, worker)).allMatch(EventLoopGroup::isTerminated);
-            assertThat(heldOnTcp(InetAddress.getLoopbackAddress(), port)).as("nothing is listening").isFalse();
+                assertThat(outcome.isFailure()).as("the start fails").isTrue();
+                outcome.onFailure(cause -> assertBindFailedNaming(cause, NOT_OURS, port));
+                assertThat(Set.<EventLoopGroup> of(boss, worker)).allMatch(EventLoopGroup::isTerminated);
+                held.close();
+                assertThat(heldOnTcp(InetAddress.getLoopbackAddress(), port)).as("nothing is listening").isFalse();
+            }
         }
 
         /// A blank host would resolve to loopback (`InetAddress.getByName("")`); it is refused instead, so a stray empty setting never reads as
@@ -292,21 +297,25 @@ class HttpServerBindHostTest {
         /// no listener (the port on loopback can be bound, which a surviving listener would prevent).
         @Test
         void notOurAddress_failsTheBind_namingTheHost_andNothingListens() throws IOException {
-            var port = freeUdpPort();
-            var group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
-            var outcome = Http3Server.bind(HttpServerConfig.httpServerConfig("bind-h3-not-ours", port)
-                                                           .withBindHost(NOT_OURS),
-                                           quicSsl(),
-                                           ANSWER_OK,
-                                           group,
-                                           true)
-                                     .mapToUnit()
-                                     .await(timeSpan(10).seconds());
+            // #1826: the port is held from the pick until just before the probe, so nothing else can take it while the start fails
+            try (var held = HeldPort.udp(InetAddress.getLoopbackAddress())) {
+                var port = held.getLocalPort();
+                var group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+                var outcome = Http3Server.bind(HttpServerConfig.httpServerConfig("bind-h3-not-ours", port)
+                                                               .withBindHost(NOT_OURS),
+                                               quicSsl(),
+                                               ANSWER_OK,
+                                               group,
+                                               true)
+                                         .mapToUnit()
+                                         .await(timeSpan(10).seconds());
 
-            assertThat(outcome.isFailure()).as("the start fails").isTrue();
-            outcome.onFailure(cause -> assertBindFailedNaming(cause, NOT_OURS, port));
-            assertThat(group.isTerminated()).as("the owned group is terminated when the failure is reported").isTrue();
-            assertThat(heldOnUdp(InetAddress.getLoopbackAddress(), port)).as("nothing is listening").isFalse();
+                assertThat(outcome.isFailure()).as("the start fails").isTrue();
+                outcome.onFailure(cause -> assertBindFailedNaming(cause, NOT_OURS, port));
+                assertThat(group.isTerminated()).as("the owned group is terminated when the failure is reported").isTrue();
+                held.close();
+                assertThat(heldOnUdp(InetAddress.getLoopbackAddress(), port)).as("nothing is listening").isFalse();
+            }
         }
 
         private static LiveTls<QuicSslContext> quicSsl() {
@@ -329,13 +338,6 @@ class HttpServerBindHostTest {
                 return true;
             }
         }
-
-        /// A UDP port that was free a moment ago (the TCP probe below says nothing about UDP).
-        private static int freeUdpPort() throws IOException {
-            try (var probe = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
-                return probe.getLocalPort();
-            }
-        }
     }
 
     /// Whether something holds `address:port` for TCP: the kernel refuses a second listener on it. Decided by the
@@ -345,13 +347,6 @@ class HttpServerBindHostTest {
             return false;
         } catch (BindException _) {
             return true;
-        }
-    }
-
-    /// A port that was free a moment ago; the bind under test fails before taking it.
-    private static int freeTcpPort() throws IOException {
-        try (var probe = new ServerSocket(0)) {
-            return probe.getLocalPort();
         }
     }
 
