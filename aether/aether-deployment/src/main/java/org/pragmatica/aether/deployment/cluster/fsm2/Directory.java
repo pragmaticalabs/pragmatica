@@ -22,9 +22,11 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -288,13 +290,39 @@ public sealed interface Directory {
                                              ActivationDirectiveValue directive,
                                              List<KVCommand.Mutation<AetherKey, AetherValue>> before) {
         var key = new ActivationDirectiveKey(node);
+        var issued = issue(m, node, directive);
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>(before);
 
-        mutations.add(new KVCommand.Mutation<>(key, Option.none(), Option.some((AetherValue) directive)));
-        Outbox.direct(m,
-                      TxDraft.draft(SubmitKind.DIRECTIVE, key, mutations).withNode(node));
+        mutations.addAll(issued);
 
-        return m;
+        return issued.isEmpty()
+               ? m
+               : Outbox.direct(m,
+                               TxDraft.draft(SubmitKind.DIRECTIVE, key, mutations).withNode(node));
+    }
+
+    /// #3828 (design 4.2): the only code that constructs a mutation of an `ActivationDirectiveKey` with a present replacement. It returns the
+    /// directive's mutation together with its receipt's (expecting the receipt absent, so an issue racing a present receipt is refused by
+    /// the applier), or nothing when `mayIssue` is false: a withheld issue is retried by the pending join, never half-written.
+    static List<KVCommand.Mutation<AetherKey, AetherValue>> issue(ClusterModel m,
+                                                                  NodeId node,
+                                                                  ActivationDirectiveValue directive) {
+        return mayIssue(m.receipts, node)
+               ? List.of(directiveMutation(node, directive), receiptMutation(node, directive.role()))
+               : List.of();
+    }
+
+    /// #3828 (ruling S2): no receipt binds `node`. It reads the receipt mirror only, a committed KV fact: its signature cannot name the
+    /// leader's token registry (`Admission`, `AdmissionSeam`, `BootTokens`).
+    static boolean mayIssue(PMap<NodeId, DirectiveReceiptValue> receipts, NodeId node) {
+        return receipts.get(node)
+                       .isEmpty();
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> receiptMutation(NodeId node, String role) {
+        return new KVCommand.Mutation<>(new DirectiveReceiptKey(node),
+                                        Option.none(),
+                                        Option.some((AetherValue) DirectiveReceiptValue.directiveReceiptValue(role)));
     }
 
     /// A DIRECTIVE transaction that writes `node`'s directive is waiting to be sent or to be settled: a second one would expect the
@@ -657,10 +685,16 @@ public sealed interface Directory {
 
     /// Appends `node`'s directive to the minting draft; the draft keeps its first worker as `node` (see `directiveInFlight`).
     private static ClusterModel joinMint(ClusterModel m, TxDraft draft, NodeId node, String communityId) {
+        var issued = issue(m, node, ActivationDirectiveValue.worker(communityId, ""));
+
+        if (issued.isEmpty()) {
+            return m;
+        }
+
         var joined = new ArrayList<>(draft.mutations());
         var next = new ArrayList<>(m.outbox);
 
-        joined.add(directiveMutation(node, communityId));
+        joined.addAll(issued);
         next.set(next.indexOf(draft),
                  new TxDraft(draft.kind(),
                              draft.key(),
@@ -675,7 +709,7 @@ public sealed interface Directory {
         return m;
     }
 
-    /// The WORKER directive's mutation: the key expected absent.
+    /// A directive's mutation: the key expected absent. Built only for `issue`, which pairs it with the receipt's.
     ///
     /// ```tla DirectiveReceipt:Issue
     /// \* W16, W6: arm J-4 of `join` (read: mirror). The code today is FACT = "none": the directive alone, expecting it absent,
@@ -686,10 +720,11 @@ public sealed interface Directory {
     ///   /\ Submit(IssueTx(L, IF FACT = "arm2" THEN M(L).rcpt ELSE 0, IF FACT = "arm2" THEN view[L] ELSE IF Receipts THEN 1 ELSE 0))
     ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
     /// ```
-    private static KVCommand.Mutation<AetherKey, AetherValue> directiveMutation(NodeId node, String communityId) {
+    private static KVCommand.Mutation<AetherKey, AetherValue> directiveMutation(NodeId node,
+                                                                                ActivationDirectiveValue directive) {
         return new KVCommand.Mutation<>(new ActivationDirectiveKey(node),
                                         Option.none(),
-                                        Option.some((AetherValue) ActivationDirectiveValue.worker(communityId, "")));
+                                        Option.some((AetherValue) directive));
     }
 
     /// The WORKER directive, after `before` (the community mint, when this write mints it), guarded by the cluster config and by the
@@ -699,6 +734,7 @@ public sealed interface Directory {
                                                String communityId,
                                                Option<CommunityValue> community,
                                                List<KVCommand.Mutation<AetherKey, AetherValue>> before) {
+        var issued = issue(m, node, ActivationDirectiveValue.worker(communityId, ""));
         var mutations = new ArrayList<>(before);
         var directiveKey = new ActivationDirectiveKey(node);
         var guards = List.<KVCommand.ReadWitness<AetherKey>> of(new KVCommand.ReadWitness<>(ClusterConfigKey.CURRENT,
@@ -706,12 +742,14 @@ public sealed interface Directory {
                                                                 new KVCommand.ReadWitness<>(new CommunityKey(communityId),
                                                                                             community.map(v -> (Object) v)));
 
-        mutations.add(directiveMutation(node, communityId));
+        mutations.addAll(issued);
 
-        return Outbox.direct(m,
-                             TxDraft.draft(SubmitKind.DIRECTIVE, directiveKey, mutations)
-                                    .withGuards(guards)
-                                    .withNode(node));
+        return issued.isEmpty()
+               ? m
+               : Outbox.direct(m,
+                               TxDraft.draft(SubmitKind.DIRECTIVE, directiveKey, mutations)
+                                      .withGuards(guards)
+                                      .withNode(node));
     }
 
     record unused() implements Directory {}

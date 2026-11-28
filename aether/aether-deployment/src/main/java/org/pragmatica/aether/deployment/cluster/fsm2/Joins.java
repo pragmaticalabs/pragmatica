@@ -336,8 +336,10 @@ public sealed interface Joins {
         return m;
     }
 
+    /// #3828: a directive in flight keeps the join pending, and so does a withheld issue (a receipt binds the node id, so `Directory.issue`
+    /// queued nothing): the join is retried each reconcile pass and is issued once the receipt is retired, instead of being dropped.
     private static ClusterModel trackIfQueued(ClusterModel m, NodeId node, PendingJoin join) {
-        return Directory.directiveInFlight(m, node)
+        return Directory.directiveInFlight(m, node) || !Directory.mayIssue(m.receipts, node)
                ? track(m, node, join)
                : m;
     }
