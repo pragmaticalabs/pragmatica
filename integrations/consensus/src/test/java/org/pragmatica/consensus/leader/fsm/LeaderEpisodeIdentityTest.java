@@ -280,7 +280,7 @@ class LeaderEpisodeIdentityTest {
                                              AtomicInteger ran) {
         var dormant = contextOver(fsm);
 
-        armed.set(dormant.ctx().unentered().serialized(ran::incrementAndGet));
+        armed.set(dormant.ctx().entryEpisode(null).serialized(ran::incrementAndGet));
 
         return dormant;
     }

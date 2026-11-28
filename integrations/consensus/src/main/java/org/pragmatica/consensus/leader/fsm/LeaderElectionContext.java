@@ -911,7 +911,7 @@ public final class LeaderElectionContext {
     }
 
     private void dispatchTransportView(TransportView view) {
-        dispatchConfined(new ClusterFsmEvent.NodeAdded(self, view.topology(), view.sequence()));
+        nodeLifetime.dispatch(new ClusterFsmEvent.NodeAdded(self, view.topology(), view.sequence()));
     }
 
     private boolean applyTopology(List<NodeId> topology, long sequence) {
@@ -1303,11 +1303,6 @@ public final class LeaderElectionContext {
         return handleOver(Option.<EpisodeIdentity> option(suspicion));
     }
 
-    /// The handle of a state that was never entered: nothing it arms can run.
-    EpisodeHandle unentered() {
-        return new EpisodeHandle(NEVER);
-    }
-
     private EpisodeHandle handleOver(Option<EpisodeIdentity> identity) {
         return new EpisodeHandle(identity.onEmpty(this::refuseNullIdentity).or(NEVER));
     }
@@ -1459,8 +1454,9 @@ public final class LeaderElectionContext {
         return refusedDispatches.get();
     }
 
-    /// #3605 round-4 ruling: the ONE FSM dispatch of leader code ([Inbound#submit], the stop, and `dispatchSelf` in the
-    /// states all go through it). GUARANTEE: no leader-code dispatch runs off the node's serial drainer; one that
+    /// #3605 round-4 ruling: the ONE FSM dispatch of leader code. It is private (#3846): [Inbound#submit], the stop and
+    /// [EpisodeHandle#dispatch] (through [#dispatchIfLive]) are its only callers, so no code of the package reaches it
+    /// without an episode or the inbound grant. GUARANTEE: no leader-code dispatch runs off the node's serial drainer; one that
     /// would is refused before it reaches the FSM. MECHANISM: the caller must be the drainer
     /// ([SerialExecutor#isConfined]); otherwise this logs the breach, counts it ([#confinementBreachesForTest]) and
     /// throws [IllegalStateException] naming the rule and the calling thread (its id, and its name when it has one:
@@ -1469,7 +1465,7 @@ public final class LeaderElectionContext {
     /// refusal on a scheduler thread is logged by the scheduler and by Promise at WARN/ERROR without the rule context,
     /// so this ERROR line and the count are what carry the rule.
     @Contract
-    void dispatchConfined(ClusterFsmEvent event) {
+    private void dispatchConfined(ClusterFsmEvent event) {
         if (!serial.isConfined()) {
             throw confinementBreach(event);
         }

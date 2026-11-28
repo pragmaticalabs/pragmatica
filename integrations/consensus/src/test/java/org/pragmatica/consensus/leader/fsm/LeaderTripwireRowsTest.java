@@ -9,7 +9,6 @@ package org.pragmatica.consensus.leader.fsm;
 import java.util.List;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,8 +35,8 @@ class LeaderTripwireRowsTest {
     private static final String ATOMIC = "java.util.concurrent.atomic.AtomicReference";
     private static final String STATE = "LeaderElectionState";
 
-    /// One tripwire row of memo r3 section 4. `code` compiles at the head (ENABLED tripwire) and must not compile once the
-    /// flipping `lane` has landed (the `@Disabled` twin): the refusal must carry every one of `fragments` in one message, so a
+    /// One tripwire row of memo r3 section 4. `code` compiled at lane A's head and must not compile now that the
+    /// flipping `lane` has landed (the twin, enabled for every lane since lane F): the refusal must carry every one of `fragments` in one message, so a
     /// red that comes from a broken probe does not pass as the rule. `control` is the same shape through a member that
     /// stays, compiled in the same package, so a refusal comes from the removed member and not from the probe's class path.
     /// `requiredLineAbsent`, when set, is text the javac `required:` line of a constructor refusal must not mention.
@@ -139,15 +138,7 @@ class LeaderTripwireRowsTest {
         assertThat(TRIPWIRES).as("the 14 rows of the lane A tripwire list").hasSize(14);
     }
 
-    // ENABLED tripwires: the head's behaviour. A flipping lane deletes its method, enables its twin, drops nothing else.
-
-    @ParameterizedTest
-    @MethodSource("laneFRows")
-    void tripwireLaneF_atHead_compiles(TripwireRow row) throws Exception {
-        assertCompilesAtHead(row, "tripwireLaneF_underInvE_doesNotCompile");
-    }
-
-    // The real assertions, @Disabled until the named lane lands the change.
+    // The real assertions: each lane's rows must not compile under INV-E (every flipping lane has landed).
 
     @ParameterizedTest
     @MethodSource("laneStRows")
@@ -167,19 +158,10 @@ class LeaderTripwireRowsTest {
         assertRefusedUnderInvE(row);
     }
 
-    @Disabled("lane F: enable when dispatchConfined is private and unentered() is deleted (K15a, K21, K23a)")
     @ParameterizedTest
     @MethodSource("laneFRows")
     void tripwireLaneF_underInvE_doesNotCompile(TripwireRow row) throws Exception {
         assertRefusedUnderInvE(row);
-    }
-
-    private static void assertCompilesAtHead(TripwireRow row, String twin) throws Exception {
-        var errors = compile(row.head() + "  " + row.code() + "\n}\n");
-
-        assertThat(errors).as("tripwire " + row.id() + " no longer compiles: lane " + row.lane() + " has landed its change. Enable " + twin
-                              + ", delete this lane's atHead_compiles method, and leave the other lanes' rows alone. javac said: " + errors)
-                  .isEmpty();
     }
 
     private static void assertRefusedUnderInvE(TripwireRow row) throws Exception {

@@ -38,7 +38,8 @@ class LeaderSinkScanTest {
 
     /// Head set. `serial.execute`: EpisodeHandle.serialized x2, Inbound.serially, Inbound.stop, submitInOrder (r3846p F3).
     /// `fsm.dispatch`: dispatchConfined only. `followUp`: the five hook sites of r3846p F1 plus `fsm.followUp` in
-    /// followUpIfLive. Entries leave with lanes C, St and F.
+    /// followUpIfLive. Entries left with lanes C, St and F. Lane F: `dispatchTransportView > dispatch` is the node lifetime's
+    /// own handle (`nodeLifetime.dispatch`, the same `EpisodeHandle.dispatch` shape as the State rows), no longer a wrapper row.
     /// Lane C2 adds `LeaderPreVote.verdict > dispatch`: the scan reads call names, and that call is `EpisodeHandle.dispatch` (the
     /// suspicion handle's own route, which reaches the FSM only through `dispatchIfLive`, a WRAPPER_SET row), not `Fsm.dispatch`.
     /// Lane St's calls through the episode in scope (`handlerEpisode(tx)`, `entryEpisode`) are the same shape and joined this set the
@@ -48,6 +49,7 @@ class LeaderSinkScanTest {
                                                                        Map.entry(CTX_KEY + "Inbound.stop > execute", 1),
                                                                        Map.entry(CTX_KEY + "submitInOrder > execute", 1),
                                                                        Map.entry(CTX_KEY + "dispatchConfined > dispatch", 1),
+                                                                       Map.entry(CTX_KEY + "dispatchTransportView > dispatch", 1),
                                                                        Map.entry(CTX_KEY + "followUpIfLive > followUp", 1),
                                                                        Map.entry(STATE_KEY + "AwaitingKvSync.onEntered > followUp", 1),
                                                                        Map.entry(STATE_KEY + "Led.leftTheViewOnLocalEntry > followUp", 1),
@@ -67,8 +69,7 @@ class LeaderSinkScanTest {
                                                                        Map.entry(STATE_KEY + "sendProposal > dispatch", 3));
 
     /// The in-leader wrappers that reach `Fsm.dispatch` (memo S1(b)); lanes C, St and F delete them one by one (lane C1 adds `dispatchIfLive`, the handle's own route, INV-E P3).
-    private static final Map<String, Integer> WRAPPER_SET = Map.ofEntries(Map.entry(CTX_KEY + "dispatchTransportView > dispatchConfined", 1),
-                                                                          Map.entry(CTX_KEY + "shutdownInOrder > dispatchConfined", 1),
+    private static final Map<String, Integer> WRAPPER_SET = Map.ofEntries(Map.entry(CTX_KEY + "shutdownInOrder > dispatchConfined", 1),
                                                                           Map.entry(CTX_KEY + "dispatchIfLive > dispatchConfined", 1),
                                                                           Map.entry(CTX_KEY + "submitInOrder > dispatchConfined", 2));
 

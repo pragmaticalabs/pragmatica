@@ -36,6 +36,8 @@
 /// difference is a `Led` holding a FIX-1 out-of-view leader (`cluster` mode) across the sequence bump, which is benign
 /// for `VotingInView`; a view whose content differs is dispatched to the FSM and modelled as `V_View`); and,
 /// without the fix `serial`, every handler but the push's admission stays one atomic step.
+/// A timer, completion, follow-up or event is ADMITTED into the order only through its episode's handle, and only while
+/// that episode is current (#3846, INV-E), so an action is enabled by `st` alone.
 ///
 /// ```tla LeaderAdmission:head
 /// EXTENDS Naturals, FiniteSets

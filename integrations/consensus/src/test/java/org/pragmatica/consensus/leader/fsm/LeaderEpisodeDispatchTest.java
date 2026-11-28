@@ -124,14 +124,13 @@ class LeaderEpisodeDispatchTest {
     }
 
     @Test
-    void isCurrent_isFalseForAHandleOverAnEndedLifetime_andForAnUnenteredState() {
+    void isCurrent_isFalseForAHandleOverAnEndedLifetime() {
         start();
         var ended = OwnerLifetime.ownerLifetime();
 
         ended.end();
 
         assertThat(ctx.entryEpisode(ended).isCurrent()).as("a handle over an ended lifetime is current").isFalse();
-        assertThat(ctx.unentered().isCurrent()).as("an unentered state's handle is current").isFalse();
     }
 
     // ---- handlerEpisode ----

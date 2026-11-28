@@ -20,7 +20,6 @@ import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.TransitionRequest;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,9 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// `org.pragmatica.consensus.leader` and `.leader.fsm`, from the compiled-classes directory.
 ///
 /// CEN-1 (a field whose generic type mentions the authority set), CEN-2 (a non-private method returning it without taking
-/// it) and CEN-3 (four visibility clauses) are RATCHETED: the test asserts the EXACT head set, not the empty set. A lane
-/// may only remove entries from [#HEAD_SET]: a new violation is red, and so is a fixed violation whose entry was not
-/// removed. Lane F reaches the empty set, enables [#census_isEmpty_laneF] and deletes the constant.
+/// it) and CEN-3 (four visibility clauses) must report nothing: the ratchet that counted down to this (#3846 lanes A to F)
+/// is gone, [#census_isEmpty] asserts the empty set.
 ///
 /// CEN-3 keys carry the member's modifiers, so a clause whose member changes shape without leaving the set (a `final`
 /// added to `claimInbound`) is a changed key: red, with a mutant per clause (E07 `claimInbound`, E08 `dispatchConfined`,
@@ -83,69 +81,9 @@ class LeaderAuthorityCensusTest {
     /// Members that are allowed AND do not propagate: holding `ctx` is not holding the grant.
     private static final Set<String> NO_PROPAGATE = Set.of("LeaderElectionContext.claimInbound()");
 
-    /// The head set, computed by lane A at its head and committed as a literal. A lane removes entries; it never adds one.
-    private static final List<String> HEAD_SET = List.of(
-        "CEN-1 LeaderElectionContext.Entry.this$0",
-        "CEN-1 LeaderElectionContext.EpisodeHandle.this$0",
-        "CEN-1 LeaderElectionContext.Inbound.this$0",
-        "CEN-1 LeaderElectionContext.dormant",
-        "CEN-1 LeaderElectionContext.quorumLost",
-        "CEN-1 LeaderElectionContext.stopped",
-        "CEN-1 LeaderElectionFsm.FsmWithContext.context",
-        "CEN-1 LeaderElectionState.AwaitingKvSync.ctx",
-        "CEN-1 LeaderElectionState.Dormant.ctx",
-        "CEN-1 LeaderElectionState.Electing.ctx",
-        "CEN-1 LeaderElectionState.Led.ctx",
-        "CEN-1 LeaderElectionState.Passive.ctx",
-        "CEN-1 LeaderElectionState.QuorumLost.ctx",
-        "CEN-1 LeaderElectionState.QuorumWaiting.ctx",
-        "CEN-1 LeaderElectionState.ReElecting.ctx",
-        "CEN-1 LeaderElectionState.Stopped.ctx",
-        "CEN-1 LeaderManager.FsmBackedLeaderManager.context",
-        "CEN-1 LeaderPreVote.ctx",
-        "CEN-2 LeaderElectionContext.awaitingKvSync()",
-        "CEN-2 LeaderElectionContext.current()",
-        "CEN-2 LeaderElectionContext.dormant()",
-        "CEN-2 LeaderElectionContext.electing()",
-        "CEN-2 LeaderElectionContext.quorumLost()",
-        "CEN-2 LeaderElectionContext.quorumWaiting()",
-        "CEN-2 LeaderElectionContext.reElecting()",
-        "CEN-2 LeaderElectionContext.stopped()",
-        "CEN-2 LeaderElectionContext.unentered()",
-        "CEN-2 LeaderElectionFsm.FsmWithContext.context()",
-        "CEN-2 LeaderElectionState.AwaitingKvSync.ctx()",
-        "CEN-2 LeaderElectionState.Dormant.ctx()",
-        "CEN-2 LeaderElectionState.Electing.ctx()",
-        "CEN-2 LeaderElectionState.Led.ctx()",
-        "CEN-2 LeaderElectionState.Passive.ctx()",
-        "CEN-2 LeaderElectionState.QuorumLost.ctx()",
-        "CEN-2 LeaderElectionState.QuorumWaiting.ctx()",
-        "CEN-2 LeaderElectionState.ReElecting.ctx()",
-        "CEN-2 LeaderElectionState.Stopped.ctx()",
-        "CEN-2 LeaderElectionState.ctx()",
-        "CEN-2 LeaderManager.FsmBackedLeaderManager.context()",
-        "CEN-3 LeaderElectionContext.dispatchConfined: package-private");
-
+    /// The end state of the ratchet (#3846 lane F): no authority violation remains, so any new one is red.
     @Test
-    void census_atHead_matchesTheCommittedRatchet() throws Exception {
-        var actual = headViolations();
-        var added = new TreeSet<>(actual);
-        var removed = new TreeSet<>(HEAD_SET);
-
-        added.removeAll(HEAD_SET);
-        removed.removeAll(actual);
-
-        assertThat(added).as("NEW authority violations (a lane may only remove entries). ACTUAL set, sorted, to paste when the change is deliberate: "
-                             + actual)
-                         .isEmpty();
-        assertThat(removed).as("FIXED violations whose entry was not removed from HEAD_SET (the ratchet only tightens): delete them")
-                           .isEmpty();
-    }
-
-    /// Lane F's end state: the set is empty. `@Disabled` until lane F lands, which enables it and deletes [#HEAD_SET].
-    @Disabled("lane F: enable when the head set is empty, and delete HEAD_SET and census_atHead_matchesTheCommittedRatchet")
-    @Test
-    void census_isEmpty_laneF() throws Exception {
+    void census_isEmpty() throws Exception {
         assertThat(headViolations()).as("authority violations remaining")
                                     .isEmpty();
     }

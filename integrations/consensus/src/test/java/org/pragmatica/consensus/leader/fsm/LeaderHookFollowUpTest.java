@@ -165,7 +165,7 @@ class LeaderHookFollowUpTest {
         var manager = manager(true);
         var ctx = manager.context();
 
-        inbound(ctx).serially(() -> ctx.dispatchConfined(new ClusterFsmEvent.QuorumEstablished()));
+        inbound(ctx).submit(new ClusterFsmEvent.QuorumEstablished());
         assertThat(ctx.current()).as("instrument: QuorumWaiting")
                   .isInstanceOf(LeaderElectionState.QuorumWaiting.class);
         assertThat(ctx.currentTopology()).as("instrument: SELF not in the stored view").doesNotContain(SELF);

@@ -118,8 +118,11 @@ class LeaderKvFollowUpTest {
 
     /// #3846: a local-mode tick of the CURRENT electing entry whose own KV pull adopts the leader moves the FSM out of that
     /// entry inside the same task. The tick's election then runs from a state that was left: it must elect nothing, or the
-    /// first node of the view (SELF) replaces the leader the pull just adopted (PEER). The handle's liveness check cannot
-    /// see it: the entry was live when the task started; the guard `ctx.current() != owner` is what stops it.
+    /// first node of the view (SELF) replaces the leader the pull just adopted (PEER). `runIfLive` cannot see it: the entry
+    /// was live when the task started. The handle's own check ([LeaderElectionContext#refusedDispatchesForTest]) would
+    /// still refuse the late `LeaderCommitted`, so the held leader alone does not pin the guard `!episode.isCurrent()` of
+    /// `electLocallyOnTick` (mutant t13 of #3846 survived on it): the refusal count does. With the guard the tick stops
+    /// before it dispatches, so nothing is refused.
     @Test
     void electingTick_whoseKvPullAdoptsTheLeader_electsNothingFromTheLeftEntry() {
         var fsm = fsm(Option.none(), LeaderElectionContext::awaitingKvSync);
@@ -133,11 +136,15 @@ class LeaderKvFollowUpTest {
         assertThat(ctx.localLeaderCandidate()).as("instrument: the view's first node is not the leader the KV will name")
                                               .isEqualTo(Option.some(SELF));
         kvLeader.set(Option.some(new LeaderCommitted(PEER)));
+        assertThat(ctx.refusedDispatchesForTest()).as("instrument: nothing was refused before the tick")
+                                                  .isZero();
 
         inbound(ctx).submit(new LeaderElectionEvents.ElectionTick());
 
         assertThat(heldLeader(fsm)).as("the tick's local election replaced the leader its own KV pull adopted")
                                    .isEqualTo(Option.some(PEER));
+        assertThat(ctx.refusedDispatchesForTest()).as("the tick elected from the entry its own KV pull left: the late LeaderCommitted was refused by the handle, so the guard did not stop it")
+                                                  .isZero();
         inbound(ctx).submit(new ClusterFsmEvent.Shutdown());
     }
 

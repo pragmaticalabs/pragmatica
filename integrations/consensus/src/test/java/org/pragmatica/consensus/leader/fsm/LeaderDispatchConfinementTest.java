@@ -34,8 +34,9 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #3605 round-4 ruling (know 4c954b1c5d): confinement is ENFORCED at the dispatch boundary. Every FSM dispatch of
-/// leader code goes through [LeaderElectionContext#dispatchConfined], which throws [IllegalStateException] naming the
-/// rule and the calling thread when the caller is not the node's serial drainer; `EpisodeHandle#dispatch` reaches it.
+/// leader code goes through the private `LeaderElectionContext#dispatchConfined`, which throws [IllegalStateException]
+/// naming the rule and the calling thread when the caller is not the node's serial drainer; `EpisodeHandle#dispatch`
+/// (and the inbound's submit and stop) reach it.
 ///
 /// Pinned here: the checked method refuses a foreign thread and the event never reaches the FSM; `EpisodeHandle#dispatch`,
 /// reached from a handler that runs off the drainer, refuses the same way; and a Led tenure whose timers all fire
@@ -57,11 +58,12 @@ class LeaderDispatchConfinementTest {
     private final AtomicInteger leaseChecks = new AtomicInteger();
 
     @Test
-    void dispatchConfined_fromAForeignThread_isRefusedNamingTheRuleAndTheCaller() throws InterruptedException {
+    void currentEntryHandle_dispatchFromAForeignThread_isRefusedNamingTheRuleAndTheCaller() throws InterruptedException {
         var ctx = context(LeaderElectionContext::dormant, LONG);
 
         try {
-            var refused = onForeignThread(() -> ctx.dispatchConfined(new ClusterFsmEvent.QuorumEstablished()));
+            var handle = ctx.entryEpisode(fsm.entered().lifetime());
+            var refused = onForeignThread(() -> handle.dispatch(new ClusterFsmEvent.QuorumEstablished()));
 
             assertThat(refused).as("a dispatch off the serial drainer is refused")
                                .isInstanceOf(IllegalStateException.class)
@@ -72,7 +74,7 @@ class LeaderDispatchConfinementTest {
                                      .isInstanceOf(LeaderElectionState.Dormant.class);
             assertThat(ctx.confinementBreachesForTest()).as("the refusal is counted")
                                                         .isEqualTo(1);
-            inbound(ctx).serially(() -> ctx.dispatchConfined(new ClusterFsmEvent.QuorumEstablished()));
+            inbound(ctx).serially(() -> handle.dispatch(new ClusterFsmEvent.QuorumEstablished()));
             assertThat(ctx.current()).as("control: the same dispatch on the drainer reaches the FSM")
                                      .isNotInstanceOf(LeaderElectionState.Dormant.class);
             assertThat(ctx.confinementBreachesForTest()).as("control: a dispatch on the drainer is not refused")
@@ -85,13 +87,14 @@ class LeaderDispatchConfinementTest {
     /// The production off-drainer case is a scheduler's virtual thread, whose name is empty: the refusal still names the
     /// caller, by thread id (#3605 v3605j row 48), and does not print an empty name.
     @Test
-    void dispatchConfined_fromAVirtualThread_namesTheCallerByThreadId() throws InterruptedException {
+    void currentEntryHandle_dispatchFromAVirtualThread_namesTheCallerByThreadId() throws InterruptedException {
         var ctx = context(LeaderElectionContext::dormant, LONG);
 
         try {
             var thrown = new AtomicReference<Throwable>();
+            var handle = ctx.entryEpisode(fsm.entered().lifetime());
             var caller = Thread.ofVirtual()
-                               .unstarted(() -> runCapturing(() -> ctx.dispatchConfined(new ClusterFsmEvent.QuorumEstablished()),
+                               .unstarted(() -> runCapturing(() -> handle.dispatch(new ClusterFsmEvent.QuorumEstablished()),
                                                              thrown));
 
             caller.start();
