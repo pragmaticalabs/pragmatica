@@ -15,6 +15,7 @@ import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.testlogging.SourceWalk;
@@ -65,6 +66,41 @@ class DirectiveDeletersTripwireTest {
                                                                      Map.entry("WorkerHierarchyAssembly.java", "the worker's own onRemove reaction, a reader"),
                                                                      Map.entry("Fsm2Routes.java", "the FSM2 KV routes, a reader"),
                                                                      Map.entry("GovernorAuthority.java", "a read witness, a reader"));
+
+    private static final Path DIRECTORY = Path.of("..",
+                                                  "aether-deployment",
+                                                  "src",
+                                                  "main",
+                                                  "java",
+                                                  "org",
+                                                  "pragmatica",
+                                                  "aether",
+                                                  "deployment",
+                                                  "cluster",
+                                                  "fsm2",
+                                                  "Directory.java");
+    /// Mutant a3 of #3884 (v3884a): a receipt removal added to Directory, outside the sanctioned site `RetirementUnit#removals`.
+    private static final String NEW_RECEIPT_REMOVAL = "    Object a3 = new KVCommand.Remove<>(new DirectiveReceiptKey(node));\n";
+
+    /// The files the receipt scan flags today: those that name the receipt key next to a removal and are not in [#RECEIPT_FROZEN].
+    private static TreeSet<String> unlistedReceiptDeleters(Path root) {
+        var flagged = receiptDeleters(root);
+
+        flagged.removeAll(RECEIPT_FROZEN.keySet());
+
+        return flagged;
+    }
+
+    /// The real `Directory.java`, with `extra` inserted before its last brace, planted as a main source under `root`.
+    private static Path plantDirectory(Path root, String extra) throws IOException {
+        var main = Files.createDirectories(root.resolve("src").resolve("main").resolve("java"));
+        var text = Files.readString(DIRECTORY, StandardCharsets.UTF_8);
+        var end = text.lastIndexOf('}');
+
+        Files.writeString(main.resolve("Directory.java"), text.substring(0, end) + extra + text.substring(end));
+
+        return root;
+    }
 
     private static TreeSet<String> deleters(List<Path> roots) {
         var found = new TreeSet<String>();
@@ -154,5 +190,30 @@ class DirectiveDeletersTripwireTest {
 
         assertThat(receiptDeleters(temp)).containsExactly("Lifecycle.java");
         assertThat(RECEIPT_FROZEN).doesNotContainKey("Lifecycle.java");
+    }
+
+    // TRIPWIRE: asserts today's blindness (F3 of #3884). Red when RECEIPT_FROZEN narrows from the file to the sanctioned site: then delete
+    // this test and enable aNewReceiptRemovalInDirectory_isFlagged.
+    @Test
+    void aNewReceiptRemovalInDirectory_isNotSeenToday(@TempDir Path temp) throws IOException {
+        var unchanged = plantDirectory(temp.resolve("unchanged"), "");
+        var mutant = plantDirectory(temp.resolve("a3"), NEW_RECEIPT_REMOVAL);
+
+        assertThat(receiptDeleters(mutant)).as("control: the scan reaches the planted Directory.java").containsExactly("Directory.java");
+        assertThat(unlistedReceiptDeleters(unchanged)).as("control: the real Directory.java is listed").isEmpty();
+        assertThat(unlistedReceiptDeleters(mutant)).as("TRIPWIRE: the scan sees a new receipt removal in Directory. Delete this test and enable "
+                                                       + "DirectiveDeletersTripwireTest#aNewReceiptRemovalInDirectory_isFlagged")
+                                                   .isEmpty();
+    }
+
+    @Disabled("enable when RECEIPT_FROZEN's Directory.java entry narrows from the file to the one sanctioned site (#3884 F3), and move the "
+              + "scan's flagging into the site-aware helper: unlistedReceiptDeleters is the file-granular one")
+    @Test
+    void aNewReceiptRemovalInDirectory_isFlagged(@TempDir Path temp) throws IOException {
+        var unchanged = plantDirectory(temp.resolve("unchanged"), "");
+        var mutant = plantDirectory(temp.resolve("a3"), NEW_RECEIPT_REMOVAL);
+
+        assertThat(unlistedReceiptDeleters(unchanged)).as("the sanctioned site is not flagged").isEmpty();
+        assertThat(unlistedReceiptDeleters(mutant)).as("a receipt removal outside RetirementUnit#removals is flagged").containsExactly("Directory.java");
     }
 }
