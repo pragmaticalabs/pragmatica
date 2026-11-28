@@ -197,7 +197,9 @@ class DhtSoleCopyHaltProductionOrderTest {
         private void recover(DHTTopologyListener listener, NodeId recovered) {
             listener.onNodeRecovered(recovered);
             trace.add("DEPARTING -> MEMBER (withdrawn) for " + recovered.id());
-            recoveredLatch.countDown();
+            if (recovered.equals(PEER)) {
+                recoveredLatch.countDown();
+            }
         }
 
         private void await(CountDownLatch latch, String what) {
