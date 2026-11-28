@@ -257,8 +257,8 @@ class FsmStepTest {
     }
 
     /// F2: QW's entry hook queues `CR` bound to QW, then `onTransition` submits `QD`. Queued in that order, `CR`
-    /// reaches its own entry QW first, then `QD` ends QW. Mutant M1 runs the free `QD` at once: QW to Dormant, and `CR`
-    /// is refused.
+    /// reaches its own entry QW first, then `QD` ends QW. Mutant: a LIFO drain runs `QD` first: QW to Dormant, and `CR`
+    /// is refused. (Running a dispatch inline does not catch this row: the hook's `CR` then runs in QW at once too.)
     @Test
     void f2_hookStepThenObserverStep_boundStepReachesItsOwnEntry() {
         var toy = new Toy();
