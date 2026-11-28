@@ -1,23 +1,38 @@
 package org.pragmatica.cluster.state.kvstore;
 
+import org.pragmatica.lang.Option;
+
 import java.util.List;
 
 
-/// Marker for a KEY that is written only as a member of a retirement unit (#3860): the committed value is never put or replaced, and it leaves
-/// the store only in a transaction that retires its unit mates too.
+/// Marker for a KEY that is written only as a member of a unit (#3860, #3828): the committed value is never replaced, it enters the store only
+/// beside its issue mate, and it leaves the store only in a transaction that retires its unit mates too.
 ///
-/// Admission is by the SHAPE of the transaction against committed storage, never by a flag the builder sets: a bare `Put` of such a key is
-/// dropped whatever its value, a bare `Remove` is refused by the committed value's [LeaderAuthorized] marker, and a transaction may only REMOVE
-/// the key, in a transaction that also covers every key of [#unitMates]: each mate is removed in the same transaction, or witnessed absent
-/// (a read witness whose expected value is none, which the applier has already compared to committed storage). Nothing the builder chooses
-/// (the transaction id, a token, a type) takes part in that decision, so a builder cannot make a transaction admissible except by building the
-/// retirement of the whole unit: a put, a removal of the member alone, a removal beside a mate that is present and untouched, or another
-/// node's unit is refused ([KVCommand.RefusalKind#ARM], naming the key). The decision reads only committed storage and the command, so every
-/// replica decides identically. Snapshot install and replica effects replay already-admitted state and bypass the fence, as they do every other one.
+/// Admission is by the SHAPE of the transaction against committed storage, never by a flag the builder sets: one table over every mutation
+/// of such a key (`KVStore.unitAdmits`), whose inputs are the command and committed storage only, so every replica decides identically.
 ///
-/// A future writer of such a key (an issuer) is a second owner and needs its own admission here; there is none today. A future receipt WRITER must
-/// add its own admitted shape in KVStore's arm, and the pin `aBarePutOfAnotherValueAtTheReceiptKey_isDropped` will go RED until it does.
+/// | Mutation of a RetiredWithUnit key k, inside a leader transaction | Admitted iff |
+/// |---|---|
+/// | Put, expected absent (the issue) | the same transaction puts a present value at k's [#issueMate] |
+/// | Put, expected present (a replacement) | never |
+/// | Remove (the retirement) | every key of [#unitMates] is removed in the transaction, or witnessed absent in it (a read witness whose expected value is none, which the applier has already compared to committed storage) |
+///
+/// A bare `Put` (not in a leader transaction) is dropped by the key's marker whatever its value, and a bare `Remove` is refused by the committed
+/// value's [LeaderAuthorized] marker. Both mates are declared by the key, so a builder cannot make a transaction admissible except by building
+/// the issue or the retirement of the whole unit: a put without its mate, a put beside another node's mate or a mate's removal, a replacement,
+/// a removal of the member alone, a removal beside a mate that is present and untouched, or another node's unit is refused
+/// ([KVCommand.RefusalKind#ARM], naming the key). The expected-value fence runs first, so an issue over a present member is refused twice.
+/// Snapshot install and replica effects replay already-admitted state and bypass the fence, as they do every other one.
+///
+/// Not claimed: the AUTHOR of the transaction. The table admits any transaction of the issue's shape or of the retirement's shape, whoever built
+/// it (#3873).
 public interface RetiredWithUnit {
     /// The other keys of this key's retirement unit, each of which must be removed or witnessed absent in a transaction that removes this key.
     List<? extends StructuredKey> unitMates();
+
+    /// The key whose present put must accompany a put of this key (the issue), declared by the key and never chosen by the builder. Empty (the
+    /// default) when the key is never put: every put of it is refused.
+    default Option<? extends StructuredKey> issueMate() {
+        return Option.none();
+    }
 }
