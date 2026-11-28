@@ -15,3 +15,8 @@
   REBUILDING and each of its rebuilding partitions only, through the same read. A worker with no rebuilding projection
   sends nothing; a core reads its own state (the put notification still reports there at once). An unreadable or absent
   answer reports nothing and the next tick reads again, so a failed read costs promptness only.
+- Proof at 313d8b9013 (rebased on rc6 648c52e6cf): `-pl aether/node,aether/aether-stream,aether/aether-invoke -am` = 31388 `<testcase>`
+  (surefire; failsafe 0), 0 failures, 0 errors, 84 skipped, all pre-existing `@Disabled` (the one in this area, `ClusterCursorStoreTest$StreamRecreate`,
+  is #2590 P2; `PlannedDepartureMarkWindowTest` x2 is #3871, rc6's). `jbct:check` on aether/node ran on 289 Java files, BUILD SUCCESS.
+  20 planted bugs (every reader returned to a local read, the tick ignoring/never following/unscheduled by `defer`, role decided once) each turn
+  a named test red when run alone (`bb-mutate --single`).
