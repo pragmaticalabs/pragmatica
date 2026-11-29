@@ -6,9 +6,12 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.Set;
 
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.consensus.NodeId;
 
@@ -79,49 +82,74 @@ class ReconcileSelfRequestLoopTest {
         assertThat(w.present(new ActivationDirectiveKey(core))).as("a superseded core gets no directive").isFalse();
     }
 
-    // Red when: the pass that re-evaluates a released join requests its own successor (Directory.assignCore, a non-assignable id): the receipt's
-    // removal wakes the held-back join, the join's evaluation withholds the issue (a seed core gets no directive) and so changes nothing a later pass reads.
+    // Red when: the pass that re-evaluates a released join requests its own successor (Directory.assignCore, a non-assignable id): the retirement's
+    // removal of the receipt wakes the held-back join, the join's evaluation withholds the issue (a seed core gets no directive) and so changes nothing a later pass reads.
     @Test
-    void seedCoreWhoseReceiptIsRemoved_theWakePassDrainsTheMailbox() {
+    void seedCoreWhoseReceiptIsRetired_theWakePassQueuesNoSuccessor() {
         var core = node("seed-core-15");
-        var w = seedCoreAfterDirectiveRemoval(core);
+        var w = heldBehindARetirement(MbWorld.worldWithSeeds(Set.of(core), CORE_1, CORE_2, CORE_3), core);
 
-        assertThatCode(() -> releaseHeldJoin(w, core)).as("the mailbox drains: the wake pass queues no pass of its own").doesNotThrowAnyException();
+        assertThat(retire(w)).as("the wake pass queues no pass of its own").isZero();
+        assertThat(w.h.model().pendingJoins.containsKey(core)).as("the wake pass released the join").isFalse();
         assertThat(w.present(new ActivationDirectiveKey(core))).as("a seed core gets no directive").isFalse();
     }
 
     // Red when: as above, for a superseded id.
     @Test
-    void supersededCoreWhoseReceiptIsRemoved_theWakePassDrainsTheMailbox() {
+    void supersededCoreWhoseReceiptIsRetired_theWakePassQueuesNoSuccessor() {
         var core = node("superseded-core-16");
-        var w = supersededCoreAfterDirectiveRemoval(core);
+        var w = heldBehindARetirement(MbWorld.world(CORE_1, CORE_2, CORE_3).seams(seams -> seams.withSuperseded(Set.of(core))), core);
 
-        assertThatCode(() -> releaseHeldJoin(w, core)).as("the mailbox drains: the wake pass queues no pass of its own").doesNotThrowAnyException();
+        assertThat(retire(w)).as("the wake pass queues no pass of its own").isZero();
+        assertThat(w.h.model().pendingJoins.containsKey(core)).as("the wake pass released the join").isFalse();
         assertThat(w.present(new ActivationDirectiveKey(core))).as("a superseded core gets no directive").isFalse();
     }
 
-    private static void releaseHeldJoin(MbWorld w, NodeId core) {
-        w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)));
-        w.h.advanceBySeconds(10);
-        w.h.seedRemove(new DirectiveReceiptKey(core));
-        w.h.drain();
-    }
-
-    // Red when: the fix drains the mailbox by dropping the held join, so the receipt's removal (Handlers:150) never issues it.
-    @Test
-    void heldBackCoreJoin_isIssuedAfterItsReceiptIsRemoved() {
-        var core = node("held-core-12");
-        var w = receiptBoundDirectiveRemoved(MbWorld.world(CORE_1, CORE_2, CORE_3), core);
+    /// The production order of the only input that holds a join behind a receipt and then removes the receipt (DepartureFlow:362, Directory:155-163): the id
+    /// is DEPARTED with its receipt and directive standing, the operator removes the directive (R-4.3.3 submits the retirement of record and receipt, and it
+    /// is in flight), and the same process rejoins (J3) before the retirement commits. The join is held behind the receipt until the retirement lands.
+    static MbWorld heldBehindARetirement(MbWorld world, NodeId core) {
         var directive = new ActivationDirectiveKey(core);
 
+        world.record(core, DepartureState.DEPARTED, 1L, TOKEN, DepartureCause.NODE_REMOVED).directive(core, ActivationDirectiveValue.core());
+        world.h.seedQuietly(new DirectiveReceiptKey(core), CORE_RECEIPT);
+        world.h.holdKinds = Set.of(SubmitKind.CLEANUP, SubmitKind.DIRECTIVE_REMOVAL, SubmitKind.ADMISSION);
+        var w = world.activate();
+
+        w.h.seedRemove(directive);
+        w.h.drain();
+        assertThat(w.h.submits(SubmitKind.DIRECTIVE_REMOVAL)).as("precondition: R-4.3.3 submitted the retirement, and it is in flight").hasSize(1);
         w.h.deliver(new ClusterInput.NodeJoined(core, w.admit(core, TOKEN)));
         w.h.advanceBySeconds(10);
+        assertThat(w.h.model().pendingJoins.containsKey(core)).as("precondition: the rejoin is pending").isTrue();
+        assertThat(w.h.model().receipts.containsKey(core)).as("precondition: the receipt binds the id").isTrue();
+        assertThat(w.present(directive)).as("precondition: no directive stands").isFalse();
+
+        return w;
+    }
+
+    /// The retirement commits (the operator's removal of the departed id's directive, the unit's removal of its receipt) and the mailbox drains: the
+    /// requests the PASSES made while it drained.
+    static long retire(MbWorld w) {
+        var removal = w.h.submits(SubmitKind.DIRECTIVE_REMOVAL).getFirst();
+
+        w.h.settle(removal, w.h.applyHeld(removal.correlationId()));
+
+        return ReconcileSelfRequestEnforcerTest.successorsOfThePassesRun(w);
+    }
+
+    // Red when: the fix drains the mailbox by dropping the held join, so the receipt's retirement (Handlers:150) never issues it.
+    @Test
+    void heldBackCoreJoin_isIssuedAfterItsReceiptIsRetired() {
+        var core = node("held-core-12");
+        var w = heldBehindARetirement(MbWorld.world(CORE_1, CORE_2, CORE_3), core);
+        var directive = new ActivationDirectiveKey(core);
+
         assertThat(w.present(directive)).as("held back: a receipt binds the id, so nothing is issued").isFalse();
 
-        w.h.seedRemove(new DirectiveReceiptKey(core));
-        w.h.drain();
+        retire(w);
 
-        assertThat(w.present(directive)).as("the receipt's removal releases the held join: its directive is issued").isTrue();
+        assertThat(w.present(directive)).as("the receipt's retirement releases the held join: its directive is issued").isTrue();
         assertThat(w.h.model().receipts.containsKey(core)).as("the issue binds the id again").isTrue();
     }
 

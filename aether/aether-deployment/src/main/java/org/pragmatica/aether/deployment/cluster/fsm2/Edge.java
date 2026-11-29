@@ -21,6 +21,12 @@ final class Edge {
 
     private Edge() {}
 
+    /// The licensed request from inside a pass: the transition this Edge witnesses changed the model a later pass reads. Reachable only through
+    /// an Edge instance, so no call site can pass a null or absent licence (#3884).
+    ClusterModel request(ClusterModel m, Ctx ctx) {
+        return Reconcile.enqueue(m, ctx);
+    }
+
     /// `node` entered the map: it was absent from `before` and is present in `after` (a departure is recorded, DepartureFlow#depart).
     static <V> Option<Edge> entered(PMap<NodeId, V> before, PMap<NodeId, V> after, NodeId node) {
         return some(TAKEN).filter(_ -> !before.containsKey(node) && after.containsKey(node));

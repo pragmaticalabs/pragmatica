@@ -94,7 +94,7 @@ public sealed interface DepartureFlow {
         Outbox.direct(m, departureDraft(m, ctx, node, admission, expected, cause, inferred, 0));
 
         return Edge.entered(before, m.departing, node).fold(() -> Reconcile.request(m, ctx),
-                                                            edge -> Reconcile.request(m, ctx, edge));
+                                                            edge -> edge.request(m, ctx));
     }
 
     /// A leaving node's pending join is dropped; one reported unmatched is closed with the reason subject-gone (D.6 row 13).

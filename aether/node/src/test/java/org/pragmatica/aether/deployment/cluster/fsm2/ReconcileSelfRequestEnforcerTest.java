@@ -13,8 +13,9 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 
-/// #3884 F1, the enforcer (ruling-3884-reconcile-self-request): `Reconcile.request` called while a pass runs throws unless the call carries
-/// an Edge. FsmHarness runs every FSM test through it, so every other test of this package is also a check that no pass requests without one.
+/// #3884 F1, the enforcer (ruling-3884-reconcile-self-request): `Reconcile.request` called while a pass runs throws. The one request a pass may
+/// make is `Edge#request`, a method of the Edge, so no call site can pass a null licence (the overload that took an Edge is gone). FsmHarness
+/// runs every FSM test through it, so every other test of this package is also a check that no pass requests without one.
 ///
 /// Why the throw is driven directly: the one production request that a pass made with no edge (Directory#assignCore) is gone, so no
 /// production input reaches the throw any more; the guard is pinned on the model flag `Reconcile#run` sets, and a real pass that reads an unchanged
@@ -22,11 +23,34 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 class ReconcileSelfRequestEnforcerTest {
     private static final long TOKEN = 0x4444L;
 
-    private static long successorsQueued(MbWorld w) {
+    static long successorsQueued(MbWorld w) {
         return w.h.effects(ClusterEffect.Enqueue.class)
                   .stream()
                   .filter(enqueue -> enqueue.input() instanceof ClusterInput.Reconcile)
                   .count();
+    }
+
+    /// Drains the mailbox and returns the reconcile requests that the PASSES in it made: the successors of a pass, apart from the requests of
+    /// the inputs that queued it. A loop (a pass that requests its own successor) trips the same bound as `FsmHarness#drain`.
+    static long successorsOfThePassesRun(MbWorld w) {
+        var successors = 0L;
+        var steps = 0;
+
+        while (!w.h.mailbox.isEmpty()) {
+            if (++steps > 20_000) {
+                throw new AssertionError("the mailbox did not drain: the FSM keeps queueing work for itself");
+            }
+
+            var input = w.h.mailbox.pollFirst();
+            var before = successorsQueued(w);
+
+            w.h.step(input);
+            successors += input instanceof ClusterInput.Reconcile
+                          ? successorsQueued(w) - before
+                          : 0;
+        }
+
+        return successors;
     }
 
     private static Ctx ctxOf(MbWorld w) {
@@ -57,7 +81,7 @@ class ReconcileSelfRequestEnforcerTest {
         assertThat(m.reconcileQueued).as("and queues nothing").isFalse();
     }
 
-    // Red when: the Edge-carrying form is refused too, or queues nothing.
+    // Red when: the request through an Edge is refused too, or queues nothing.
     @Test
     void aRequestInsideAPassWithAnEdge_isQueued() {
         var w = MbWorld.world(CORE_1, CORE_2, CORE_3).activate();
@@ -69,7 +93,7 @@ class ReconcileSelfRequestEnforcerTest {
         m.reconcileQueued = false;
         m.inPass = true;
 
-        assertThatCode(() -> Reconcile.request(m, ctx, edge)).doesNotThrowAnyException();
+        assertThatCode(() -> edge.request(m, ctx)).doesNotThrowAnyException();
         assertThat(m.reconcileQueued).as("the edge's request is queued").isTrue();
     }
 

@@ -78,7 +78,7 @@ public sealed interface Joins {
         m.joined = m.joined.add(node);
         Indexer.refreshDeparted(m, node);
 
-        return Edge.left(before, m.departed, node).fold(() -> m, edge -> Reconcile.request(m, ctx, edge));
+        return Edge.left(before, m.departed, node).fold(() -> m, edge -> edge.request(m, ctx));
     }
 
     /// W3' (CTO ruling 2026-10-14): a core's liveness window resolved positively while its DEPARTED record names a different known process than
