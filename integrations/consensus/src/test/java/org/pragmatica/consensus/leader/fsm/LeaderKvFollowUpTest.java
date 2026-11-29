@@ -55,6 +55,8 @@ class LeaderKvFollowUpTest {
     private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
 
     private final List<Object> observed = new CopyOnWriteArrayList<>();
+    /// The events the Fsm start check refused as stale steps (`FsmObserver#onStaleStep`): a dispatch through a handle of a left entry.
+    private final List<Object> stale = new CopyOnWriteArrayList<>();
     private final Queue<Option<LeaderCommitted>> scriptedKv = new ConcurrentLinkedQueue<>();
     private final AtomicReference<Option<LeaderCommitted>> kvLeader = new AtomicReference<>(Option.none());
     private final AtomicBoolean consensusReady = new AtomicBoolean();
@@ -118,10 +120,11 @@ class LeaderKvFollowUpTest {
 
     /// #3846: a local-mode tick of the CURRENT electing entry whose own KV pull adopts the leader moves the FSM out of that
     /// entry inside the same task. The tick's election then runs from a state that was left: it must elect nothing, or the
-    /// first node of the view (SELF) replaces the leader the pull just adopted (PEER). `runIfLive` cannot see it: the entry
-    /// was live when the task started. The handle's own check ([LeaderElectionContext#refusedDispatchesForTest]) would
-    /// still refuse the late `LeaderCommitted`, so the held leader alone does not pin it (mutant t13 of #3846 survived on
-    /// the guard `!episode.isCurrent()` of `electLocallyOnTick`): the refusal count does. #3846 C3/C4 deleted that guard:
+    /// first node of the view (SELF) replaces the leader the pull just adopted (PEER). The entry was live when the task
+    /// started, so a start check on the task cannot see it. The Fsm start check would still refuse the late
+    /// `LeaderCommitted` as a stale step, so the held leader alone does not pin it (mutant t13 of #3846 survived on
+    /// the guard `!episode.isCurrent()` of `electLocallyOnTick`): the stale-step record does (A14 moved this from the deleted
+    /// refusal counter to `FsmObserver#onStaleStep`, the one place a refusal is now seen). #3846 C3/C4 deleted that guard:
     /// the tick arm proposes (here: elects) only when its KV pull dispatched nothing (`adoptOrPropose`), so the tick stops
     /// before `electLocallyOnTick` and nothing is refused. This is C4's test: the unconditional-`trySubmitProposal` mutant
     /// (propose after a dispatching pull) makes the tick elect SELF over the adopted PEER and goes red here.
@@ -138,15 +141,14 @@ class LeaderKvFollowUpTest {
         assertThat(ctx.localLeaderCandidate()).as("instrument: the view's first node is not the leader the KV will name")
                                               .isEqualTo(Option.some(SELF));
         kvLeader.set(Option.some(new LeaderCommitted(PEER)));
-        assertThat(ctx.refusedDispatchesForTest()).as("instrument: nothing was refused before the tick")
-                                                  .isZero();
+        assertThat(stale).as("instrument: nothing was refused before the tick").isEmpty();
 
         inbound(ctx).submit(new LeaderElectionEvents.ElectionTick());
 
         assertThat(heldLeader(fsm)).as("the tick's local election replaced the leader its own KV pull adopted")
                                    .isEqualTo(Option.some(PEER));
-        assertThat(ctx.refusedDispatchesForTest()).as("the tick elected from the entry its own KV pull left: the late LeaderCommitted was refused by the handle, so the guard did not stop it")
-                                                  .isZero();
+        assertThat(stale).as("the tick elected from the entry its own KV pull left: the late LeaderCommitted was refused by the start check, so the guard did not stop it")
+                         .isEmpty();
         inbound(ctx).submit(new ClusterFsmEvent.Shutdown());
     }
 
@@ -322,6 +324,11 @@ class LeaderKvFollowUpTest {
             @Override
             public void onHandled(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {
                 observed.add(event);
+            }
+
+            @Override
+            public void onStaleStep(FsmTags tags, ClusterFsmEvent event) {
+                stale.add(event);
             }
         };
     }

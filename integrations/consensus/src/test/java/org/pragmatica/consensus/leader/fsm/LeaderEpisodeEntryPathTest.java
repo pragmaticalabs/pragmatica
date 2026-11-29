@@ -107,16 +107,15 @@ class LeaderEpisodeEntryPathTest {
     private static final String SUBMIT_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.submit(event); }";
     private static final String STOP_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.stop(); }";
     private static final String FORGED_INBOUND_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new Inbound(true).serially(task); }";
-    private static final String FORGED_HANDLE_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new EpisodeHandle(null, null).dispatch(null); }";
+    private static final String FORGED_HANDLE_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new EpisodeHandle(null).dispatch(null); }";
     private static final String FSM_DISPATCH_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.fsm().dispatch(event); }";
     private static final String FSM_ACCESSOR_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.fsm(); }";
-    private static final String FORGED_IDENTITY_SITE = "static final class Forged implements LeaderElectionContext.EpisodeIdentity { public boolean isLive() { return true; } }";
 
     /// The ruling (2026-11-27): an arm site that reaches the serial executor without an episode identity of the entry it
     /// arms from does not compile. The rows are the two failure inputs (`() -> ctx.serially(task)` from a state and
     /// `ctx.serializedFor(() -> true, task)`), the other inbound doors a state could arm through (`submit`, `stop`), and
-    /// the three ways to forge what those doors now require (the inbound receiver's constructor, an episode handle's
-    /// constructor, an identity), and
+    /// the two ways to forge what those doors now require (the inbound receiver's constructor, an episode handle's
+    /// constructor; A14 deleted the identity a third way forged), and
     /// `ctx.fsm().dispatch` (the FSM is not exposed: a dispatch from an async callback would skip the fence). Each refusal names the member it
     /// refuses, so a red that comes from a probe that cannot compile at all does not pass as the rule.
     @ParameterizedTest
@@ -136,7 +135,6 @@ class LeaderEpisodeEntryPathTest {
                          Arguments.of(STOP_ARM_SITE, "stop"),
                          Arguments.of(FORGED_INBOUND_SITE, "Inbound"),
                          Arguments.of(FORGED_HANDLE_SITE, "EpisodeHandle"),
-                         Arguments.of(FORGED_IDENTITY_SITE, "EpisodeIdentity"),
                          Arguments.of(FSM_DISPATCH_ARM_SITE, "fsm"),
                          Arguments.of(FSM_ACCESSOR_SITE, "fsm"));
     }
@@ -165,10 +163,6 @@ class LeaderEpisodeEntryPathTest {
                       "serializedFor"),
         new Round2Row("serializedFor(null, task)",
                       "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return ctx.serializedFor(null, task); }",
-                      CONTROL_FENCED,
-                      "serializedFor"),
-        new Round2Row("serializedFor((EpisodeIdentity) null, task)",
-                      "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return ctx.serializedFor((LeaderElectionContext.EpisodeIdentity) null, task); }",
                       CONTROL_FENCED,
                       "serializedFor"),
         new Round2Row("ctx.fsm()",

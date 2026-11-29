@@ -354,7 +354,7 @@ class LeaderRunTimeRowsTest {
         }
     }
 
-    /// A13: a verdict reached through a handle of an ended `Led` entry is refused at dispatch (counted, `Led(PEER_B)` stays).
+    /// A13: a verdict reached through a handle of an ended `Led` entry is refused by the Fsm start check (no step handled, `Led(PEER_B)` stays).
     @Test
     void a13_staleLedHandle_verdictIsRefused() {
         var h = ledUnderPeerA(MessageRouter.mutable());
@@ -369,10 +369,11 @@ class LeaderRunTimeRowsTest {
             LeaderCommits.commitLeaderOnDrainer(h, PEER_B, 2L);
             assertThat(((LeaderElectionState.Led) h.state()).leader()).as("instrument: the Led(PEER_A) entry ended")
                       .isEqualTo(PEER_B);
-            assertThat(ctx.refusedDispatchesForTest()).as("instrument: nothing refused so far").isZero();
+            assertThat(h.handled()).as("instrument: no verdict step ran so far")
+                      .noneMatch(handled -> handled.event() instanceof LeaderElectionEvents.LeaderDoubtConfirmed);
             roundWithDoubtingMajorityOnDrainer(ctx, preVote, stale);
-            assertThat(ctx.refusedDispatchesForTest()).as("A13: the verdict of the ended entry was refused at dispatch")
-                      .isEqualTo(1);
+            assertThat(h.handled()).as("A13: the verdict of the ended entry was refused at the start check: no step handled it")
+                      .noneMatch(handled -> handled.event() instanceof LeaderElectionEvents.LeaderDoubtConfirmed);
             assertThat(h.state()).as("A13: the ended entry's verdict deposed nobody")
                       .isInstanceOf(LeaderElectionState.Led.class);
         } finally {
@@ -413,8 +414,8 @@ class LeaderRunTimeRowsTest {
                       .until(() -> h.state() instanceof LeaderElectionState.ReElecting);
             assertThat(h.handled()).as("instrument: the verdict came from the retry step")
                       .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.PreVoteRetryDue);
-            assertThat(ctx.refusedDispatchesForTest()).as("D2: the deferred verdict was admitted by the live Led entry")
-                      .isZero();
+            assertThat(h.handled()).as("D2: the deferred verdict was admitted by the live Led entry: a step handled it")
+                      .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.LeaderDoubtConfirmed);
             assertThat(requestRounds(sends)).as("instrument: no second round was asked: the shrunk electorate has no one to ask")
                       .containsExactlyInAnyOrder(1L, 1L);
         } finally {

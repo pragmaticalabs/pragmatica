@@ -29,8 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #3846 row K22b (memo r3 section 4): a tx-free handler arm of `Led` runs ON the drainer with a null transition request.
 /// `led.handle(new PeerRemovedFromView(leader), null)` takes the arm at State:616, `storeRemoval` then `holdLeaderToView`,
 /// which dispatches `LeaderOutOfView` for the held leader (State:712). Lane St gives that dispatch an episode identity
-/// minted from the null request: the mint answers NEVER (`refusedNullIdentities` + 1), the dispatch is refused and `Led`
-/// stays. The other tx-free arms that reach :712 are State:224-226, :319-321, :508-510, :998-1000 and :1033-1035.
+/// minted from the null request: the mint answers the handle over the ended lifetime (`refusedNullIdentities` + 1), the
+/// Fsm start check refuses the dispatch and `Led` stays. The other tx-free arms that reach :712 are State:224-226, :319-321, :508-510, :998-1000 and :1033-1035.
 ///
 /// Lane St flipped the row: the tripwire that asserted the dispatch ACTS is deleted and the rule is enabled. The control,
 /// in the same test class, is the same removal of a node that is NOT the held leader: it must leave `Led` standing at
@@ -61,7 +61,7 @@ class LeaderTxFreeArmTripwireTest {
         }
     }
 
-    /// The rule (#3846 INV-E, lane St): the null request mints NEVER, the dispatch is refused and counted, and `Led` stays.
+    /// The rule (#3846 INV-E, lane St): the null request mints the handle over the ended lifetime, the Fsm start check refuses its dispatch, and `Led` stays.
     @Test
     void k22b_txFreeRemovalOfTheLeader_underInvE_isRefusedAndLedStays() {
         var ctx = ledContext();
@@ -74,10 +74,8 @@ class LeaderTxFreeArmTripwireTest {
 
             assertThat(ctx.current()).as("the refused LeaderOutOfView never reached the FSM: Led stays")
                                      .isInstanceOf(LeaderElectionState.Led.class);
-            assertThat(ctx.refusedNullIdentitiesForTest() - nullMintsBefore).as("the null transition request mints NEVER and counts")
+            assertThat(ctx.refusedNullIdentitiesForTest() - nullMintsBefore).as("the null transition request mints the ended handle and counts")
                                                                             .isEqualTo(1);
-            assertThat(ctx.refusedDispatchesForTest()).as("the dispatch of the NEVER handle is refused and counted")
-                                                      .isEqualTo(1);
         } finally {
             inbound(ctx).stop();
         }

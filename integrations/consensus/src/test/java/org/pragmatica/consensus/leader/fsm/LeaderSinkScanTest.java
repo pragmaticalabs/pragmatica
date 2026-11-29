@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// call and every member reference of leader main (`episode::dispatch` included, whatever the receiver, so an alias is a
 /// hit too), keyed by the ENCLOSING METHOD, never by a line:
 /// - `SerialExecutor.execute` (Ctx's `serial`),
-/// - `dispatch` (`Fsm.dispatch`, and `EpisodeHandle.dispatch`, which reaches the FSM only through `dispatchIfLive`).
+/// - `dispatch` (`Fsm.dispatch`, and `EpisodeHandle.dispatch`, which reaches the FSM only through `dispatchConfined`).
 ///
 /// `Fsm.followUp` and `EpisodeHandle.followUp` are deleted (#3846 L2): a hook's follow-up is `EpisodeHandle.dispatch`,
 /// which queues as the running step's follow-up on the drainer and throws off it.
@@ -67,9 +67,9 @@ class LeaderSinkScanTest {
                                                                        Map.entry(STATE_KEY + "holdLeaderToView > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "pollConsensusAndKv > dispatch", 1));
 
-    /// The in-leader wrappers that reach `Fsm.dispatch` (memo S1(b)); lanes C, St and F delete them one by one (lane C1 adds `dispatchIfLive`, the handle's own route, INV-E P3).
+    /// The in-leader wrappers that reach `Fsm.dispatch` (memo S1(b)); lanes C, St and F delete them one by one (A14 replaced `dispatchIfLive` by the handle's own call of `dispatchConfined`).
     private static final Map<String, Integer> WRAPPER_SET = Map.ofEntries(Map.entry(CTX_KEY + "shutdownInOrder > dispatchConfined", 1),
-                                                                          Map.entry(CTX_KEY + "dispatchIfLive > dispatchConfined", 1),
+                                                                          Map.entry(CTX_KEY + "EpisodeHandle.dispatch > dispatchConfined", 1),
                                                                           Map.entry(CTX_KEY + "submitInOrder > dispatchConfined", 2));
 
     /// NOT CLAIMED: calls out of the drainer into unreadable code. The router delivers to subscribers (listeners) and the

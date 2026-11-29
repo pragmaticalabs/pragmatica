@@ -44,7 +44,6 @@ class LeaderAuthorityCensusTest {
     private static final String FIXTURE_PACKAGE = "org/pragmatica/consensus/leader/fsm/censusfixture";
 
     private static final Set<Class<?>> ROOTS = Set.of(LeaderElectionContext.EpisodeHandle.class,
-                                                      LeaderElectionContext.EpisodeIdentity.class,
                                                       OwnerLifetime.class,
                                                       TransitionRequest.class,
                                                       Fsm.class,
@@ -60,17 +59,13 @@ class LeaderAuthorityCensusTest {
                                                       "LeaderElectionContext.fsm",
                                                       "LeaderElectionContext.serial",
                                                       "LeaderElectionContext.nodeLifetime",
-                                                      "LeaderElectionContext.NODE_LIFETIME",
-                                                      "LeaderElectionContext.NEVER",
-                                                      "LeaderElectionContext.EpisodeHandle.identity",
                                                       // #3846 L2: the handle's origin, a private final field set once by the private constructor
                                                       // (the node lifetime or the entry's lifetime, or none): a handle never changes it, and it is
-                                                      // not a grant: `dispatchIfLive` only compares it with the current lifetime.
+                                                      // not a grant: the Fsm start check only compares it with the current lifetime.
                                                       "LeaderElectionContext.EpisodeHandle.origin",
                                                       // #3846 L2: the one already-ended lifetime a missing identity's handle carries: a private
                                                       // static final built once by `endedLifetime()`; it is an ended lifetime, so it runs nothing.
                                                       "LeaderElectionContext.ENDED",
-                                                      "LeaderElectionContext.Entry.lifetime",
                                                       // #3846 A13: the Led entry's handle the pre-vote's episode keeps for its two timers and its
                                                       // verdict: a final field of the private Episode, set once by `suspect` from the handler's own
                                                       // handle, never handed on. It is the receiver of `schedule` and `dispatch`, both fenced by the entry.
@@ -107,17 +102,15 @@ class LeaderAuthorityCensusTest {
                                     .isEmpty();
     }
 
-    /// The authority set is computed: by assignability the memo names `Entry`, `NodeLifetime` and `Never` (`Suspicion` was deleted by A13), and
-    /// `Fsm.Entered` is in it through its `lifetime` component. A census that lists names would not need this.
+    /// The authority set is computed: by assignability the memo names `EpisodeHandle` and `Inbound` (`Suspicion` was deleted
+    /// by A13, `Entry`, `NodeLifetime` and `Never` by A14), and `Fsm.Entered` is in it through its `lifetime` component. A
+    /// census that lists names would not need this.
     @Test
     void authoritySet_isComputed_andContainsTheTypesTheMemoNames() throws Exception {
         var authority = leaderReport().authority();
 
         assertThat(authority).as("assignable to a root, not named")
-                             .contains("LeaderElectionContext.Entry",
-                                       "LeaderElectionContext.NodeLifetime",
-                                       "LeaderElectionContext.Never",
-                                       "LeaderElectionContext.EpisodeHandle",
+                             .contains("LeaderElectionContext.EpisodeHandle",
                                        "LeaderElectionContext.Inbound");
         assertThat(authority).as("through the public `lifetime` component of another package")
                              .contains("Fsm.Entered");

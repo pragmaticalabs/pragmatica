@@ -160,14 +160,14 @@ class LeaderEpisodeIdentityTest {
         var dormantEntry = handleOfTheCurrentEntry();
 
         enterAwaitingKvSync();
-        var refusedBefore = ctx.refusedDispatchesForTest();
+        var awaiting = harness.state();
 
         OnDrainer.run(ctx, () -> dormantEntry.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
-        assertThat(ctx.refusedDispatchesForTest()).as("the dispatch of the entry that is not current is refused")
-                                                  .isEqualTo(refusedBefore + 1);
+        assertThat(harness.state()).as("the dispatch of the entry that is not current was refused by the Fsm start check")
+                                   .isSameAs(awaiting);
         OnDrainer.run(ctx, () -> handleOfTheCurrentEntry().dispatch(new ClusterFsmEvent.QuorumDisappeared()));
-        assertThat(ctx.refusedDispatchesForTest()).as("only the dispatch by the current entry was admitted")
-                                                  .isEqualTo(refusedBefore + 1);
+        assertThat(harness.state()).as("only the dispatch by the current entry was admitted")
+                                   .isNotSameAs(awaiting);
     }
 
     /// The handle the current state received at its entry ([LeaderElectionState#onEntered]), rebuilt over the lifetime the
@@ -270,11 +270,11 @@ class LeaderEpisodeIdentityTest {
         harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("episode-identity",
                                                                                  fsm -> armInFactory(fsm, armed));
         ctx = harness.state().ctx();
-        var refusedBefore = ctx.refusedDispatchesForTest();
+        var before = harness.state();
 
         OnDrainer.run(ctx, () -> armed.get().dispatch(new ClusterFsmEvent.QuorumEstablished()));
-        assertThat(ctx.refusedDispatchesForTest()).as("a dispatch armed before the Fsm held an entry was admitted")
-                                                  .isEqualTo(refusedBefore + 1);
+        assertThat(armed.get().isCurrent()).as("a handle armed before the Fsm held an entry is current").isFalse();
+        assertThat(harness.state()).as("a dispatch armed before the Fsm held an entry was admitted").isSameAs(before);
     }
 
     private LeaderElectionState armInFactory(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,

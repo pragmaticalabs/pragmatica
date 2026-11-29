@@ -216,8 +216,7 @@ class LeaderEpisodeHandleFenceTest {
         var staleHandle = exitedHandle;
 
         OnDrainer.run(ctx, () -> staleHandle.dispatch(new ClusterFsmEvent.QuorumEstablished()));
-        assertThat(harness.state()).as("a stale handle moved the FSM on the drainer").isSameAs(exited);
-        assertThat(ctx.refusedDispatchesForTest()).as("refused by the liveness check").isPositive();
+        assertThat(harness.state()).as("a stale handle moved the FSM on the drainer (refused by the Fsm start check)").isSameAs(exited);
     }
 
     // ---- the inbound boundary's stop reaches the FSM in order ----

@@ -69,18 +69,16 @@ class LeaderEpisodeDispatchTest {
         OnDrainer.run(ctx, () -> live.dispatch(new ClusterFsmEvent.QuorumEstablished()));
 
         assertThat(harness.state()).as("a live episode's dispatch did not reach the FSM").isNotSameAs(before);
-        assertThat(ctx.refusedDispatchesForTest()).as("a live dispatch was counted as refused").isZero();
     }
 
     @Test
-    void dispatch_ofAnExitedEntry_onTheDrainer_isRefusedAndCounted() {
+    void dispatch_ofAnExitedEntry_onTheDrainer_isRefused() {
         var stale = exitQuorumWaiting();
         var exited = harness.state();
 
         OnDrainer.run(ctx, () -> stale.dispatch(new ClusterFsmEvent.QuorumEstablished()));
 
         assertThat(harness.state()).as("an event of a left episode reached the state that replaced it").isSameAs(exited);
-        assertThat(ctx.refusedDispatchesForTest()).as("the refusal is counted").isEqualTo(1);
         assertThat(ctx.confinementBreachesForTest()).as("an on-drainer refusal is not a confinement breach").isZero();
     }
 
@@ -97,7 +95,6 @@ class LeaderEpisodeDispatchTest {
                                         .hasMessageContaining("#3605 confinement rule");
         assertThat(ctx.confinementBreachesForTest()).as("the breach is counted").isEqualTo(1);
         assertThat(harness.state()).as("a foreign thread moved the FSM").isSameAs(before);
-        assertThat(ctx.refusedDispatchesForTest()).as("a breach is not a liveness refusal").isZero();
     }
 
     @Test
@@ -109,7 +106,6 @@ class LeaderEpisodeDispatchTest {
         assertThat(foreignRefusal.get()).as("a foreign dispatch on a dead handle was absorbed as a refusal")
                                         .isInstanceOf(IllegalStateException.class);
         assertThat(ctx.confinementBreachesForTest()).as("the breach is counted").isEqualTo(1);
-        assertThat(ctx.refusedDispatchesForTest()).as("confinement is checked before liveness").isZero();
     }
 
     // ---- EpisodeHandle.onResult / schedule (A9): steps bound to the handle's origin, refused by the Fsm start check ----
@@ -223,7 +219,6 @@ class LeaderEpisodeDispatchTest {
 
         assertThat(episode.isCurrent()).as("the handler's episode outlived its own transition").isFalse();
         assertThat(harness.state()).as("a handler dispatched after its own transition left the entry").isSameAs(after);
-        assertThat(ctx.refusedDispatchesForTest()).as("the late dispatch is counted").isEqualTo(1);
     }
 
     @Test
@@ -236,7 +231,7 @@ class LeaderEpisodeDispatchTest {
     }
 
     @Test
-    void handlerEpisode_ofANullRequest_isNeverLive_andCounted() {
+    void handlerEpisode_ofANullRequest_isNeverCurrent_andCounted() {
         start();
 
         var episode = ctx.handlerEpisode(null);
@@ -247,7 +242,6 @@ class LeaderEpisodeDispatchTest {
         assertThat(ctx.refusedNullIdentitiesForTest()).as("the missing request is the named, counted check").isEqualTo(1);
         assertThat(episode.isCurrent()).as("a missing request yields a live handle").isFalse();
         assertThat(harness.state()).as("a missing request dispatched").isSameAs(before);
-        assertThat(ctx.refusedDispatchesForTest()).as("the dispatch is refused and counted").isEqualTo(1);
     }
 
     // ---- current() ----
