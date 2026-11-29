@@ -47,7 +47,8 @@ import java.util.TreeSet;
 ///   name over every call and every member reference, whatever the receiver, so an alias
 ///   (`var s = serial; s.execute(r)`) and a handler-side `episode::dispatch` are hits too. It over-reports on purpose:
 ///   it fails closed. (`Fsm.followUp` was the third sink until L2 deleted it: a hook's follow-up is now `dispatch`.)
-/// - [#lifetimeEffects]: S3. `end()`, `schedule(..)`, `scheduleAtFixedRate(..)` whose receiver is not `SharedScheduler`.
+/// - [#lifetimeEffects]: S3. `end()`, `schedule(..)`, `scheduleAtFixedRate(..)` whose receiver is neither `SharedScheduler`
+///   nor an episode handle (a handle's `schedule` is a step bound to its origin, #3846 A9).
 /// - [#hookDispatchers] and [#hookHandleDispatches]: S4a and S4b, over one file (the leader states).
 ///
 /// - [#drainerExits]: R1's "not claimed" rows, the calls out of the drainer into code no scan can read.
@@ -103,7 +104,11 @@ final class SourceScans {
 
     /// S3. Key: `File:Enclosing > name(receiver)`.
     static TreeMap<String, Integer> lifetimeEffects(Map<String, String> sources) {
-        return count(sources, LIFETIME_EFFECTS::contains, SourceScans::notSharedScheduler);
+        return count(sources, LIFETIME_EFFECTS::contains, call -> notSharedScheduler(call) && !isHandleSchedule(call));
+    }
+
+    private static boolean isHandleSchedule(Call call) {
+        return call.name().equals("schedule") && HANDLE_RECEIVERS.contains(call.receiver());
     }
 
     private static boolean notSharedScheduler(Call call) {

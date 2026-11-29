@@ -51,8 +51,17 @@ class LeaderOrderPathScanTest {
         """;
 
     @Test
-    void lifetimeEffects_noEndOrUnsharedScheduleInLeaderMain_isEmpty() throws IOException {
-        assertThat(SourceScans.lifetimeEffects(SourceScans.readDir(LEADER_MAIN))).isEmpty();
+    void lifetimeEffects_noEndOrUnsharedScheduleInLeaderMain_isTheOneEndedLifetime() throws IOException {
+        // the one `end()` is the class-load ENDED lifetime a missing identity is bound to (A8): ended once, never re-ended
+        assertThat(SourceScans.lifetimeEffects(SourceScans.readDir(LEADER_MAIN)))
+            .containsOnlyKeys("LeaderElectionContext.java:LeaderElectionContext.endedLifetime > end(lifetime)");
+    }
+
+    @Test
+    void control_aHandleScheduleIsNotReported_butAScheduleOnAnyOtherReceiverIs() {
+        var fixture = Map.of("Fix.java", "class C { void f(Timer t) { episode.schedule(e, d); t.schedule(a, 1); } }");
+
+        assertThat(SourceScans.lifetimeEffects(fixture)).containsOnlyKeys("Fix.java:C.f > schedule(t)");
     }
 
     @Test

@@ -22,6 +22,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
+import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.FsmTestHarness;
@@ -146,23 +147,39 @@ class LeaderEpisodeDispatchTest {
         assertThat(harness.state()).as("a handle over a missing lifetime moved the FSM").isSameAs(before);
     }
 
+    /// Timer rows: the timers fire 1 ms after arming and the marker 300 ms after them, so the marker passing means they
+    /// ran (a margin, not a handshake: `ScheduledFuture#get` is unsupported by the shared scheduler's handle). A late
+    /// timer can only make the live row red, never the stale row green by accident of the order.
     @Test
-    void schedule_ofTheLiveEntry_reachesTheFsm_andOfAnExitedEntry_doesNot() throws Exception {
+    void schedule_ofTheLiveEntry_reachesTheFsm() throws Exception {
         start();
         var live = handleOfTheCurrentEntry();
         var before = harness.state();
 
-        live.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis()).get(FOREIGN_WITHIN_SECONDS, TimeUnit.SECONDS);
-        OnDrainer.drained(ctx);
-        assertThat(harness.state()).as("a live episode's timed event did not reach the FSM").isNotSameAs(before);
+        live.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis());
+        afterTimers();
 
-        var stale = live;
+        assertThat(harness.state()).as("a live episode's timed event did not reach the FSM").isNotSameAs(before);
+    }
+
+    @Test
+    void schedule_ofAnExitedEntry_isRefusedByTheOriginStartCheck() throws Exception {
+        var stale = exitQuorumWaiting();
         var exited = harness.state();
 
-        stale.schedule(new ClusterFsmEvent.QuorumDisappeared(), TimeSpan.timeSpan(1).millis()).get(FOREIGN_WITHIN_SECONDS, TimeUnit.SECONDS);
-        OnDrainer.drained(ctx);
+        stale.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis());
+        afterTimers();
+
         assertThat(harness.state()).as("a timed event of a left episode reached the state that replaced it")
                                    .isSameAs(exited);
+    }
+
+    private void afterTimers() throws InterruptedException {
+        var marker = new CountDownLatch(1);
+
+        SharedScheduler.schedule(marker::countDown, TimeSpan.timeSpan(300).millis());
+        assertThat(marker.await(FOREIGN_WITHIN_SECONDS, TimeUnit.SECONDS)).as("the marker timer did not fire").isTrue();
+        OnDrainer.drained(ctx);
     }
 
     // ---- EpisodeHandle.isCurrent ----
