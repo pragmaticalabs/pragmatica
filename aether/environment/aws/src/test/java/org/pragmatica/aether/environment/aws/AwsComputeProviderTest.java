@@ -250,6 +250,79 @@ class AwsComputeProviderTest {
         }
     }
 
+    /// #3413 P8c hop 1: an EC2 answer "no such instance" is an ANSWER about the instance, not a failure of the
+    /// provider. EC2 documents the code `InvalidInstanceID.NotFound` for it [unverified: EC2 documentation; the
+    /// HTTP status is 400, so the mapping keys on the code]; `InvalidInstanceID.Malformed` is a caller defect and
+    /// stays a failure.
+    @Nested
+    class InstanceStatusTests {
+
+        @Test
+        void instanceStatus_emptyDescribeResponse_mapsToInstanceNotFound() {
+            testClient.describeResponse = Promise.success(TestAwsClient.emptyDescribeResponse());
+
+            provider.instanceStatus(new InstanceId("i-gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "i-gone"));
+        }
+
+        @Test
+        void instanceStatus_ec2NotFoundCode_mapsToInstanceNotFound() {
+            testClient.describeResponse = new AwsError.ApiError(400, "InvalidInstanceID.NotFound", "The instance ID 'i-gone' does not exist").promise();
+
+            provider.instanceStatus(new InstanceId("i-gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "i-gone"));
+        }
+
+        @Test
+        void instanceStatus_ec2MalformedCode_staysProvisionFailed() {
+            testClient.describeResponse = new AwsError.ApiError(400, "InvalidInstanceID.Malformed", "Invalid id: \"gone\"").promise();
+
+            provider.instanceStatus(new InstanceId("gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(AwsComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Test
+        void instanceStatus_anotherBadRequestCode_staysProvisionFailed() {
+            testClient.describeResponse = new AwsError.ApiError(400, "InvalidParameterValue", "bad value").promise();
+
+            provider.instanceStatus(new InstanceId("i-gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(AwsComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Test
+        void instanceStatus_serverError_staysProvisionFailed() {
+            testClient.describeResponse = new AwsError.ApiError(500, "InternalError", "boom").promise();
+
+            provider.instanceStatus(new InstanceId("i-gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(AwsComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Test
+        void instanceStatus_existingInstance_returnsItsInfo() {
+            testClient.describeResponse = Promise.success(TestAwsClient.describeResponseWith(List.of(runningInstance("i-here"))));
+
+            provider.instanceStatus(new InstanceId("i-here"))
+                    .await()
+                    .onSuccess(info -> assertThat(info.status()).isEqualTo(InstanceStatus.RUNNING))
+                    .onFailure(cause -> assertThat(cause).isNull());
+        }
+
+        private static void assertInstanceNotFound(Cause cause, String expectedId) {
+            assertThat(cause).isInstanceOf(EnvironmentError.InstanceNotFound.class);
+            assertThat(((EnvironmentError.InstanceNotFound) cause).instanceId().value()).isEqualTo(expectedId);
+        }
+    }
+
     @Nested
     class ListInstancesTests {
 
@@ -442,6 +515,37 @@ class AwsComputeProviderTest {
 
             assertThat(expected).hasSize(7);
             expected.forEach((state, mapped) -> assertThat(AwsComputeProvider.mapStatus(state)).as(state).isEqualTo(mapped));
+        }
+
+        /// #3413 P8a (R8 provider side) — `poweredOff` is set only for EC2's `terminated`: during
+        /// `shutting-down` the guest OS, and so the JVM, may still run, though both map to TERMINATED.
+        @Test
+        void toInstanceInfo_poweredOff_onlyForTerminated_notShuttingDown() {
+            var expected = Map.ofEntries(Map.entry("pending", false),
+                                         Map.entry("running", false),
+                                         Map.entry("shutting-down", false),
+                                         Map.entry("terminated", true),
+                                         Map.entry("stopping", false),
+                                         Map.entry("stopped", false),
+                                         Map.entry("a-state-ec2-adds-later", false));
+
+            assertThat(expected).hasSize(7);
+            expected.forEach((state, poweredOff) -> assertThat(AwsComputeProvider.toInstanceInfo(instanceIn(state)).poweredOff()).as(state)
+                                                                                                                                .isEqualTo(poweredOff));
+        }
+
+        @Test
+        void toInstanceInfo_shuttingDown_isTerminatedButNotPoweredOff() {
+            var info = AwsComputeProvider.toInstanceInfo(instanceIn("shutting-down"));
+
+            assertThat(info.status()).isEqualTo(InstanceStatus.TERMINATED);
+            assertThat(info.poweredOff()).isFalse();
+        }
+
+        private static Instance instanceIn(String state) {
+            return new Instance("i-1", "t3.medium", "ami-1", "10.0.0.1", "1.2.3.4",
+                                new Instance.InstanceState(state, 0), null,
+                                new Instance.Placement("eu-west-1b"));
         }
     }
 

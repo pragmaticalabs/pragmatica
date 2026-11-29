@@ -504,11 +504,22 @@ class GcpClientTest {
         }
         """;
 
+    /// #3413 P8b hop 2: the status Compute Engine documents for a missing instance is HTTP 404 (`status`
+    /// `NOT_FOUND`, reason `notFound`); the compute provider maps the STATUS to `InstanceNotFound`, so the claim
+    /// this body carries is "the client keeps 404 in `ApiError`" (GcpError.fromResponse).
+    /// [unverified: Compute Engine REST error documentation text (cloud.google.com/compute/docs/api); body recalled, hold stays (G18)]
     private static final String ERROR_NOT_FOUND_RESPONSE = """
         {
           "error": {
             "code": 404,
             "message": "The resource 'projects/test-project/zones/us-central1-a/instances/nonexistent' was not found",
+            "errors": [
+              {
+                "message": "The resource 'projects/test-project/zones/us-central1-a/instances/nonexistent' was not found",
+                "domain": "global",
+                "reason": "notFound"
+              }
+            ],
             "status": "NOT_FOUND"
           }
         }

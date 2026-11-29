@@ -166,7 +166,7 @@ public record AwsComputeProvider(AwsClient client, AwsEnvironmentConfig config) 
     public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
         return client.describeInstancesById(instanceId.value())
                      .flatMap(response -> firstInstance(response, instanceId))
-                     .mapError(AwsComputeProvider::toProvisionError);
+                     .mapError(cause -> toStatusError(instanceId, cause));
     }
 
     @Override
@@ -613,7 +613,14 @@ public record AwsComputeProvider(AwsClient client, AwsEnvironmentConfig config) 
                                 InstanceType.ON_DEMAND,
                                 tags,
                                 Option.option(tags.get(NODE_ID_TAG)),
-                                Option.option(instance.placement()).flatMap(placement -> Option.option(placement.availabilityZone())));
+                                Option.option(instance.placement()).flatMap(placement -> Option.option(placement.availabilityZone())),
+                                isPoweredOff(instance.instanceState().name()));
+    }
+
+    /// `poweredOff` only for EC2's `terminated`: during `shutting-down` the guest OS, and so the JVM,
+    /// may still run, although [#mapStatus] maps both to TERMINATED (#3413).
+    static boolean isPoweredOff(String ec2Status) {
+        return "terminated".equals(ec2Status);
     }
 
     private static Promise<InstanceInfo> firstInstance(DescribeInstancesResponse response, InstanceId instanceId) {
@@ -667,19 +674,29 @@ public record AwsComputeProvider(AwsClient client, AwsEnvironmentConfig config) 
 
     private static final String INSUFFICIENT_CAPACITY_CODE = "InsufficientInstanceCapacity";
     private static final String SPOT_MAX_PRICE_TOO_LOW_CODE = "SpotMaxPriceTooLow";
+    private static final String INSTANCE_NOT_FOUND_CODE = "InvalidInstanceID.NotFound";
+
+    /// #3413 P8c hop 1: EC2's answer "no such instance" is an answer about the instance, not a failure of the
+    /// provider, so the by-id status lookup maps it to [EnvironmentError.InstanceNotFound] and the caller can tell
+    /// "gone" from "could not be asked". Keyed on the code `InvalidInstanceID.NotFound` (EC2 answers it with
+    /// HTTP 400, not 404 [unverified: EC2 documentation]); `InvalidInstanceID.Malformed` is a caller defect and is
+    /// NOT mapped. Every other failure keeps the [#toProvisionError] mapping.
+    private static EnvironmentError toStatusError(InstanceId instanceId, Cause cause) {
+        return switch (cause) {
+            case AwsError.ApiError api when INSTANCE_NOT_FOUND_CODE.equals(api.code()) -> EnvironmentError.instanceNotFound(instanceId);
+            default -> toProvisionError("", "", cause);
+        };
+    }
 
     /// Map EC2 provisioning failures to typed causes. Spot/on-demand capacity exhaustion
     /// (`InsufficientInstanceCapacity`) becomes the RETRYABLE [EnvironmentError.CapacityUnavailable]
     /// so the bootstrap/CTM zone rotation can advance (mirrors Hetzner's `resource_unavailable`
     /// handling); `SpotMaxPriceTooLow` is an operator config error → non-retryable
     /// [EnvironmentError.ProvisionFailed] with an actionable message.
-    /// No requested spec is available on this arity — it serves [#instanceStatus], a lookup on an
-    /// EXISTING instance. The `createFrom` path uses the three-argument form below so the failure
-    /// names the instance type and zone that were actually requested.
-    private static EnvironmentError toProvisionError(Cause cause) {
-        return toProvisionError("", "", cause);
-    }
-
+    ///
+    /// The three-argument form below serves `createFrom`, where the failure names the instance type and zone
+    /// that were actually requested; [#instanceStatus] is a lookup on an EXISTING instance and uses [#toStatusError].
+    ///
     /// EC2 instance types are retired and their per-AZ availability varies, exactly as on Hetzner
     /// (which is where the incident that motivated this was measured), so a rejection has to name
     /// what was asked for — `InvalidParameterValue: Invalid instance type` does not.
@@ -687,6 +704,8 @@ public record AwsComputeProvider(AwsClient client, AwsEnvironmentConfig config) 
         return switch (cause) {
             // #1111: the instance EXISTS (it was created, then failed readiness): the typed cause reaches the caller, never flattened into a rejection.
             case EnvironmentError.ProvisionReadinessTimeout timeout -> timeout;
+            // #3413 P8c: `firstInstance` answered "no such instance" for an empty describe response; flattening it into a rejection would hide the answer.
+            case EnvironmentError.InstanceNotFound notFound -> notFound;
             case AwsError.ApiError api when INSUFFICIENT_CAPACITY_CODE.equals(api.code()) -> EnvironmentError.capacityUnavailable(zone,
                                                                                                                                   new RuntimeException(api.message()));
             case AwsError.ApiError api when SPOT_MAX_PRICE_TOO_LOW_CODE.equals(api.code()) -> EnvironmentError.provisionFailed(instanceType,

@@ -340,7 +340,7 @@ public record HetznerComputeProvider(HetznerClient client, HetznerEnvironmentCon
         return serverId.async()
                        .flatMap(this::serverById)
                        .map(HetznerComputeProvider::toInstanceInfo)
-                       .mapError(cause -> toProvisionError("", "", cause));
+                       .mapError(cause -> toStatusError(instanceId, cause));
     }
 
     private Promise<Unit> destroyServer(long serverId) {
@@ -1160,11 +1160,27 @@ public record HetznerComputeProvider(HetznerClient client, HetznerEnvironmentCon
     /// "Instance termination failed: 404 not_found" for servers that no longer existed, so cleanup could
     /// never reach success and the cluster registry entry stayed KEPT forever.
     private static EnvironmentError toTerminateError(InstanceId instanceId, Cause cause) {
-        if (cause instanceof HetznerError.ApiError apiError && apiError.statusCode() == 404) {
-            return EnvironmentError.InstanceNotFound.instanceNotFound(instanceId).unwrap();
+        if (isNotFound(cause)) {
+            return EnvironmentError.instanceNotFound(instanceId);
         }
 
         return EnvironmentError.terminateFailed(instanceId, new RuntimeException(cause.message()));
+    }
+
+    /// #3413 P8b hop 1: a `404` on the by-id status lookup means the server is GONE, which is an answer
+    /// to "what is this instance's state", not a failure — so it maps to [EnvironmentError.InstanceNotFound]
+    /// and the caller can tell "absent" from "the provider could not be asked". Keyed on the status, never
+    /// on the code string. Every other failure keeps the [#toProvisionError] mapping.
+    private static EnvironmentError toStatusError(InstanceId instanceId, Cause cause) {
+        if (isNotFound(cause)) {
+            return EnvironmentError.instanceNotFound(instanceId);
+        }
+
+        return toProvisionError("", "", cause);
+    }
+
+    private static boolean isNotFound(Cause cause) {
+        return cause instanceof HetznerError.ApiError apiError && apiError.statusCode() == 404;
     }
 
     private static EnvironmentError toListInstancesError(Cause cause) {
