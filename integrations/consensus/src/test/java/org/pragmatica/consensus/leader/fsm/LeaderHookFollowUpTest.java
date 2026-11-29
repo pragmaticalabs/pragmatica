@@ -6,6 +6,7 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.contextOf;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import java.time.Duration;
@@ -60,13 +61,13 @@ class LeaderHookFollowUpTest {
     @Test
     void localLedEntry_queuedReadmission_beforeStaleOutOfView_keepsTheLeader() throws InterruptedException {
         var manager = localQuorumWaiting();
-        var held = holdDrainer(manager.context());
+        var held = holdDrainer(contextOf(manager));
 
         manager.onLeaderCommitted(SELF);
         manager.peerJoined(new PeerJoined(PEER, VIEW, ObservationSource.QUIC, 1));
         held.release();
-        assertThat(manager.context().currentTopology()).as("instrument: SELF in the stored view").contains(SELF);
-        assertThat(manager.context().current()).as("a leader re-admitted after its loss is kept")
+        assertThat(contextOf(manager).currentTopology()).as("instrument: SELF in the stored view").contains(SELF);
+        assertThat(contextOf(manager).current()).as("a leader re-admitted after its loss is kept")
                   .isInstanceOf(LeaderElectionState.Led.class);
         assertThat(manager.leader()).isEqualTo(Option.some(SELF));
     }
@@ -78,7 +79,7 @@ class LeaderHookFollowUpTest {
 
         manager.onLeaderCommitted(SELF);
         manager.peerJoined(new PeerJoined(PEER, VIEW, ObservationSource.QUIC, 1));
-        assertThat(manager.context().current()).isInstanceOf(LeaderElectionState.Led.class);
+        assertThat(contextOf(manager).current()).isInstanceOf(LeaderElectionState.Led.class);
         assertThat(manager.leader()).isEqualTo(Option.some(SELF));
     }
 
@@ -129,7 +130,7 @@ class LeaderHookFollowUpTest {
 
         manager.watchClusterState(ClusterStateNotification.active());
         manager.watchClusterState(ClusterStateNotification.passive());
-        assertThat(manager.context().current()).as("instrument: QuorumLost")
+        assertThat(contextOf(manager).current()).as("instrument: QuorumLost")
                   .isInstanceOf(LeaderElectionState.QuorumLost.class);
         kvLeader.set(Option.some(new LeaderElectionEvents.LeaderCommitted(PEER)));
         manager.watchClusterState(ClusterStateNotification.active());
@@ -149,7 +150,7 @@ class LeaderHookFollowUpTest {
         var manager = localDormantWithKnownLeader();
 
         manager.watchClusterState(ClusterStateNotification.active());
-        assertThat(manager.context().current()).isInstanceOf(LeaderElectionState.Led.class);
+        assertThat(contextOf(manager).current()).isInstanceOf(LeaderElectionState.Led.class);
         assertThat(manager.leader()).as("the local election, decided after the known leader, wins")
                   .isEqualTo(Option.some(SELF));
     }
@@ -163,7 +164,7 @@ class LeaderHookFollowUpTest {
 
     private FsmBackedLeaderManager localQuorumWaiting() {
         var manager = manager(true);
-        var ctx = manager.context();
+        var ctx = contextOf(manager);
 
         inbound(ctx).submit(new ClusterFsmEvent.QuorumEstablished());
         assertThat(ctx.current()).as("instrument: QuorumWaiting")
@@ -175,7 +176,7 @@ class LeaderHookFollowUpTest {
 
     private FsmBackedLeaderManager localDormantWithKnownLeader() {
         var manager = manager(true);
-        var ctx = manager.context();
+        var ctx = contextOf(manager);
 
         inbound(ctx).serially(() -> knowLeaderInView(ctx));
         assertThat(ctx.currentTopology()).as("instrument: both cores in the stored view").containsExactly(SELF, PEER);
@@ -204,9 +205,7 @@ class LeaderHookFollowUpTest {
                                                                  f -> context(f, router, local).dormant(),
                                                                  recorder());
 
-        return FsmBackedLeaderManager.fsmBackedLeaderManager(fsm.current().ctx(),
-                                                             inbound(fsm.current().ctx()),
-                                                             local);
+        return LeaderInboundForTest.manager(fsm.current().ctx(), local);
     }
 
     /// A drainer held by another thread until [HeldDrainer#release].

@@ -6,7 +6,9 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.contextOf;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.quorumSequenceOf;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -185,7 +187,7 @@ class LeaderEntryPointAtomicityTest {
                                         LeaderEntryPointAtomicityTest::nothing,
                                         LeaderEntryPointAtomicityTest::observeNewerClusterState,
                                         manager -> manager.watchClusterState(ClusterStateNotification.passive()),
-                                        ctx -> ctx.quorumSequence().get(),
+                                        ctx -> quorumSequenceOf(ctx).get(),
                                         ClusterFsmEvent.QuorumDisappeared.class::isInstance,
                                         Option.none())));
     }
@@ -198,7 +200,7 @@ class LeaderEntryPointAtomicityTest {
     @MethodSource("entryPoints")
     void entryPoint_checkThenAct_isOneTaskOfTheSerialOrder(String name, Case testCase) throws InterruptedException {
         var manager = manager(testCase.fixture());
-        var ctx = manager.context();
+        var ctx = contextOf(manager);
 
         testCase.prepare().accept(ctx);
         observed.clear();
@@ -247,7 +249,7 @@ class LeaderEntryPointAtomicityTest {
 
     /// A newer cluster-state notification observed first: the entry point's own notification is then stale.
     private static void observeNewerClusterState(LeaderElectionContext ctx) {
-        new ClusterStateNotification(ClusterStateNotification.State.ACTIVE, Long.MAX_VALUE).advanceSequence(ctx.quorumSequence());
+        new ClusterStateNotification(ClusterStateNotification.State.ACTIVE, Long.MAX_VALUE).advanceSequence(quorumSequenceOf(ctx));
     }
 
     private static void nothing(LeaderElectionContext ctx) {}
@@ -319,7 +321,7 @@ class LeaderEntryPointAtomicityTest {
                    .ctx()
                    .entryEpisode(fsm.entered().lifetime());
 
-        return FsmBackedLeaderManager.fsmBackedLeaderManager(fsm.current().ctx(), inbound(fsm.current().ctx()), fixture == Fixture.LOCAL_DORMANT);
+        return LeaderInboundForTest.manager(fsm.current().ctx(), fixture == Fixture.LOCAL_DORMANT);
     }
 
     /// The initial state is set without an `onEnter` (`Fsm#fsm`), so `Electing` arms no timer: it only gives the

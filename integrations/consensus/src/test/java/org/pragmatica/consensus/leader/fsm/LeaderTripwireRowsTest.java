@@ -30,8 +30,8 @@ class LeaderTripwireRowsTest {
                                               + "import org.pragmatica.consensus.fsm.ClusterFsmEvent;\n"
                                               + "import org.pragmatica.lang.utils.OwnerLifetime;\n"
                                               + "final class Probe {\n";
-    private static final String CONTROL_MANAGER_CONTEXT = "static LeaderElectionContext arm(LeaderManager.FsmBackedLeaderManager manager) { return manager.context(); }";
-    private static final String CONTROL_OUTSIDE_PKG = "static Object arm(LeaderElectionContext ctx) { return ctx.isLeader(); }";
+    private static final String CONTROL_MANAGER_CONTEXT = "static void arm(LeaderManager.FsmBackedLeaderManager manager) { manager.stop(); }";
+    private static final String CONTROL_OUTSIDE_PKG = "static Object arm(LeaderView view) { return view.isLeader(); }";
     private static final String ATOMIC = "java.util.concurrent.atomic.AtomicReference";
     private static final String STATE = "LeaderElectionState";
 
@@ -68,13 +68,13 @@ class LeaderTripwireRowsTest {
                         "static Object arm(" + STATE + ".AwaitingKvSync a, " + STATE + ".Electing e, " + STATE + ".ReElecting r) { return java.util.List.of(a.episodeHandle(), e.episodeHandle(), r.episodeHandle()); }",
                         CONTROL_CURRENT, "method episodeHandle()"),
         TripwireRow.row("O08", "C", LEADER_HEAD,
-                        "static Object arm(LeaderElectionContext ctx) { return ctx.claimInbound(); }",
-                        CONTROL_OUTSIDE_PKG, "claimInbound() is not public in"),
+                        "static Object arm(LeaderElectionContext ctx) { return ctx; }",
+                        CONTROL_OUTSIDE_PKG, "cannot find symbol", "LeaderElectionContext"),
         TripwireRow.row("K16", "M", HEAD,
-                        "static void arm(LeaderElectionFsm.FsmWithContext built) { built.fsm().current().onEntry(built.fsm().entered().lifetime()); }",
+                        "static void arm(LeaderWiring built) { built.fsm().current().onEntry(built.fsm().entered().lifetime()); }",
                         CONTROL_CURRENT, "method fsm()"),
         TripwireRow.row("O07", "M", HEAD,
-                        "static void arm(LeaderElectionFsm.FsmWithContext built, " + EVENT + " event) { built.fsm().dispatch(event); }",
+                        "static void arm(LeaderWiring built, " + EVENT + " event) { built.fsm().dispatch(event); }",
                         CONTROL_CURRENT, "method fsm()"),
         TripwireRow.row("K19", "M", LEADER_HEAD,
                         "static void arm(LeaderManager.FsmBackedLeaderManager manager) { manager.fsm().current().onEntry(manager.fsm().entered().lifetime()); }",

@@ -37,7 +37,7 @@ import static org.pragmatica.lang.utils.OwnerLifetime.ownerLifetime;
 /// Each finding is ONE scenario method that returns what happened, and one real row reads it. Lane A wrote the rows with
 /// the API of 2867082201 (`serially(inbound, task)`, `serializedFor(owner|identity, task)`, `ctx.followUp`); the SCENARIO
 /// (who calls, from which thread, in which episode) is unchanged, only the call spelling moved to the handle API: a
-/// receiver ([LeaderElectionContext.EpisodeHandle], [LeaderElectionContext.Inbound]) instead of an argument. Where a
+/// receiver ([LeaderElectionContext.EpisodeHandle], [LeaderInbound]) instead of an argument. Where a
 /// finding's old spelling no longer exists (`serially(null, ...)`, `serializedFor(ctx.current(), ...)`), the compile rows
 /// of `LeaderEpisodeEntryPathTest` pin its absence and the row here pins the nearest spelling that still compiles.
 /// A13 (#3846 L3b) deleted the pre-vote's own identity (`Suspicion`) and `EpisodeHandle#serialized`: C4's route (a null
@@ -93,7 +93,7 @@ class LeaderEpisodeHandleFenceTest {
 
     // ---- C2: null stands in for the capability ----
     /// The inbound receiver is handed out once, to the code that builds the context; a claim made after that is refused,
-    /// so FSM code that reaches `claimInbound()` cannot run a task through it.
+    /// so FSM code that reaches `LeaderInbound.leaderInbound` cannot run a task through it.
     @Test
     void c2_aLaterClaimOfTheInboundReceiver_isRefused() {
         assertThat(laterClaimTaskRan()).as("a receiver claimed after the builder's ran a task (C2)").isFalse();
@@ -106,7 +106,7 @@ class LeaderEpisodeHandleFenceTest {
 
         start();
         inbound(ctx);
-        onForeignThread(() -> ctx.claimInbound()
+        onForeignThread(() -> LeaderInbound.leaderInbound(ctx)
                                  .serially(ran::incrementAndGet));
         OnDrainer.drained(ctx);
 
@@ -223,7 +223,7 @@ class LeaderEpisodeHandleFenceTest {
     @Test
     void managerStop_shutsTheFsmDownThroughTheInbound() {
         start();
-        var manager = FsmBackedLeaderManager.fsmBackedLeaderManager(ctx, inbound(ctx), false);
+        var manager = LeaderInboundForTest.manager(ctx, false);
 
         manager.stop();
         assertThat(harness.state()).as("stop() did not deliver Shutdown through the inbound").isSameAs(ctx.stopped());

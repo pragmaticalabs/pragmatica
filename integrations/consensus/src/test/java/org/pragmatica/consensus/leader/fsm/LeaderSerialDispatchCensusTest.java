@@ -6,6 +6,7 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.contextOf;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import java.util.List;
@@ -97,7 +98,7 @@ class LeaderSerialDispatchCensusTest {
     void entryPoint_whileAnotherThreadDrains_reachesTheFsmOnlyThroughTheDrainer(String name,
                                                                                 Consumer<FsmBackedLeaderManager> call) throws InterruptedException {
         var manager = dormantManager();
-        var held = holdDrainer(manager.context());
+        var held = holdDrainer(contextOf(manager));
 
         call.accept(manager);
         assertThat(observed).as("%s reached the FSM while another thread held the serial executor: it bypassed it", name)
@@ -111,14 +112,14 @@ class LeaderSerialDispatchCensusTest {
     @Test
     void stop_eventsBeforeItHandledEventsAfterItRejected() throws InterruptedException {
         var manager = dormantManager();
-        var held = holdDrainer(manager.context());
+        var held = holdDrainer(contextOf(manager));
 
         manager.peerJoined(new PeerJoined(PEER, VIEW, ObservationSource.QUIC, 1));
         manager.stop();
         manager.peerJoined(new PeerJoined(PEER, VIEW, ObservationSource.QUIC, 2));
         held.release();
         manager.peerJoined(new PeerJoined(PEER, VIEW, ObservationSource.QUIC, 3));
-        assertThat(manager.context().current()).isInstanceOf(LeaderElectionState.Stopped.class);
+        assertThat(contextOf(manager).current()).isInstanceOf(LeaderElectionState.Stopped.class);
         assertThat(observedSequences()).as("only the view submitted before the stop reached the FSM")
                   .containsExactly(1L);
     }
@@ -128,9 +129,9 @@ class LeaderSerialDispatchCensusTest {
     @Test
     void failingTask_doesNotStallTheQueue() throws InterruptedException {
         var manager = dormantManager();
-        var held = holdDrainer(manager.context());
+        var held = holdDrainer(contextOf(manager));
 
-        inbound(manager.context()).serially(LeaderSerialDispatchCensusTest::failingTask);
+        inbound(contextOf(manager)).serially(LeaderSerialDispatchCensusTest::failingTask);
         manager.peerJoined(new PeerJoined(PEER, VIEW, ObservationSource.QUIC, 1));
         held.release();
         assertThat(observedSequences()).as("the event queued behind a failing task ran in the same drain")
@@ -151,9 +152,7 @@ class LeaderSerialDispatchCensusTest {
         var fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-serial-census-throwing-stop",
                                                                  f -> context(f, router).dormant(),
                                                                  throwingOnStop());
-        var manager = FsmBackedLeaderManager.fsmBackedLeaderManager(fsm.current().ctx(),
-                                                                    inbound(fsm.current().ctx()),
-                                                                    false);
+        var manager = LeaderInboundForTest.manager(fsm.current().ctx(), false);
 
         manager.stop();
         assertThat(fsm.current()).as("instrument: Shutdown was dispatched")
@@ -242,7 +241,7 @@ class LeaderSerialDispatchCensusTest {
                                                                  recorder());
         var ctx = fsm.current().ctx();
 
-        return FsmBackedLeaderManager.fsmBackedLeaderManager(ctx, inbound(ctx), false);
+        return LeaderInboundForTest.manager(ctx, false);
     }
 
     private FsmObserver<LeaderElectionState, ClusterFsmEvent> recorder() {

@@ -21,6 +21,7 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionState;
+import org.pragmatica.consensus.leader.fsm.LeaderView;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
 import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
@@ -31,7 +32,6 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
-import org.pragmatica.statemachine.FsmObserver;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeader;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.stateOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.AWAIT;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.awaitTrue;
@@ -61,6 +62,7 @@ class LeaderReconnectTransportTest {
 
     private final List<QuicClusterNetwork> networks = new ArrayList<>();
     private FsmBackedLeaderManager manager;
+    private LeaderView view;
     /// Set once the follower manager's `PeerJoined` handler has RETURNED for the leader. The manager is seeded with the
     /// electorate, so `currentTopology().contains(LEADER)` is true before any observation arrives (#2969).
     private final AtomicBoolean joinHandled = new AtomicBoolean();
@@ -76,19 +78,22 @@ class LeaderReconnectTransportTest {
 
     private FsmBackedLeaderManager followerRoutedFrom(MessageRouter.MutableRouter router) {
         LeaderManager.LeaderProposalHandler handler = (candidate, viewSequence) -> Promise.success(Unit.unit());
-        var machine = LeaderElectionFsm.leaderElectionFsm(FOLLOWER,
+        var wiring = LeaderElectionFsm.leaderElectionFsm(FOLLOWER,
                                                           Option.some(handler),
                                                           ALL,
                                                           router,
                                                           LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
                                                           LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
                                                           LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
-                                                          FsmObserver.noop(),
                                                           LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                           LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
                                                           LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
                                                           LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
-        var built = FsmBackedLeaderManager.fsmBackedLeaderManager(machine.context(), machine.inbound(), false);
+        var runtime = wiring.start();
+        var inbound = runtime.inbound();
+        var built = FsmBackedLeaderManager.fsmBackedLeaderManager(wiring, false);
+
+        view = runtime.view();
 
         router.addRoute(PeerJoined.class, built::peerJoined);
         router.addRoute(PeerDisconnected.class, built::peerDisconnected);
@@ -100,29 +105,29 @@ class LeaderReconnectTransportTest {
             }
         });
         router.addRoute(Send.class, (Consumer<Send>) _ -> {});
-        built.context().enablePreVote(LONG);
-        machine.inbound().submit(new ClusterFsmEvent.QuorumEstablished());
-        machine.inbound().submit(new ClusterFsmEvent.NodeAdded(FOLLOWER, ALL, 1L));
-        machine.inbound().submit(new ConsensusReady());
-        commitLeader(built.context(), machine.inbound()::submit, LEADER, 1L);
+        wiring.enablePreVote(LONG);
+        inbound.submit(new ClusterFsmEvent.QuorumEstablished());
+        inbound.submit(new ClusterFsmEvent.NodeAdded(FOLLOWER, ALL, 1L));
+        inbound.submit(new ConsensusReady());
+        commitLeader(view, inbound, LEADER, 1L);
 
         return built;
     }
 
     private boolean followsTheLeader() {
-        return manager.context().current() instanceof LeaderElectionState.Led led && led.leader().equals(LEADER);
+        return stateOf(view) instanceof LeaderElectionState.Led led && led.leader().equals(LEADER);
     }
 
     /// What a timed-out wait needs to be read: the follower's FSM state, its view of the electorate, and both ends of the link.
     private String linkState(QuicClusterNetwork follower, QuicClusterNetwork leader) {
-        return "follower FSM " + manager.context().current()
-               + ", follower topology " + manager.context().currentTopology()
+        return "follower FSM " + stateOf(view)
+               + ", follower topology " + view.currentTopology()
                + ", follower sees leader connected=" + connected(follower, LEADER)
                + ", leader sees follower connected=" + connected(leader, FOLLOWER);
     }
 
     private boolean suspectsTheLeader() {
-        return manager.context().current() instanceof LeaderElectionState.Led led && led.isLeaderSuspected();
+        return stateOf(view) instanceof LeaderElectionState.Led led && led.isLeaderSuspected();
     }
 
     @Test
@@ -146,7 +151,7 @@ class LeaderReconnectTransportTest {
 
         follower.dialForTests(leaderInfo, false);
         awaitTrue(() -> connected(follower, LEADER), AWAIT, () -> "the link is back; " + linkState(follower, leader));
-        awaitTrue(() -> manager.context().currentTopology().contains(LEADER),
+        awaitTrue(() -> view.currentTopology().contains(LEADER),
                   AWAIT,
                   () -> "the reconnect restored the leader to the follower's view; " + linkState(follower, leader));
 

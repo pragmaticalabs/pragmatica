@@ -150,7 +150,7 @@ class PassiveAdmissionInterleaveTest {
                                                                                                   router,
                                                                                                   kvLeader).dormant());
         var ctx = ((LeaderElectionState) harness.state()).ctx();
-        var manager = FsmBackedLeaderManager.fsmBackedLeaderManager(ctx, inbound(ctx), false);
+        var manager = LeaderInboundForTest.manager(ctx, false);
 
         manager.installPassiveCoreDirectory(CORES);
         manager.peerJoined(new PeerJoined(LEADER, List.of(SELF, LEADER, OTHER), ObservationSource.QUIC, 1));

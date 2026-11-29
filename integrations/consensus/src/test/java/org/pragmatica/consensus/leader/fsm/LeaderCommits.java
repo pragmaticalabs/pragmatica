@@ -40,6 +40,21 @@ public final class LeaderCommits {
         commitLeader(contextOf(harness), harness::dispatch, leader, viewSequence);
     }
 
+    /// The entry for a test OUTSIDE this package, which holds the election through [LeaderView] and [LeaderInbound] only:
+    /// production's order (#3846 L4b), observe the sequence then submit the commit, as ONE task of the node's serial order
+    /// (`viewSequenceObserved` is task-only). Eligibility is the view's own `isEligible`, checked on the calling thread.
+    public static void commitLeader(LeaderView view, LeaderInbound inbound, NodeId leader, long viewSequence) {
+        if (!view.isEligible(leader)) {
+            throw new AssertionError("leader " + leader + " is not eligible: production drops this commit, the helper does not model a drop");
+        }
+        inbound.serially(() -> observeThenSubmit(inbound, leader, viewSequence));
+    }
+
+    private static void observeThenSubmit(LeaderInbound inbound, NodeId leader, long viewSequence) {
+        inbound.viewSequenceObserved(viewSequence);
+        inbound.submit(LeaderCommitted.leaderCommitted(leader, viewSequence));
+    }
+
     public static void commitLeader(LeaderElectionContext ctx, Consumer<ClusterFsmEvent> entry, NodeId leader, long viewSequence) {
         requireEligible(ctx, leader);
         ctx.observeViewSequence(viewSequence);

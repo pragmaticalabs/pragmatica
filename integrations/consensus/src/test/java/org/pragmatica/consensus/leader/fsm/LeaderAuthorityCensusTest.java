@@ -14,6 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.consensus.leader.fsm.censusfixture.CensusFixture;
 import org.pragmatica.lang.utils.OwnerLifetime;
@@ -29,16 +31,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// `org.pragmatica.consensus.leader` and `.leader.fsm`, from the compiled-classes directory.
 ///
 /// CEN-1 (a field whose generic type mentions the authority set), CEN-2 (a non-private method returning it without taking
-/// it) and CEN-3 (four visibility clauses) must report nothing: the ratchet that counted down to this (#3846 lanes A to F)
+/// it) and CEN-3 (three visibility clauses) must report nothing: the ratchet that counted down to this (#3846 lanes A to F)
 /// is gone, [#census_isEmpty] asserts the empty set.
 ///
 /// CEN-3 keys carry the member's modifiers, so a clause whose member changes shape without leaving the set (a `final`
-/// added to `claimInbound`) is a changed key: red, with a mutant per clause (E07 `claimInbound`, E08 `dispatchConfined`,
+/// added to `dispatchConfined`) is a changed key: red, with a mutant per clause (E08 `dispatchConfined`,
 /// E09 `dispatchSelf` (deleted by lane St; the clause keeps the name from returning), E10 `leaderPreVote`).
 ///
-/// `FsmBackedLeaderManager.fsmBackedLeaderManager(context, inbound, localMode)` is not an allow-list row at this head: lane M
-/// adds the factory and its row together (it takes an Inbound, so CEN-2 passes it without the row; the row names the one
-/// construction route).
+/// #3846 L4b deleted three families of members, and their rows went with them (each cited at its place in the base
+/// 4fc314f5f3): `LeaderElectionFsm.FsmWithContext` and its `inbound`/`inbound()` rows (LeaderElectionFsm.java:37),
+/// `LeaderElectionFsm.Machine` with `context`, `fsm`, `inbound` and their accessors, and the builder `machine()`
+/// (LeaderElectionFsm.java:40 and :304), and CEN-3 clause E07, `LeaderElectionContext.claimInbound` (LeaderElectionContext.java:1245,
+/// with the nested `Inbound` at :1192). The grant is the top-level `LeaderInbound`, handed out by `LeaderInbound.leaderInbound`
+/// to the one builder of the context.
 class LeaderAuthorityCensusTest {
     private static final String LEADER_PACKAGE = "org/pragmatica/consensus/leader";
     private static final String FIXTURE_PACKAGE = "org/pragmatica/consensus/leader/fsm/censusfixture";
@@ -47,8 +52,12 @@ class LeaderAuthorityCensusTest {
                                                       OwnerLifetime.class,
                                                       TransitionRequest.class,
                                                       Fsm.class,
-                                                      LeaderElectionContext.Inbound.class,
+                                                      LeaderInbound.class,
                                                       SerialExecutor.class);
+
+    /// The roots of the fixture control: the leader roots plus the fixture's own stand-in for `EpisodeHandle`.
+    private static final Set<Class<?>> FIXTURE_ROOTS = Stream.<Class<?>>concat(ROOTS.stream(), Stream.<Class<?>>of(CensusFixture.FixtureHandle.class))
+                                                              .collect(Collectors.toUnmodifiableSet());
 
     /// The types and members #3846 A14 deletes, by declared name.
     private static final Set<String> IDENTITY_TYPES = Set.of("EpisodeIdentity", "NodeLifetime", "Never", "Entry");
@@ -75,33 +84,26 @@ class LeaderAuthorityCensusTest {
                                                       "LeaderPreVote.episode",
                                                       // holds source 4, the one grant
                                                       "LeaderManager.FsmBackedLeaderManager.inbound",
-                                                      // the one grant, handed to the builder's caller
-                                                      "LeaderElectionFsm.FsmWithContext.inbound",
-                                                      "LeaderElectionFsm.FsmWithContext.inbound()",
-                                                      // the package-private machine of a builder: a test of this package builds a NEW one (#3846 s3.6)
-                                                      "LeaderElectionFsm.Machine.context",
-                                                      "LeaderElectionFsm.Machine.fsm",
-                                                      "LeaderElectionFsm.Machine.inbound",
-                                                      "LeaderElectionFsm.Machine.context()",
-                                                      "LeaderElectionFsm.Machine.fsm()",
-                                                      "LeaderElectionFsm.Machine.inbound()",
-                                                      // #3846 L4a: the package-private holder of a builder's Fsm before the one Inbound is claimed (LeaderElectionFsm.java:46):
-                                                      // The field is exempt; its readers are not checked (a new reader of it stays green); deleted at L4b (#3846).
-                                                      // Its context component is not an authority (the context's serial slot does not propagate, see NO_PROPAGATE).
-                                                      "LeaderElectionFsm.Unclaimed.fsm",
-                                                      "LeaderElectionFsm.Unclaimed.fsm()",
+                                                      // #3846 L4b: the grant's route from the builder to its one caller, replacing the deleted
+                                                      // `FsmWithContext.inbound` rows: the factory `LeaderInbound.leaderInbound` (package-private,
+                                                      // called by the builder of the context), the wiring that carries it until `start()`, the
+                                                      // `LeaderRuntime` that hands it to the builder's caller, and the manager's held wiring (it
+                                                      // keeps the wiring, not the context, until its first runtime use).
+                                                      "LeaderInbound.leaderInbound()",
+                                                      "LeaderWiring.inbound",
+                                                      "LeaderWiring.start()",
+                                                      "LeaderRuntime.inbound",
+                                                      "LeaderRuntime.inbound()",
+                                                      "LeaderManager.FsmBackedLeaderManager.wiring",
                                                       // builders of a NEW machine and a NEW executor
                                                       "LeaderElectionFsm.leaderElectionFsm()",
-                                                      "LeaderElectionFsm.machine()",
-                                                      "SerialExecutor.serialExecutor()",
-                                                      // inert after the one grant: a later claim is refused and counted
-                                                      "LeaderElectionContext.claimInbound()");
+                                                      "SerialExecutor.serialExecutor()");
 
     /// Members that are allowed AND do not propagate: holding `ctx` is not holding the grant.
-    /// `claimInbound()` hands the one receiver out; `serial` is package-private since #3846 L4a so that the top-level
-    /// `LeaderInbound` (same package) can reach it. Neither makes the context an authority carrier: the context's members are
-    /// not reachable from outside the package. Both rows go with the nested `Inbound` at L4b.
-    private static final Set<String> NO_PROPAGATE = Set.of("LeaderElectionContext.claimInbound()", "LeaderElectionContext.serial");
+    /// `serial` is package-private since #3846 L4a so that the top-level `LeaderInbound` (same package) reads it
+    /// (`serial.isConfined()` gates the task-only members): that makes the context no authority carrier, because the
+    /// context itself is package-private (#3846 L4b) and its members are not reachable from outside the package.
+    private static final Set<String> NO_PROPAGATE = Set.of("LeaderElectionContext.serial");
 
     /// The end state of the ratchet (#3846 lane F): no authority violation remains, so any new one is red.
     @Test
@@ -110,7 +112,23 @@ class LeaderAuthorityCensusTest {
                                     .isEmpty();
     }
 
-    /// The authority set is computed: by assignability the memo names `EpisodeHandle` and `Inbound` (`Suspicion` was deleted
+    /// The allow-list is exactly what the census needs: run with an EMPTY allow-list the scan reports one key per member the
+    /// list names. A row naming a member that does not exist, or one the census no longer reports, is a stale grant-route
+    /// row that `census_isEmpty` cannot see (an allow-list is only ever subtracted), so a caller that is gone would keep an
+    /// allowance nobody can see.
+    @Test
+    void allowList_namesExactlyTheMembersTheCensusWouldReport() throws Exception {
+        var unallowed = AuthorityCensus.scan(classesDirOf(LeaderElectionContext.class), LEADER_PACKAGE, ROOTS, Set.of(), NO_PROPAGATE)
+                                       .violations()
+                                       .stream()
+                                       .map(key -> key.substring(key.indexOf(' ') + 1))
+                                       .collect(Collectors.toSet());
+
+        assertThat(ALLOWED).as("allow-list rows against the members the census reports without it")
+                           .containsExactlyInAnyOrderElementsOf(unallowed);
+    }
+
+    /// The authority set is computed: by assignability the memo names `EpisodeHandle` and `LeaderInbound` (`Suspicion` was deleted
     /// by A13, `Entry`, `NodeLifetime` and `Never` by A14), and `Fsm.Entered` is in it through its `lifetime` component. A
     /// census that lists names would not need this.
     @Test
@@ -119,7 +137,7 @@ class LeaderAuthorityCensusTest {
 
         assertThat(authority).as("assignable to a root, not named")
                              .contains("LeaderElectionContext.EpisodeHandle",
-                                       "LeaderElectionContext.Inbound");
+                                       "LeaderInbound");
         assertThat(authority).as("through the public `lifetime` component of another package")
                              .contains("Fsm.Entered");
     }
@@ -165,7 +183,7 @@ class LeaderAuthorityCensusTest {
     /// evidence.
     @Test
     void fixtureControl_reportsEveryPlantedMember_andNothingElse() throws Exception {
-        var report = AuthorityCensus.scan(classesDirOf(CensusFixture.class), FIXTURE_PACKAGE, ROOTS, Set.of(), Set.of());
+        var report = AuthorityCensus.scan(classesDirOf(CensusFixture.class), FIXTURE_PACKAGE, FIXTURE_ROOTS, Set.of(), Set.of());
 
         assertThat(report.violations()).as("exactly the planted members: component, accessor, propagated component, "
                                            + "zero-arg and generic returns, the synthetic capture field")
@@ -183,7 +201,7 @@ class LeaderAuthorityCensusTest {
     void fixtureControl_anAllowedMember_isNotReported() throws Exception {
         var report = AuthorityCensus.scan(classesDirOf(CensusFixture.class),
                                           FIXTURE_PACKAGE,
-                                          ROOTS,
+                                          FIXTURE_ROOTS,
                                           Set.of("CensusFixture.Minter.mint()"),
                                           Set.of());
 
@@ -204,18 +222,16 @@ class LeaderAuthorityCensusTest {
         return AuthorityCensus.scan(classesDirOf(LeaderElectionContext.class), LEADER_PACKAGE, ROOTS, ALLOWED, NO_PROPAGATE);
     }
 
-    /// CEN-3 (visibility), four clauses, each a violation key that carries the member's modifiers or `missing`:
-    /// `claimInbound` is not public (E07); `dispatchConfined` is private (E08); LeaderElectionState declares no method named
+    /// CEN-3 (visibility), three clauses, each a violation key that carries the member's modifiers or `missing`:
+    /// `dispatchConfined` is private (E08); LeaderElectionState declares no method named
     /// `dispatchSelf` (E09); `LeaderPreVote.leaderPreVote` is not public (E10). A member that does not exist is a violation
     /// too, so a rename does not pass a clause silently.
     private static Set<String> cen3() {
         var violations = new TreeSet<String>();
-        var claim = methodsNamed(LeaderElectionContext.class, "claimInbound");
         var confined = methodsNamed(LeaderElectionContext.class, "dispatchConfined");
         var self = methodsNamed(LeaderElectionState.class, "dispatchSelf");
         var preVote = methodsNamed(LeaderPreVote.class, "leaderPreVote");
 
-        report(violations, "LeaderElectionContext.claimInbound", claim, method -> !Modifier.isPublic(method.getModifiers()));
         report(violations, "LeaderElectionContext.dispatchConfined", confined, method -> Modifier.isPrivate(method.getModifiers()));
         self.forEach(method -> violations.add("CEN-3 LeaderElectionState.dispatchSelf: " + shape(method)));
         report(violations, "LeaderPreVote.leaderPreVote", preVote, method -> !Modifier.isPublic(method.getModifiers()));

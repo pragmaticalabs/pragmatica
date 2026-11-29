@@ -10,6 +10,11 @@ import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
+import org.pragmatica.consensus.leader.fsm.LeaderInbound;
+import org.pragmatica.consensus.leader.fsm.LeaderView;
+import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.SliceCodec;
 
@@ -29,34 +34,51 @@ class LeaderViewSequenceFenceTest {
     private final NodeId self = NodeId.nodeId("node-b").unwrap();
 
     private FsmBackedLeaderManager leaderManager;
+    private LeaderView view;
+    private LeaderInbound inbound;
 
     @BeforeEach
     void setUp() {
-        leaderManager = (FsmBackedLeaderManager) LeaderManager.leaderManager(self, MessageRouter.mutable());
+        var wiring = LeaderElectionFsm.leaderElectionFsm(self,
+                                                         Option.none(),
+                                                         List.of(),
+                                                         MessageRouter.mutable(),
+                                                         LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                                                         LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                                                         LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                         LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                                                         LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
+                                                         LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
+        var runtime = wiring.start();
+
+        view = runtime.view();
+        inbound = runtime.inbound();
+        leaderManager = FsmBackedLeaderManager.fsmBackedLeaderManager(wiring, true);
     }
 
     @Test
     void nextViewSequence_startsAtOne_andDoesNotIncrementPerCall() {
-        assertThat(leaderManager.context().nextViewSequence()).isEqualTo(1L);
-        assertThat(leaderManager.context().nextViewSequence())
+        assertThat(view.nextViewSequence()).isEqualTo(1L);
+        assertThat(view.nextViewSequence())
             .as("retry attempts must NOT inflate the proposal sequence")
             .isEqualTo(1L);
     }
 
     @Test
     void observeViewSequence_advancesBaseline_nextProposalIsStrictlyAbove() {
-        leaderManager.context().observeViewSequence(5L);
+        inbound.serially(() -> inbound.viewSequenceObserved(5L));
 
-        assertThat(leaderManager.context().nextViewSequence()).isEqualTo(6L);
+        assertThat(view.nextViewSequence()).isEqualTo(6L);
     }
 
     @Test
     void observeViewSequence_maxMerge_ignoresLowerOrDuplicateObservations() {
-        leaderManager.context().observeViewSequence(5L);
-        leaderManager.context().observeViewSequence(3L);
-        leaderManager.context().observeViewSequence(5L);
+        inbound.serially(() -> inbound.viewSequenceObserved(5L));
+        inbound.serially(() -> inbound.viewSequenceObserved(3L));
+        inbound.serially(() -> inbound.viewSequenceObserved(5L));
 
-        assertThat(leaderManager.context().nextViewSequence())
+        assertThat(view.nextViewSequence())
             .as("out-of-order or duplicate observations never regress the baseline")
             .isEqualTo(6L);
     }
@@ -65,7 +87,7 @@ class LeaderViewSequenceFenceTest {
     void onLeaderCommitted_withViewSequence_seedsBaselineBeforeDispatch() {
         leaderManager.onLeaderCommitted(self, 9L);
 
-        assertThat(leaderManager.context().nextViewSequence()).isEqualTo(10L);
+        assertThat(view.nextViewSequence()).isEqualTo(10L);
     }
 
     /// §5.8 (AMENDED) subsume: the LeaderKey snapshot-replay re-fire special case is GONE. A
@@ -87,7 +109,7 @@ class LeaderViewSequenceFenceTest {
         // Replay delivers it as a synthetic put on the normal route.
         kvStore.replayNotifications();
 
-        assertThat(leaderManager.context().nextViewSequence())
+        assertThat(view.nextViewSequence())
             .as("the replayed LeaderKey put seeds the H4 baseline through the normal onLeaderCommitted route")
             .isEqualTo(12L);
     }

@@ -106,7 +106,7 @@ class LeaderEpisodeEntryPathTest {
     private static final String LAMBDA_IDENTITY_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return ctx.serializedFor(() -> true, task); }";
     private static final String SUBMIT_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.submit(event); }";
     private static final String STOP_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.stop(); }";
-    private static final String FORGED_INBOUND_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new Inbound(true).serially(task); }";
+    private static final String FORGED_INBOUND_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> new LeaderInbound(ctx, true).serially(task); }";
     private static final String FORGED_HANDLE_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new EpisodeHandle(null).dispatch(null); }";
     private static final String FSM_DISPATCH_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.fsm().dispatch(event); }";
     private static final String FSM_ACCESSOR_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.fsm(); }";
@@ -133,7 +133,7 @@ class LeaderEpisodeEntryPathTest {
                          Arguments.of(LAMBDA_IDENTITY_ARM_SITE, "serializedFor"),
                          Arguments.of(SUBMIT_ARM_SITE, "submit"),
                          Arguments.of(STOP_ARM_SITE, "stop"),
-                         Arguments.of(FORGED_INBOUND_SITE, "Inbound"),
+                         Arguments.of(FORGED_INBOUND_SITE, "LeaderInbound"),
                          Arguments.of(FORGED_HANDLE_SITE, "EpisodeHandle"),
                          Arguments.of(FSM_DISPATCH_ARM_SITE, "fsm"),
                          Arguments.of(FSM_ACCESSOR_SITE, "fsm"));

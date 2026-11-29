@@ -4,7 +4,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionState;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
+import org.pragmatica.consensus.leader.fsm.LeaderView;
+import org.pragmatica.consensus.leader.fsm.LeaderView.LeaderPhase;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
@@ -401,7 +404,21 @@ class LeaderManagerTest {
                 return Promise.unitPromise();
             };
             // self = min node, so WOULD submit a proposal if hasEverHadLeader=false
-            var localManager = LeaderManager.leaderManager(minNode, localRouter, handler, nodes);
+            // Built as `LeaderManager.leaderManager(minNode, localRouter, handler, nodes)` builds it, but through its wiring,
+            // so the test holds the read-only view of the election beside the manager (#3846 L4b).
+            var wiring = LeaderElectionFsm.leaderElectionFsm(minNode,
+                                                             Option.some(handler),
+                                                             nodes,
+                                                             localRouter,
+                                                             LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                                                             LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                                                             LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                                                             LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                             LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                                                             LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
+                                                             LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
+            var view = wiring.start().view();
+            var localManager = LeaderManager.FsmBackedLeaderManager.fsmBackedLeaderManager(wiring, false);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -426,14 +443,14 @@ class LeaderManagerTest {
             // Positive fence: the adopt path ran (FSM holds Led(existingLeader)). The dispatch is
             // synchronous, so this proves the decision point was reached, independent of host speed.
             await("adopted leader held in Led").atMost(ELECTION_DEADLINE)
-                   .until(() -> isLedBy(localManager, existingLeader));
+                   .until(() -> isLedBy(view, existingLeader));
 
             // The min node must NOT submit a proposal because a leader was already adopted.
             // Without the adoption fix, hasEverHadLeader=false and min-rank would propose itself,
             // causing leader churn. The window catches a stale grace/election timer proposing late.
             await("no proposal while Led").during(NO_PROPOSAL_WINDOW)
                    .atMost(ELECTION_DEADLINE)
-                   .until(() -> localProposals.isEmpty() && isLedBy(localManager, existingLeader));
+                   .until(() -> localProposals.isEmpty() && isLedBy(view, existingLeader));
             assertThat(localProposals).isEmpty();
             assertThat(localManager.leader()).isEqualTo(Option.some(existingLeader));
         }
@@ -623,10 +640,8 @@ class LeaderManagerTest {
 
     // Helper methods shared between test classes
 
-    private static boolean isLedBy(LeaderManager manager, NodeId leader) {
-        return manager instanceof LeaderManager.FsmBackedLeaderManager fsmBacked
-               && fsmBacked.context().current() instanceof LeaderElectionState.Led led
-               && led.leader().equals(leader);
+    private static boolean isLedBy(LeaderView view, NodeId leader) {
+        return view.phase() == LeaderPhase.LED && view.currentLeader().equals(Option.some(leader));
     }
 
     private void sendNodeAdded(MessageRouter router, NodeId nodeId) {

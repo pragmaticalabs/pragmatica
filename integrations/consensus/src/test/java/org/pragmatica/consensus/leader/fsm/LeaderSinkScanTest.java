@@ -39,12 +39,13 @@ class LeaderSinkScanTest {
     private static final String STATE_KEY = "LeaderElectionState.java:LeaderElectionState.";
     private static final String INBOUND_KEY = "LeaderInbound.java:LeaderInbound.";
 
-    /// #3846 L4a: the seven `LeaderInbound` rows are the top-level twin of the nested `Inbound` (`serially` and `stop` carry the
-    /// two `Inbound` rows; the five event entries each hand their event to `serial.execute` through `submit`'s shape). They
-    /// go together with the nested receiver at L4b.
+    /// #3846 L4b: the nested `Inbound` is gone (its two rows with it), and the five `LeaderInbound` event entries
+    /// (`votersChanged`, `viewChanged`, `peerRemoved`, `preVoteRequest`, `preVoteResponse`) carry no `serial.execute`: each acts
+    /// AT ONCE inside a task already on the drainer (`inTask`), never queues. Only `LeaderInbound.serially` and `.stop` reach
+    /// `serial.execute`.
     ///
     /// Head set at #3846 L2. `serial.execute`: EpisodeHandle.enqueue (the handle's one entry for a
-    /// timer or promise result, reached through `schedule` and `onResult`), Inbound.serially, Inbound.stop, submitInOrder.
+    /// timer or promise result, reached through `schedule` and `onResult`), submitInOrder, and `LeaderInbound.serially`/`stop`.
     /// `dispatch`: `dispatchConfined` (the one `Fsm.dispatch`), `EpisodeHandle.enqueue` and the node lifetime's
     /// `dispatchTransportView` (both `EpisodeHandle.dispatch` shape), and the `LeaderElectionState` / `LeaderPreVote` rows,
     /// all `EpisodeHandle.dispatch`: the five hook sites that were `followUp` before L2 (`AwaitingKvSync.onEntered`,
@@ -53,16 +54,9 @@ class LeaderSinkScanTest {
     /// their timers and results enter through `EpisodeHandle.schedule`/`onResult`, whose only sink is `enqueue`.
     private static final Map<String, Integer> SINK_SET = Map.ofEntries(Map.entry(CTX_KEY + "EpisodeHandle.enqueue > dispatch", 1),
                                                                        Map.entry(CTX_KEY + "EpisodeHandle.enqueue > execute", 1),
-                                                                       Map.entry(CTX_KEY + "Inbound.serially > execute", 1),
-                                                                       Map.entry(CTX_KEY + "Inbound.stop > execute", 1),
                                                                        Map.entry(CTX_KEY + "submitInOrder > execute", 1),
                                                                        Map.entry(INBOUND_KEY + "serially > execute", 1),
                                                                        Map.entry(INBOUND_KEY + "stop > execute", 1),
-                                                                       Map.entry(INBOUND_KEY + "votersChanged > execute", 1),
-                                                                       Map.entry(INBOUND_KEY + "viewChanged > execute", 1),
-                                                                       Map.entry(INBOUND_KEY + "peerRemoved > execute", 1),
-                                                                       Map.entry(INBOUND_KEY + "preVoteRequest > execute", 1),
-                                                                       Map.entry(INBOUND_KEY + "preVoteResponse > execute", 1),
                                                                        Map.entry(CTX_KEY + "dispatchConfined > dispatch", 1),
                                                                        Map.entry(CTX_KEY + "dispatchTransportView > dispatch", 1),
                                                                        Map.entry("LeaderPreVote.java:LeaderPreVote.verdict > dispatch", 1),

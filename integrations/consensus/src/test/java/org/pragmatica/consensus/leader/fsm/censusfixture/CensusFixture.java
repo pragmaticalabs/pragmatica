@@ -8,7 +8,6 @@ package org.pragmatica.consensus.leader.fsm.censusfixture;
 
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.pragmatica.consensus.leader.fsm.LeaderElectionContext.EpisodeHandle;
 import org.pragmatica.lang.Option;
 import org.pragmatica.statemachine.Fsm;
 
@@ -18,27 +17,31 @@ import org.pragmatica.statemachine.Fsm;
 public final class CensusFixture {
     private CensusFixture() {}
 
+    /// The stand-in root for the planted holders: the real `EpisodeHandle` is nested in the package-private
+    /// `LeaderElectionContext` (#3846 S9) and cannot be named from this package; the test passes this type as an extra root.
+    public static final class FixtureHandle {}
+
     public enum FixtureState { ONE }
 
-    /// PLANTED: a record component `AtomicReference<EpisodeHandle>` (CEN-1 on the component's field, CEN-2 on its accessor).
-    public record HandleCell(AtomicReference<EpisodeHandle> cell) {}
+    /// PLANTED: a record component `AtomicReference<FixtureHandle>` (CEN-1 on the component's field, CEN-2 on its accessor).
+    public record HandleCell(AtomicReference<FixtureHandle> cell) {}
 
     /// PLANTED: a component `AtomicReference<Fsm.Entered<FixtureState>>`: exercises another package and propagation, since
     /// `Fsm.Entered` is in A only through its public `lifetime` component.
     public record EnteredCell(AtomicReference<Fsm.Entered<FixtureState>> cell) {}
 
-    /// PLANTED: a zero-argument method returning `EpisodeHandle` (CEN-2).
+    /// PLANTED: a zero-argument method returning `FixtureHandle` (CEN-2).
     public interface Minter {
-        EpisodeHandle mint();
+        FixtureHandle mint();
     }
 
-    /// PLANTED: a method returning `Option<EpisodeHandle>`: exercises the generic return walk (CEN-2).
+    /// PLANTED: a method returning `Option<FixtureHandle>`: exercises the generic return walk (CEN-2).
     public interface OptionalMinter {
-        Option<EpisodeHandle> mint();
+        Option<FixtureHandle> mint();
     }
 
-    /// PLANTED: an anonymous class capturing an `EpisodeHandle`: exercises the synthetic `val$` field (CEN-1).
-    public static Runnable capture(EpisodeHandle handle) {
+    /// PLANTED: an anonymous class capturing an `FixtureHandle`: exercises the synthetic `val$` field (CEN-1).
+    public static Runnable capture(FixtureHandle handle) {
         return new Runnable() {
             @Override
             public void run() {
@@ -49,7 +52,7 @@ public final class CensusFixture {
 
     /// NEGATIVE: a method that returns authority but takes it too is a pass-through, not a source (CEN-2 skips it).
     public interface Echo {
-        EpisodeHandle echo(EpisodeHandle handle);
+        FixtureHandle echo(FixtureHandle handle);
     }
 
     /// NEGATIVE: a record that mentions no authority.
