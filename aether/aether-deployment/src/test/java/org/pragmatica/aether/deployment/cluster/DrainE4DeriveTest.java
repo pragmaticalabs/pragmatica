@@ -43,7 +43,6 @@ class DrainE4DeriveTest {
 
     // ---- control: a valid started head derives a key ----
 
-    @Disabled("lane B: enable with E4-1 (deriveKey)")
     @Test
     void deriveKey_validStartedEntry_yieldsTheFiveComponentKey() {
         world.activate();
@@ -62,7 +61,6 @@ class DrainE4DeriveTest {
 
     // ---- T2: token 0 ----
 
-    @Disabled("lane B: enable with E4-1; mutation: drop the processToken != 0 clause")
     @Test
     void deriveKey_startedEntryWithTokenZero_noneAndNoReadOrSubmitInTenTicks() {
         world.activate();
@@ -75,15 +73,8 @@ class DrainE4DeriveTest {
         assertThat(world.terminatedSubmits()).as("T2: zero TERMINATED submits").isEmpty();
     }
 
-    @Test
-    void deriveKey_startedEntryWithTokenZero_today_nothingHappens() {
-        world.activate();
-        world.assertUnwiredToday(ENABLE + " (T2)");
-    }
-
     // ---- T3: tenure 0 ----
 
-    @Disabled("lane B: enable with E4-1; mutation: drop the e != 0 clause")
     @Test
     void deriveKey_tenureZero_noneAndCallerIvInvokedDirectlyReadsNothing() {
         world.startedHead(T0, KIND, ID);
@@ -95,14 +86,8 @@ class DrainE4DeriveTest {
         assertThat(world.reads()).as("T3: zero calls, caller (iv) invoked directly with the manager inactive").isEmpty();
     }
 
-    @Test
-    void deriveKey_tenureZero_today_nothingHappens() {
-        world.assertUnwiredToday(ENABLE + " (T3)");
-    }
-
     // ---- rows 8, 9, 10, 20: the other clauses of E4-1 ----
 
-    @Disabled("lane B: enable with E4-1; mutation: read at sourceOf(A) (its DEFAULT fallback)")
     @Test
     void deriveKey_row8_committedSourceEmpty_noReadAtTheDefaultSource() {
         world.activate();
@@ -116,13 +101,6 @@ class DrainE4DeriveTest {
     }
 
     @Test
-    void deriveKey_row8_today_nothingHappens() {
-        world.activate();
-        world.assertUnwiredToday(ENABLE + " (row 8)");
-    }
-
-    @Disabled("lane B: enable with E4-1; mutation: drop the kind comparison")
-    @Test
     void deriveKey_row9_reportedKindDiffersFromTheSourcesKind_noRead() {
         world.activate();
         world.startedHead(T0, "aws", ID);
@@ -130,15 +108,9 @@ class DrainE4DeriveTest {
         world.ticks(2);
 
         assertThat(world.reads()).as("row 9: zero calls, a host's cloud id under another source's kind").isEmpty();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("row 9: a kind that differs derives no key").isFalse();
     }
 
-    @Test
-    void deriveKey_row9_today_nothingHappens() {
-        world.activate();
-        world.assertUnwiredToday(ENABLE + " (row 9)");
-    }
-
-    @Disabled("lane B: enable with E4-1; mutation: read the node's hostname as a default id")
     @Test
     void deriveKey_row10a_startedEntryWithoutReported_noRead() {
         world.activate();
@@ -147,9 +119,9 @@ class DrainE4DeriveTest {
         world.ticks(2);
 
         assertThat(world.reads()).as("row 10 (a): zero calls, an old-shape pong carries no pair").isEmpty();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("row 10 (a): no reported pair derives no key").isFalse();
     }
 
-    @Disabled("lane B: enable with E4-1; mutation: drop the started clause")
     @Test
     void deriveKey_row10b_unstartedEntryCarryingReported_noRead() {
         world.activate();
@@ -162,13 +134,6 @@ class DrainE4DeriveTest {
     }
 
     @Test
-    void deriveKey_row10_today_nothingHappens() {
-        world.activate();
-        world.assertUnwiredToday(ENABLE + " (row 10 (a), (b))");
-    }
-
-    @Disabled("lane B: enable with E4-1; mutation: write the gate as 'differs' (unknown is not different)")
-    @Test
     void deriveKey_row20_theSeamAnswersNoKindForTheSource_noRead() {
         world.activate();
         world.startedHead(T0, KIND, ID);
@@ -177,12 +142,7 @@ class DrainE4DeriveTest {
         world.ticks(2);
 
         assertThat(world.reads()).as("row 20: zero calls, an unknown kind is not a kind that differs").isEmpty();
-    }
-
-    @Test
-    void deriveKey_row20_today_nothingHappens() {
-        world.activate();
-        world.assertUnwiredToday(ENABLE + " (row 20)");
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("row 20: an unknown kind derives no key").isFalse();
     }
 
     // ---- the size red (E4-8) ----

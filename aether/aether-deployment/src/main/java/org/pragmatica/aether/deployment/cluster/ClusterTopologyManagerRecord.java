@@ -48,6 +48,7 @@ import org.pragmatica.aether.environment.ClusterSecretSource;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.EnvironmentError;
+import org.pragmatica.aether.environment.InstanceId;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
@@ -67,6 +68,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -3690,9 +3693,53 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
-    /// E4-1: the key for the open, started entry of `target`, or none (nothing read) when any clause fails.
+    /// E4-1: the key for the open, started entry of `target`, or none (nothing read) when any clause fails. Total, and it reads nothing from a provider.
+    /// The clauses: a tenure is in force (`e != 0`); the ledger holds an entry of `target` that is started (only the head can be) with a process token
+    /// (`!= 0`) and a reported pair; the target's source is COMMITTED (never `sourceOf`'s DEFAULT fallback); and the source's kind is KNOWN and equals the
+    /// reported kind (a kind the seam cannot answer is not a kind that differs, so it derives nothing).
     Option<E4Key> deriveKey(NodeId target) {
-        return Option.none();
+        var epoch = tenure.current();
+
+        return epoch == 0
+               ? Option.none()
+               : deriveIn(epoch, target);
+    }
+
+    private Option<E4Key> deriveIn(long epoch, NodeId target) {
+        return startedEntry(target).flatMap(entry -> keyOf(epoch, entry));
+    }
+
+    private Option<OpenDrain> startedEntry(NodeId target) {
+        return drainLedgerReader.get()
+                                .get()
+                                .flatMap(ledger -> entryOf(ledger, target))
+                                .filter(ClusterTopologyManagerRecord::startedWithToken);
+    }
+
+    private static Option<OpenDrain> entryOf(DrainLedger ledger, NodeId target) {
+        return Option.from(ledger.queue().stream().filter(entry -> entry.target()
+                                                                        .equals(target)).findFirst());
+    }
+
+    private static boolean startedWithToken(OpenDrain entry) {
+        return entry.started() && entry.processToken() != 0;
+    }
+
+    private Option<E4Key> keyOf(long epoch, OpenDrain entry) {
+        return entry.reported()
+                    .flatMap(reported -> keyAtCommittedSource(epoch, entry, reported));
+    }
+
+    private Option<E4Key> keyAtCommittedSource(long epoch, OpenDrain entry, ReportedInstance reported) {
+        return lifecycleManager.committedSourceOf(entry.target())
+                               .filter(source -> lifecycleManager.providerKindOf(source)
+                                                                 .fold(_ -> false,
+                                                                       reported.kind()::equals))
+                               .map(source -> E4Key.e4Key(epoch,
+                                                          entry.processToken(),
+                                                          source,
+                                                          reported.kind(),
+                                                          reported.id()));
     }
 
     /// E4-2 to E4-7 for `target`: derive, read, answer, refuse while live, re-derive at the submit, submit.

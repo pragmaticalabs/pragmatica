@@ -297,13 +297,12 @@ final class DrainE4World {
     }
 
     /// The one assertion every tripwire makes (today's behaviour, #3413 P13a lane A): with a VALID started head and the tenure active, ticking reads
-    /// nothing, submits nothing and derives no key. It goes red when the E4 core lands, which is the signal to enable the real tests and delete it.
+    /// nothing, submits nothing and puts no marker (E4-1's derive is wired: DrainE4DeriveTest owns it). It goes red when the E4 core lands, which is the signal to enable the real tests and delete it.
     void assertUnwiredToday(String enable) {
         startedHead(T0, KIND, ID);
         ticks(2);
         assertThat(reads).as("E4 is unwired: no by-id read is made. It reads now: " + enable).isEmpty();
         assertThat(submits).as("E4 is unwired: nothing is submitted. It submits now: " + enable).isEmpty();
-        assertThat(ctm.deriveKey(A).isPresent()).as("E4 is unwired: deriveKey is none. It derives now: " + enable).isFalse();
         assertThat(ctm.e4Issues()).as("E4 is unwired: no read marker is put. It marks now: " + enable).isEmpty();
     }
 
