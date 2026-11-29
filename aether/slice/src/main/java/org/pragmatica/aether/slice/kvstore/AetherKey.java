@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
+import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
@@ -944,37 +945,27 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
-    /// #3413: the committed drain row's key, one per target node. Runtime state: a drain command names a node of the running cluster,
-    /// so it is neither backed up nor replicated to workers.
-    record DrainCommandKey(NodeId target) implements RuntimeKey {
-        private static final String PREFIX = "drain-command/";
+    /// #3413: the key of the ONE drain ledger of the cluster (the per-target `DrainCommandKey`, tag 2962, is retired). Runtime state: the
+    /// ledger names nodes of the running cluster, so it is neither backed up nor replicated to workers. A [LeaderAuthorizedKey]: while no
+    /// ledger exists, a bare `Put` of a value that does not carry the value marker is dropped, so only a leader transaction creates it.
+    record DrainLedgerKey() implements RuntimeKey, LeaderAuthorizedKey {
+        public static final DrainLedgerKey INSTANCE = new DrainLedgerKey();
+        private static final String KEY = "drain-ledger/current";
 
         @Override
         public String asString() {
-            return PREFIX + target.id();
+            return KEY;
         }
 
         @Override
         public String toString() {
-            return asString();
+            return KEY;
         }
 
-        public static DrainCommandKey drainCommandKey(NodeId target) {
-            return new DrainCommandKey(target);
-        }
-
-        public static Result<DrainCommandKey> drainCommandKey(String key) {
-            if (!key.startsWith(PREFIX)) {
-                return DRAIN_COMMAND_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            var targetPart = key.substring(PREFIX.length());
-
-            if (targetPart.isEmpty()) {
-                return DRAIN_COMMAND_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            return NodeId.nodeId(targetPart).map(DrainCommandKey::new);
+        public static Result<DrainLedgerKey> drainLedgerKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : DRAIN_LEDGER_KEY_FORMAT_ERROR.apply(key).result();
         }
     }
 
@@ -1801,8 +1792,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> OBSERVABILITY_CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid obs-config key format: %s");
 
     Fn1<Cause, String> CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid config key format: %s");
-
-    Fn1<Cause, String> DRAIN_COMMAND_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-command key format: %s");
+    Fn1<Cause, String> DRAIN_LEDGER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-ledger key format: %s");
 
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");
 

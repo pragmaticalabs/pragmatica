@@ -848,9 +848,13 @@ public interface SystemTags {
         // #3345: the HELD report carried on the pong. Inside the dht-3345-3347 reservation 2960..2961 of wire-tag-ranges.txt.
         pin(table, 2960, "org.pragmatica.cluster.metrics.HeldReport");
         pin(table, 2961, "org.pragmatica.cluster.metrics.HeldEnd");
-        // #3413: the drain row's key. Inside the drain-3413 reservation 2962..2979 of wire-tag-ranges.txt (know d2ce3461aa);
+        // #3413: the drain row. Inside the drain-3413 reservation 2962..2979 of wire-tag-ranges.txt (know d2ce3461aa);
         // 2963..2979 stay for the rest of the drain row.
+        // RETIRED 2026-11-29 (#3413 P4): `DrainCommandKey` (the per-target drain row key) was deleted, replaced by the one `DrainLedgerKey`
+        // under a fresh tag. It had no production writer or reader. The pin STAYS so the tag is never reused.
         pin(table, 2962, "org.pragmatica.aether.slice.kvstore.AetherKey.DrainCommandKey");
+        // #3413 P4: the one drain ledger key. 2972 is spare inside P4's block 2971..2972 (G9).
+        pin(table, 2971, "org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey");
         // #834: SchemaVersionValue with `reachedBy`, and the reach enum: block 2984..2985 of wire-tag-allocations.md (RQ-TAGS-3; 2980..2983
         // belong to #2625); the range is reserved in wire-tag-ranges.txt first.
         pin(table, 2984, "org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue");
