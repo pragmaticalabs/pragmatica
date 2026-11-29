@@ -13,6 +13,7 @@ import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainCodecs;
 import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
@@ -175,12 +176,13 @@ class ClusterSyncPingTest {
         assertThat(ping.drainView()).isEqualTo(Option.none());
     }
 
-    /// Codec resolved over the framework codecs + the consensus codecs (`NodeId`) + the metrics
+    /// Codec resolved over the framework codecs + the consensus codecs (`NodeId`) + the drain codecs (`DrainView`) + the metrics
     /// module codecs (`ClusterSyncPing`), mirroring how the production wire serializer is assembled.
     private static SliceCodec pingCodec() {
         var codecs = new ArrayList<SliceCodec.TypeCodec<?>>();
 
         codecs.addAll(ConsensusCodecs.CODECS);
+        codecs.addAll(DrainCodecs.CODECS);
         codecs.addAll(MetricsCodecs.CODECS);
 
         return SliceCodec.sliceCodec(frameworkCodecs(), codecs);
