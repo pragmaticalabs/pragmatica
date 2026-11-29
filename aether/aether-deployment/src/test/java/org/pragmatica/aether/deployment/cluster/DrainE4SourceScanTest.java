@@ -14,15 +14,12 @@ import java.util.stream.Stream;
 
 import org.pragmatica.testlogging.SourceWalk;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Source scans of E4 (#3413 P13a, lane A): R15 row 19 (one `processLive`, and E4's grant step calls it) and R3's scan (the TERMINATED input is
 /// constructed at one site). The scans read source text with `//` comment lines removed, so a doc that names a call does not count as one.
-///
-/// Pairs as in [DrainE4DeriveTest]: the real assertion `@Disabled`, a `_today` tripwire beside it.
 class DrainE4SourceScanTest {
     private static final Path CTMR = Path.of("src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java");
     private static final Path AETHER_ROOT = Path.of("..");
@@ -51,7 +48,6 @@ class DrainE4SourceScanTest {
         assertThat(count(TERMINATED_INPUT, e4ReadBody())).as("R3: that site is e4Read's grant branch").isEqualTo(1);
     }
 
-    @Disabled("lane B: enable with E4-8 and E4-9 (G26 r2 M3, M4); mutation: a second remover (remove(head), removeIf, compute) or activate clearing after tenure.begin")
     @Test
     void e4Issues_theOnlyRemovalIsRemoveHeadIssue_andActivateClearsItBeforeTheTenureBegins() throws IOException {
         var source = code(Files.readString(CTMR));

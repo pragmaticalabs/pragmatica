@@ -17,7 +17,6 @@ import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,8 +36,6 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.reported;
 ///
 /// E4-pending is read as `derive(t) = some(K)` (facts-i3413-p13a.md section R, ruling R-p13a-1): a started head with a derivable key is read on
 /// every tick the head has no marker (G26 r2: the map head to issue). Rows 4, 5, 22 depend on it; rows 16 to 16f pin its cost.
-///
-/// Pairs as in [DrainE4DeriveTest]: the real assertion `@Disabled`, a `_today` tripwire beside it.
 class DrainE4AnswerTest {
     /// The bound on a wait for E4's own timeout to fire. [unverified: the named read timeout is lane B's; it must stay under this, or raise it.]
     private static final Duration EXPIRY = Duration.ofSeconds(60);
@@ -218,7 +215,6 @@ class DrainE4AnswerTest {
         assertThat(world.ctm().e4Issues().get(A)).as("row 16b: the new marker is a fresh issue").isNotNull().isNotSameAs(first);
     }
 
-    @Disabled("lane B: enable with E4-8 and E4-9 (M4); mutation: activate clears the sightings but not the issue map")
     @Test
     void row16c_aNeverCompletingRead_thenActivate_theFirstTickIssuesOne() {
         world.answerHeld();

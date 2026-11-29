@@ -4628,6 +4628,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         if (tenure.current() != 0) {
             return;
         }
+        // E4 (#3413 G26 r2 M4): the sighting set and the read-marker map belong to one tenure, so both are cleared BEFORE the tenure is published; a
+        // read of the earlier tenure still in flight completes against a map that no longer holds its issue, which makes it a no-op (M5).
+        e4Sightings.clear();
+        e4Issues.clear();
         // The tenure is published by ONE write (begin), under this monitor: every deferred reap and replay read started under this
         // activation carries its epoch, and a re-check or resolution that finds another tenure drops out.
         var e = tenure.begin();

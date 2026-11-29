@@ -11,7 +11,6 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,12 +21,8 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.T0;
 
 /// E4-1, the key derivation (#3413 P13a, lane A): `derive(t)` is total and yields `none`, with ZERO reads made, unless every clause holds. Reds:
 /// T2 (token 0), T3 (tenure 0), R15 rows 8, 9, 10 (a)/(b), 20, and the size red of E4-8.
-///
-/// Each red is a PAIR: the real assertion, `@Disabled` until the E4 core lands (lane B), and a `_today` tripwire that asserts today's behaviour
-/// (nothing is read, submitted or derived, with a valid started head as the control) and goes red when the core lands, which is the signal to enable
-/// the real test and delete the tripwire. Source of every row: design-3413/frozen/E4-redesign-r2 memo :183-260 and redesign-r5 :756-781.
+/// Source of every row: design-3413/frozen/E4-redesign-r2 memo :183-260 and redesign-r5 :756-781.
 class DrainE4DeriveTest {
-    private static final String ENABLE = "E4-1 landed: enable DrainE4DeriveTest's real tests, delete the _today tripwires";
 
     private DrainE4World world;
 
@@ -147,7 +142,6 @@ class DrainE4DeriveTest {
 
     // ---- the size red (E4-8) ----
 
-    @Disabled("lane B: enable with E4-8 (M4); mutation: drop the clear of the sightings or of the issue map from activate (each is red on size only)")
     @Test
     void activate_withAReadInFlight_theSightingSetAndTheIssueMapAreBothEmpty() {
         world.activate();
