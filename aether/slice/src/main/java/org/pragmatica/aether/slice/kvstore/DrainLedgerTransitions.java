@@ -101,13 +101,10 @@ public interface DrainLedgerTransitions {
         DEAD(none()),
         IDENTITY_REMOVED(none()),
         INCARNATION_CHANGED(none());
-
         private final Option<Origin> withdrawnBy;
-
         EndKind(Option<Origin> withdrawnBy) {
             this.withdrawnBy = withdrawnBy;
         }
-
         /// The only origin whose entry this kind may end; empty for a fact kind.
         public Option<Origin> withdrawnBy() {
             return withdrawnBy;
@@ -419,9 +416,11 @@ public interface DrainLedgerTransitions {
 
     /// END: only an unstarted entry; a started one leaves only through E1, E4 or E5. A withdrawal kind ends only its issuer's entry (G27).
     private static Transition endUnstarted(DrainLedger ledger, Input.End end) {
-        return unstartedEntryOf(ledger, end.target()).filter(entry -> endableBy(end.kind(), entry))
-                                                     .fold(DrainLedgerTransitions::stay,
-                                                           entry -> cancelled(ledger, entry));
+        return unstartedEntryOf(ledger,
+                                end.target()).filter(entry -> endableBy(end.kind(),
+                                                                        entry))
+                               .fold(DrainLedgerTransitions::stay,
+                                     entry -> cancelled(ledger, entry));
     }
 
     private static boolean endableBy(EndKind kind, OpenDrain entry) {

@@ -369,7 +369,8 @@ public sealed interface DrainAssembly {
                              AcceptId.acceptId(UUID.randomUUID()),
                              roster.roleOf(target),
                              roster::budget)
-                     .fold(answer -> answer.fold(DrainAssembly::alreadyAccepted, _ -> Promise.unitPromise()));
+                     .fold(answer -> answer.fold(DrainAssembly::alreadyAccepted,
+                                                 _ -> Promise.unitPromise()));
     }
 
     private static Promise<Unit> alreadyAccepted(Cause cause) {

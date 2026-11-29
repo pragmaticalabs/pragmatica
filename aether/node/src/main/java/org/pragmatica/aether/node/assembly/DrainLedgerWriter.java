@@ -183,7 +183,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     private Promise<Unit> settle(Verdict verdict, NodeId target, Input step, Supplier<Input> input, int number) {
         return switch (verdict) {
             case COMMITTED -> Promise.unitPromise();
-            case UNCHANGED -> Failure.NotHeld.FACTORY.apply(step.getClass().getSimpleName(), target).promise();
+            case UNCHANGED -> Failure.NotHeld.FACTORY.apply(step.getClass().getSimpleName(),
+                                                            target).promise();
             case CONTENDED -> number < MAX_ATTEMPTS
                               ? attempt(target, input, number + 1)
                               : Failure.Contended.FACTORY.apply(target).promise();
