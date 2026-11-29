@@ -915,6 +915,7 @@ public final class LeaderElectionContext {
 
     /// A11: the body of the view re-assertion as a free step (`ViewReassertDue`, A10/A12 in L3, switched at the timer in
     /// L4a): today's [#reassert], not yet called.
+    @Contract
     void reassertView(Supplier<Option<TransportView>> view) {
         reassertionArmed.set(false);
         view.get().onPresent(this::dispatchTransportView);
