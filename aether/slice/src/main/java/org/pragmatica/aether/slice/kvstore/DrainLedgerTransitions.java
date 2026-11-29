@@ -32,9 +32,10 @@ import static org.pragmatica.lang.Result.success;
 
 /// #3413 P5b, r3 Enforcer 3: the legality of a drain-ledger step is ONE pure function, [#apply]. It reads only its arguments: no clock, no
 /// `KVStore`, no `BootTokens` (E2a's values and E4's token arrive in the input). Parts of the input table (r5 section 2.1) are implemented
-/// here as they land: ACCEPT, E1 SETTLED, E5 ATTESTED and END.
+/// here: ACCEPT, AUTHORIZE, E1 SETTLED, E2a TOKEN_RETIRED, E2b NEW_PROCESS, E3 IDENTITY_REMOVED, E4 TERMINATED, E5 ATTESTED and END.
 ///
-/// A started core entry leaves the queue only through E1, E4 or E5; ACCEPT and END never dequeue one.
+/// A started core entry leaves the queue only through E1, E4 or E5; no other input dequeues one (E3 ends a started worker, the one stated
+/// exception). AUTHORIZE is the only step that starts an entry, and it starts one only with a known (non-zero) process token.
 public interface DrainLedgerTransitions {
     /// What a step does to the ledger: nothing (a refused precondition the writer need not commit), or the next ledger with the reads that
     /// must still hold when it commits.
@@ -97,7 +98,7 @@ public interface DrainLedgerTransitions {
         INCARNATION_CHANGED
     }
 
-    /// The inputs of [#apply] implemented in this part (r5 section 2.1).
+    /// The inputs of [#apply] (r5 section 2.1).
     sealed interface Input {
         NodeId target();
 
@@ -203,7 +204,11 @@ public interface DrainLedgerTransitions {
             case Input.Settled settled -> success(settle(ledgerOf(expected), settled));
             case Input.Attested attested -> success(attest(ledgerOf(expected), attested));
             case Input.End end -> success(endUnstarted(ledgerOf(expected), end));
-            case Input.Authorize _, Input.TokenRetired _, Input.NewProcess _, Input.IdentityRemoved _, Input.Terminated _ -> success(stay());
+            case Input.Authorize authorize -> success(authorizeHead(ledgerOf(expected), authorize));
+            case Input.TokenRetired retired -> success(retire(ledgerOf(expected), retired));
+            case Input.NewProcess newProcess -> success(replaceProcess(ledgerOf(expected), newProcess));
+            case Input.IdentityRemoved removed -> success(removeIdentity(ledgerOf(expected), removed));
+            case Input.Terminated terminated -> success(terminate(ledgerOf(expected), terminated));
         };
     }
 
@@ -293,6 +298,107 @@ public interface DrainLedgerTransitions {
     /// E5: at any position, `ATTESTED` marked with whether the entry was started.
     private static Transition attest(DrainLedger ledger, Input.Attested attested) {
         return entryOf(ledger, attested.target()).fold(DrainLedgerTransitions::stay, entry -> attested(ledger, entry));
+    }
+
+    /// AUTHORIZE (E4 section 0.3): the head, not started, whose pong reports a non-zero incarnation that is not KNOWN_DIFFERENT from its token
+    /// and a lifecycle that is not draining, becomes started.
+    private static Transition authorizeHead(DrainLedger ledger, Input.Authorize authorize) {
+        return authorizable(ledger, authorize).fold(DrainLedgerTransitions::stay,
+                                                    head -> authorizedHead(ledger, head, authorize));
+    }
+
+    private static Option<OpenDrain> authorizable(DrainLedger ledger, Input.Authorize authorize) {
+        return Option.from(ledger.queue().stream().findFirst()).filter(head -> canAuthorize(head, authorize));
+    }
+
+    private static boolean canAuthorize(OpenDrain head, Input.Authorize authorize) {
+        return isFor(authorize.target(), head)
+               && isUnstarted(head)
+               && authorize.incarnation() != 0
+               && sameProcess(head, authorize.incarnation())
+               && !authorize.draining();
+    }
+
+    /// The one place an entry becomes started. An UNKNOWN token adopts the incarnation; a known one equals it (the precondition), so
+    /// `started` implies `processToken != 0` in every value this function builds.
+    private static Transition authorizedHead(DrainLedger ledger, OpenDrain head, Input.Authorize authorize) {
+        var started = OpenDrain.openDrain(head.target(),
+                                          head.acceptId(),
+                                          adoptedToken(head, authorize.incarnation()),
+                                          head.origin(),
+                                          true,
+                                          authorize.reported());
+        var queue = Stream.concat(Stream.of(started),
+                                  ledger.queue().stream().skip(1)).toList();
+
+        return Transition.Next.next(DrainLedger.drainLedger(queue, ledger.ends()),
+                                    List.of());
+    }
+
+    private static long adoptedToken(OpenDrain head, long incarnation) {
+        return head.processToken() == 0
+               ? incarnation
+               : head.processToken();
+    }
+
+    private static Transition superseded(DrainLedger ledger, OpenDrain entry) {
+        return dequeue(ledger, endOf(entry, EndCause.SUPERSEDED, false));
+    }
+
+    /// E2a: the leader retired the target's token; an unstarted entry ends on that fact alone, a started one only through E1, E4 or E5.
+    private static Transition retire(DrainLedger ledger, Input.TokenRetired retired) {
+        return unstartedEntryOf(ledger, retired.target()).fold(DrainLedgerTransitions::stay,
+                                                               entry -> superseded(ledger, entry));
+    }
+
+    /// E2b: a committed admission named another known process for the target; only an unstarted entry ends.
+    private static Transition replaceProcess(DrainLedger ledger, Input.NewProcess newProcess) {
+        return replaceable(ledger, newProcess).fold(DrainLedgerTransitions::stay, entry -> superseded(ledger, entry));
+    }
+
+    private static Option<OpenDrain> replaceable(DrainLedger ledger, Input.NewProcess newProcess) {
+        return unstartedEntryOf(ledger, newProcess.target()).filter(entry -> isAnotherProcess(entry, newProcess.token()));
+    }
+
+    private static boolean isAnotherProcess(OpenDrain entry, long token) {
+        return TokenCompare.compare(entry.processToken(), token) == TokenCompare.KNOWN_DIFFERENT;
+    }
+
+    /// E3: only a started worker; `authorized = true` is the one stated exception (r5 section 1).
+    private static Transition removeIdentity(DrainLedger ledger, Input.IdentityRemoved removed) {
+        return removed.role() == TargetRole.WORKER
+               ? startedEntryOf(ledger, removed.target()).fold(DrainLedgerTransitions::stay,
+                                                               entry -> dequeue(ledger,
+                                                                                endOf(entry, EndCause.CANCELLED, true)))
+               : stay();
+    }
+
+    private static Option<OpenDrain> startedEntryOf(DrainLedger ledger, NodeId target) {
+        return entryOf(ledger, target).filter(OpenDrain::started);
+    }
+
+    /// E4: a started entry whose token and reported instance are the input's; `token != 0` is a defence, the entry's token is never 0 once
+    /// started.
+    private static Transition terminate(DrainLedger ledger, Input.Terminated terminated) {
+        return startedEntryOf(ledger,
+                              terminated.target()).filter(entry -> isTerminated(entry, terminated))
+                             .fold(DrainLedgerTransitions::stay,
+                                   entry -> dequeue(ledger,
+                                                    endOf(entry,
+                                                          EndCause.TERMINATED,
+                                                          entry.started())));
+    }
+
+    private static boolean isTerminated(OpenDrain entry, Input.Terminated terminated) {
+        return terminated.token() != 0
+               && terminated.token() == entry.processToken()
+               && reports(entry, terminated.reported());
+    }
+
+    private static boolean reports(OpenDrain entry, ReportedInstance reported) {
+        return entry.reported()
+                    .filter(reported::equals)
+                    .isPresent();
     }
 
     /// END: only an unstarted entry; a started one leaves only through E1, E4 or E5.
