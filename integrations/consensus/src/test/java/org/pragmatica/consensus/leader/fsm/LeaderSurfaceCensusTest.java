@@ -6,17 +6,26 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import java.io.IOException;
 import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Member;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.net.URISyntaxException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -28,7 +37,38 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// - the events a caller outside the package may name are exactly the five that stay public.
 ///
 /// Each row has a control: the same checker runs over a planted type and must report it.
+///
+/// #3846 L5 (S1, B1, B2): the invariant "the leader FSM package's public surface is exactly the allow-list" is enforced by
+/// the census program [LeaderSurfaceCensus] (copied verbatim from `s56/census-r6.2`, md5 29f9e11caaf4588df1a17113ed11823c)
+/// in mode `fi` over `target/classes/org/pragmatica/consensus/leader/fsm/`. The program ends in `System.exit`, so the test
+/// runs it in a child JVM on the test classpath and reads its output. The fixtures in the `surfacefixture` package are a
+/// second search space (`target/test-classes`): each positive control must be hit at its named member and each negative
+/// control must not be hit, which proves the census can see every kind of exposure it is asked to forbid.
 class LeaderSurfaceCensusTest {
+    private static final String FSM_PACKAGE = "org.pragmatica.consensus.leader.fsm";
+    private static final String FIXTURE_PACKAGE = FSM_PACKAGE + ".surfacefixture";
+    private static final String ALLOW_LIST = "LeaderElectionDefaults,LeaderElectionEvents,LeaderElectionFsm,LeaderInbound,"
+                                             + "LeaderRuntime,LeaderView,LeaderWiring";
+
+    /// Fixture class to the position prefix its hit must carry. At least one hit at the named member is required: P5, P6
+    /// and P7 legitimately hit at two positions each.
+    private static final Map<String, String> POSITIVE = Map.ofEntries(Map.entry("P1Leak", "P1Leak#leak()"),
+                                                                      Map.entry("P2Nested", "P2Nested#inbound()"),
+                                                                      Map.entry("P3Any", "P3Any#any()"),
+                                                                      Map.entry("P4Wild", "P4Wild#wild()"),
+                                                                      Map.entry("P5Observe", "P5Observe#observe("),
+                                                                      Map.entry("P6Holder", "P6Holder#holder()"),
+                                                                      Map.entry("P7Record", "P7Record.ctx"),
+                                                                      Map.entry("P8ProtField", "P8ProtField.last field"),
+                                                                      Map.entry("P9ProtCtor", "P9ProtCtor#<init>"),
+                                                                      Map.entry("P10Raw", "P10Raw#raw() return"),
+                                                                      Map.entry("P11ProtMethod", "P11ProtMethod#last() return"),
+                                                                      Map.entry("P12NotFinal", "P12NotFinal (class)"));
+
+    private static final List<String> NEGATIVE = List.of("N1Leader", "N2Voters", "N3Ping", "N4Maybe");
+
+    private static final CensusRun FIXTURES = census(codeRootOf(LeaderSurfaceCensusTest.class), FIXTURE_PACKAGE, "");
+
     private static final Set<Class<?>> NEW_PUBLIC_TYPES = Set.of(LeaderView.class,
                                                                  LeaderInbound.class,
                                                                  LeaderWiring.class,
@@ -84,6 +124,91 @@ class LeaderSurfaceCensusTest {
 
         assertThat(publicNames).as("public event records")
                                .containsExactlyInAnyOrderElementsOf(PUBLIC_EVENTS);
+    }
+
+    /// B1: every public member of the leader FSM package is inside the allow-list (the seven names) and reaches no hidden type.
+    @Test
+    void fsmPackage_publicSurface_isExactlyTheAllowList() {
+        var run = census(codeRootOf(LeaderWiring.class), FSM_PACKAGE, ALLOW_LIST);
+
+        assertThat(run.hits()).as("public members outside the allow-list, or reaching a non-public type")
+                              .isEmpty();
+        assertThat(run.lines()).as("census output").contains("allow-list equal: true", "CENSUS GREEN");
+        assertThat(run.exit()).as("census exit code").isZero();
+    }
+
+    /// B2: the fixture space was really scanned: every fixture is a public top-level type of it, so a negative control with
+    /// zero hits is a verdict, not an absent class.
+    @Test
+    void fixtureSpace_listsEveryFixture() {
+        var listed = FIXTURES.lines().stream().filter(line -> line.startsWith("public top-level types")).findFirst().orElse("");
+
+        POSITIVE.keySet().forEach(name -> assertThat(listed).as("fixture " + name).contains(name));
+        NEGATIVE.forEach(name -> assertThat(listed).as("fixture " + name).contains(name));
+    }
+
+    /// B2: a positive control is hit at its named member.
+    @ParameterizedTest
+    @MethodSource("positiveFixtures")
+    void positiveFixture_isHitAtItsNamedMember(String fixture, String member) {
+        assertThat(FIXTURES.hits()).as("hits of the fixture space at " + member)
+                                   .anyMatch(hit -> hit.startsWith(member));
+    }
+
+    /// B2: a negative control is not hit at all.
+    @ParameterizedTest
+    @MethodSource("negativeFixtures")
+    void negativeFixture_isNotHit(String fixture) {
+        assertThat(FIXTURES.hits()).as("hits of the fixture space at " + fixture)
+                                   .noneMatch(hit -> hit.startsWith(fixture));
+    }
+
+    static Stream<Arguments> positiveFixtures() {
+        return POSITIVE.entrySet().stream().map(e -> Arguments.of(e.getKey(), e.getValue()));
+    }
+
+    static Stream<String> negativeFixtures() {
+        return NEGATIVE.stream();
+    }
+
+    /// What the census program printed: its exit code, every line, and the positions of its `HIT` lines.
+    private record CensusRun(int exit, List<String> lines) {
+        List<String> hits() {
+            return lines.stream().filter(line -> line.startsWith("HIT ")).map(line -> line.substring(4)).toList();
+        }
+    }
+
+    /// The directory a class was loaded from (`target/classes` or `target/test-classes`).
+    private static Path codeRootOf(Class<?> type) {
+        try {
+            return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toAbsolutePath().normalize();
+        } catch (URISyntaxException e) {
+            throw new AssertionError("no code location for " + type, e);
+        }
+    }
+
+    /// Runs the census program in mode `fi` in a child JVM over `root`'s `pkg`; an empty `allow` omits the allow-list.
+    private static CensusRun census(Path root, String pkg, String allow) {
+        var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        var command = new ArrayList<>(List.of(java, "-cp", System.getProperty("java.class.path"),
+                                              FSM_PACKAGE + ".LeaderSurfaceCensus", "fi", root.toString(), pkg));
+
+        if (!allow.isEmpty()) {
+            command.add(allow);
+        }
+
+        try {
+            var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            var output = new String(process.getInputStream().readAllBytes());
+
+            if (!process.waitFor(120, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new AssertionError("census did not finish in 120 s: " + output);
+            }
+            return new CensusRun(process.exitValue(), output.lines().toList());
+        } catch (IOException | InterruptedException e) {
+            throw new AssertionError("census could not run", e);
+        }
     }
 
     private static List<String> publicStaticFields(Class<?> type) {

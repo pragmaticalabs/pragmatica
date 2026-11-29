@@ -20,7 +20,6 @@ import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionState;
 import org.pragmatica.consensus.leader.fsm.LeaderView;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
@@ -39,7 +38,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeader;
-import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.stateOf;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.followsLeader;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.isLeaderSuspected;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.stateDescription;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.AWAIT;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.awaitTrue;
@@ -115,19 +116,19 @@ class LeaderReconnectTransportTest {
     }
 
     private boolean followsTheLeader() {
-        return stateOf(view) instanceof LeaderElectionState.Led led && led.leader().equals(LEADER);
+        return followsLeader(view, LEADER);
     }
 
     /// What a timed-out wait needs to be read: the follower's FSM state, its view of the electorate, and both ends of the link.
     private String linkState(QuicClusterNetwork follower, QuicClusterNetwork leader) {
-        return "follower FSM " + stateOf(view)
+        return "follower FSM " + stateDescription(view)
                + ", follower topology " + view.currentTopology()
                + ", follower sees leader connected=" + connected(follower, LEADER)
                + ", leader sees follower connected=" + connected(leader, FOLLOWER);
     }
 
     private boolean suspectsTheLeader() {
-        return stateOf(view) instanceof LeaderElectionState.Led led && led.isLeaderSuspected();
+        return isLeaderSuspected(view);
     }
 
     @Test

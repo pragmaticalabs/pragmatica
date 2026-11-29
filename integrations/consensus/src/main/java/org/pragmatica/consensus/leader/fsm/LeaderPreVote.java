@@ -71,7 +71,7 @@ import static org.pragmatica.lang.Option.some;
 ///
 /// Thread safety: all episode state is guarded by `this`; effects (sends, FSM dispatch) run after the lock is
 /// released, so FSM re-entry cannot deadlock against it.
-public final class LeaderPreVote {
+final class LeaderPreVote {
     private static final Logger log = LoggerFactory.getLogger(LeaderPreVote.class);
     /// How long a round waits for answers before it refrains. Sized above a LAN/WAN round trip plus a loaded
     /// handler, below the proposal retry horizon, so a lost answer costs one retry rather than a stall.

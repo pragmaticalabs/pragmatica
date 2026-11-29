@@ -15,6 +15,7 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
 
 import java.lang.reflect.Field;
@@ -65,10 +66,25 @@ public final class LeaderInboundForTest {
         return ctx;
     }
 
-    /// The state behind `view`, for tests OUTSIDE this package that read what the view does not offer (a suspected
-    /// leader). The view keeps its context in a private field and has no accessor; this reads it reflectively, in the test
-    /// tree only.
-    public static LeaderElectionState stateOf(LeaderView view) {
+    /// Whether the follower behind `view` is in `Led` with its leader suspected, for tests OUTSIDE this package that read
+    /// what the view does not offer. The state types are package-private (#3846 L5), so the answer is computed here, in the
+    /// test tree only.
+    public static boolean isLeaderSuspected(LeaderView view) {
+        return stateOf(view) instanceof LeaderElectionState.Led led && led.isLeaderSuspected();
+    }
+
+    /// Whether the follower behind `view` is in `Led` with `leader` as the leader of that entry (the stored one, unfiltered).
+    public static boolean followsLeader(LeaderView view, NodeId leader) {
+        return stateOf(view) instanceof LeaderElectionState.Led led && led.leader().equals(leader);
+    }
+
+    /// The state behind `view` as text, for a timed-out wait's failure message.
+    public static String stateDescription(LeaderView view) {
+        return String.valueOf(stateOf(view));
+    }
+
+    /// The view keeps its context in a private field and has no accessor; this reads it reflectively, in the test tree only.
+    private static LeaderElectionState stateOf(LeaderView view) {
         try {
             Field field = LeaderView.class.getDeclaredField("ctx");
 
