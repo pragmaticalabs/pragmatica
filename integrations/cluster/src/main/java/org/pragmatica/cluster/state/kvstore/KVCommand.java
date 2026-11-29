@@ -1,6 +1,7 @@
 package org.pragmatica.cluster.state.kvstore;
 
 import java.util.List;
+import java.util.UUID;
 
 import org.pragmatica.consensus.Command;
 import org.pragmatica.lang.Option;
@@ -16,15 +17,47 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
     @Codec
     record ReadWitness<K extends StructuredKey>(K key, Option<Object> expected) {}
 
+    /// A command that carries the id its [TransactionResult] answers to. [WriteEvidence#submit] matches a reply to the write by this id, so it
+    /// takes exactly the commands that have one.
+    sealed interface IdBearing<K extends StructuredKey> extends KVCommand<K> {
+        String transactionId();
+    }
+
     /// One all-or-nothing mutation, authorized by the committed core leader and a complete read set.
     record LeaderTransaction<K extends StructuredKey, V>(K key,
                                                          String transactionId,
                                                          LeaderValue leader,
                                                          List<ReadWitness<K>> guards,
-                                                         List<Mutation<K, V>> mutations) implements KVCommand<K> {
+                                                         List<Mutation<K, V>> mutations) implements IdBearing<K> {
         public LeaderTransaction {
             guards = List.copyOf(guards);
             mutations = List.copyOf(mutations);
+        }
+    }
+
+    /// Several puts decided together (#3885): all admitted or none, each judged by the plain `Put`'s own rule (`KVStore.putRefusal`) against the
+    /// storage BEFORE the command, so no put sees another put of the same command. The result is a [TransactionResult] under this write's own id:
+    /// the evidence a caller reads through [WriteEvidence#submit]. It carries no leader and no read set, so a leader change neither admits nor
+    /// refuses it. A write is never resubmitted; a retry is a new write with a new id ([#fencedWrite]). `key()` is the first put's key.
+    record FencedWrite<K extends StructuredKey, V>(String transactionId, List<Put<K, V>> puts) implements IdBearing<K> {
+        @SuppressWarnings("JBCT-EX-01") public FencedWrite {
+            if (puts.isEmpty()) {
+                throw new IllegalArgumentException("a fenced write needs at least one put");
+            }
+
+            puts = List.copyOf(puts);
+        }
+
+        /// A write under a freshly minted id; the id is the only thing that tells it from an identical write submitted again.
+        public static <K extends StructuredKey, V> FencedWrite<K, V> fencedWrite(List<Put<K, V>> puts) {
+            return new FencedWrite<>(UUID.randomUUID().toString(),
+                                     puts);
+        }
+
+        @Override
+        public K key() {
+            return puts.getFirst()
+                       .key();
         }
     }
 
@@ -49,7 +82,8 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
     }
 
     /// Why a transaction was refused: the first failing check, in the applier's order, and the key it names (none for
-    /// [RefusalKind#LEADER]). Refusal kinds are diagnostic: a refused transaction changed nothing, whatever its kind.
+    /// [RefusalKind#LEADER]). A refused write changed nothing, whatever its kind. For a [LeaderTransaction] the kind is diagnostic; for a
+    /// [FencedWrite] the caller branches on it (GUARD versus the rest).
     @Codec
     record Refusal(RefusalKind kind, Option<Object> key) {
         public static Refusal refusal(RefusalKind kind, Option<Object> key) {
@@ -58,8 +92,11 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
     }
 
     /// The applier's checks, in the order it runs them (#3303). LEADER, WITNESS and EXPECTED are transient (a re-read and
-    /// retry may pass); DISTINCT, ARM and UNIT are deterministic for the same mutations. The ordinal IS the encoding:
-    /// add a kind only before [#UNKNOWN].
+    /// retry may pass); DISTINCT, ARM and UNIT are deterministic for the same mutations. A [FencedWrite] reports, per put, the first
+    /// of SPECIAL, GUARD, EPOCH, SCOPE and ARM that refuses it (#3885): GUARD is transient for the writer's tenure but terminal for its
+    /// token (a retry under the same token is refused again; a new assignment token may pass); EPOCH is deterministic for the same
+    /// write (a newer rewind epoch is committed; only a write at that epoch passes); SCOPE is deterministic at an older scope and
+    /// transient at the same scope; SPECIAL is deterministic. The ordinal IS the encoding: add a kind only before [#UNKNOWN].
     @Codec
     enum RefusalKind {
         /// The transaction's leader is not the committed one.
@@ -74,6 +111,14 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
         ARM,
         /// A restore-unit check refuses the mutation at its key (reserved for #3303 RA-4b; not produced yet).
         UNIT,
+        /// The assignment guard refuses the put: the committed assignment does not carry its token (#3885).
+        GUARD,
+        /// The rewind and mint fence refuses the put: the committed rewind epoch is newer than its own (#3885).
+        EPOCH,
+        /// The scoped advance-only fence refuses the put: an older scope, or the same scope below the committed watermark (#3885).
+        SCOPE,
+        /// A special key refuses the put whatever its value: a leader-authorized value, a restore-authority key, or a retired-with-unit key (#3885).
+        SPECIAL,
         /// Decoded from an ordinal this build does not know (a newer peer).
         UNKNOWN
     }

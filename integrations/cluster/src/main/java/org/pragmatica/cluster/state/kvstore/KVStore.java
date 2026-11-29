@@ -58,6 +58,11 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private static final long REFUSAL_SUMMARY_INTERVAL_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
 
     private final AtomicLong staleEpochRefusals = new AtomicLong();
+    /// Bare `Put`s of a [FencedWriteOnly] key this replica dropped (#3885).
+    private final AtomicLong fencedWriteOnlyDrops = new AtomicLong();
+
+    /// The same drops over every store in the process: the test harness reads it after each test, outside the code under test.
+    private static final AtomicLong PROCESS_FENCED_WRITE_ONLY_DROPS = new AtomicLong();
 
     private final ThrottledWarning refusalWarning = ThrottledWarning.throttledWarning(log::warn,
                                                                                       System::nanoTime,
@@ -509,13 +514,41 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private Object processCommand(KVCommand command) {
         return switch (command) {
             case Get<?> get -> handleGet((Get<K>) get);
-            case Put<?, ?> put -> put.value() instanceof LeaderAuthorized || storage.get(put.key()) instanceof LeaderAuthorized || put.key() instanceof RestoreAuthorityKey || put.key() instanceof RetiredWithUnit
-                                  ? Option.option(storage.get(put.key()))
-                                  : handlePut((Put<K, V>) put);
+            case Put<?, ?> put -> handleBarePut((Put<K, V>) put);
+            case KVCommand.FencedWrite<?, ?> write -> handleFencedWrite((KVCommand.FencedWrite<K, V>) write);
             case KVCommand.LeaderTransaction<?, ?> transaction -> handleLeaderTransaction((KVCommand.LeaderTransaction<K, V>) transaction);
             case Remove<?> remove -> handleRemove((Remove<K>) remove);
             case Noop<?> ignored -> Option.none();
         };
+    }
+
+    /// A plain `Put`: dropped, with the stored value returned, when a special key refuses it ([#specialKey]) or its key is [FencedWriteOnly]
+    /// (counted); otherwise judged by the fences ([#handlePut]).
+    private Option<V> handleBarePut(Put<K, V> put) {
+        if (put.key() instanceof FencedWriteOnly) {
+            countFencedWriteOnlyDrop();
+
+            return Option.option(storage.get(put.key()));
+        }
+
+        return specialKey(put.key(), put.value())
+               ? Option.option(storage.get(put.key()))
+               : handlePut(put);
+    }
+
+    private void countFencedWriteOnlyDrop() {
+        fencedWriteOnlyDrops.incrementAndGet();
+        PROCESS_FENCED_WRITE_ONLY_DROPS.incrementAndGet();
+    }
+
+    /// How many bare `Put`s of a [FencedWriteOnly] key this replica has dropped. A fenced write of such a key is admitted and not counted.
+    public long fencedWriteOnlyDrops() {
+        return fencedWriteOnlyDrops.get();
+    }
+
+    /// How many bare `Put`s of a [FencedWriteOnly] key every store in this process has dropped.
+    public static long processFencedWriteOnlyDrops() {
+        return PROCESS_FENCED_WRITE_ONLY_DROPS.get();
     }
 
     private Option<V> handleGet(Get<K> get) {
@@ -524,6 +557,34 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         publish(new ValueGet<>(get, value));
 
         return value;
+    }
+
+    /// All-or-nothing: the puts apply, in list order, only when none is refused. Notifications are published per put, in the same order, and
+    /// delivery follows the batch, so no subscriber sees a partial write.
+    private KVCommand.TransactionResult handleFencedWrite(KVCommand.FencedWrite<K, V> write) {
+        var refusal = fencedRefusal(write);
+
+        if (refusal.isEmpty()) {
+            write.puts().forEach(this::applyPut);
+        }
+
+        return KVCommand.TransactionResult.transactionResult(write.transactionId(), refusal);
+    }
+
+    /// The first refusal of a fenced write: DISTINCT if any key repeats, else the first put in list order that [#putRefusal] refuses, naming its
+    /// kind and key. Every put is judged against the storage before the command.
+    private Option<KVCommand.Refusal> fencedRefusal(KVCommand.FencedWrite<K, V> write) {
+        return firstRefusal(KVCommand.RefusalKind.DISTINCT,
+                            repeatedKeys(write.puts().stream().map(Put::key).toList())).orElse(() -> firstPutRefusal(write.puts()));
+    }
+
+    private Option<KVCommand.Refusal> firstPutRefusal(List<Put<K, V>> puts) {
+        return Option.from(puts.stream()
+                               .flatMap(put -> putRefusal(put.key(),
+                                                          put.value()).map(kind -> KVCommand.Refusal.refusal(kind,
+                                                                                                             Option.some(put.key())))
+                                                         .stream())
+                               .findFirst());
     }
 
     /// Validate the complete read/write set before changing storage. Notifications run only after
@@ -554,7 +615,9 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                        keysWhere(mutations,
                                                                  mutation -> !matchesExpected(mutation))))
                             .orElse(() -> firstRefusal(KVCommand.RefusalKind.DISTINCT,
-                                                       repeatedKeys(mutations)))
+                                                       repeatedKeys(mutations.stream()
+                                                                             .map(KVCommand.Mutation::key)
+                                                                             .toList())))
                             .orElse(() -> firstRefusal(KVCommand.RefusalKind.ARM,
                                                        keysWhere(mutations,
                                                                  mutation -> !armAdmits(mutation) || !unitAdmits(transaction,
@@ -587,24 +650,18 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                      .toList();
     }
 
-    /// Keys in mutation order that an earlier mutation of the same transaction already names.
-    private static <K extends StructuredKey, V> List<K> repeatedKeys(List<KVCommand.Mutation<K, V>> mutations) {
+    /// Keys, in order, that an earlier entry of the same command already names.
+    private static <K extends StructuredKey> List<K> repeatedKeys(List<K> keys) {
         return IntStream.range(0,
-                               mutations.size())
-                        .filter(index -> repeatsEarlierKey(mutations, index))
-                        .mapToObj(index -> mutations.get(index)
-                                                    .key())
+                               keys.size())
+                        .filter(index -> repeatsEarlierKey(keys, index))
+                        .mapToObj(keys::get)
                         .toList();
     }
 
-    private static <K extends StructuredKey, V> boolean repeatsEarlierKey(List<KVCommand.Mutation<K, V>> mutations,
-                                                                          int index) {
-        var key = mutations.get(index).key();
-
-        return mutations.subList(0, index)
-                        .stream()
-                        .anyMatch(earlier -> earlier.key()
-                                                    .equals(key));
+    private static <K extends StructuredKey> boolean repeatsEarlierKey(List<K> keys, int index) {
+        return keys.subList(0, index)
+                   .contains(keys.get(index));
     }
 
     private boolean matchesWitness(KVCommand.ReadWitness<K> witness) {
@@ -737,6 +794,11 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
             return Option.option(storage.get(put.key()));
         }
 
+        return applyPut(put);
+    }
+
+    /// Store and publish an admitted put: the merged value is recorded and one [ValuePut] is published.
+    private Option<V> applyPut(Put<K, V> put) {
         var stored = merged(put.key(), put.value());
         var oldValue = Option.option(putRecorded(put.key(), stored));
 
@@ -770,18 +832,52 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// Snapshot restore ([#restoreSnapshot]) intentionally bypasses all fences: a restored snapshot
     /// is the authoritative committed state, not a competing write.
     private boolean staleWrite(K key, Object incoming) {
-        return dropsOwnerFence(key, incoming) || dropsLeaderAuthorization(key, incoming) || staleEpochWrite(key,
-                                                                                                            incoming) || staleSuccessorWrite(key,
-                                                                                                                                             incoming) || regressiveWatermarkWrite(key,
-                                                                                                                                                                                   incoming) || regressiveScopedWrite(key,
-                                                                                                                                                                                                                      incoming) || unassignedWrite(key,
-                                                                                                                                                                                                                                                   incoming) || reassignsCommunity(key,
-                                                                                                                                                                                                                                                                                   incoming) || reincarnates(key,
-                                                                                                                                                                                                                                                                                                             incoming) || releasesUnheld(key,
-                                                                                                                                                                                                                                                                                                                                         incoming) || writesUnheld(key,
-                                                                                                                                                                                                                                                                                                                                                                   incoming) || homelessRestoreAuthority(key,
-                                                                                                                                                                                                                                                                                                                                                                                                         incoming) || unadmittedRestoreAuthority(key,
-                                                                                                                                                                                                                                                                                                                                                                                                                                                 incoming);
+        return staleKind(key, incoming).isPresent();
+    }
+
+    /// The one admission rule of a put (#3885), shared by the plain `Put`, the fenced write and [#armAdmits]: the FIRST arm that refuses, in
+    /// one fixed order, as a kind: SPECIAL (a special key), GUARD, EPOCH, SCOPE, then ARM (every other fence). Empty when every arm admits.
+    /// The arms are pure predicates over committed storage and the incoming value, ORed, so the order decides only the reported kind.
+    private Option<KVCommand.RefusalKind> putRefusal(K key, Object incoming) {
+        return specialKey(key, incoming)
+               ? Option.some(KVCommand.RefusalKind.SPECIAL)
+               : staleKind(key, incoming);
+    }
+
+    /// Rows 2 to 5 of [#putRefusal]: what [#staleWrite] refuses.
+    private Option<KVCommand.RefusalKind> staleKind(K key, Object incoming) {
+        return kindWhen(unassignedWrite(key, incoming),
+                        KVCommand.RefusalKind.GUARD).orElse(() -> kindWhen(staleEpochWrite(key, incoming),
+                                                                           KVCommand.RefusalKind.EPOCH))
+                       .orElse(() -> kindWhen(regressiveScopedWrite(key, incoming),
+                                              KVCommand.RefusalKind.SCOPE))
+                       .orElse(() -> kindWhen(otherArmRefuses(key, incoming),
+                                              KVCommand.RefusalKind.ARM));
+    }
+
+    private static Option<KVCommand.RefusalKind> kindWhen(boolean refuses, KVCommand.RefusalKind kind) {
+        return refuses
+               ? Option.some(kind)
+               : Option.none();
+    }
+
+    /// The ten arms of [#staleWrite] that have no kind of their own.
+    private boolean otherArmRefuses(K key, Object incoming) {
+        return dropsOwnerFence(key, incoming) || dropsLeaderAuthorization(key, incoming) || staleSuccessorWrite(key,
+                                                                                                                incoming) || regressiveWatermarkWrite(key,
+                                                                                                                                                      incoming) || reassignsCommunity(key,
+                                                                                                                                                                                      incoming) || reincarnates(key,
+                                                                                                                                                                                                                incoming) || releasesUnheld(key,
+                                                                                                                                                                                                                                            incoming) || writesUnheld(key,
+                                                                                                                                                                                                                                                                      incoming) || homelessRestoreAuthority(key,
+                                                                                                                                                                                                                                                                                                            incoming) || unadmittedRestoreAuthority(key,
+                                                                                                                                                                                                                                                                                                                                                    incoming);
+    }
+
+    /// Row 1 of [#putRefusal]: a [LeaderAuthorized] incoming or committed value, a [RestoreAuthorityKey] key or a [RetiredWithUnit] key. A plain
+    /// `Put` of such a key is dropped, a fenced write of it is refused SPECIAL.
+    private boolean specialKey(K key, Object incoming) {
+        return incoming instanceof LeaderAuthorized || storage.get(key) instanceof LeaderAuthorized || key instanceof RestoreAuthorityKey || key instanceof RetiredWithUnit;
     }
 
     /// #3303 F-HOME: a [RestoreAuthority] value written to any key but a [RestoreAuthorityKey] one; see that type.

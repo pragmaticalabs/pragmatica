@@ -242,7 +242,7 @@ public final class BackupRestoreCoordinator {
 
             private static FailureAction actionOf(KVCommand.RefusalKind kind) {
                 return switch (kind) {
-                    case DISTINCT, ARM, UNIT -> FailureAction.WARN_STOP;
+                    case DISTINCT, ARM, UNIT, GUARD, EPOCH, SCOPE, SPECIAL -> FailureAction.WARN_STOP;
                     case LEADER, WITNESS, EXPECTED, UNKNOWN -> FailureAction.RETRY;
                 };
             }

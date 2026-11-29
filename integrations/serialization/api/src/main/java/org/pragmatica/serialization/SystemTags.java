@@ -896,6 +896,8 @@ public interface SystemTags {
         // 3121 is DirectiveReceiptValue (lane 2).
         pin(table, 3120, "org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey");
         pin(table, 3121, "org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue");
+        // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
+        pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

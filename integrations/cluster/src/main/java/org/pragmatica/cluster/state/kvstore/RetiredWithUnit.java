@@ -17,8 +17,8 @@ import org.pragmatica.lang.Option;
 /// | Put, expected present (a replacement) | never |
 /// | Remove (the retirement) | every key of [#unitMates] is removed in the transaction, or witnessed absent in it (a read witness whose expected value is none, which the applier has already compared to committed storage) |
 ///
-/// A bare `Put` (not in a leader transaction) is dropped by the key's marker whatever its value, and a bare `Remove` is refused by the committed
-/// value's [LeaderAuthorized] marker. Both mates are declared by the key, so a builder cannot make a transaction admissible except by building
+/// A bare `Put` (not in a leader transaction) is dropped by the key's marker whatever its value, a [KVCommand.FencedWrite] of such a key is refused
+/// ([KVCommand.RefusalKind#SPECIAL], naming the key; #3885), and a bare `Remove` is refused by the committed value's [LeaderAuthorized] marker. Both mates are declared by the key, so a builder cannot make a transaction admissible except by building
 /// the issue or the retirement of the whole unit: a put without its mate, a put beside another node's mate or a mate's removal, a replacement,
 /// a removal of the member alone, a removal beside a mate that is present and untouched, or another node's unit is refused
 /// ([KVCommand.RefusalKind#ARM], naming the key). The expected-value fence runs first, so an issue over a present member is refused twice.

@@ -125,6 +125,7 @@ class KVStoreFencedWriteTest {
         final List<Object> notified = new ArrayList<>();
         final KVStore<StructuredKey, Object> store;
         private long slot;
+        private int settled;
 
         Rig() {
             var router = MessageRouter.mutable();
@@ -141,6 +142,7 @@ class KVStoreFencedWriteTest {
             commit(RingFixtures.putIncarnation(1, "A"));
             commit(new Put<>(LeaderKey.INSTANCE, LEADER));
             notified.clear();
+            settled = store.replicaRing().entries().size();
         }
 
         @SuppressWarnings("unchecked")
@@ -156,6 +158,7 @@ class KVStoreFencedWriteTest {
         Rig committed(List<KVCommand<StructuredKey>> setup) {
             setup.forEach(this::commit);
             notified.clear();
+            settled = store.replicaRing().entries().size();
 
             return this;
         }
@@ -168,8 +171,10 @@ class KVStoreFencedWriteTest {
             return store.get(key).or((Object) null);
         }
 
+        /// The effects the ring recorded after setup: the commits under test, not the state they started from.
         List<KVCommand<?>> effects() {
             return store.replicaRing().entries().stream()
+                        .skip(settled)
                         .flatMap(entry -> entry.effects().stream())
                         .toList();
         }

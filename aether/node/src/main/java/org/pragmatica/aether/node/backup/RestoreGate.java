@@ -92,8 +92,16 @@ public sealed interface RestoreGate {
             case KVCommand.Put<AetherKey, ?> put -> backedUp(keyOf(put));
             case KVCommand.Remove<AetherKey> remove -> backedUp(keyOf(remove));
             case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transactionKeys(transaction);
+            case KVCommand.FencedWrite<AetherKey, ?> write -> fencedWriteKeys(write);
             case KVCommand.Get<AetherKey>_, KVCommand.Noop<AetherKey>_ -> Stream.empty();
         };
+    }
+
+    /// Minimal #3885 M1c case so the switch stays exhaustive: every put's key is gated like a plain `Put`'s. Package d refines it.
+    private static Stream<AetherKey> fencedWriteKeys(KVCommand.FencedWrite<AetherKey, ?> write) {
+        return write.puts()
+                    .stream()
+                    .flatMap(put -> backedUp(keyOf(put)));
     }
 
     private static Stream<AetherKey> transactionKeys(KVCommand.LeaderTransaction<AetherKey, ?> transaction) {
