@@ -211,7 +211,7 @@ class ClusterFsmFailedStepLatchTest {
     void aTickStepThrows_thenTwoTickPeriods_theTickFiresAgain() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
              var rig = new ClusterRig()) {
-            assertThat(aTickStepThrows_thenTwoTickPeriods(rig, logs)).as("the TICK timer fires again after a TICK step failed").isGreaterThanOrEqualTo(1);
+            assertThat(aTickStepThrows_thenTwoTickPeriods(rig, logs)).as("the new incarnation fires its POST_ACTIVATION and its TICK").isGreaterThanOrEqualTo(2);
         }
     }
 

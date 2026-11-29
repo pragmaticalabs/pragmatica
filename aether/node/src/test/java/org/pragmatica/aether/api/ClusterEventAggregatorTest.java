@@ -3176,6 +3176,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.UPLOAD_BYTE_BUDGET_EXHAUSTED,
                 OperatorWarningCode.CONFIG_WATCH_CALLBACK_FAILED,
                 OperatorWarningCode.DEPLOYMENT_FSM_BACKLOG,
+                OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED,
                 OperatorWarningCode.ROLLBACK_RECORD_RECONCILE_EXHAUSTED,
                 OperatorWarningCode.CONSENSUS_RESTORE_REFUSED,
                 OperatorWarningCode.SCHEMA_MIGRATION_FENCE_HELD,
