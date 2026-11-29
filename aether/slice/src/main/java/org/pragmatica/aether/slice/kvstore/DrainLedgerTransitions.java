@@ -3,11 +3,13 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.consensus.NodeId;
@@ -87,6 +89,84 @@ public interface DrainLedgerTransitions {
         }
     }
 
+    /// The leader's slice reads at submit time (#1720's floor, moved into the ledger's one admission by #3413 P11a B5): the members the FSM
+    /// counts and, per hosted slice, its `minAvailable` with the nodes that hold a live and an ACTIVE instance of it. A value captured at read,
+    /// not a committed key. [#none] answers every slice as held: a forced request, or a target that has already left the membership.
+    record Floor(Set<NodeId> counted, List<Hosting> hostings) {
+        public Floor {
+            counted = Set.copyOf(counted);
+            hostings = List.copyOf(hostings);
+        }
+
+        public static Floor floor(Set<NodeId> counted, List<Hosting> hostings) {
+            return new Floor(counted, hostings);
+        }
+
+        public static Floor none() {
+            return floor(Set.of(), List.of());
+        }
+
+        /// Every slice `target` hosts that draining it would leave below its `minAvailable`, sorted by artifact, with
+        /// `remaining = counted - targets(queue) - {target}`: a drain already in the ledger is not capacity (the automatic drain's rule).
+        public List<Breach> breaches(Set<NodeId> queuedTargets, NodeId target) {
+            return breachesAmong(counted.stream()
+                                        .filter(not(queuedTargets::contains))
+                                        .filter(not(target::equals))
+                                        .collect(Collectors.toSet()),
+                                 target);
+        }
+
+        /// The same test over an explicit `remaining` set: only ACTIVE instances on `remaining` count, so an instance still loading is not
+        /// availability.
+        public List<Breach> breachesAmong(Set<NodeId> remaining, NodeId target) {
+            return hostings.stream()
+                           .filter(hosting -> hosting.hosts()
+                                                     .contains(target))
+                           .sorted(Comparator.comparing(hosting -> hosting.artifact()
+                                                                          .asString()))
+                           .flatMap(hosting -> hosting.breachIn(remaining)
+                                                      .stream())
+                           .toList();
+        }
+    }
+
+    /// One slice as the floor reads it: `hosts` hold a live placement of `artifact`, `active` the ACTIVE ones among them.
+    record Hosting(Artifact artifact, int minAvailable, Set<NodeId> hosts, Set<NodeId> active) {
+        public Hosting {
+            hosts = Set.copyOf(hosts);
+            active = Set.copyOf(active);
+        }
+
+        public static Hosting hosting(Artifact artifact, int minAvailable, Set<NodeId> hosts, Set<NodeId> active) {
+            return new Hosting(artifact, minAvailable, hosts, active);
+        }
+
+        Option<Breach> breachIn(Set<NodeId> remaining) {
+            return remainingActive(remaining) >= minAvailable
+                   ? none()
+                   : some(Breach.breach(artifact, remainingActive(remaining), minAvailable));
+        }
+
+        private long remainingActive(Set<NodeId> remaining) {
+            return active.stream()
+                         .filter(remaining::contains)
+                         .count();
+        }
+    }
+
+    /// `artifact` would be left with `remainingActive` ACTIVE instances, below its `minAvailable`.
+    record Breach(Artifact artifact, long remainingActive, int minAvailable) {
+        public static Breach breach(Artifact artifact, long remainingActive, int minAvailable) {
+            return new Breach(artifact, remainingActive, minAvailable);
+        }
+
+        public String describe() {
+            return artifact.asString()
+                 + " with " + remainingActive
+                 + " ACTIVE instance(s), below its minAvailable " + minAvailable;
+        }
+    }
+
     /// Why an END ends an unstarted entry. The end is recorded as CANCELLED whatever the kind; the kind tells the writer whether to raise
     /// the operator-attention `DRAIN_DROPPED`.
     ///
@@ -119,14 +199,16 @@ public interface DrainLedgerTransitions {
                       Origin origin,
                       AcceptId acceptId,
                       TargetRole role,
-                      Budget budget) implements Input {
+                      Budget budget,
+                      Floor floor) implements Input {
             public static Accept accept(NodeId target,
                                         long processToken,
                                         Origin origin,
                                         AcceptId acceptId,
                                         TargetRole role,
-                                        Budget budget) {
-                return new Accept(target, processToken, origin, acceptId, role, budget);
+                                        Budget budget,
+                                        Floor floor) {
+                return new Accept(target, processToken, origin, acceptId, role, budget, floor);
             }
         }
 
@@ -203,8 +285,26 @@ public interface DrainLedgerTransitions {
 
         /// Accepting a drain of core node `target` would leave fewer counted voters than a majority.
         record BudgetNotHeld(NodeId target, String message) implements Refusal {
-            static final Fn1<BudgetNotHeld, NodeId> FACTORY = Causes.forOneValue("Draining core node %s would leave less than a voter majority",
-                                                                                 BudgetNotHeld::new);
+            /// The message opens with the phrase `aether cluster destroy` matches in the route's 409 (`ClusterDestroyCommand`).
+            static final Fn1<BudgetNotHeld, NodeId> FACTORY = target -> new BudgetNotHeld(target,
+                                                                                          "Disruption budget exceeded: draining " + target.id()
+                                                                                         + " would leave less than a voter majority of cores (role=core; worker drains bypass this guard)");
+        }
+
+        /// Accepting a drain of `target` together with the ledger's open entries would take a slice it hosts below its floor.
+        record FloorNotHeld(NodeId target, List<Breach> breaches, String message) implements Refusal {
+            public FloorNotHeld {
+                breaches = List.copyOf(breaches);
+            }
+
+            public static FloorNotHeld floorNotHeld(NodeId target, List<Breach> breaches) {
+                return new FloorNotHeld(target,
+                                        breaches,
+                                        "Draining node " + target.id()
+                                       + " would breach the slice floor: " + breaches.stream()
+                                                                                     .map(Breach::describe)
+                                                                                     .collect(Collectors.joining("; ")));
+            }
         }
     }
 
@@ -450,8 +550,24 @@ public interface DrainLedgerTransitions {
 
     private static Result<Transition> admit(DrainLedger ledger, Input.Accept accept, Option<OpenDrain> superseded) {
         return budgetHolds(ledger, accept)
-               ? success(appended(ledger, accept, superseded))
+               ? admitUnderFloor(ledger, accept, superseded)
                : Refusal.BudgetNotHeld.FACTORY.apply(accept.target()).result();
+    }
+
+    /// The floor is judged against the ledger's open entries in the same step as the budget: the one place an admission is serialised.
+    private static Result<Transition> admitUnderFloor(DrainLedger ledger,
+                                                      Input.Accept accept,
+                                                      Option<OpenDrain> superseded) {
+        return floorRefusal(ledger, accept).fold(() -> success(appended(ledger, accept, superseded)),
+                                                 refusal -> refusal.result());
+    }
+
+    private static Option<Refusal.FloorNotHeld> floorRefusal(DrainLedger ledger, Input.Accept accept) {
+        return Option.option(accept.floor().breaches(queuedTargets(ledger),
+                                                     accept.target()))
+                     .filter(not(List::isEmpty))
+                     .map(breaches -> Refusal.FloorNotHeld.floorNotHeld(accept.target(),
+                                                                        breaches));
     }
 
     private static boolean budgetHolds(DrainLedger ledger, Input.Accept accept) {

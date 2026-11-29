@@ -11,6 +11,7 @@ import java.util.UUID;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
@@ -73,7 +74,12 @@ class DrainLedgerTransitionsTest {
 
     /// An unstarted entry of `origin`: a withdrawal kind ends only an entry of its issuer's origin (G27).
     private static OpenDrain openBy(NodeId target, long token, Origin origin) {
-        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), token, origin, false, Option.none());
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   token,
+                                   origin,
+                                   false,
+                                   Option.none());
     }
 
     private static DrainLedger startedAThenB() {
@@ -86,7 +92,8 @@ class DrainLedgerTransitionsTest {
                                    Origin.OPERATOR,
                                    AcceptId.acceptId(UUID.randomUUID()),
                                    role,
-                                   budget);
+                                   budget,
+                                   Floor.none());
     }
 
     private static Result<Transition> run(DrainLedger expected, Input input) {
@@ -308,7 +315,11 @@ class DrainLedgerTransitionsTest {
     @Test
     void end_ofAnUnstartedEntry_dequeuesCancelled_forEveryKind() {
         for (var kind : EndKind.values()) {
-            var expected = ledger(List.of(open(A, TOKEN_A, true), openBy(B, TOKEN_B, kind.withdrawnBy().or(Origin.OPERATOR))), List.of());
+            var expected = ledger(List.of(open(A, TOKEN_A, true),
+                                          openBy(B,
+                                                 TOKEN_B,
+                                                 kind.withdrawnBy().or(Origin.OPERATOR))),
+                                  List.of());
             var result = run(expected, Input.End.end(B, kind));
 
             assertThat(nextOf(result).queue()).as("kind %s", kind).extracting(OpenDrain::target).containsExactly(A);

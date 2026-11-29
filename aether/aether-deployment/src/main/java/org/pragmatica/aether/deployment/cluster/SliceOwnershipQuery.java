@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,14 +19,13 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Hosting;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
-
-import static org.pragmatica.lang.Option.none;
-import static org.pragmatica.lang.Option.some;
 
 
 /// Active-slice-ownership query over the authoritative KV-Store. Produces the narrow
@@ -121,7 +119,10 @@ public sealed interface SliceOwnershipQuery {
     /// instances on the remaining nodes, below its `minAvailable`. Carried into the reconciler's
     /// deferral WARN so an operator can see which owner and slice held the surplus back.
     record DrainRefusal(NodeId owner, Artifact artifact, long remainingActive, int minAvailable) {
-        static DrainRefusal drainRefusal(NodeId owner, Artifact artifact, long remainingActive, int minAvailable) {
+        public static DrainRefusal drainRefusal(NodeId owner,
+                                                Artifact artifact,
+                                                long remainingActive,
+                                                int minAvailable) {
             return new DrainRefusal(owner, artifact, remainingActive, minAvailable);
         }
     }
@@ -137,34 +138,52 @@ public sealed interface SliceOwnershipQuery {
                                                                        SliceRowSource rows,
                                                                        NodeId candidate,
                                                                        Set<NodeId> remainingNodes) {
+        return floorOf(kvStore,
+                       rows,
+                       Set.of()).breachesAmong(remainingNodes, candidate)
+                      .stream()
+                      .map(breach -> DrainRefusal.drainRefusal(candidate,
+                                                               breach.artifact(),
+                                                               breach.remainingActive(),
+                                                               breach.minAvailable()));
+    }
+
+    /// The floor's inputs as the drain ledger's ACCEPT carries them (#3413 P11a B5, G30): every hosted slice with its `minAvailable` and the
+    /// nodes holding a live and an ACTIVE instance of it, read fresh from the KV-Store, and `counted`, the members the caller counts as
+    /// capacity. The ledger's pure admission and the automatic drain's guard judge the SAME data by the SAME rule ([Floor#breachesAmong]).
+    static Floor floorOf(KVStore<AetherKey, AetherValue> kvStore, SliceRowSource rows, Set<NodeId> counted) {
         var placements = livePlacements(kvStore, rows);
 
-        return hostedArtifacts(placements, candidate).stream()
-                              .sorted(Comparator.comparing(Artifact::asString))
-                              .flatMap(artifact -> refusalFor(kvStore, placements, candidate, artifact, remainingNodes).stream());
+        return Floor.floor(counted,
+                           placements.keySet()
+                                     .stream()
+                                     .map(Placement::artifact)
+                                     .distinct()
+                                     .map(artifact -> hostingOf(kvStore, placements, artifact))
+                                     .toList());
     }
 
-    /// The distinct artifacts `node` holds a LIVE placement of.
-    private static Set<Artifact> hostedArtifacts(Map<Placement, SliceState> placements, NodeId node) {
-        return placements.keySet()
+    private static Hosting hostingOf(KVStore<AetherKey, AetherValue> kvStore,
+                                     Map<Placement, SliceState> placements,
+                                     Artifact artifact) {
+        return Hosting.hosting(artifact,
+                               minAvailable(kvStore, artifact),
+                               nodesHolding(placements, artifact, _ -> true),
+                               nodesHolding(placements, artifact, state -> state == SliceState.ACTIVE));
+    }
+
+    private static Set<NodeId> nodesHolding(Map<Placement, SliceState> placements,
+                                            Artifact artifact,
+                                            Predicate<SliceState> state) {
+        return placements.entrySet()
                          .stream()
-                         .filter(key -> key.node()
-                                           .equals(node))
-                         .map(Placement::artifact)
+                         .filter(placement -> placement.getKey()
+                                                       .artifact()
+                                                       .equals(artifact))
+                         .filter(placement -> state.test(placement.getValue()))
+                         .map(placement -> placement.getKey()
+                                                    .node())
                          .collect(Collectors.toSet());
-    }
-
-    private static Option<DrainRefusal> refusalFor(KVStore<AetherKey, AetherValue> kvStore,
-                                                   Map<Placement, SliceState> placements,
-                                                   NodeId candidate,
-                                                   Artifact artifact,
-                                                   Set<NodeId> remainingNodes) {
-        var remaining = remainingActive(placements, artifact, remainingNodes);
-        var required = minAvailable(kvStore, artifact);
-
-        return remaining >= required
-               ? none()
-               : some(DrainRefusal.drainRefusal(candidate, artifact, remaining, required));
     }
 
     /// Every LIVE placement in the KV-Store, keyed by `(node, artifact)`, with its state.
@@ -185,28 +204,6 @@ public sealed interface SliceOwnershipQuery {
         if (isLiveState(state)) {
             placements.put(new Placement(node, artifact), state);
         }
-    }
-
-    private static long remainingActive(Map<Placement, SliceState> placements,
-                                        Artifact artifact,
-                                        Set<NodeId> remainingNodes) {
-        return placements.entrySet()
-                         .stream()
-                         .filter(placement -> isRemainingActiveInstance(placement, artifact, remainingNodes))
-                         .count();
-    }
-
-    /// An ACTIVE instance of `artifact` on one of `remainingNodes` — a placement on a non-member, on a
-    /// node already departing, or on a victim of this pass is not availability.
-    private static boolean isRemainingActiveInstance(Map.Entry<Placement, SliceState> placement,
-                                                     Artifact artifact,
-                                                     Set<NodeId> remainingNodes) {
-        var key = placement.getKey();
-
-        return key.artifact()
-                  .equals(artifact)
-               && remainingNodes.contains(key.node())
-               && placement.getValue() == SliceState.ACTIVE;
     }
 
     private static int minAvailable(KVStore<AetherKey, AetherValue> kvStore, Artifact artifact) {

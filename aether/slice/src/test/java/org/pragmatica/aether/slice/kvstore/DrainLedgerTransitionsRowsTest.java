@@ -12,6 +12,7 @@ import java.util.UUID;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
@@ -286,7 +287,8 @@ class DrainLedgerTransitionsRowsTest {
                                         Origin.OPERATOR,
                                         AcceptId.acceptId(UUID.randomUUID()),
                                         TargetRole.CORE,
-                                        ROOMY);
+                                        ROOMY,
+                                        Floor.none());
 
         assertThat(isUnchanged(run(startedAThenB(), stale))).isTrue();
         var control = nextOf(run(ledger(unstarted(A, T1), unstarted(B, T2)), stale));
@@ -417,7 +419,8 @@ class DrainLedgerTransitionsRowsTest {
                                       Origin.OPERATOR,
                                       AcceptId.acceptId(UUID.randomUUID()),
                                       TargetRole.CORE,
-                                      ROOMY));
+                                      ROOMY,
+                                      Floor.none()));
         inert.add(authorize(A, T1));
         inert.add(Input.TokenRetired.tokenRetired(A, T1));
         inert.add(Input.NewProcess.newProcess(A, T0));
@@ -451,7 +454,8 @@ class DrainLedgerTransitionsRowsTest {
                                           Origin.OPERATOR,
                                           AcceptId.acceptId(UUID.randomUUID()),
                                           role,
-                                          ROOMY);
+                                          ROOMY,
+                                          Floor.none());
             case 1, 2 -> Input.Authorize.authorize(target,
                                                    token,
                                                    random.nextInt(5) == 0,
