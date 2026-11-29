@@ -60,7 +60,7 @@ class LeaderOrderPathScanTest {
     @Test
     void control_aHandleScheduleIsNotReported_butAScheduleOnAnyOtherReceiverIs() {
         var fixture = Map.of("Fix.java",
-                             "class C { void f(Timer t) { episode.schedule(e, d); episode.scheduleAtFixedRate(e, d); t.schedule(a, 1); } }");
+                             "class C { void f(Timer t) { episode.schedule(e, d); episode.scheduleAtFixedRate(e, d); nodeLifetime.schedule(e, d); t.schedule(a, 1); } }");
 
         assertThat(SourceScans.lifetimeEffects(fixture)).containsOnlyKeys("Fix.java:C.f > schedule(t)");
     }

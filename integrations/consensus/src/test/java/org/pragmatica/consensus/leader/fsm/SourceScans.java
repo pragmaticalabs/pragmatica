@@ -48,7 +48,7 @@ import java.util.TreeSet;
 ///   (`var s = serial; s.execute(r)`) and a handler-side `episode::dispatch` are hits too. It over-reports on purpose:
 ///   it fails closed. (`Fsm.followUp` was the third sink until L2 deleted it: a hook's follow-up is now `dispatch`.)
 /// - [#lifetimeEffects]: S3. `end()`, `schedule(..)`, `scheduleAtFixedRate(..)` whose receiver is neither `SharedScheduler`
-///   nor an episode handle (a handle's `schedule` and `scheduleAtFixedRate` are steps bound to its origin, #3846 A9, A10).
+///   nor a handle (`episode`, `nodeLifetime`; a handle's `schedule` and `scheduleAtFixedRate` are steps bound to its origin, #3846 A9, A10).
 /// - [#hookDispatchers] and [#hookHandleDispatches]: S4a and S4b, over one file (the leader states).
 ///
 /// - [#drainerExits]: R1's "not claimed" rows, the calls out of the drainer into code no scan can read.
@@ -66,6 +66,9 @@ final class SourceScans {
     static final Set<String> BARE_DISPATCHES = Set.of("dispatchSelf", "dispatchConfined");
     static final Set<String> HANDLE_RECEIVERS = Set.of("episode");
     static final Set<String> HANDLE_SCHEDULES = Set.of("schedule", "scheduleAtFixedRate");
+    /// The receivers whose `schedule` is a step bound to a handle's origin: a state's `episode` and the context's own
+    /// `nodeLifetime` handle (the view re-assertion, A11, #3846 L3b).
+    static final Set<String> HANDLE_SCHEDULE_RECEIVERS = Set.of("episode", "nodeLifetime");
     /// Calls out of the drainer into code the scan cannot read (ruling R1): the message router and the react executor.
     /// Every one is a row of the paths table marked "not claimed". The observer lives inside `Fsm` (statemachine, S2's
     /// scope; production's is `FsmObserver.noop()`), and listeners are reached through `route`.
@@ -109,7 +112,7 @@ final class SourceScans {
     }
 
     private static boolean isHandleSchedule(Call call) {
-        return HANDLE_SCHEDULES.contains(call.name()) && HANDLE_RECEIVERS.contains(call.receiver());
+        return HANDLE_SCHEDULES.contains(call.name()) && HANDLE_SCHEDULE_RECEIVERS.contains(call.receiver());
     }
 
     private static boolean notSharedScheduler(Call call) {
