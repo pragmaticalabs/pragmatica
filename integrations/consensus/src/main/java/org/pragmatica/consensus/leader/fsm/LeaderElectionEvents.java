@@ -8,7 +8,10 @@ package org.pragmatica.consensus.leader.fsm;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
+import org.pragmatica.consensus.topology.TransportView;
+import org.pragmatica.lang.Option;
 
+import java.util.function.Supplier;
 
 /// Leader-election domain events layered on top of [`ClusterFsmEvent`]. The FSM's event type is
 /// `ClusterFsmEvent` (not a separate sealed interface), so domain events implement that marker
@@ -71,6 +74,11 @@ public final class LeaderElectionEvents {
     /// The leader-acting lease check of a follower `Led` tenure (A10, #3846): the step its periodic timer makes. The arm
     /// runs the lease check only while the tenure that armed the timer is current.
     record LeaseCheckDue() implements ClusterFsmEvent {}
+
+    /// The view re-assertion of the node's own lifetime (A11, #3846): the step its one-shot timer makes, bound to no
+    /// entry (origin none: no state owns this source). It carries the supplier the removal that armed it read, never the
+    /// view: the step reads the transport's CURRENT view when it runs, not the view at arm time.
+    record ViewReassertDue(Supplier<Option<TransportView>> view) implements ClusterFsmEvent {}
 
     /// Outcome of a submitted proposal. `success=true` means the proposal Promise resolved
     /// (submitted to consensus, not yet necessarily committed); `success=false` means it failed

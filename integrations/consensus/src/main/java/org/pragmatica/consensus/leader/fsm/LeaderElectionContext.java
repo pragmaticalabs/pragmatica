@@ -26,6 +26,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ViewReassertDue;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
@@ -901,20 +902,15 @@ public final class LeaderElectionContext {
 
     private void scheduleReassertion(Supplier<Option<TransportView>> view) {
         if (reassertionArmed.compareAndSet(false, true)) {
-            SharedScheduler.schedule(nodeLifetime.serialized(() -> reassert(view)), reassertPeriod.get());
+            nodeLifetime.schedule(new ViewReassertDue(view), reassertPeriod.get());
         }
     }
 
-    /// Disarms BEFORE it reads the transport, so a removal that lands after the read arms the next re-assertion. The
-    /// view goes through the FSM as a sequenced transport observation: the sequence fence admits it iff it is newer
-    /// than the stored view, and it never adds a node the transport does not list.
-    private void reassert(Supplier<Option<TransportView>> view) {
-        reassertionArmed.set(false);
-        view.get().onPresent(this::dispatchTransportView);
-    }
-
-    /// A11: the body of the view re-assertion as a free step (`ViewReassertDue`, A10/A12 in L3, switched at the timer in
-    /// L4a): today's [#reassert], not yet called.
+    /// A11: the body of the view re-assertion, the step `ViewReassertDue` makes ([LeaderElectionState#handle], the one
+    /// site that dispatches it). Disarms BEFORE it reads the transport, so a removal that lands after the read arms the
+    /// next re-assertion. `view` is read now, on the drainer, so the step sees the transport's CURRENT view, not the view
+    /// at arm time. The view goes through the FSM as a sequenced transport observation: the sequence fence admits it iff
+    /// it is newer than the stored view, and it never adds a node the transport does not list.
     @Contract
     void reassertView(Supplier<Option<TransportView>> view) {
         reassertionArmed.set(false);
@@ -1482,6 +1478,11 @@ public final class LeaderElectionContext {
     /// Test seam (#3846 round 2): the calls of an [Inbound] that was not granted.
     long refusedInboundForTest() {
         return refusedInbound.get();
+    }
+
+    /// Test seam (#3846 A11): whether a view re-assertion is armed and has not run ([#reassertView] disarms it).
+    boolean reassertionArmedForTest() {
+        return reassertionArmed.get();
     }
 
     /// Test seam (#3846 INV-E): the dispatches [#dispatchIfLive] refused because their episode was no longer current.

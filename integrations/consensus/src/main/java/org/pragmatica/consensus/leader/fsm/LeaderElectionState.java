@@ -28,6 +28,7 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ObservationDue;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PeerRemovedFromView;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PollDue;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ProposalSettled;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ViewReassertDue;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -89,6 +90,21 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
 
     LeaderElectionContext ctx();
 
+    /// A12: the ONE `handle` site of the machine. A step of the node's own lifetime that no state owns
+    /// (`ViewReassertDue`, A11) is the same in every state and is taken here, so no state can drop it or take it
+    /// differently; every other event goes to the state's own [#handleInState]. ENFORCER: no permitted state declares
+    /// `handle` (`LeaderStepEventSingleSiteTest`, a reflection check over the permits).
+    @Override
+    default void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        switch (event) {
+            case ViewReassertDue due -> tx.handle(() -> ctx().reassertView(due.view()));
+            default -> handleInState(event, tx);
+        }
+    }
+
+    /// The state's own handling of `event`: what [#handle] hands over for every event it does not take itself.
+    void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx);
+
     /// #3846 round 2: the entry hook the Fsm calls with the lifetime of THIS entry. It builds the entry's
     /// [EpisodeHandle] ([LeaderElectionContext#entryEpisode]) and passes it to [#onEntered]: the handle is received at
     /// entry, by the hook, and is the only way for a state to reach the serial executor or [Fsm#dispatch] from outside
@@ -120,7 +136,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     @Contract
     record Dormant(LeaderElectionContext ctx) implements LeaderElectionState {
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {
@@ -206,7 +222,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         }
 
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {
@@ -297,7 +313,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         }
 
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {
@@ -475,7 +491,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         }
 
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {
@@ -590,7 +606,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         }
 
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {
@@ -966,7 +982,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         }
 
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {
@@ -996,7 +1012,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         }
 
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {
@@ -1034,7 +1050,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         }
 
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
             // Terminal: no transition. A view is still stored (#3092 I1, the same in local and cluster mode).
             switch (event) {
@@ -1119,7 +1135,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         ///                             suspect, cluster, taken>>
         /// ```
         @Override
-        public void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        public void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
             var episode = ctx.handlerEpisode(tx);
 
             switch (event) {

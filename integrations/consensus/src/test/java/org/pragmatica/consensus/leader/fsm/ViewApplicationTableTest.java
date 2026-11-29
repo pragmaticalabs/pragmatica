@@ -496,7 +496,8 @@ class ViewApplicationTableTest {
                                        LeaderElectionEvents.LeaderOutOfView.class,
                                        LeaderElectionEvents.PollDue.class,
                                        LeaderElectionEvents.ObservationDue.class,
-                                       LeaderElectionEvents.LeaseCheckDue.class);
+                                       LeaderElectionEvents.LeaseCheckDue.class,
+                                       LeaderElectionEvents.ViewReassertDue.class);
         var declared = Stream.concat(Arrays.stream(ClusterFsmEvent.class.getDeclaredClasses()),
                                      Arrays.stream(LeaderElectionEvents.class.getDeclaredClasses()))
                              .filter(Class::isRecord)
