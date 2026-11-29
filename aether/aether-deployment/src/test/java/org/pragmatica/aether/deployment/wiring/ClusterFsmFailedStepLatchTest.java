@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.wiring;
+
+import java.util.List;
+
+import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
+import org.pragmatica.aether.deployment.cluster.fsm2.RoutedEvent;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.testlogging.LogCapture;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
+
+/// #3886 lane A: a failed step must leave the cluster FSM able to run the next pass, and must say so to the operator.
+///
+/// Every scenario runs through the production path (`ClusterRig`: the real `ClusterFsm`, `FsmMailbox`, `FsmTimers`, `ClusterFsmInterpreter`,
+/// `Submitter`, `KVStore`) in production order: the failing step is the one the FSM itself queued, the next input is the timer the FSM itself armed.
+/// Two throw windows are driven (`facts-f3886a.md` 0): M1, the step throws (the interpreter keeps the old state, `ClusterFsmInterpreter#step`);
+/// M2, the dispatch throws after the state was committed (the step's later effects, `Enqueue` among them, are dropped).
+///
+/// Each latch has a PAIR. The `tripwire_*` test is ENABLED and asserts today's behaviour (the latch holds); when #3886 is fixed it goes red, and its
+/// failure message names the real test beside it to enable and the tripwire to delete. The real test is `@Disabled` and asserts the invariant.
+///
+/// The M1 throw lands at the first line of `ClusterFsm#step` (the clock read): `ClusterFsm` is final and no seam reaches the inside of a pass
+/// (`Settings#jitter` is read only from an input step). The kept state is the same wherever the throw lands, because the step's copy is discarded.
+class ClusterFsmFailedStepLatchTest {
+    private static final String PASSES = "aether_deployment_fsm_reconcile_passes_total";
+    private static final String STEP_FAILED_LOG = "failed on an input and continues";
+    private static final String ENABLE = " [#3886 is fixed: delete this tripwire and remove @Disabled from the test beside it, ";
+
+    private static boolean writesGoals(List<KVCommand<AetherKey>> batch) {
+        return batch.stream()
+                    .anyMatch(command -> command instanceof KVCommand.LeaderTransaction<?, ?> tx
+                                         && tx.mutations().stream().anyMatch(mutation -> mutation.key() instanceof AetherKey.SliceDesiredKey));
+    }
+
+    private static long goalBatches(ClusterRig rig) {
+        return rig.cluster.applied.stream().filter(ClusterFsmFailedStepLatchTest::writesGoals).count();
+    }
+
+    private static long warnings(ClusterRig rig) {
+        synchronized (rig.sunk) {
+            return rig.sunk.stream().filter(ClusterEffect.Warn.class::isInstance).count();
+        }
+    }
+
+    private static long failedSteps(LogCapture logs) {
+        return logs.entries().stream().filter(line -> line.message().contains(STEP_FAILED_LOG)).count();
+    }
+
+    /// The POST_ACTIVATION timer (2 s) and then the TICK timer (30 s), each followed by a barrier so the consumer has handled what the timer queued.
+    private static void postActivationThenTick(ClusterRig rig) {
+        rig.clock.advance(2_000);
+        rig.settle();
+        rig.clock.advance(28_000);
+        rig.settle();
+    }
+
+    // -- reconcileQueued, M1: the pass step throws (Reconcile.java:62 clears it on the step's copy) -----------------------------------------
+
+    /// The first pass (the one `Rebuild` queued) throws; then the POST_ACTIVATION timer and the TICK arrive. Returns the passes that ran.
+    private static long aPassStepThrows_thenATick(ClusterRig rig, LogCapture logs) {
+        rig.failStepAfter("Rebuild");
+        rig.activateUnsettled();
+        rig.awaitThat(() -> failedSteps(logs) == 1);
+        rig.settle();
+        postActivationThenTick(rig);
+
+        assertThat(failedSteps(logs)).as("control: exactly one step failed and the mailbox continued").isEqualTo(1);
+        assertThat(rig.countOf("Reconcile")).as("control: the failed step was the pass").isZero();
+        assertThat(rig.countOf("Timer")).as("control: the POST_ACTIVATION and the TICK timers both reached a step").isEqualTo(2);
+
+        return (long) rig.counter(PASSES);
+    }
+
+    @Test
+    void tripwire_reconcileQueued_aPassStepThrows_thenATick_noPassRuns() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aPassStepThrows_thenATick(rig, logs)).as("today the kept state still says reconcileQueued, so the TICK queues no pass" + ENABLE
+                                                                + "aPassStepThrows_thenATick_aPassRunsOnTheTick]")
+                                                            .isZero();
+        }
+    }
+
+    @Disabled("#3886 lane B: enable when the reconcile latch no longer depends on the step that clears it")
+    @Test
+    void aPassStepThrows_thenATick_aPassRunsOnTheTick() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aPassStepThrows_thenATick(rig, logs)).as("a pass runs on the TICK after a pass step failed").isGreaterThanOrEqualTo(1);
+        }
+    }
+
+    // -- reconcileQueued, M2: the dispatch throws after the commit (Reconcile.java:35 sets it, the Enqueue effect is dropped) ----------------
+
+    /// The `KvPut` step of a target commits `reconcileQueued = true`; its first effect throws in the sink, so the `Enqueue(Reconcile)` never leaves.
+    /// Returns the passes that ran after that step.
+    private static long aDispatchThrowsAfterTheCommit_thenATick(ClusterRig rig, LogCapture logs) {
+        rig.activate();
+        var before = (long) rig.counter(PASSES);
+
+        rig.failNextSink();
+        rig.target(ORDERS, 1);
+        rig.settle();
+        postActivationThenTick(rig);
+
+        assertThat(failedSteps(logs)).as("control: exactly one dispatch failed and the mailbox continued").isEqualTo(1);
+        assertThat(rig.countOf("KvPut")).as("control: the KvPut step did not finish (its dispatch threw)").isZero();
+        assertThat(rig.countOf("Timer")).as("control: the POST_ACTIVATION and the TICK timers both reached a step").isEqualTo(2);
+
+        return (long) rig.counter(PASSES) - before;
+    }
+
+    @Test
+    void tripwire_reconcileQueued_aDispatchThrowsAfterTheCommit_thenATick_noPassRuns() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aDispatchThrowsAfterTheCommit_thenATick(rig, logs)).as("today the committed state says reconcileQueued with no Reconcile queued, so no pass runs"
+                                                                              + ENABLE
+                                                                              + "aDispatchThrowsAfterTheCommit_thenATick_aPassRunsOnTheTick]")
+                                                                          .isZero();
+        }
+    }
+
+    @Disabled("#3886 lane B: enable when a dropped Enqueue cannot leave the reconcile latch set")
+    @Test
+    void aDispatchThrowsAfterTheCommit_thenATick_aPassRunsOnTheTick() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aDispatchThrowsAfterTheCommit_thenATick(rig, logs)).as("a pass runs on the TICK after a step's dispatch failed").isGreaterThanOrEqualTo(1);
+        }
+    }
+
+    // -- flushQueued, M1: the flush step throws (Outbox.java:209 clears it on the step's copy) ---------------------------------------------
+
+    /// A target is committed; the pass derives the goal intents and queues a flush; the flush step throws. Then the timers (passes) run. Returns the
+    /// goal batches the engine received.
+    private static long aFlushStepThrows_thenTheTimers(ClusterRig rig, LogCapture logs) {
+        rig.activate();
+        rig.failStepAfter("Reconcile");
+        rig.target(ORDERS, 2);
+        rig.settle();
+        postActivationThenTick(rig);
+
+        assertThat(failedSteps(logs)).as("control: exactly one step failed and the mailbox continued").isEqualTo(1);
+        assertThat(rig.countOf("Flush")).as("control: the failed step was the flush").isZero();
+        assertThat(rig.countOf("Reconcile")).as("control: passes keep running (the reconcile latch is not the one held)").isGreaterThanOrEqualTo(3);
+
+        return goalBatches(rig);
+    }
+
+    @Test
+    void tripwire_flushQueued_aFlushStepThrows_thenTheTimers_noGoalIsEverWritten() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aFlushStepThrows_thenTheTimers(rig, logs)).as("today the kept state still says flushQueued, so no flush is queued again and the intents are never written"
+                                                                     + ENABLE
+                                                                     + "aFlushStepThrows_thenTheTimers_theIntentsAreWritten]")
+                                                                 .isZero();
+            assertThat(rig.routed(RoutedEvent.DeploymentStarted.class)).as("and nothing was deployed").isZero();
+        }
+    }
+
+    @Disabled("#3886 lane B: enable when the flush latch no longer depends on the step that clears it")
+    @Test
+    void aFlushStepThrows_thenTheTimers_theIntentsAreWritten() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aFlushStepThrows_thenTheTimers(rig, logs)).as("the goal intents are written by a later flush").isEqualTo(1);
+        }
+    }
+
+    // -- timers (the TICK chain), M1: the TICK step throws (Lifecycle.java:231 removes the timer, :247 re-arms it, both in the discarded step) ----
+
+    /// The TICK step throws. Then two more tick periods pass. Returns the Timer steps that finished after the failed one.
+    private static long aTickStepThrows_thenTwoTickPeriods(ClusterRig rig, LogCapture logs) {
+        rig.activate();
+        rig.clock.advance(2_000);
+        rig.settle();
+        rig.failNextStep();
+        rig.clock.advance(28_000);
+        rig.settle();
+
+        var timersBefore = rig.countOf("Timer");
+        var passesBefore = (long) rig.counter(PASSES);
+
+        rig.clock.advance(30_000);
+        rig.settle();
+        rig.clock.advance(30_000);
+        rig.settle();
+
+        assertThat(failedSteps(logs)).as("control: exactly one step failed and the mailbox continued").isEqualTo(1);
+        assertThat(timersBefore).as("control: only the POST_ACTIVATION timer finished before the failed TICK").isEqualTo(1);
+        assertThat(passesBefore).as("control: the passes before the failed TICK were the activation's and the POST_ACTIVATION's").isEqualTo(2);
+
+        return rig.countOf("Timer") - timersBefore;
+    }
+
+    @Test
+    void tripwire_timers_aTickStepThrows_thenTwoTickPeriods_theTickChainIsDead() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aTickStepThrows_thenTwoTickPeriods(rig, logs)).as("today the re-arm of the TICK was in the discarded step, so no TICK ever fires again"
+                                                                         + ENABLE
+                                                                         + "aTickStepThrows_thenTwoTickPeriods_theTickFiresAgain]")
+                                                                     .isZero();
+        }
+    }
+
+    @Disabled("#3886 lane B: enable when a failed Timer step cannot end the timer chain")
+    @Test
+    void aTickStepThrows_thenTwoTickPeriods_theTickFiresAgain() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aTickStepThrows_thenTwoTickPeriods(rig, logs)).as("the TICK timer fires again after a TICK step failed").isGreaterThanOrEqualTo(1);
+        }
+    }
+
+    // -- the operator-visible event of a failed pass ---------------------------------------------------------------------------------------
+
+    /// The first pass throws. Returns the `Warn` effects the sink received (the cluster FSM's operator channel: `EffectTranslator` raises them).
+    /// MARKED GUESS: the event's shape is `ClusterEffect.Warn`; the invariant says only "operator-visible event, not only a log line". The ruling that
+    /// settles the shape edits this one assertion.
+    private static long aFailedPass_warnings(ClusterRig rig, LogCapture logs) {
+        rig.failStepAfter("Rebuild");
+        rig.activateUnsettled();
+        rig.awaitThat(() -> failedSteps(logs) == 1);
+        rig.settle();
+
+        assertThat(failedSteps(logs)).as("control: the pass failed and the only trace is the log line").isEqualTo(1);
+        assertThat(rig.countOf("Reconcile")).as("control: the failed step was the pass").isZero();
+
+        return warnings(rig);
+    }
+
+    @Test
+    void tripwire_event_aPassFails_onlyALogLineIsLeft() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aFailedPass_warnings(rig, logs)).as("today a failed pass emits no Warn to the operator, only the mailbox's ERROR line"
+                                                           + ENABLE
+                                                           + "aPassFails_theOperatorGetsAnEvent]")
+                                                       .isZero();
+        }
+    }
+
+    @Disabled("#3886 lane B: enable when a failed step emits an operator-visible event (shape per the ruling; a guess: ClusterEffect.Warn)")
+    @Test
+    void aPassFails_theOperatorGetsAnEvent() {
+        try (var logs = LogCapture.capture(FsmMailbox.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            assertThat(aFailedPass_warnings(rig, logs)).as("a failed pass emits an operator-visible event, not only a log line").isGreaterThanOrEqualTo(1);
+        }
+    }
+}
