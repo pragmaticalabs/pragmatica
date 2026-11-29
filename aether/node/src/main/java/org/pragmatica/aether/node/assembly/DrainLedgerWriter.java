@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node.assembly;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
+import org.pragmatica.cluster.state.kvstore.KVCommand.TransactionResult;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
+
+/// The one writer of the drain ledger (#3413 P11a, G24.1 and G24.4). A step is [DrainLedger#apply] over the ledger READ from the store on
+/// each attempt, committed as one leader transaction through the cluster apply seam, whose mutation comes from [DrainLedger#commitMutation]
+/// and whose guards are the step's own. A commit refused as WITNESS or EXPECTED lost a race on a key it read: the writer re-reads the ledger
+/// and re-runs the whole step, budget included, up to [#MAX_ATTEMPTS] times (a marked guess: it bounds a livelock, and no measurement
+/// stands behind the number); any other refusal is deterministic for the same step and fails the request.
+///
+/// ACCEPT resolves the target's process token from [BootTokens] here and nowhere else (G24.4). The token is non-optional: a target with no
+/// recorded token (`0`) is refused as a failed [Promise], and nothing is committed. A step whose precondition does not hold on the ledger
+/// (the transition function refused it) fails with that refusal; a step that changes nothing (an END with no unstarted entry) succeeds
+/// without a commit.
+///
+/// A request succeeds only when its transaction is committed; it is never reported as done while the commit is in flight or refused.
+public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
+                                Supplier<Option<LeaderValue>> authority,
+                                Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
+                                BootTokens tokens) {
+    static final int MAX_ATTEMPTS = 5;
+
+    /// Why a request did not commit. The transition function's own refusals pass through unchanged.
+    public sealed interface Failure extends Cause {
+        /// ACCEPT for a target with no recorded boot token (G24.4): nothing is committed.
+        record NoBootToken(NodeId target, String message) implements Failure {
+            static final Fn1<NoBootToken, NodeId> FACTORY = Causes.forOneValue("No boot token is recorded for node %s; its drain is refused",
+                                                                               NoBootToken::new);
+        }
+
+        /// The committed core authority is not available, so no leader transaction can be formed.
+        enum NotActive implements Failure {
+            NOT_ACTIVE;
+            @Override
+            public String message() {
+                return "No committed core authority; the drain ledger step is not committed";
+            }
+        }
+
+        /// The apply seam refused a transaction for a reason a re-read does not cure.
+        record Refused(RefusalKind kind, String message) implements Failure {
+            static final Fn1<Refused, RefusalKind> FACTORY = Causes.forOneValue("Drain ledger transaction refused: %s", Refused::new);
+        }
+
+        /// Every attempt lost its race: the ledger kept changing under the writer.
+        record Contended(NodeId target, String message) implements Failure {
+            static final Fn1<Contended, NodeId> FACTORY = Causes.forOneValue("Drain ledger step for node %s lost every compare-and-set attempt",
+                                                                             Contended::new);
+        }
+
+        /// The apply seam returned no result under the transaction's id.
+        record NoResult(String transactionId, String message) implements Failure {
+            static final Fn1<NoResult, String> FACTORY = Causes.forOneValue("No result for drain ledger transaction %s", NoResult::new);
+        }
+    }
+
+    private enum Verdict {
+        COMMITTED,
+        CONTENDED
+    }
+
+    public static DrainLedgerWriter drainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
+                                                      Supplier<Option<LeaderValue>> authority,
+                                                      Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
+                                                      BootTokens tokens) {
+        return new DrainLedgerWriter(ledger, authority, apply, tokens);
+    }
+
+    /// ACCEPT `target` (r5 section 2.1). `budget` is read on every attempt: a re-run after a lost race judges the current voters.
+    public Promise<Unit> accept(NodeId target, Origin origin, AcceptId acceptId, TargetRole role, Supplier<Budget> budget) {
+        var token = tokens.tokenOf(target);
+
+        return token == 0L
+               ? Failure.NoBootToken.FACTORY.apply(target)
+                                            .promise()
+               : attempt(target, () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get()), 1);
+    }
+
+    /// END the unstarted entry of `target`; `kind` tells the operator-attention path why.
+    public Promise<Unit> end(NodeId target, EndKind kind) {
+        return attempt(target, () -> Input.End.end(target, kind), 1);
+    }
+
+    private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number) {
+        var expected = ledger.get();
+
+        return DrainLedger.apply(expected,
+                                 input.get())
+                          .async()
+                          .flatMap(transition -> submit(expected, transition))
+                          .flatMap(verdict -> settle(verdict, target, input, number));
+    }
+
+    private Promise<Unit> settle(Verdict verdict, NodeId target, Supplier<Input> input, int number) {
+        return switch (verdict) {
+            case COMMITTED -> Promise.unitPromise();
+            case CONTENDED -> number < MAX_ATTEMPTS
+                              ? attempt(target, input, number + 1)
+                              : Failure.Contended.FACTORY.apply(target)
+                                                         .promise();
+        };
+    }
+
+    private Promise<Verdict> submit(Option<DrainLedger> expected, Transition transition) {
+        return switch (transition) {
+            case Transition.Unchanged _ -> Promise.success(Verdict.COMMITTED);
+            case Transition.Next next -> authority.get()
+                                                  .fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
+                                                        leader -> commit(leader, expected, next));
+        };
+    }
+
+    private Promise<Verdict> commit(LeaderValue leader, Option<DrainLedger> expected, Transition.Next next) {
+        var mutation = DrainLedger.commitMutation(expected, next.next());
+        var id = UUID.randomUUID()
+                     .toString();
+        var command = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(mutation.key(),
+                                                                              id,
+                                                                              leader,
+                                                                              next.guards(),
+                                                                              List.of(mutation));
+
+        return apply.apply(List.of(command))
+                    .flatMap(results -> verdictOf(id, results));
+    }
+
+    private static Promise<Verdict> verdictOf(String id, List<Object> results) {
+        return Option.from(results.stream()
+                                  .filter(TransactionResult.class::isInstance)
+                                  .map(TransactionResult.class::cast)
+                                  .filter(result -> result.transactionId()
+                                                          .equals(id))
+                                  .findFirst())
+                     .fold(() -> Failure.NoResult.FACTORY.apply(id)
+                                                         .<Verdict> promise(),
+                           DrainLedgerWriter::verdictOf);
+    }
+
+    private static Promise<Verdict> verdictOf(TransactionResult result) {
+        return result.refusal()
+                     .fold(() -> Promise.success(Verdict.COMMITTED),
+                           refusal -> refusedVerdict(refusal.kind()));
+    }
+
+    private static Promise<Verdict> refusedVerdict(RefusalKind kind) {
+        return isTransient(kind)
+               ? Promise.success(Verdict.CONTENDED)
+               : Failure.Refused.FACTORY.apply(kind)
+                                        .<Verdict> promise();
+    }
+
+    /// WITNESS and EXPECTED name a key the transaction read that changed since: a re-read may pass. The other kinds are deterministic for the
+    /// same step (LEADER is the authority's own change: the next request reads the new one).
+    private static boolean isTransient(RefusalKind kind) {
+        return kind == RefusalKind.WITNESS || kind == RefusalKind.EXPECTED;
+    }
+}
