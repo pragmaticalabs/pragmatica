@@ -233,6 +233,29 @@ class ClusterFsmFailedStepLatchTest {
         }
     }
 
+    /// The snapshot read of the recovery itself throws too, while the FSM still rests in Rebuilding: that is a failed item like any other, it schedules the
+    /// next recovery, and the one after it delivers the Rebuild.
+    @Test
+    void theRecoverysOwnSnapshotReadThrowsWhileRebuilding_thenTwoTickPeriods_theFsmIsActive() {
+        try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
+             var rig = new ClusterRig()) {
+            rig.failNextSnapshot = true;
+            rig.failMoreSnapshots = 1;
+            rig.activate();
+            rig.clock.advance(TICK_MS);
+            rig.settle();
+
+            assertThat(rig.isActive()).as("control: the recovery's own read failed, the FSM still rests in Rebuilding").isFalse();
+            assertThat(failedSteps(logs)).as("control: the activation and the first recovery failed").isEqualTo(2);
+
+            rig.clock.advance(TICK_MS);
+            rig.settle();
+            rig.awaitThat(rig::isActive);
+
+            assertThat(rig.isActive()).as("the next recovery delivered the Rebuild").isTrue();
+        }
+    }
+
     // -- the operator-visible event of a failed pass ---------------------------------------------------------------------------------------
 
     /// The first pass throws. Returns the `Warn` effects the sink received (the cluster FSM's operator channel: `EffectTranslator` raises them) with

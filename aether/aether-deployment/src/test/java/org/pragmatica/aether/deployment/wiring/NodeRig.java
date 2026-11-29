@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
@@ -61,6 +62,8 @@ final class NodeRig implements AutoCloseable {
     volatile long wall = 1_760_000_100_000L;
     /// What the slice store reports loaded at a snapshot; a test that re-enters the node over slices its first incarnation loaded sets it.
     volatile Set<Artifact> loaded = Set.of();
+    /// #3886 M2: the next effect handed to the sink throws, once: the step that produced it has already committed its state, the rest of its effects are dropped.
+    private final AtomicBoolean failNextSink = new AtomicBoolean();
 
     NodeRig() {
         this(NodeFsmTimings.nodeFsmTimings());
@@ -107,7 +110,7 @@ final class NodeRig implements AutoCloseable {
                                                                                          ? localOps
                                                                                          : ops,
                                                                                          clock,
-                                                                                         sunk::add,
+                                                                                         this::sink,
                                                                                          selfReady::incrementAndGet,
                                                                                          (_, input, _) -> {
                                                                                              stepThreads.add(Thread.currentThread().getName());
@@ -126,6 +129,21 @@ final class NodeRig implements AutoCloseable {
 
     /// While set, the consumer thread parks after stepping an input until the latch opens: a test queues several items behind it, in a fixed order.
     volatile CountDownLatch gate;
+
+    private void sink(NodeFsmEffect effect) {
+        if (failNextSink.compareAndSet(true, false)) {
+            throw new IllegalStateException("injected: the sink throws (#3886)");
+        }
+
+        sunk.add(effect);
+    }
+
+    /// #3886 M2: the next effect of the next step throws in the sink, after the step committed its state.
+    NodeRig failNextSink() {
+        failNextSink.set(true);
+
+        return this;
+    }
 
     private void holdAtGate() {
         var held = gate;

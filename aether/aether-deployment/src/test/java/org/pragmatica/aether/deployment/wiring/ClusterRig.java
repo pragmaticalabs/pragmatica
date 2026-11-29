@@ -76,6 +76,8 @@ final class ClusterRig implements AutoCloseable {
     volatile ClusterInput.DeadSet dead = ClusterInput.DeadSet.NONE;
     /// The next snapshot read fails once: the `Rebuild` of that activation is lost, and the FSM rests in `Rebuilding`.
     volatile boolean failNextSnapshot;
+    /// #3886: that many further snapshot reads throw after `failNextSnapshot` was spent (the recovery's own read failing while Rebuilding).
+    volatile int failMoreSnapshots;
     /// #3886 M1: the next `ClusterFsm.step` throws at its first line (the clock read), once. The kept state is what a throw anywhere in a step leaves: the step's copy is discarded.
     private final AtomicBoolean failNextStep = new AtomicBoolean();
     /// #3886 M2: the n-th effect handed to the sink from now on throws, once (0: disarmed): the step that produced it has already committed its state, and the
@@ -154,6 +156,11 @@ final class ClusterRig implements AutoCloseable {
         snapshots.incrementAndGet();
         if (failNextSnapshot) {
             failNextSnapshot = false;
+            throw new IllegalStateException("snapshot unavailable");
+        }
+
+        if (failMoreSnapshots > 0) {
+            failMoreSnapshots--;
             throw new IllegalStateException("snapshot unavailable");
         }
 
