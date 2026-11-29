@@ -90,7 +90,10 @@ public final class TestPlanWitness implements TestExecutionListener {
         if (witnessDir == null) {
             return;
         }
-
+        // One listener instance serves every plan of a JVM: what a plan counted belongs to that plan (L2, #3885).
+        testDrops.set(0);
+        droppers.clear();
+        dropsAtStart.clear();
         planName = planName();
         planDropsAtStart = readDropCounter();
         marker = write(witnessDir.resolve(planName + MARKER_SUFFIX), content(testPlan));

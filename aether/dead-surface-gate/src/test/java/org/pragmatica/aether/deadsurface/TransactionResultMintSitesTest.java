@@ -158,6 +158,17 @@ class TransactionResultMintSitesTest {
                      counted);
     }
 
+    /// F7 (mutant mm-merge-overwrites): a class scanned twice (two overlapping roots) adds its sites; it does not replace them. Doubling
+    /// is then a visible change of the counted map, not a hidden one.
+    @Test
+    void merge_sumsTheSitesOfAClassScannedTwice() {
+        var total = new TreeMap<String, Integer>(Map.of("A", 1));
+
+        TransactionResultMintMatcher.merge(total, Map.of("A", 2, "B", 1));
+
+        assertEquals(Map.of("A", 3, "B", 1), total);
+    }
+
     private static List<Path> corpusRoots() throws Exception {
         var roots = new ArrayList<Path>();
 

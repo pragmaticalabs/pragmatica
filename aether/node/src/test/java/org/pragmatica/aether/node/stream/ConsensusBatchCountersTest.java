@@ -111,6 +111,50 @@ class ConsensusBatchCountersTest {
         assertThat(counters.commands(KeyClass.OTHER)).as("a FencedWrite is not OTHER").isZero();
     }
 
+    /// F1 (mutants cbc-anyMatch-noneMatch, cbc-isRewind-negated): the two classes are counted apart. 2 rewinds and 1 checkpoint read 2 and
+    /// 1; a swap of REWIND and CURSOR_PUT reads 1 and 2.
+    @Test
+    void batchCounters_twoRewindsAndOneCheckpoint_countEachClassApart() {
+        var counters = ConsensusBatchCounters.consensusBatchCounters();
+        var node = counters.counting(new RecordingNode());
+
+        node.apply(List.<KVCommand<AetherKey>>of(KVCommand.FencedWrite.fencedWrite(List.of(rewindPut(0))))).await();
+        node.apply(List.<KVCommand<AetherKey>>of(KVCommand.FencedWrite.fencedWrite(List.of(rewindPut(1))))).await();
+        node.apply(List.<KVCommand<AetherKey>>of(KVCommand.FencedWrite.fencedWrite(List.of(checkpointPut(0))))).await();
+
+        assertThat(counters.commands(KeyClass.REWIND)).isEqualTo(2L);
+        assertThat(counters.commands(KeyClass.CURSOR_PUT)).isEqualTo(1L);
+    }
+
+    /// F1 (mutant cbc-anyMatch-allMatch) and the contract of the class doc: a cursor-keyed write is a rewind when ANY put carries the
+    /// rewind record, whichever position it holds. The first put a checkpoint and the second a rewind is REWIND; the reverse order too.
+    @Test
+    void batchCounters_mixedCursorWrite_isARewindWhenAnyPutIsOne() {
+        assertClassOf(List.of(checkpointPut(0), rewindPut(1)), KeyClass.REWIND);
+        assertClassOf(List.of(rewindPut(0), checkpointPut(1)), KeyClass.REWIND);
+        assertClassOf(List.of(checkpointPut(0), checkpointPut(1)), KeyClass.CURSOR_PUT);
+    }
+
+    /// The class doc: the class follows the FIRST put's key. An entity checkpoint first is an entity pointer, whatever follows.
+    @Test
+    void batchCounters_writeLedByAnEntityKey_isAnEntityPointerWhateverFollows() {
+        var entityPut = new KVCommand.Put<AetherKey, AetherValue>(AetherKey.EntityCheckpointKey.entityCheckpointKey("orders", 0),
+                                                                  StreamCursorCheckpointValue.streamCursorCheckpointValue(70L, TOKEN));
+
+        assertClassOf(List.of(entityPut, rewindPut(1)), KeyClass.ENTITY_POINTER);
+    }
+
+    private static void assertClassOf(List<KVCommand.Put<AetherKey, AetherValue>> puts, KeyClass expected) {
+        var counters = ConsensusBatchCounters.consensusBatchCounters();
+
+        counters.counting(new RecordingNode())
+                .apply(List.<KVCommand<AetherKey>>of(KVCommand.FencedWrite.fencedWrite(puts)))
+                .await();
+
+        assertThat(counters.commands(expected)).as(expected.name()).isEqualTo(1L);
+        assertOnlyOne(counters, expected);
+    }
+
     /// Fcount: the decorator delegates `self`, `topologyManager`, `start` and `stop`. Mutation: a decorator that returns its own
     /// `self` or skips `start` goes red.
     @Test

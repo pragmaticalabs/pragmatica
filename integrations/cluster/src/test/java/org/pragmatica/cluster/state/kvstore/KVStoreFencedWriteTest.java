@@ -395,6 +395,18 @@ class KVStoreFencedWriteTest {
                                                                                 .isEqualTo(Option.some(Refusal.refusal(scope, Option.some(K))));
     }
 
+    /// Fscope, F8 (mutant M18, the scope compared after the watermark): a strictly newer scope is admitted at a LOWER watermark, in either
+    /// component. Without it a mutant that checks the watermark first leaves this test green and only the in-module
+    /// `KVStoreScopedMonotonicFenceTest` red.
+    @Test
+    void aNewerScope_isAdmittedAtALowerWatermark() {
+        var newerOwner = new Rig().committed(committing(K, new Cursor(new Scope(7, 2), 10)));
+        var newerRewind = new Rig().committed(committing(K, new Cursor(new Scope(7, 2), 10)));
+
+        assertThat(newerOwner.fenced(put(K, new Cursor(new Scope(7, 3), 4))).accepted()).as("newer owner epoch, lower offset").isTrue();
+        assertThat(newerRewind.fenced(put(K, new Cursor(new Scope(8, 1), 0))).accepted()).as("newer rewind epoch, lower offset").isTrue();
+    }
+
     /// Fbare (mutants M11, M15): a bare `Put` of a [FencedWriteOnly] key is dropped like the other special keys, counted on the store and in
     /// the process, and a fenced write of the same put is admitted and leaves both counts unchanged. Tagged: the plan witness lets a drop in this
     /// package stand when its test carries the tag, and fails the module otherwise.
@@ -419,6 +431,42 @@ class KVStoreFencedWriteTest {
         assertThat(rig.value(marked)).isEqualTo(new Plain("fenced"));
         assertThat(rig.store.fencedWriteOnlyDrops()).as("a fenced write is not a drop").isEqualTo(1);
         assertThat(KVStore.processFencedWriteOnlyDrops() - processBefore).isEqualTo(1);
+    }
+
+    /// F6 (mutant cmd-key-is-last-put): `key()` is the FIRST put's key, the key the command is routed and classified by.
+    @Test
+    void aFencedWritesKey_isTheFirstPutsKey() {
+        var write = FencedWrite.fencedWrite(List.of(put(K, new Plain("a")), put(OTHER, new Plain("b"))));
+
+        assertThat(write.key()).isEqualTo(K);
+    }
+
+    /// F6 (mutant cmd-puts-not-copied): the command owns its puts; changing the caller's list afterwards does not change it.
+    @Test
+    void aFencedWrite_isNotChangedByItsCallersListAfterwards() {
+        var puts = new ArrayList<Put<StructuredKey, Object>>(List.of(put(K, new Plain("a"))));
+        var write = FencedWrite.fencedWrite(puts);
+
+        puts.add(put(OTHER, new Plain("b")));
+        puts.set(0, put(OTHER, new Plain("c")));
+
+        assertThat(write.puts()).containsExactly(put(K, new Plain("a")));
+        assertThat(write.key()).isEqualTo(K);
+    }
+
+    /// F5 (mutant kv-drop-returns-none-not-stored): the dropped bare `Put` answers with the value the key holds, as the [FencedWriteOnly] doc
+    /// says. Stored through a fenced write first, so the answer is not the `none` an empty key also gives.
+    @Test
+    @Tag("fenced-write-only-drop")
+    void aBarePutOfAMarkedKey_returnsTheValueTheKeyHolds() {
+        var rig = new Rig();
+        var marked = new Marked("m");
+
+        rig.fenced(put(marked, new Plain("stored")));
+        var dropped = rig.store.process(rig.store.createBatch(List.<KVCommand<StructuredKey>>of(put(marked, new Plain("bare")))));
+
+        assertThat(dropped).containsExactly(Option.some(new Plain("stored")));
+        assertThat(rig.value(marked)).as("the drop changed nothing").isEqualTo(new Plain("stored"));
     }
 
     /// The RetiredWithUnit doc names FencedWrite as a path that refuses such a key.
