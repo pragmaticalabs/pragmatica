@@ -140,7 +140,8 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
         parts.sink()
              .accept(new ClusterEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
                                             FSM,
-                                            "the " + input + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+                                            "the " + input
+                                           + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
 
         return Unit.unit();
     }

@@ -159,7 +159,8 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
         parts.sink()
              .accept(new NodeFsmEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
                                             FSM,
-                                            "the " + input + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+                                            "the " + input
+                                           + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
 
         return Unit.unit();
     }

@@ -73,7 +73,9 @@ abstract class FsmRuntime<I, K, A> {
     private final FsmTimers.TimerService clock;
     /// A recovery is scheduled and has not run yet; the consumer's only.
     private boolean recoveryPending;
+
     private Runnable cancelRecovery = () -> {};
+
     private long watermark;
     /// The revision of the last install the FSM has read: the open burst's, or the entry snapshot's. A worker's only (design D8).
     private long installRevision = NO_INSTALL;
@@ -206,9 +208,7 @@ abstract class FsmRuntime<I, K, A> {
             mailbox.close();
             close.done().countDown();
         } else {
-            Result.lift(Causes::fromThrowable,
-                        () -> process(item))
-                  .onFailure(cause -> failed(item, cause));
+            Result.lift(Causes::fromThrowable, () -> process(item)).onFailure(cause -> failed(item, cause));
         }
     }
 
@@ -252,8 +252,8 @@ abstract class FsmRuntime<I, K, A> {
             case FsmItem.Entry<I, K> entry -> entry(entry.reconcile());
             case FsmItem.Barrier<I, K> barrier -> barrier.reached().succeed(Unit.unit());
             case FsmItem.Restored<I, K>_ -> restored();
-            case FsmItem.Recover<I, K> _ -> recovered();
-            case FsmItem.Close<I, K> _ -> {}
+            case FsmItem.Recover<I, K>_ -> recovered();
+            case FsmItem.Close<I, K>_ -> {}
         }
     }
 
@@ -370,7 +370,6 @@ abstract class FsmRuntime<I, K, A> {
     abstract Unit count(String input, String result);
     /// The FSM is being closed; its pure state needs no further step unless the subclass says so.
     abstract Unit closing();
-
     /// An item failed (#3886): the operator-visible event, through the interpreter's own sink. `input` names the item, `cause` what it threw.
     abstract Unit stepFailed(String input, Cause cause);
     /// The model is re-derived from the committed store (#3886), the way the FSM's own entry derives it, and nothing latched by the failed step
