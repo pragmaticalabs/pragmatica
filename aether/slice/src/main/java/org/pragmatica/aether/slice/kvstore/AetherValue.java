@@ -1835,7 +1835,8 @@ public sealed interface AetherValue {
 
         /// The ONE builder of a ledger mutation (G24.1): the commit of `next` over `expected` (absent when no ledger is committed), keyed on
         /// [AetherKey.DrainLedgerKey]. The writer takes its commit from here and never constructs a `Mutation` on the ledger key itself.
-        public static KVCommand.Mutation<AetherKey, AetherValue> commitMutation(Option<DrainLedger> expected, DrainLedger next) {
+        public static KVCommand.Mutation<AetherKey, AetherValue> commitMutation(Option<DrainLedger> expected,
+                                                                                DrainLedger next) {
             return new KVCommand.Mutation<>(AetherKey.DrainLedgerKey.INSTANCE,
                                             expected.map(AetherValue.class::cast),
                                             Option.<AetherValue> some(next));

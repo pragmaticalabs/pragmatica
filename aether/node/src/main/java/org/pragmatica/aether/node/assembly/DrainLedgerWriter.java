@@ -32,6 +32,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
+
 /// The one writer of the drain ledger (#3413 P11a, G24.1 and G24.4). A step is [DrainLedger#apply] over the ledger READ from the store on
 /// each attempt, committed as one leader transaction through the cluster apply seam, whose mutation comes from [DrainLedger#commitMutation]
 /// and whose guards are the step's own. A commit refused as WITNESS or EXPECTED lost a race on a key it read: the writer re-reads the ledger
@@ -60,16 +61,21 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
         /// The committed core authority is not available, so no leader transaction can be formed.
         enum NotActive implements Failure {
-            NOT_ACTIVE;
+            NOT_ACTIVE("No committed core authority; the drain ledger step is not committed");
+            private final String message;
+            NotActive(String message) {
+                this.message = message;
+            }
             @Override
             public String message() {
-                return "No committed core authority; the drain ledger step is not committed";
+                return message;
             }
         }
 
         /// The apply seam refused a transaction for a reason a re-read does not cure.
         record Refused(RefusalKind kind, String message) implements Failure {
-            static final Fn1<Refused, RefusalKind> FACTORY = Causes.forOneValue("Drain ledger transaction refused: %s", Refused::new);
+            static final Fn1<Refused, RefusalKind> FACTORY = Causes.forOneValue("Drain ledger transaction refused: %s",
+                                                                                Refused::new);
         }
 
         /// Every attempt lost its race: the ledger kept changing under the writer.
@@ -80,7 +86,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
         /// The apply seam returned no result under the transaction's id.
         record NoResult(String transactionId, String message) implements Failure {
-            static final Fn1<NoResult, String> FACTORY = Causes.forOneValue("No result for drain ledger transaction %s", NoResult::new);
+            static final Fn1<NoResult, String> FACTORY = Causes.forOneValue("No result for drain ledger transaction %s",
+                                                                            NoResult::new);
         }
     }
 
@@ -97,13 +104,18 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     }
 
     /// ACCEPT `target` (r5 section 2.1). `budget` is read on every attempt: a re-run after a lost race judges the current voters.
-    public Promise<Unit> accept(NodeId target, Origin origin, AcceptId acceptId, TargetRole role, Supplier<Budget> budget) {
+    public Promise<Unit> accept(NodeId target,
+                                Origin origin,
+                                AcceptId acceptId,
+                                TargetRole role,
+                                Supplier<Budget> budget) {
         var token = tokens.tokenOf(target);
 
         return token == 0L
-               ? Failure.NoBootToken.FACTORY.apply(target)
-                                            .promise()
-               : attempt(target, () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get()), 1);
+               ? Failure.NoBootToken.FACTORY.apply(target).promise()
+               : attempt(target,
+                         () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get()),
+                         1);
     }
 
     /// END the unstarted entry of `target`; `kind` tells the operator-attention path why.
@@ -126,24 +138,21 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
             case COMMITTED -> Promise.unitPromise();
             case CONTENDED -> number < MAX_ATTEMPTS
                               ? attempt(target, input, number + 1)
-                              : Failure.Contended.FACTORY.apply(target)
-                                                         .promise();
+                              : Failure.Contended.FACTORY.apply(target).promise();
         };
     }
 
     private Promise<Verdict> submit(Option<DrainLedger> expected, Transition transition) {
         return switch (transition) {
             case Transition.Unchanged _ -> Promise.success(Verdict.COMMITTED);
-            case Transition.Next next -> authority.get()
-                                                  .fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
-                                                        leader -> commit(leader, expected, next));
+            case Transition.Next next -> authority.get().fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
+                                                              leader -> commit(leader, expected, next));
         };
     }
 
     private Promise<Verdict> commit(LeaderValue leader, Option<DrainLedger> expected, Transition.Next next) {
         var mutation = DrainLedger.commitMutation(expected, next.next());
-        var id = UUID.randomUUID()
-                     .toString();
+        var id = UUID.randomUUID().toString();
         var command = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(mutation.key(),
                                                                               id,
                                                                               leader,
@@ -160,10 +169,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                   .map(TransactionResult.class::cast)
                                   .filter(result -> result.transactionId()
                                                           .equals(id))
-                                  .findFirst())
-                     .fold(() -> Failure.NoResult.FACTORY.apply(id)
-                                                         .<Verdict> promise(),
-                           DrainLedgerWriter::verdictOf);
+                                  .findFirst()).fold(() -> Failure.NoResult.FACTORY.apply(id).<Verdict> promise(),
+                                                     DrainLedgerWriter::verdictOf);
     }
 
     private static Promise<Verdict> verdictOf(TransactionResult result) {
@@ -175,8 +182,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     private static Promise<Verdict> refusedVerdict(RefusalKind kind) {
         return isTransient(kind)
                ? Promise.success(Verdict.CONTENDED)
-               : Failure.Refused.FACTORY.apply(kind)
-                                        .<Verdict> promise();
+               : Failure.Refused.FACTORY.apply(kind).<Verdict> promise();
     }
 
     /// WITNESS and EXPECTED name a key the transaction read that changed since: a re-read may pass. The other kinds are deterministic for the
