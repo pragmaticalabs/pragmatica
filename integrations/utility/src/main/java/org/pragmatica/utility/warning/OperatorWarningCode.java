@@ -301,6 +301,15 @@ public enum OperatorWarningCode {
                                    "deployment",
                                    WarningLevel.INFO,
                                    DEPLOYMENT_FSM_BACKLOG),
+    /// A deployment FSM's step threw (#3886): the input was lost and the FSM's model can no longer be trusted (a guard it set may never be cleared). The
+    /// interpreter re-derives the model from the committed store one tick period later. The subject is the FSM (`cluster` or `node`), the message names
+    /// the input and the cause. Closed by [#DEPLOYMENT_FSM_STEP_RECOVERED].
+    DEPLOYMENT_FSM_STEP_FAILED("deployment-fsm-step-failed", "deployment", WarningLevel.WARNING),
+    /// The recovery of [#DEPLOYMENT_FSM_STEP_FAILED], same subject: the model was re-derived from the committed store. Raised only when the warning was.
+    DEPLOYMENT_FSM_STEP_RECOVERED("deployment-fsm-step-recovered",
+                                  "deployment",
+                                  WarningLevel.INFO,
+                                  DEPLOYMENT_FSM_STEP_FAILED),
     /// A start this node refused for want of a committed `SliceTarget` (LOAD, ACTIVATE or an ACTIVE claim) has stayed parked past the
     /// bound (#1109): the target the leader acted on has not arrived in this node's applied log. The park stays retry-able and is
     /// re-driven when the target arrives. The subject is `<artifact>@<node>`. Closed by [#SLICE_START_DEFERRAL_ENDED].

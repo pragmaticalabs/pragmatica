@@ -20,8 +20,10 @@ import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmModel;
 import org.pragmatica.aether.deployment.node.machine.TimerId;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 
 
 /// The interpreter of the node FSM (phase-3 design 2, 3, 4): it steps inputs from one mailbox on one consumer thread and dispatches the
@@ -149,6 +151,44 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
     Promise<Unit> drained() {
         return parts.localOps()
                     .idle();
+    }
+
+    /// #3886: the operator event of a failed item (a catalogued warning through the same sink as the FSM's own `Warn`s).
+    @Override
+    Unit stepFailed(String input, Cause cause) {
+        parts.sink()
+             .accept(new NodeFsmEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
+                                            FSM,
+                                            "the " + input + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+
+        return Unit.unit();
+    }
+
+    /// #3886: the node FSM has no in-place rebuild (an entry while Active is ignored), so its re-derivation is the quorum cycle it already has: the
+    /// `QuorumDisappeared` step suspends what serves and drops every chain and write, the entry then takes a fresh snapshot and re-enters (a new
+    /// incarnation, every own pair reconciled, the suspended reactivated). Dormant holds nothing latched, and its entry is the level-heal driver's.
+    /// `[guess: that the suspend and reactivate of a serving instance is an acceptable price for a model a failed step left untrustworthy]`.
+    @Override
+    Unit rederive() {
+        return model.active()
+               ? cycled()
+               : Unit.unit();
+    }
+
+    private Unit cycled() {
+        step(new NodeFsmInput.QuorumDisappeared());
+
+        return enter(false);
+    }
+
+    @Override
+    Unit rederived() {
+        parts.sink()
+             .accept(new NodeFsmEffect.WarnResolved(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code(),
+                                                    FSM,
+                                                    "the model was re-derived from the committed store after a failed step"));
+
+        return Unit.unit();
     }
 
     // -- effects -----------------------------------------------------------------------------------------------------

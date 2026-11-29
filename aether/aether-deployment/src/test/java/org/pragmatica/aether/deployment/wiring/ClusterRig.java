@@ -78,8 +78,14 @@ final class ClusterRig implements AutoCloseable {
     volatile boolean failNextSnapshot;
     /// #3886 M1: the next `ClusterFsm.step` throws at its first line (the clock read), once. The kept state is what a throw anywhere in a step leaves: the step's copy is discarded.
     private final AtomicBoolean failNextStep = new AtomicBoolean();
-    /// #3886 M2: the next effect handed to the sink throws, once: the step that produced it has already committed its state, and the rest of its effects are dropped.
-    private final AtomicBoolean failNextSink = new AtomicBoolean();
+    /// #3886 M2: the n-th effect handed to the sink from now on throws, once (0: disarmed): the step that produced it has already committed its state, and the
+    /// rest of its effects are dropped.
+    private final AtomicInteger sinkCountdown = new AtomicInteger();
+    /// #3886 M2, a poison step: every `Metric` of this name handed to the sink throws, until [#unpoison()] (empty: none).
+    private volatile String poisonedMetric = "";
+    /// #3886: arms `sinkCountdown` with `failSinkAt` when the step of this input has finished, so the n-th sink effect of the step queued behind it throws.
+    private volatile String failSinkAfter = "";
+    private volatile int failSinkAt;
     /// #3886: arms `failNextStep` when the step of this input has finished, so the step queued behind it is the one that throws.
     private volatile String failStepAfter = "";
 
@@ -133,8 +139,12 @@ final class ClusterRig implements AutoCloseable {
     }
 
     private void sink(ClusterEffect effect) {
-        if (failNextSink.compareAndSet(true, false)) {
+        if (sinkCountdown.get() > 0 && sinkCountdown.decrementAndGet() == 0) {
             throw new IllegalStateException("injected: the sink throws (#3886)");
+        }
+
+        if (effect instanceof ClusterEffect.Metric metric && metric.name().equals(poisonedMetric)) {
+            throw new IllegalStateException("injected: a poison step, the sink throws on " + poisonedMetric + " (#3886)");
         }
 
         sunk.add(effect);
@@ -155,6 +165,11 @@ final class ClusterRig implements AutoCloseable {
     private void stepped(String fsm, String input, long nanos) {
         stepThreads.add(Thread.currentThread().getName());
         stepped.add(input);
+        if (input.equals(failSinkAfter)) {
+            failSinkAfter = "";
+            sinkCountdown.set(failSinkAt);
+        }
+
         if (input.equals(failStepAfter)) {
             failStepAfter = "";
             failNextStep.set(true);
@@ -220,7 +235,28 @@ final class ClusterRig implements AutoCloseable {
 
     /// #3886 M2: the next effect of the next step throws in the sink, after the step committed its state.
     ClusterRig failNextSink() {
-        failNextSink.set(true);
+        sinkCountdown.set(1);
+
+        return this;
+    }
+
+    /// #3886 M2: the `n`-th effect the sink receives from the step queued behind the next finished `input` step throws (arm it before the input that leads to it).
+    ClusterRig failSinkAfter(String input, int n) {
+        failSinkAt = n;
+        failSinkAfter = input;
+
+        return this;
+    }
+
+    /// #3886 M2, poison: every `Metric` named `name` throws in the sink until [#unpoison()].
+    ClusterRig poison(String name) {
+        poisonedMetric = name;
+
+        return this;
+    }
+
+    ClusterRig unpoison() {
+        poisonedMetric = "";
 
         return this;
     }
