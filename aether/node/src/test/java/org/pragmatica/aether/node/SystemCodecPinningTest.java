@@ -135,8 +135,9 @@ class SystemCodecPinningTest {
                                                               "org.pragmatica.cluster.metrics.HeldEnd");
 
     /// The drain ledger's wire types (#3413, `consensus.drain`) sit in the 2963..2969 block ruled for them (G9), so each costs two wire bytes: no
-    /// one-byte slot is free (every slot 0..127 is pinned). Their cost, stated: they ride a KV transaction only when the ledger changes (a drain is
-    /// accepted, started or ended), never in steady state, and cost one extra byte per type occurrence there.
+    /// one-byte slot is free (every slot 0..127 is pinned). Their cost, stated: the ledger's types ride a KV transaction only when the ledger changes (a
+    /// drain is accepted, started or ended), never in steady state; `ReportedInstance` (P7a) also rides the pong that carries `reported`, one extra
+    /// byte per pong carrying it. Only P2's types (tags 2963..2969) are listed: a type of a later part joins only with its own cost line.
     private static final Set<String> DRAIN_LEDGER_TYPES = Set.of("org.pragmatica.consensus.drain.OpenDrain",
                                                                  "org.pragmatica.consensus.drain.DrainEnd",
                                                                  "org.pragmatica.consensus.drain.EndCause",
