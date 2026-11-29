@@ -35,7 +35,6 @@ class HoldWireTripwireTest {
     }
 
     /// Real assertion (r5:885-887): `SETTLED.isDraining()` and `fromWire("SETTLED") == SETTLED`. Mutation: leave SETTLED out of `isDraining`, or out of `fromWire`.
-    @Disabled("#3413 P6 part B: enable when SETTLED replaces HELD")
     @Test
     void settled_isADrainingWireValue() {
         var settled = NodeReportedState.valueOf("SETTLED");
@@ -54,7 +53,6 @@ class HoldWireTripwireTest {
     }
 
     /// Real assertion: the pong ends at `directory`, 14 components. Mutation: keep the component.
-    @Disabled("#3413 P6 part B: enable when the held report leaves the pong")
     @Test
     void pongCarriesNoHeldReport() {
         assertThat(componentNames(ClusterSyncPong.class)).doesNotContain("heldReport")
@@ -70,7 +68,6 @@ class HoldWireTripwireTest {
         assertThat(loads(HELD_END)).as("P6 tripwire").isTrue();
     }
 
-    @Disabled("#3413 P6 part B: enable when HeldReport and HeldEnd are deleted")
     @Test
     void heldTypesAreGone() {
         assertThatThrownBy(() -> Class.forName(HELD_REPORT)).isInstanceOf(ClassNotFoundException.class);
@@ -85,7 +82,6 @@ class HoldWireTripwireTest {
         assertThat(methodNames(ClusterSyncPongSignalFan.class)).as("P6 tripwire").contains("latestHeldReport");
     }
 
-    @Disabled("#3413 P6 part B: enable when both seams are deleted")
     @Test
     void holdSeamsAreGone() {
         assertThat(methodNames(ClusterSyncCollector.class)).doesNotContain("setHeldReportSupplier");
@@ -101,7 +97,6 @@ class HoldWireTripwireTest {
     }
 
     /// Real assertion: neither name is pinned, and the two tags are unused. A reuse would be a silent wire change for a stale peer.
-    @Disabled("#3413 P6 part B: enable when the tags are retired")
     @Test
     void tags2960And2961AreRetired() {
         assertThat(SystemTags.tagFor(HELD_REPORT)).isEqualTo(SystemTags.NOT_PINNED);
