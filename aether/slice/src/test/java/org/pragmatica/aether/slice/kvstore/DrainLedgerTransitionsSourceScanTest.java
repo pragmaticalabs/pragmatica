@@ -87,4 +87,49 @@ class DrainLedgerTransitionsSourceScanTest {
 
         assertThat(offences(real)).as("the control's source, unplanted").isEmpty();
     }
+
+    /// T5 / E4 section 0.3: an entry with `started = true` is built in exactly one place, AUTHORIZE's arm. A construction call whose argument
+    /// list holds the literal `true` (up to the statement's end) is such a place; a `new OpenDrain(` anywhere would bypass the factory.
+    private static final Pattern STARTED_CONSTRUCTION = Pattern.compile("openDrain\\([^;]*?\\btrue\\b");
+    private static final Pattern METHOD = Pattern.compile("(?:private )?static [^(=]*? (\\w+)\\(");
+
+    private static List<String> startedConstructionSites(String text) {
+        var code = code(text);
+
+        return STARTED_CONSTRUCTION.matcher(code)
+                                   .results()
+                                   .map(match -> enclosingMethod(code.substring(0,
+                                                                                match.start())))
+                                   .toList();
+    }
+
+    private static String enclosingMethod(String before) {
+        return METHOD.matcher(before)
+                     .results()
+                     .reduce((first, second) -> second)
+                     .map(match -> match.group(1))
+                     .orElse("");
+    }
+
+    @Test
+    void anEntryIsStarted_inExactlyOnePlace_andItIsAuthorizesArm() throws IOException {
+        var real = read("DrainLedgerTransitions.java");
+
+        assertThat(startedConstructionSites(real)).singleElement().asString().containsIgnoringCase("authoriz");
+        assertThat(code(real)).doesNotContain("new OpenDrain(");
+    }
+
+    @Test
+    void theStartedConstructionScan_reportsAPlantedSecondSite_inAScratchCopyOfTheRealSource() throws IOException {
+        var real = read("DrainLedgerTransitions.java");
+        var planted = real.replace("    private static Transition stay() {",
+                                   "    private static OpenDrain sneaky(OpenDrain e) {\n"
+                                  + "        return OpenDrain.openDrain(e.target(), e.acceptId(), 1L, e.origin(), true, e.reported());\n"
+                                  + "    }\n\n    private static Transition stay() {");
+
+        assertThat(planted).isNotEqualTo(real);
+        assertThat(startedConstructionSites(planted)).hasSize(2).contains("sneaky");
+        assertThat(code(planted.replace("sneaky(OpenDrain e) {",
+                                        "sneaky(OpenDrain e) {\n        new OpenDrain(null, null, 1L, null, true, null);"))).contains("new OpenDrain(");
+    }
 }

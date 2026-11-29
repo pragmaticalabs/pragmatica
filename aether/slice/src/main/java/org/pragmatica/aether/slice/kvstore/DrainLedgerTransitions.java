@@ -16,6 +16,7 @@ import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.drain.TokenCompare;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -136,6 +137,47 @@ public interface DrainLedgerTransitions {
                 return new End(target, kind);
             }
         }
+
+        /// AUTHORIZE: the leader's pong ingest saw the head's own process report `incarnation` (the pong's raw value) in a lifecycle state
+        /// whose `isDraining()` is `draining`, naming `reported` (empty when the pong reports no instance).
+        record Authorize(NodeId target, long incarnation, boolean draining, Option<ReportedInstance> reported) implements Input {
+            public static Authorize authorize(NodeId target,
+                                              long incarnation,
+                                              boolean draining,
+                                              Option<ReportedInstance> reported) {
+                return new Authorize(target, incarnation, draining, reported);
+            }
+        }
+
+        /// E2a: the leader's own `BootTokens` retired `target`'s token; `recorded` is the token it recorded (0 once forgotten). Apply does not
+        /// read it: an unstarted entry ends on any end fact (r2, L2).
+        record TokenRetired(NodeId target, long recorded) implements Input {
+            public static TokenRetired tokenRetired(NodeId target, long recorded) {
+                return new TokenRetired(target, recorded);
+            }
+        }
+
+        /// E2b: a committed admission named another known process `token` for `target`.
+        record NewProcess(NodeId target, long token) implements Input {
+            public static NewProcess newProcess(NodeId target, long token) {
+                return new NewProcess(target, token);
+            }
+        }
+
+        /// E3: the identity of `target` was removed (C17b); only a started worker ends by it.
+        record IdentityRemoved(NodeId target, TargetRole role) implements Input {
+            public static IdentityRemoved identityRemoved(NodeId target, TargetRole role) {
+                return new IdentityRemoved(target, role);
+            }
+        }
+
+        /// E4: the instance `reported` of started `target`, whose process token is `token`, is gone. Both are the entry's own values, read
+        /// by the one reader and carried here, so apply reads no key.
+        record Terminated(NodeId target, long token, ReportedInstance reported) implements Input {
+            public static Terminated terminated(NodeId target, long token, ReportedInstance reported) {
+                return new Terminated(target, token, reported);
+            }
+        }
     }
 
     /// An ACCEPT the ledger refuses: the writer re-reads the ledger and decides again.
@@ -161,6 +203,7 @@ public interface DrainLedgerTransitions {
             case Input.Settled settled -> success(settle(ledgerOf(expected), settled));
             case Input.Attested attested -> success(attest(ledgerOf(expected), attested));
             case Input.End end -> success(endUnstarted(ledgerOf(expected), end));
+            case Input.Authorize _, Input.TokenRetired _, Input.NewProcess _, Input.IdentityRemoved _, Input.Terminated _ -> success(stay());
         };
     }
 

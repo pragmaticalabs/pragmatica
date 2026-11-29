@@ -21,6 +21,7 @@ import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -349,6 +350,23 @@ class DrainLedgerTransitionsTest {
                        ledger(List.of(open(A, TOKEN_A, true)), List.of(ended(A, EndCause.CANCELLED))));
     }
 
+    /// P5b part 2: AUTHORIZE (both lifecycle readings, a zero and a known incarnation), E2a, E2b, E3 (both roles) and E4.
+    private static List<Input> partTwoInputs(NodeId target) {
+        var reported = Option.some(ReportedInstance.reportedInstance("aws", "i-1").unwrap());
+
+        return List.of(Input.Authorize.authorize(target, TOKEN_A, false, reported),
+                       Input.Authorize.authorize(target, 0L, false, reported),
+                       Input.Authorize.authorize(target, OTHER, true, Option.none()),
+                       Input.TokenRetired.tokenRetired(target, 0L),
+                       Input.TokenRetired.tokenRetired(target, TOKEN_A),
+                       Input.NewProcess.newProcess(target, OTHER),
+                       Input.IdentityRemoved.identityRemoved(target, TargetRole.WORKER),
+                       Input.IdentityRemoved.identityRemoved(target, TargetRole.CORE),
+                       Input.Terminated.terminated(target,
+                                                   TOKEN_A,
+                                                   ReportedInstance.reportedInstance("aws", "i-1").unwrap()));
+    }
+
     private static List<Input> everyInputKind() {
         var inputs = new ArrayList<Input>();
 
@@ -364,6 +382,8 @@ class DrainLedgerTransitionsTest {
             for (var kind : EndKind.values()) {
                 inputs.add(Input.End.end(target, kind));
             }
+
+            inputs.addAll(partTwoInputs(target));
         }
 
         return inputs;
