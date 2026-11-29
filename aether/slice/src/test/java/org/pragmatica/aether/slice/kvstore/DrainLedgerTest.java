@@ -6,7 +6,6 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.List;
 import java.util.UUID;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorized;
 import org.pragmatica.consensus.NodeId;
@@ -17,8 +16,11 @@ import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 
 /// #3413 P5a, INV-L2 (r3 Enforcer 2): a ledger names a target at most once in `queue`, at most once in `ends`, and only `queue.get(0)` may be
 /// `started`. The compact constructor refuses every violation, so no writer and no decoding replica can hold an invalid ledger.
@@ -28,11 +30,20 @@ class DrainLedgerTest {
     private static final NodeId M = NodeId.nodeId("core-4").unwrap();
 
     private static OpenDrain open(NodeId target, boolean started) {
-        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), 0L, Origin.OPERATOR, started, Option.none());
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   0L,
+                                   Origin.OPERATOR,
+                                   started,
+                                   Option.none());
     }
 
     private static DrainEnd end(NodeId target) {
-        return DrainEnd.drainEnd(target, AcceptId.acceptId(UUID.randomUUID()), 0L, EndCause.COMPLETED, true);
+        return DrainEnd.drainEnd(target,
+                                 AcceptId.acceptId(UUID.randomUUID()),
+                                 0L,
+                                 EndCause.COMPLETED,
+                                 true);
     }
 
     @Test
@@ -45,20 +56,17 @@ class DrainLedgerTest {
 
     @Test
     void aTargetNamedTwiceInTheQueue_isRefused() {
-        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(N, false)), List.of()))
-            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(N, false)), List.of())).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void aStartedEntryBehindTheHead_isRefused() {
-        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(M, true)), List.of()))
-            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(M, true)), List.of())).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void aTargetWithTwoEnds_isRefused() {
-        assertThatThrownBy(() -> new DrainLedger(List.of(), List.of(end(N), end(N))))
-            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DrainLedger(List.of(), List.of(end(N), end(N)))).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// #3413 P5a, r3 Enforcer 3: the legality of a ledger step rests on `DrainLedger` being the only builder of a ledger mutation, so the only
 /// main-source class that constructs a `Mutation` on `DrainLedgerKey` is `DrainLedger`. A pinned convention, and no more than that: a mutation
 /// whose key arrives through a variable names no `DrainLedgerKey` in its file and is not seen by this scan.
@@ -38,7 +39,9 @@ class DrainLedgerMutationSourceScanTest {
     }
 
     private static boolean isMainSource(Path path) {
-        return path.toString().endsWith(".java") && path.toString().contains("/src/main/java/");
+        return path.toString()
+                   .endsWith(".java") && path.toString()
+                                             .contains("/src/main/java/");
     }
 
     private static String content(Path path) {
@@ -59,7 +62,8 @@ class DrainLedgerMutationSourceScanTest {
         try (var files = Files.walk(root)) {
             return files.filter(DrainLedgerMutationSourceScanTest::isMainSource)
                         .filter(DrainLedgerMutationSourceScanTest::buildsLedgerMutation)
-                        .map(path -> path.getFileName().toString())
+                        .map(path -> path.getFileName()
+                                         .toString())
                         .sorted()
                         .toList();
         }
@@ -71,17 +75,19 @@ class DrainLedgerMutationSourceScanTest {
 
         assertThat(root).as("repository root found above the module directory").isNotNull();
         assertThat(offenders(root.resolve("aether"))).as("main sources under aether/").allMatch(OWNER::equals);
-        assertThat(offenders(root.resolve("integrations"))).as("main sources under integrations/").allMatch(OWNER::equals);
+        assertThat(offenders(root.resolve("integrations"))).as("main sources under integrations/")
+                  .allMatch(OWNER::equals);
     }
 
     @Test
     void theScan_reportsAPlantedConstruction_andIgnoresAFileThatOnlyNamesTheKey(@TempDir Path scratch) throws IOException {
         var main = Files.createDirectories(scratch.resolve("m/src/main/java/p"));
 
-        Files.writeString(main.resolve("Planted.java"), "class Planted { Object x = new KVCommand.Mutation<>(DrainLedgerKey.INSTANCE, a, b); }");
+        Files.writeString(main.resolve("Planted.java"),
+                          "class Planted { Object x = new KVCommand.Mutation<>(DrainLedgerKey.INSTANCE, a, b); }");
         Files.writeString(main.resolve("OnlyNames.java"), "class OnlyNames { Object k = DrainLedgerKey.INSTANCE; }");
-        Files.writeString(main.resolve("OtherKey.java"), "class OtherKey { Object x = new Mutation<>(SomeKey.INSTANCE, a, b); }");
-
+        Files.writeString(main.resolve("OtherKey.java"),
+                          "class OtherKey { Object x = new Mutation<>(SomeKey.INSTANCE, a, b); }");
         assertThat(offenders(scratch)).containsExactly("Planted.java");
     }
 }

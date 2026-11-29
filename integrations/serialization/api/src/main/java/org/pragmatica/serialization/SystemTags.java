@@ -863,6 +863,8 @@ public interface SystemTags {
         pin(table, 2969, "org.pragmatica.consensus.drain.AcceptId");
         // #3413 P4: the one drain ledger key. 2972 is spare inside P4's block 2971..2972 (G9).
         pin(table, 2971, "org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey");
+        // #3413 P5a: the one drain ledger value (queue + ends), P5a's block 2973..2976 (G9); 2974..2976 are spare, given out by the CTO.
+        pin(table, 2973, "org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger");
         // #834: SchemaVersionValue with `reachedBy`, and the reach enum: block 2984..2985 of wire-tag-allocations.md (RQ-TAGS-3; 2980..2983
         // belong to #2625); the range is reserved in wire-tag-ranges.txt first.
         pin(table, 2984, "org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue");

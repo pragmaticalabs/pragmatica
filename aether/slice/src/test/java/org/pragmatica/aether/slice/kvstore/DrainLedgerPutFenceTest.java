@@ -8,9 +8,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import io.netty.buffer.ByteBuf;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -30,7 +27,12 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3413 P5a, r3 Enforcer 1 (value half), red (3) first arm: with a ledger COMMITTED, a bare `Put(DrainLedgerKey, v)` through the real applier
 /// leaves the stored value unchanged and publishes no `ValuePut`, because `DrainLedger` is `LeaderAuthorized`. The key-absent arm is
@@ -49,15 +51,17 @@ class DrainLedgerPutFenceTest {
         var router = MessageRouter.mutable();
 
         router.addRoute(ValuePut.class, (Consumer<ValuePut>) published::add);
-        store = new KVStore<>(router, new Serializer() {
-            @Override
-            public <T> void write(ByteBuf buffer, T value) {}
-        }, new Deserializer() {
-            @Override
-            public <T> T read(ByteBuf buffer) {
-                return null;
-            }
-        });
+        store = new KVStore<>(router,
+                              new Serializer() {
+                                  @Override
+                                  public <T> void write(ByteBuf buffer, T value) {}
+                              },
+                              new Deserializer() {
+                                  @Override
+                                  public <T> T read(ByteBuf buffer) {
+                                      return null;
+                                  }
+                              });
         apply(new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER));
     }
 
@@ -66,16 +70,28 @@ class DrainLedgerPutFenceTest {
     }
 
     private static DrainLedger ledgerOf(boolean started) {
-        var open = OpenDrain.openDrain(TARGET, AcceptId.acceptId(UUID.randomUUID()), 0L, Origin.OPERATOR, started, Option.none());
+        var open = OpenDrain.openDrain(TARGET,
+                                       AcceptId.acceptId(UUID.randomUUID()),
+                                       0L,
+                                       Origin.OPERATOR,
+                                       started,
+                                       Option.none());
 
         return new DrainLedger(List.of(open), List.of());
     }
 
     private boolean commit(DrainLedger ledger) {
-        var mutation = new KVCommand.Mutation<StructuredKey, Object>(DrainLedgerKey.INSTANCE, Option.none(), Option.option(ledger));
-        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(DrainLedgerKey.INSTANCE, "tx", LEADER, List.of(), List.of(mutation));
+        var mutation = new KVCommand.Mutation<StructuredKey, Object>(DrainLedgerKey.INSTANCE,
+                                                                     Option.none(),
+                                                                     Option.option(ledger));
+        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(DrainLedgerKey.INSTANCE,
+                                                                             "tx",
+                                                                             LEADER,
+                                                                             List.of(),
+                                                                             List.of(mutation));
 
-        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command))).getFirst()).accepted();
+        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command)))
+                                                   .getFirst()).accepted();
     }
 
     @Test
@@ -87,10 +103,9 @@ class DrainLedgerPutFenceTest {
         assertThat(published).as("control: a put under a plain key is published").isNotEmpty();
         assertThat(commit(committed)).as("the ledger commits through the leader transaction").isTrue();
         published.clear();
-
         apply(new KVCommand.Put<>(DrainLedgerKey.INSTANCE, ledgerOf(true)));
-
-        assertThat(store.get(DrainLedgerKey.INSTANCE).or((Object) null)).as("the committed ledger is unchanged").isSameAs(committed);
+        assertThat(store.get(DrainLedgerKey.INSTANCE).or((Object) null)).as("the committed ledger is unchanged")
+                  .isSameAs(committed);
         assertThat(published).as("a dropped put publishes nothing").isEmpty();
     }
 }

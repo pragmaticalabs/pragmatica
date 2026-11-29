@@ -33,6 +33,8 @@ import org.pragmatica.aether.slice.generation.CursorScope;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
@@ -1799,6 +1801,39 @@ public sealed interface AetherValue {
     /// refusal reads the writer from here). [LeaderAuthorized]: the only writer is the lineage mint's `LeaderTransaction`, which expects the
     /// incarnation key and this key both absent, so either both commit or neither does.
     record DeploymentEngineValue(DeploymentEngine engine, NodeId mintedBy, long mintedAt) implements AetherValue, LeaderAuthorized {}
+
+    /// #3413: the ONE drain ledger of the cluster, under [AetherKey.DrainLedgerKey]. `queue` is the open drains in drain order (the head is
+    /// `queue.getFirst()`); `ends` records the entries that left it. A `List`, never a map: the order is part of the value and travels in its
+    /// encoding. [LeaderAuthorized]: a bare `Put` over a committed ledger is dropped and a bare `Remove` refused, so only a leader transaction
+    /// writes it (the key's own marker closes the same gap while no ledger exists).
+    ///
+    /// INV-L2, enforced by the compact constructor so that no writer and no decoding replica can hold a ledger that breaks it: a target is named
+    /// at most once in `queue`, at most once in `ends`, and only the head may be `started`. The constructor throws on a violation (a construction
+    /// invariant of a value type, ruled in the #3413 design): the one transition function checks before it constructs, so it never triggers it.
+    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends) implements AetherValue, LeaderAuthorized {
+        @SuppressWarnings("JBCT-EX-01") public DrainLedger {
+            queue = List.copyOf(queue);
+            ends = List.copyOf(ends);
+            requireAtMostOnce(queue.stream().map(OpenDrain::target).toList(),
+                              "queue");
+            requireAtMostOnce(ends.stream().map(DrainEnd::target).toList(),
+                              "ends");
+            if (queue.stream().skip(1).anyMatch(OpenDrain::started)) {
+                throw new IllegalArgumentException("only the head of the drain queue may be started");
+            }
+        }
+
+        public static DrainLedger drainLedger(List<OpenDrain> queue, List<DrainEnd> ends) {
+            return new DrainLedger(queue, ends);
+        }
+
+        @SuppressWarnings("JBCT-EX-01")
+        private static void requireAtMostOnce(List<NodeId> targets, String where) {
+            if (new HashSet<>(targets).size() != targets.size()) {
+                throw new IllegalArgumentException("a drain ledger names a target at most once in " + where);
+            }
+        }
+    }
 
     /// The cluster's lineage and incarnation, under [AetherKey.ClusterIncarnationKey] (#1529 part 1).
     /// `lineageId` names the cluster's history across cold restarts; `incarnation` counts those restarts
