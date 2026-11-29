@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The scan covers the five modules that hold every reader; a module that is not found fails loudly, because a scan of
 /// nothing passes every "none" pin.
 class DrainSetReadersTripwireTest {
-    private static final Pattern OFFER_TO_HOLDER = Pattern.compile("drainViewHolder\\.(?:get\\(\\)\\.)?offer\\(");
+    private static final Pattern OFFER_TO_HOLDER = Pattern.compile("drainViewHolder\\s*\\.\\s*(?:get\\(\\)\\s*\\.\\s*)?offer\\(");
     private static final String[] MODULES = {"aether/node", "aether/aether-metrics", "aether/aether-deployment", "integrations/dht", "integrations/cluster"};
 
     /// Readers and holders of the ping's drain set on the receiving side: the getter the departure push reads, its
