@@ -97,7 +97,10 @@ public sealed interface RestoreGate {
         };
     }
 
-    /// Minimal #3885 M1c case so the switch stays exhaustive: every put's key is gated like a plain `Put`'s. Package d refines it.
+    /// A `FencedWrite` is gated on EVERY put's key, as `transactionKeys` gates every mutation, not only `key()` (its first put's):
+    /// the entity pointer (`EntityCheckpointKey`) is backed up (`BackupEntryCodec`), so a write whose first put is a cursor key and
+    /// whose second is the pointer would otherwise bypass the gate. No restore-id exemption: the restore coordinator writes
+    /// `LeaderTransaction`s only (#3885).
     private static Stream<AetherKey> fencedWriteKeys(KVCommand.FencedWrite<AetherKey, ?> write) {
         return write.puts()
                     .stream()

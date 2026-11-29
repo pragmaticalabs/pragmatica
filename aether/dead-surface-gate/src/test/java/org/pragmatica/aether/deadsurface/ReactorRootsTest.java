@@ -255,7 +255,7 @@ class ReactorRootsTest {
 
     // --- the DOM oracle: shares no code with ReactorRoots ---------------------------------------------
 
-    private static Set<Path> reachableLeafModules(Path directory) throws Exception {
+    static Set<Path> reachableLeafModules(Path directory) throws Exception {
         var leaves = new HashSet<Path>();
 
         for (var name : directModules(directory)) {

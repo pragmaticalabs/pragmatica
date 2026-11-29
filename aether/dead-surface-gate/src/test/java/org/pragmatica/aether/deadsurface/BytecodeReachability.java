@@ -61,11 +61,11 @@ final class BytecodeReachability {
         return new BytecodeReachability(edges);
     }
 
-    private interface ClassBytesConsumer {
+    interface ClassBytesConsumer {
         void accept(byte[] classBytes);
     }
 
-    private static void forEachClassFile(Path root, ClassBytesConsumer consumer) {
+    static void forEachClassFile(Path root, ClassBytesConsumer consumer) {
         if (Files.isDirectory(root)) {
             try (Stream<Path> walk = Files.walk(root)) {
                 walk.filter(path -> path.toString().endsWith(".class"))

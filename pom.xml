@@ -913,10 +913,14 @@
             java.lang.StringBuffer's static initialiser poisoned the class, the failure report then threw
             NoClassDefFoundError out of the launcher, and ForkedBooter said goodbye from its finally).
             Two witnesses are read after each test phase, and either surviving fails the module:
-              - `target/test-plan-witness/*.plan-incomplete`: written by test-plan-witness when the
-                JUnit plan starts, removed only when the plan finishes. Fail-closed: whatever ends the
-                plan early leaves it. One directory for both plugins, because the fork cannot tell
-                which one launched it.
+              - `target/test-plan-witness/*`: any file left there after a plan fails the module, in
+                every gate execution, with no suffix list (a future witness kind needs no pom edit).
+                test-plan-witness writes `<plan>.plan-incomplete` when the JUnit plan starts and
+                removes it only when the plan finishes (fail-closed: whatever ends the plan early
+                leaves it); it also writes `<plan>.fenced-write-only-drop`, listing the test ids, when
+                a bare Put of a marked key reached the applier outside the one tagged package (#3885).
+                A clean plan leaves the directory empty. One directory for both plugins, because the
+                fork cannot tell which one launched it.
               - `<reports>/*-jvmRun*.dump`: surefire's own fork-side error dump (the provider threw, a shutdown
                 command, a ping timeout, the 30 s exit deadline). Historical dumps in this workspace all
                 belong to killed runs.
@@ -982,7 +986,7 @@
                                     <target>
                                         <pathconvert property="witness.markers" pathsep="${line.separator}">
                                             <fileset dir="${project.build.directory}/test-plan-witness" erroronmissingdir="false">
-                                                <include name="*.plan-incomplete"/>
+                                                <include name="*"/>
                                             </fileset>
                                         </pathconvert>
                                         <pathconvert property="witness.dumps" pathsep="${line.separator}">
@@ -1000,7 +1004,7 @@
                                                 <equals arg1="${witness.dumps}" arg2=""/>
                                             </not>
                                         </condition>
-                                        <fail message="A test fork left evidence that surefire's exit status cannot see (#1344).${line.separator}plan incomplete (the fork ended before running everything it planned; the file lists the plan): ${witness.markers.text}${line.separator}surefire fork dump present (the fork reported a problem; with nothing listed above the plan finished and it happened after the tests, e.g. the fork could not exit within 30 s; read the dump): ${witness.dumps.text}">
+                                        <fail message="A test fork left evidence that surefire's exit status cannot see (#1344).${line.separator}witness files left (a `.plan-incomplete` marker: the fork ended before running everything it planned, the file lists the plan; a `.fenced-write-only-drop`: a bare Put of a marked key, the file lists the test ids): ${witness.markers.text}${line.separator}surefire fork dump present (the fork reported a problem; with nothing listed above the plan finished and it happened after the tests, e.g. the fork could not exit within 30 s; read the dump): ${witness.dumps.text}">
                                             <condition>
                                                 <or>
                                                     <not>
@@ -1069,7 +1073,7 @@
                                     <target>
                                         <pathconvert property="witness.markers" pathsep="${line.separator}">
                                             <fileset dir="${project.build.directory}/test-plan-witness" erroronmissingdir="false">
-                                                <include name="*.plan-incomplete"/>
+                                                <include name="*"/>
                                             </fileset>
                                         </pathconvert>
                                         <pathconvert property="witness.dumps" pathsep="${line.separator}">
@@ -1087,7 +1091,7 @@
                                                 <equals arg1="${witness.dumps}" arg2=""/>
                                             </not>
                                         </condition>
-                                        <fail message="An integration-test fork left evidence that failsafe's exit status cannot see (#1344).${line.separator}plan incomplete (the fork ended before running everything it planned; the file lists the plan): ${witness.markers.text}${line.separator}surefire fork dump present (the fork reported a problem; with nothing listed above the plan finished and it happened after the tests, e.g. the fork could not exit within 30 s; read the dump): ${witness.dumps.text}">
+                                        <fail message="An integration-test fork left evidence that failsafe's exit status cannot see (#1344).${line.separator}witness files left (a `.plan-incomplete` marker: the fork ended before running everything it planned, the file lists the plan; a `.fenced-write-only-drop`: a bare Put of a marked key, the file lists the test ids): ${witness.markers.text}${line.separator}surefire fork dump present (the fork reported a problem; with nothing listed above the plan finished and it happened after the tests, e.g. the fork could not exit within 30 s; read the dump): ${witness.dumps.text}">
                                             <condition>
                                                 <or>
                                                     <not>

@@ -3,15 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.deadsurface;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 
@@ -66,7 +62,7 @@ class TransactionResultMintSitesTest {
     void control_everyMatcherBranch_countsItsFixtureExactly() throws Exception {
         var counted = new TreeMap<String, Integer>();
 
-        forEachClassFile(fixtureDirectory(), bytes -> TransactionResultMintMatcher.merge(counted, TransactionResultMintMatcher.count(bytes)));
+        BytecodeReachability.forEachClassFile(fixtureDirectory(), bytes -> TransactionResultMintMatcher.merge(counted, TransactionResultMintMatcher.count(bytes)));
         generatedFixtures().forEach(bytes -> TransactionResultMintMatcher.merge(counted, TransactionResultMintMatcher.count(bytes)));
 
         assertEquals(expectedFixtureMap(), counted);
@@ -133,7 +129,7 @@ class TransactionResultMintSitesTest {
         for (var root : roots) {
             var classFiles = new int[1];
 
-            forEachClassFile(root, _ -> classFiles[0]++);
+            BytecodeReachability.forEachClassFile(root, _ -> classFiles[0]++);
 
             if (classFiles[0] == 0) {
                 empty.add(root);
@@ -153,7 +149,7 @@ class TransactionResultMintSitesTest {
         var counted = new TreeMap<String, Integer>();
 
         for (var root : corpusRoots()) {
-            forEachClassFile(root, bytes -> TransactionResultMintMatcher.merge(counted, TransactionResultMintMatcher.count(bytes)));
+            BytecodeReachability.forEachClassFile(root, bytes -> TransactionResultMintMatcher.merge(counted, TransactionResultMintMatcher.count(bytes)));
         }
 
         assertEquals(Map.of(TransactionResultMintMatcher.OWNER, 2,
@@ -165,7 +161,7 @@ class TransactionResultMintSitesTest {
     private static List<Path> corpusRoots() throws Exception {
         var roots = new ArrayList<Path>();
 
-        for (var module : leafModules()) {
+        for (var module : ReactorRootsTest.reachableLeafModules(ReactorRoots.aetherRoot())) {
             if (Files.isDirectory(module.resolve("src/main/java"))) {
                 roots.add(module.resolve("target/classes"));
             }
@@ -177,51 +173,5 @@ class TransactionResultMintSitesTest {
 
     private static Path clusterCodeSource() throws Exception {
         return Path.of(KVCommand.TransactionResult.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-    }
-
-    // --- seams to #3885 M1d -------------------------------------------------------------------------------------------------
-    //
-    // `BytecodeReachability.forEachClassFile` and `ReactorRootsTest.reachableLeafModules` are private before M1d, which makes them
-    // package-private. Until then this class reaches them through reflection; M1d replaces the three helpers below with direct calls
-    // and deletes the tripwire.
-
-    /// Tripwire for today's visibility: both members are private. It goes red when M1d widens them; then call them directly and
-    /// delete the reflection seams and this test.
-    @Test
-    void today_walkerAndLeafModules_arePrivate() throws Exception {
-        assertTrue(Modifier.isPrivate(walker().getModifiers()), "M1d widened forEachClassFile: call it directly, delete the seams");
-        assertTrue(Modifier.isPrivate(leafModulesMethod().getModifiers()), "M1d widened reachableLeafModules: call it directly, delete the seams");
-    }
-
-    private static void forEachClassFile(Path root, Consumer<byte[]> sink) throws Exception {
-        var consumerType = Class.forName(BytecodeReachability.class.getName() + "$ClassBytesConsumer");
-        var consumer = Proxy.newProxyInstance(consumerType.getClassLoader(),
-                                              new Class<?>[]{consumerType},
-                                              (_, _, arguments) -> {
-                                                  sink.accept((byte[]) arguments[0]);
-                                                  return null;
-                                              });
-
-        walker().invoke(null, root, consumer);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Set<Path> leafModules() throws Exception {
-        return (Set<Path>) leafModulesMethod().invoke(null, ReactorRoots.aetherRoot());
-    }
-
-    private static Method walker() throws Exception {
-        var consumerType = Class.forName(BytecodeReachability.class.getName() + "$ClassBytesConsumer");
-        var method = BytecodeReachability.class.getDeclaredMethod("forEachClassFile", Path.class, consumerType);
-
-        method.setAccessible(true);
-        return method;
-    }
-
-    private static Method leafModulesMethod() throws Exception {
-        var method = ReactorRootsTest.class.getDeclaredMethod("reachableLeafModules", Path.class);
-
-        method.setAccessible(true);
-        return method;
     }
 }
