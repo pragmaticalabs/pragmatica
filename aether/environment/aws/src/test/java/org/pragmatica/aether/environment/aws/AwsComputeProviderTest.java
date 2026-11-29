@@ -443,6 +443,37 @@ class AwsComputeProviderTest {
             assertThat(expected).hasSize(7);
             expected.forEach((state, mapped) -> assertThat(AwsComputeProvider.mapStatus(state)).as(state).isEqualTo(mapped));
         }
+
+        /// #3413 P8a (R8 provider side) — `poweredOff` is set only for EC2's `terminated`: during
+        /// `shutting-down` the guest OS, and so the JVM, may still run, though both map to TERMINATED.
+        @Test
+        void toInstanceInfo_poweredOff_onlyForTerminated_notShuttingDown() {
+            var expected = Map.ofEntries(Map.entry("pending", false),
+                                         Map.entry("running", false),
+                                         Map.entry("shutting-down", false),
+                                         Map.entry("terminated", true),
+                                         Map.entry("stopping", false),
+                                         Map.entry("stopped", false),
+                                         Map.entry("a-state-ec2-adds-later", false));
+
+            assertThat(expected).hasSize(7);
+            expected.forEach((state, poweredOff) -> assertThat(AwsComputeProvider.toInstanceInfo(instanceIn(state)).poweredOff()).as(state)
+                                                                                                                                .isEqualTo(poweredOff));
+        }
+
+        @Test
+        void toInstanceInfo_shuttingDown_isTerminatedButNotPoweredOff() {
+            var info = AwsComputeProvider.toInstanceInfo(instanceIn("shutting-down"));
+
+            assertThat(info.status()).isEqualTo(InstanceStatus.TERMINATED);
+            assertThat(info.poweredOff()).isFalse();
+        }
+
+        private static Instance instanceIn(String state) {
+            return new Instance("i-1", "t3.medium", "ami-1", "10.0.0.1", "1.2.3.4",
+                                new Instance.InstanceState(state, 0), null,
+                                new Instance.Placement("eu-west-1b"));
+        }
     }
 
     @Nested
