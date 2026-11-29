@@ -81,6 +81,10 @@ class SystemCodecPinningTest {
     private static final Set<String> KV_TRANSACTION_REFUSAL = Set.of("org.pragmatica.cluster.state.kvstore.KVCommand.Refusal",
                                                                      "org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind");
 
+    /// `FencedWrite` (#3885 M1) is exempt: the memo chose a two-byte tag for it (memo-3885-r6 :532: the one-byte window is full, 127 is
+    /// `TransactionResult`). Exactly this full name; never a prefix.
+    private static final Set<String> KV_FENCED_WRITE = Set.of("org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
+
     /// The `provenance` package (#1596: `ProvenanceEntry` and its `ProvenanceEpoch` kinds) is exempt like the
     /// refusals: history entries, carried only by a replica catch-up answer (a handful per catch-up, none on any other read, and an empty list encodes no element tag),
     /// so it is not the per-message traffic the window was bought for -- and no one-byte slot is free to give it.
@@ -155,6 +159,7 @@ class SystemCodecPinningTest {
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
                                                   && !D45_HELD_REPORT.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
+                                                  && !KV_FENCED_WRITE.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.forward.ReadRefusal"))
                                  .filter(entry -> !RETIRED_IN_HOT_PACKAGES.contains(entry.getKey()))
