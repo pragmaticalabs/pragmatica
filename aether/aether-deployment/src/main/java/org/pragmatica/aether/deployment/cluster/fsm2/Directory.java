@@ -304,6 +304,17 @@ public sealed interface Directory {
     /// #3828 (design 4.2): the only code that constructs a mutation of an `ActivationDirectiveKey` with a present replacement. It returns the
     /// directive's mutation together with its receipt's (expecting the receipt absent, so an issue racing a present receipt is refused by
     /// the applier), or nothing when `mayIssue` is false: a withheld issue is retried by the pending join, never half-written.
+    ///
+    /// ```tla DirectiveReceipt:Issue
+    /// \* W16, W6: arm J-4 of `join` (read: mirror). The code is FACT = "receipt" (config `receipt_composed`, every writer on together):
+    /// \* one transaction puts the directive and the receipt, each expecting its key absent, and MayIssue(L) is `mayIssue` (no receipt
+    /// \* binds the node). For a CORE the arm is enabled beside any record.
+    /// Issue(L) ==
+    ///   /\ On("join") /\ MUT # "noJ4" /\ ~(MUT = "noJ4ret" /\ Retired)
+    ///   /\ J4Cond(L)
+    ///   /\ Submit(IssueTx(L, IF FACT = "arm2" THEN M(L).rcpt ELSE 0, IF FACT = "arm2" THEN view[L] ELSE IF Receipts THEN 1 ELSE 0))
+    ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
+    /// ```
     static List<KVCommand.Mutation<AetherKey, AetherValue>> issue(ClusterModel m,
                                                                   NodeId node,
                                                                   ActivationDirectiveValue directive) {
@@ -710,16 +721,6 @@ public sealed interface Directory {
     }
 
     /// A directive's mutation: the key expected absent. Built only for `issue`, which pairs it with the receipt's.
-    ///
-    /// ```tla DirectiveReceipt:Issue
-    /// \* W16, W6: arm J-4 of `join` (read: mirror). The code today is FACT = "none": the directive alone, expecting it absent,
-    /// \* and nothing withholds it. For a CORE the arm is enabled beside any record.
-    /// Issue(L) ==
-    ///   /\ On("join") /\ MUT # "noJ4" /\ ~(MUT = "noJ4ret" /\ Retired)
-    ///   /\ J4Cond(L)
-    ///   /\ Submit(IssueTx(L, IF FACT = "arm2" THEN M(L).rcpt ELSE 0, IF FACT = "arm2" THEN view[L] ELSE IF Receipts THEN 1 ELSE 0))
-    ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
-    /// ```
     private static KVCommand.Mutation<AetherKey, AetherValue> directiveMutation(NodeId node,
                                                                                 ActivationDirectiveValue directive) {
         return new KVCommand.Mutation<>(new ActivationDirectiveKey(node),

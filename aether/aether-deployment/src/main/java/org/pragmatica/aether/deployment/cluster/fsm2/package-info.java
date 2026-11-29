@@ -1721,12 +1721,14 @@
 ///
 /// **TLA+ model of the directive receipt** (`DirectiveReceipt`, #3828): the model of section 7 of the redesign's memo, round 10.
 /// The skeleton and the configs are below; four action fragments sit on the methods that carry the behaviour:
-/// `Directory#directiveMutation` (Issue), `RetirementUnit#retirementUnit` (Retire), `RetirementUnit#decide` (Decide) and
+/// `Directory#issue` (Issue), `RetirementUnit#retirementUnit` (Retire), `RetirementUnit#decide` (Decide) and
 /// `DepartureFlow#admittedRewrite` (Admit). A fragment is checked against the model, not against the code beside it.
-/// **The code at this commit is FACT = "none"** (config `base`, which fails): the retirement unit is code, and nothing writes a
-/// receipt yet, so the unit finds none and the issue is withheld by nothing. Every other FACT value and the issue's receipt
-/// describe code that does not exist yet (the redesign of #3828) or was rejected on the way to it; the lane that writes the
-/// issue moves the Issue fragment to `Directory.issue`.
+/// **The code at this commit is FACT = "receipt"** (#3884): `Directory#issue` puts the directive and the receipt in one transaction,
+/// each expecting its key absent, and `Directory#mayIssue` withholds the issue while a receipt binds the node. The config nearest the
+/// code is `receipt_composed` (every writer of the three keys on together, one leader, `H_max` 4): no config at the code's two-leader
+/// constants finishes, so the `receipt_*` and `e7_*` rows each cover one release authority. The configs of the other FACT values
+/// (`base` = "none", the code before #3884, which fails; `local`, `record`, `unguarded`, `arm2`) describe code that was never merged or
+/// was rejected on the way to the redesign.
 /// against `tools/tla/DirectiveReceipt.writers.tsv` by `tools/tla/writers-check.py`.
 ///
 /// **What the configs cover.** The model with every action on does not finish at these constants (two leaders, `E_max` 1,
@@ -1747,7 +1749,7 @@
 /// (* writer. Bounds, not proofs: TLC explores every state within a config's constants and says nothing about larger ones *)
 /// (* or about what the model leaves out.                                                                                 *)
 /// (*                                                                                                                    *)
-/// (* FACT selects the fact that decides a directive write. Only "none" is the code at this commit.                       *)
+/// (* FACT selects the fact that decides a directive write. Only "receipt" is the code at this commit.                    *)
 /// (* "none"      no fact: a pending join whose mirror shows no directive issues one.                                     *)
 /// (* "local"     a leader-local mark, taken when the leader's mirror passes a removal of the directive; a leader that a  *)
 /// (*             leader change names starts with none.                                                                   *)
