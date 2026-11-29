@@ -3655,14 +3655,21 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return Promise.success(new ByIdRead.Skipped());
         }
 
-        return lifecycleManager.instanceStatus(new org.pragmatica.aether.environment.InstanceId(attested),
+        return readInstance(attested, source);
+    }
+
+    /// The by-id read of `id` at `source`, answered as what it showed: the instance, `NotFound` for the provider's not-found cause, `Failed` for any
+    /// other cause. Shared by the operator's clear (through [#readById], which skips the `unknown` attestation first) and by E4's read (#3413), which
+    /// reads a reported id as it is and never answers `Skipped`.
+    private Promise<ByIdRead> readInstance(String id, SourceName source) {
+        return lifecycleManager.instanceStatus(new InstanceId(id),
                                                source)
-                               .fold(result -> Promise.success(result.fold(cause -> byIdFailure(attested, cause),
+                               .fold(result -> Promise.success(result.fold(cause -> byIdFailure(id, cause),
                                                                            ByIdRead.Found::new)));
     }
 
     private static ByIdRead byIdFailure(String attested, Cause cause) {
-        return cause instanceof org.pragmatica.aether.environment.EnvironmentError.InstanceNotFound
+        return cause instanceof EnvironmentError.InstanceNotFound
                ? new ByIdRead.NotFound(attested)
                : new ByIdRead.Failed(attested, cause);
     }
