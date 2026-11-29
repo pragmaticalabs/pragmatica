@@ -322,6 +322,37 @@ class DrainLedgerTransitionsRowsTest {
         assertThat(isUnchanged(run(startedAThenB(), Input.End.end(A, EndKind.INCARNATION_CHANGED)))).isTrue();
     }
 
+    // ---- G27: a withdrawal END ends only its issuer's entry (#2315: the manager's clear never ends an operator's drain)
+    private static OpenDrain unstartedBy(NodeId target, long token, Origin origin) {
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   token,
+                                   origin,
+                                   false,
+                                   Option.none());
+    }
+
+    @Test
+    void g27_clearedFromTheManager_leavesAnOperatorsUnstartedEntryOpen() {
+        var expected = ledger(unstartedBy(A, T1, Origin.OPERATOR));
+
+        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.CLEARED)))).isTrue();
+    }
+
+    @Test
+    void g27_clearedFromTheManager_endsTheManagersOwnUnstartedEntry() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.CLEARED))), A, EndCause.CANCELLED, false);
+    }
+
+    @Test
+    void g27_aFactKind_endsAnOperatorsUnstartedEntry() {
+        var expected = ledger(unstartedBy(A, T1, Origin.OPERATOR));
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEPARTED))), A, EndCause.CANCELLED, false);
+    }
+
     // ---- E3 IDENTITY_REMOVED
     @Test
     void e3_identityRemoved_ofAStartedWorker_dequeuesCancelled_authorized() {
