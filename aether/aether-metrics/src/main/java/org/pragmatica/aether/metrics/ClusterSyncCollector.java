@@ -38,6 +38,7 @@ import org.pragmatica.cluster.metrics.PeerObservationBuffer;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.lang.Contract;
@@ -232,6 +233,12 @@ public interface ClusterSyncCollector {
     @Contract
     default void setNodeReportedStateSupplier(Supplier<NodeReportedState> supplier) {}
 
+    /// #3413 P7a — wire the supplier of the node's final `reported` answer so `buildPong()` stamps it onto
+    /// `ClusterSyncPong.reported`. Default no-op leaves the field at `Option.none()`: a pong carries the node's final
+    /// answer or none, never a default derived from the node id (test doubles inherit; production wires in `AetherNode`).
+    @Contract
+    default void setReportedInstanceSupplier(Supplier<Option<ReportedInstance>> supplier) {}
+
     /// Per-process random boot token stamped onto `ClusterSyncPong.incarnation`. Independent of SWIM
     /// refutation counters; compared by EQUALITY only — a restarted process carries a new, unordered token.
     default org.pragmatica.lang.Unit setMembershipIncarnationSupplier(LongSupplier supplier) {
@@ -380,6 +387,10 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     /// to carry SYNCING|READY|DRAINING. Default `Option.none()` falls back to
     /// `NodeReportedState.SYNCING` until `setNodeReportedStateSupplier(...)` is wired.
     private final AtomicReference<Option<Supplier<NodeReportedState>>> nodeReportedStateSupplier = new AtomicReference<>(Option.none());
+
+    /// #3413 P7a — supplier of the node's final `reported` answer. `buildPong()` reads it per pong; the default answers
+    /// `Option.none()` until `setReportedInstanceSupplier(...)` is wired.
+    private final AtomicReference<Supplier<Option<ReportedInstance>>> reportedInstanceSupplier = new AtomicReference<>(Option::none);
 
     /// Fresh governor readiness evaluated on every read, without caching or renewing evidence age.
     private final AtomicReference<Supplier<Map<NodeId, NodeReportedState>>> communityReadiness = new AtomicReference<>(Map::of);
@@ -982,6 +993,14 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     }
 
     @Override
+    @Contract
+    public void setReportedInstanceSupplier(Supplier<Option<ReportedInstance>> supplier) {
+        reportedInstanceSupplier.set(supplier == null
+                                     ? Option::none
+                                     : supplier);
+    }
+
+    @Override
     public org.pragmatica.lang.Unit setMembershipIncarnationSupplier(LongSupplier supplier) {
         membershipIncarnationSupplier.set(supplier);
 
@@ -1116,7 +1135,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
                                    Option.none(),
                                    held.map(ClusterDirectory::version).or(DirectoryVersion.NONE),
                                    held.filter(directory -> directory.version()
-                                                                     .isStrictlyAfter(askerHolds)));
+                                                                     .isStrictlyAfter(askerHolds)),
+                                   reportedInstanceSupplier.get().get());
     }
 
     /// Membership v2 (§7.5.3) — the string stamped onto the pong's `lifecycleState`

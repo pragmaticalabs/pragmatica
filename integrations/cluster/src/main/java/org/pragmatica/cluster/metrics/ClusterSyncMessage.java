@@ -9,6 +9,7 @@ import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.StreamType;
 import org.pragmatica.serialization.Codec;
@@ -119,7 +120,41 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                            List<PeerConnectivityObservation> peerConnectivity,
                            Option<NodeId> readyCandidate,
                            DirectoryVersion observedDirectoryGeneration,
-                           Option<ClusterDirectory> directory) implements ClusterSyncMessage {
+                           Option<ClusterDirectory> directory,
+                           Option<ReportedInstance> reported) implements ClusterSyncMessage {
+        /// The shape before the reported instance: a node that reports no instance answer. The invariant is that a pong carries the node's
+        /// final `reported` answer or none, never a default derived from the sender's node id (#3413).
+        public ClusterSyncPong(NodeId sender,
+                               MetricObservation observation,
+                               long incarnation,
+                               long observedRabiaTerm,
+                               long observedEpochIncarnation,
+                               long observedEpochTerm,
+                               long observedEpochCounter,
+                               String lifecycleState,
+                               List<CommunityReport> communityReports,
+                               List<PeerHealthObservation> peerHealth,
+                               List<PeerConnectivityObservation> peerConnectivity,
+                               Option<NodeId> readyCandidate,
+                               DirectoryVersion observedDirectoryGeneration,
+                               Option<ClusterDirectory> directory) {
+            this(sender,
+                 observation,
+                 incarnation,
+                 observedRabiaTerm,
+                 observedEpochIncarnation,
+                 observedEpochTerm,
+                 observedEpochCounter,
+                 lifecycleState,
+                 communityReports,
+                 peerHealth,
+                 peerConnectivity,
+                 readyCandidate,
+                 observedDirectoryGeneration,
+                 directory,
+                 Option.none());
+        }
+
         /// The shape before the directory path: a node that holds no directory and attaches none.
         public ClusterSyncPong(NodeId sender,
                                MetricObservation observation,
@@ -146,6 +181,7 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                  peerConnectivity,
                  readyCandidate,
                  DirectoryVersion.NONE,
+                 Option.none(),
                  Option.none());
         }
 
