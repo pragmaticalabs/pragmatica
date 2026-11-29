@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
@@ -66,15 +67,12 @@ class DrainLedgerWriterTest {
         final AtomicReference<Option<DrainLedger>> ledger = new AtomicReference<>(none());
         final List<KVCommand.LeaderTransaction<AetherKey, AetherValue>> commands = new ArrayList<>();
         final BootTokens tokens = BootTokens.bootTokens(99L);
+        final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
         Function<Integer, Option<KVCommand.Refusal>> script = _ -> none();
         Option<LeaderValue> authority = some(LEADER);
 
         DrainLedgerWriter writer() {
-            return DrainLedgerWriter.drainLedgerWriter(ledger::get,
-                                                       () -> authority,
-                                                       this::submit,
-                                                       tokens,
-                                                       DrainCommandRegistry.drainCommandRegistry());
+            return DrainLedgerWriter.drainLedgerWriter(ledger::get, () -> authority, this::submit, tokens, registry);
         }
 
         @SuppressWarnings("unchecked")
@@ -342,6 +340,50 @@ class DrainLedgerWriterTest {
         assertThat(failure.unwrap()).isInstanceOf(Failure.NotHeld.class);
         assertThat(failure.unwrap().message()).contains("Accept").contains(A.id());
         assertThat(fixture.commands).isEmpty();
+    }
+
+    // ---- the mirror follows the answer: written iff the ledger holds the input, from the ledger the request left
+    @Test
+    void g28_accept_replayThatHolds_rederivesTheRegistryMirror() {
+        var fixture = new Fixture();
+
+        fixture.tokens.admit(A, TOKEN_A);
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false))));
+        var result = acceptAs(fixture, Origin.OPERATOR);
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(fixture.registry.isDrainRequested(A)).as("a mirror write the process did not survive is re-derived by the replay")
+                  .isTrue();
+    }
+
+    @Test
+    void g28_endCleared_thatHoldsOnAnOperatorsEntry_leavesTheOperatorsPin() {
+        var fixture = new Fixture();
+
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false))));
+        fixture.registry.requestDrain(A, DrainCommandRegistry.Requester.OPERATOR);
+        var result = fixture.writer().end(A, EndKind.CLEARED).await();
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(fixture.registry.isDrainRequested(A)).as("#2315: the manager's clear never drops the operator's drain")
+                  .isTrue();
+    }
+
+    @Test
+    void g28_refusedRequest_writesNoRegistryMirror() {
+        var fixture = new Fixture();
+
+        fixture.tokens.admit(A, TOKEN_A);
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false))));
+        var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
+
+        assertThat(failure.isPresent()).isTrue();
+        assertThat(fixture.registry.isDrainRequested(A)).as("a refused request leaves the mirror as it was").isFalse();
+    }
+
+    @Test
+    void holds_anInputTheWriterNeverIssues_neverHolds() {
+        assertThat(DrainLedgerWriter.holds(none(), Input.Settled.settled(A, 1L))).isFalse();
     }
 
     @Test
