@@ -88,9 +88,9 @@ class LeaderRunTimeRowsTest {
         }
     }
 
-    /// The rule (#3846 INV-E, lane St): the poll task adopts the KV leader (`Led`), which ends the QuorumWaiting entry; the
-    /// poll's second dispatch (`ConsensusReady`) belongs to that ended entry, so the handle REFUSES it and counts it
-    /// (`refusedDispatchesForTest`), and `Led` sees no `ConsensusReady`.
+    /// The rule (#3846 INV-E, A10): the `PollDue` step adopts the KV leader (`Led`), which ends the QuorumWaiting entry; the
+    /// step's second dispatch (`ConsensusReady`) is queued with that ended entry as its origin, so the Fsm start check
+    /// REFUSES it (`FsmObserver#onStaleStep`), and `Led` sees no `ConsensusReady`.
     @Test
     void r4_pollThatAdoptsAKvLeader_underInvE_isRefusedAndLedSeesNoConsensusReady() {
         var h = quorumWaitingAwaitingPoll(true);
@@ -100,8 +100,9 @@ class LeaderRunTimeRowsTest {
             OnDrainer.drained(h.state().ctx());
             assertThat(ignoredConsensusReadyInLed(h)).as("the second dispatch was refused: Led saw no ConsensusReady")
                       .isZero();
-            assertThat(h.state().ctx().refusedDispatchesForTest()).as("the refusal is counted: the poll's second dispatch")
-                      .isEqualTo(1L);
+            assertThat(h.staleSteps()).as("the refusal is reported: the poll's second dispatch, refused at its start")
+                      .hasSize(1)
+                      .allMatch(event -> event instanceof ConsensusReady);
         } finally {
             shutdown(h);
         }

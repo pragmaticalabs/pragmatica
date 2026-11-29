@@ -493,7 +493,10 @@ class ViewApplicationTableTest {
                                        LeaderElectionEvents.KvSyncGraceTimeout.class,
                                        LeaderElectionEvents.LeaderSilent.class,
                                        LeaderElectionEvents.LeaderDoubtConfirmed.class,
-                                       LeaderElectionEvents.LeaderOutOfView.class);
+                                       LeaderElectionEvents.LeaderOutOfView.class,
+                                       LeaderElectionEvents.PollDue.class,
+                                       LeaderElectionEvents.ObservationDue.class,
+                                       LeaderElectionEvents.LeaseCheckDue.class);
         var declared = Stream.concat(Arrays.stream(ClusterFsmEvent.class.getDeclaredClasses()),
                                      Arrays.stream(LeaderElectionEvents.class.getDeclaredClasses()))
                              .filter(Class::isRecord)
