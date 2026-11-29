@@ -99,6 +99,8 @@ final class DrainE4World {
         ctm = newCtm();
         ctm.setDrainLedgerReader(ledger::get);
         ctm.setDrainLedgerSubmit(this::record);
+        // Production always wires the retirement check (the reap of a departed node is REFUSED, and parked, without one); this world retires nothing.
+        ctm.setRetirementRefusal(_ -> Option.none());
         ctm.setProcessLiveness(MembershipLiveness.membershipLiveness(counted::get,
                                                                      Set::of,
                                                                      this::swimAsked,
@@ -251,9 +253,17 @@ final class DrainE4World {
         }
     }
 
-    /// Caller (iii): the departed node's reap chain, the production trigger. Awaiting the chain is the test's job (`awaitReads`).
+    /// Caller (iii): the departed node's reap chain, the production trigger. Awaiting the chain's read is the test's job ([#awaitReapRead]).
     void nodeRemoved(NodeId node) {
         ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+    }
+
+    /// The reap chain's E4 read is over: it was issued (a read is recorded) and its step completed (the marker is removed), so a tick that follows
+    /// is not skipped by a marker the reap's read still holds.
+    void awaitReapRead() {
+        await().atMost(SETTLE)
+               .until(() -> !reads.isEmpty() && ctm.e4Issues()
+                                                   .isEmpty());
     }
 
     // ---- the outputs ----

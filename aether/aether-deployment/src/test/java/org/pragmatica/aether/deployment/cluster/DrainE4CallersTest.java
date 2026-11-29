@@ -4,19 +4,18 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.A;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.ID;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.KIND;
@@ -31,8 +30,6 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.info;
 /// double's `instancesForNode` answering the scripted listing. [unverified: that drive reaches `reapOf`'s end for a node the observer never saw; the
 /// first enable of R3 proves it, and a red there that reads zero is the drive, not the hook.]
 class DrainE4CallersTest {
-    private static final Duration REAP = Duration.ofSeconds(10);
-
     private DrainE4World world;
 
     @BeforeEach
@@ -57,7 +54,7 @@ class DrainE4CallersTest {
 
         world.nodeRemoved(A);
 
-        await().atMost(REAP).until(() -> !world.reads().isEmpty());
+        world.awaitReapRead();
         assertThat(world.terminatedSubmits()).as("R3: the reap's end triggers a read that answers Found(running): no TERMINATED input").isEmpty();
     }
 
@@ -69,7 +66,7 @@ class DrainE4CallersTest {
         world.answerFound(InstanceStatus.TERMINATED, false);
 
         world.nodeRemoved(A);
-        await().atMost(REAP).until(() -> !world.reads().isEmpty());
+        world.awaitReapRead();
         assertThat(world.terminatedSubmits()).as("R8: poweredOff fails, no E4").isEmpty();
 
         world.answerFound(InstanceStatus.TERMINATED, true);
@@ -84,19 +81,21 @@ class DrainE4CallersTest {
         world.listing(List.of(info(InstanceStatus.TERMINATED, false)));
         world.answerFound(InstanceStatus.TERMINATED, false);
         world.nodeRemoved(A);
-        await().atMost(REAP).until(() -> !world.reads().isEmpty());
+        world.tick();
+        assertThat(world.terminatedSubmits()).as("R12: poweredOff false at the first tick, no E4").isEmpty();
 
         world.answerFound(InstanceStatus.TERMINATED, true);
         world.tick();
 
         assertThat(world.terminatedSubmits()).as("R12: E4 commits after the tick with auto-heal disabled (reapMayProceed false)").hasSize(1);
-        assertThat(world.terminations()).as("R12: the tick terminates nothing").isLessThanOrEqualTo(1);
+        assertThat(world.terminations()).as("R12: zero terminateNode calls, the gated reap and the tick alike").isZero();
     }
 
     // ---- R10: the by-id read, not the label ----
 
     @Test
     void r10_labelledListingEmpty_byIdFoundThenNotFound_commits() {
+        world.sourceKind(Result.success("aws"));
         world.startedHead(T1, "aws", ID);
         world.listing(List.of());
         world.answerFound(InstanceStatus.RUNNING, false);
