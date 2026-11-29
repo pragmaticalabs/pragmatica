@@ -613,7 +613,14 @@ public record AwsComputeProvider(AwsClient client, AwsEnvironmentConfig config) 
                                 InstanceType.ON_DEMAND,
                                 tags,
                                 Option.option(tags.get(NODE_ID_TAG)),
-                                Option.option(instance.placement()).flatMap(placement -> Option.option(placement.availabilityZone())));
+                                Option.option(instance.placement()).flatMap(placement -> Option.option(placement.availabilityZone())),
+                                isPoweredOff(instance.instanceState().name()));
+    }
+
+    /// `poweredOff` only for EC2's `terminated`: during `shutting-down` the guest OS, and so the JVM,
+    /// may still run, although [#mapStatus] maps both to TERMINATED (#3413).
+    static boolean isPoweredOff(String ec2Status) {
+        return "terminated".equals(ec2Status);
     }
 
     private static Promise<InstanceInfo> firstInstance(DescribeInstancesResponse response, InstanceId instanceId) {

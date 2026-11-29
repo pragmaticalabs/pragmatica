@@ -43,7 +43,7 @@ public record InstanceInfo(InstanceId id,
 
     /// Provider-observed location, never copied from provisioning intent or user labels.
     public InstanceInfo withObservedZone(Option<String> zone) {
-        return new InstanceInfo(id, status, addresses, type, tags, nodeId, zone, false);
+        return new InstanceInfo(id, status, addresses, type, tags, nodeId, zone, poweredOff);
     }
 
     public InstanceInfo(InstanceId id,
