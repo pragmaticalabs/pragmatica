@@ -60,6 +60,8 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -159,7 +161,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<TerminationRetirement> reapRetirement,
                                     AtomicReference<TerminationRetirement> forcedClearRetirement,
                                     AtomicBoolean sourceUnresolved,
-                                    ConcurrentMap<String, Set<ClusterTopologyManager.ScalingAsker>> heldScaling) implements ClusterTopologyManager {
+                                    ConcurrentMap<String, Set<ClusterTopologyManager.ScalingAsker>> heldScaling,
+                                    AtomicReference<Supplier<Option<DrainLedger>>> drainLedgerReader,
+                                    AtomicReference<Function<DrainLedgerTransitions.Input, Promise<Unit>>> drainLedgerSubmit,
+                                    AtomicReference<Option<MembershipLiveness.ProcessLiveness>> processLiveness,
+                                    Set<E4Key> e4Sightings) implements ClusterTopologyManager {
     private static final Logger log = LoggerFactory.getLogger(ClusterTopologyManager.class);
     private static final int MINIMUM_CLUSTER_SIZE = 3;
     private static final int MAX_CONSECUTIVE_PROVISIONING_FAILURES = 3;
@@ -168,6 +174,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String CLEAR_HINT = "; after you have verified and terminated it, clear this warning cluster-wide with: aether cluster clear-unconfirmed {} --instance <provider-instance-id|unknown>";
 
     private static final String NO_RETIREMENT_CHECK = "no retirement check is wired";
+    /// E4's submit seam, unset: a submit fails loudly with this cause, never a no-op that reads as a commit (#3413 G3).
+    private static final Cause NO_LEDGER_WRITER = Causes.cause("no drain ledger writer is wired");
     /// #1804: a refused reap is re-evaluated once per provisioning window, for an hour at the default window —
     /// longer than the slowest voter handoff observed (14 min) with margin, bounded so a node that never becomes
     /// retirable ends in an operator-visible WARN rather than a forever-timer.
@@ -356,7 +364,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(TerminationRetirement.NONE),
                                                 new AtomicReference<>(TerminationRetirement.NONE),
                                                 new AtomicBoolean(false),
-                                                new ConcurrentHashMap<>());
+                                                new ConcurrentHashMap<>(),
+                                                new AtomicReference<>(Option::none),
+                                                new AtomicReference<>(_ -> NO_LEDGER_WRITER.promise()),
+                                                new AtomicReference<>(Option.none()),
+                                                ConcurrentHashMap.newKeySet());
     }
 
     @Override
@@ -412,6 +424,27 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         retirementRefusal.set(refusal);
 
         return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Override
+    public Unit setDrainLedgerReader(Supplier<Option<DrainLedger>> reader) {
+        drainLedgerReader.set(reader);
+
+        return unit();
+    }
+
+    @Override
+    public Unit setDrainLedgerSubmit(Function<DrainLedgerTransitions.Input, Promise<Unit>> submit) {
+        drainLedgerSubmit.set(submit);
+
+        return unit();
+    }
+
+    @Override
+    public Unit setProcessLiveness(MembershipLiveness.ProcessLiveness processLiveness) {
+        this.processLiveness.set(Option.some(processLiveness));
+
+        return unit();
     }
 
     @Override
@@ -3627,6 +3660,30 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return cause instanceof org.pragmatica.aether.environment.EnvironmentError.InstanceNotFound
                ? new ByIdRead.NotFound(attested)
                : new ByIdRead.Failed(attested, cause);
+    }
+
+    /// E4 (#3413), confirmed termination: the key a read of the entry's reported instance is made, answered and submitted under. Its five
+    /// components are the ones a sighting must match exactly (the epoch of the activation, the entry's process, the source, the kind and the id).
+    record E4Key(long epoch, long token, SourceName source, String kind, String id) {
+        static E4Key e4Key(long epoch, long token, SourceName source, String kind, String id) {
+            return new E4Key(epoch, token, source, kind, id);
+        }
+    }
+
+    /// E4-1: the key for the open, started entry of `target`, or none (nothing read) when any clause fails.
+    Option<E4Key> deriveKey(NodeId target) {
+        return Option.none();
+    }
+
+    /// E4-2 to E4-7 for `target`: derive, read, answer, refuse while live, re-derive at the submit, submit.
+    Promise<Unit> e4Read(NodeId target) {
+        return Promise.success(unit());
+    }
+
+    /// Caller (iv): one step of the re-check tick, for the started head. The promise completes when the step is over (read, answer, any submit), so
+    /// a test drives a tick and awaits it. Unwired seam (#3413 P13a): the body arrives with the E4 core; today it reads nothing and submits nothing.
+    Promise<Unit> e4Recheck() {
+        return Promise.success(unit());
     }
 
     private static Promise<ProviderSeen> judge(NodeId nodeId,
