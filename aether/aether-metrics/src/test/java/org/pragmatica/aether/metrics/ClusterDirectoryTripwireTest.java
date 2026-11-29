@@ -107,8 +107,8 @@ class ClusterDirectoryTripwireTest {
     void clusterSyncMessages_carryTheDirectoryAsTheirLastTwoComponents() {
         assertThat(componentNames(ClusterSyncPing.class)).as("TW-O17 flipped in W2: the directory pair and payload are the LAST two components of the ping (never mid-record)")
                                                           .endsWith("carriesAuthority", "observedDirectoryGeneration", "directory");
-        assertThat(componentNames(ClusterSyncPong.class)).as("TW-O17 flipped in W2: the same two components follow the pong's readyCandidate and end it (#3413 P6 removed the held report that #3345 appended)")
-                                                          .endsWith("readyCandidate", "observedDirectoryGeneration", "directory");
+        assertThat(componentNames(ClusterSyncPong.class)).as("TW-O17 flipped in W2: the same two components follow the pong's readyCandidate, then `reported` ends it (#3413 P6 removed the held report that #3345 appended; P7a appended `reported`)")
+                                                          .endsWith("readyCandidate", "observedDirectoryGeneration", "directory", "reported");
     }
 
     // NT-O44 (a member installs the leader's directory from a responder's pong) is ClusterSyncDirectoryTest, which drives a real collector; the
