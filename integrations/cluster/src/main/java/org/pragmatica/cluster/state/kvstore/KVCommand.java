@@ -38,7 +38,9 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
     /// Several puts decided together (#3885): all admitted or none, each judged by the plain `Put`'s own rule (`KVStore.putRefusal`) against the
     /// storage BEFORE the command, so no put sees another put of the same command. The result is a [TransactionResult] under this write's own id:
     /// the evidence a caller reads through [WriteEvidence#submit]. It carries no leader and no read set, so a leader change neither admits nor
-    /// refuses it. A write is never resubmitted; a retry is a new write with a new id ([#fencedWrite]). `key()` is the first put's key.
+    /// refuses it. The caller must never resubmit a write under its id; a retry is a new write with a new id ([#fencedWrite]). Nothing here
+    /// enforces that: a same-id resubmit is judged against the storage that now holds the first, so [WriteEvidence] can read `Refused` for a
+    /// write that committed (a false negative). `key()` is the first put's key.
     record FencedWrite<K extends StructuredKey, V>(String transactionId, List<Put<K, V>> puts) implements IdBearing<K> {
         @SuppressWarnings("JBCT-EX-01") public FencedWrite {
             if (puts.isEmpty()) {

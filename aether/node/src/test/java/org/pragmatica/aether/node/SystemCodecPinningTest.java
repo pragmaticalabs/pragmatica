@@ -81,7 +81,7 @@ class SystemCodecPinningTest {
     private static final Set<String> KV_TRANSACTION_REFUSAL = Set.of("org.pragmatica.cluster.state.kvstore.KVCommand.Refusal",
                                                                      "org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind");
 
-    /// `FencedWrite` (#3885 M1) is exempt: the memo chose a two-byte tag for it (memo-3885-r6 :532: the one-byte window is full, 127 is
+    /// `FencedWrite` (#3885 M1) is exempt: #3885 chose a two-byte tag for it (the one-byte window is full, 127 is
     /// `TransactionResult`). Exactly this full name; never a prefix.
     private static final Set<String> KV_FENCED_WRITE = Set.of("org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
 

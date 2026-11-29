@@ -19,6 +19,10 @@ import org.pragmatica.lang.utils.Causes;
 ///
 /// Not claimed: that an accepted write is still the current value, or that this node's mirror shows it. Forging an outcome needs a named
 /// [ClusterNode] that mints a [TransactionResult], a visible act in review; a read routed through a real node yields `Unknown`.
+///
+/// Caller obligation: never resubmit a write under its id; a retry is a new write with a new id. The evidence is exact for the first
+/// submission only. A same-id resubmit is judged again against the storage that now holds the first, so it can read `Refused` for a write
+/// that committed (a false negative: for example a rewind's own epoch is stale against itself, #3885). Nothing here detects a resubmit.
 public sealed interface WriteEvidence {
     /// The applier committed the write under its id.
     final class Accepted implements WriteEvidence {
@@ -96,8 +100,7 @@ public sealed interface WriteEvidence {
         return Option.from(results.stream()
                                   .filter(TransactionResult.class::isInstance)
                                   .map(TransactionResult.class::cast)
-                                  .filter(result -> result.transactionId()
-                                                          .equals(transactionId))
+                                  .filter(result -> transactionId.equals(result.transactionId()))
                                   .findFirst()).fold(() -> Unknown.unknown(Causes.cause("no result carries the write's id")),
                                                      WriteEvidence::evidenceOf);
     }

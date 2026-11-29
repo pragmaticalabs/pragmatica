@@ -132,6 +132,18 @@ class RestoreGateTest {
             .as("control: a FencedWrite of runtime keys only is admitted").isTrue();
     }
 
+    /// F2 (mutant rg-only-last-put): the backed-up key sits in the MIDDLE of three puts, so neither the first put nor the last one finds it.
+    @Test
+    void aFencedWrite_isGatedOnAPutKeyInTheMiddle() {
+        var entity = new KVCommand.Put<AetherKey, AetherValue>(EntityCheckpointKey.entityCheckpointKey("orders", 0),
+                                                              EntityFoldCheckpointValue.entityFoldCheckpointValue(10L, "ab"));
+
+        Cause refusal = RestoreGate.admit(kvStore, List.of(KVCommand.FencedWrite.fencedWrite(List.of(runtimePut(), entity, runtimePut()))))
+                                   .fold(cause -> cause, _ -> Causes.cause("admitted"));
+
+        assertThat(refusal).as("the middle put's key is backed up").isInstanceOf(RestoreGate.RestorePending.class);
+    }
+
     private static KVCommand.Put<AetherKey, AetherValue> runtimePut() {
         return new KVCommand.Put<>(GossipKeyRotationKey.gossipKeyRotationKey(), GossipKeyRotationValue.gossipKeyRotationValue(1, "k1"));
     }

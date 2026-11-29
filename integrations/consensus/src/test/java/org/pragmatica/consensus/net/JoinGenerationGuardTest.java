@@ -173,8 +173,8 @@ class JoinGenerationGuardTest {
                .onFailure(cause -> assertThat(cause).isEqualTo(new ConsensusError.WireGenerationRefused(B, 1, 2)));
     }
 
-    /// Pin: the generation is bumped to 18 by #3413 P6 (the hold wire left: `ClusterSyncPong` lost its `heldReport` component, so an older node decodes the
-    /// new pong one component short; `HeldReport` and `HeldEnd` left the baseline). 17 was #3828 (a semantic break: `TerminationRetirement` judges the departure record and the directive it
+    /// Pin: the generation is bumped to 18 by #3885 M1 (`RefusalKind` gained `GUARD`, `EPOCH`, `SCOPE` and `SPECIAL` before `UNKNOWN`, whose ordinal moved from 6 to 10, so
+    /// an older node decodes a refusal kind wrongly). 17 was #3828 (a semantic break: `TerminationRetirement` judges the departure record and the directive it
     /// first read by one comparison of epochs, so a gen-16 and a gen-17 leader end or remove differently over the same stored values; no TAG,
     /// SHAPE or ENUM line moved). 16 was #3389 (`AppBlueprintValue` gained `declaredRoutes`, so an older node decodes the new value
     /// with a missing field as a malformed blueprint). 15 was #3041 (`ConsumerGroupValue` and `ConsumerGroupTombstone` gained `streamIncarnation`, so an older
@@ -187,7 +187,7 @@ class JoinGenerationGuardTest {
     /// an older node decodes the new shape's extra field as a malformed refusal). 9 was #3458 M-1b (the `cause` slot); 8 was #3530 (four dead key types
     /// left the wire baseline); 7 was #3334 S1a-1a (assignment flag day). A literal, so a revert to 17 goes red.
     @Test
-    void thisBinarysGeneration_isEighteenAfterTheHoldWireDeletion() {
+    void thisBinarysGeneration_isEighteenAfterTheRefusalKindOrdinalMove() {
         assertThat(JoinGenerationGuard.WIRE_GENERATION).isEqualTo(18);
     }
 

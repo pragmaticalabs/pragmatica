@@ -136,6 +136,43 @@ class WriteEvidenceTest {
         assertThat(submit(Scripted.answering("a Get's value", Option.none()), write())).isInstanceOf(WriteEvidence.Unknown.class);
     }
 
+    /// L5: a result whose id is null is a foreign result (it carries no id of ours), so it is skipped and the reply reads as Unknown. It must
+    /// not throw out of the completion path.
+    @Test
+    void submit_withAResultWhoseIdIsNull_isUnknownAndDoesNotThrow() {
+        assertThat(submit(Scripted.answering(accepted(null)), write())).isInstanceOf(WriteEvidence.Unknown.class);
+    }
+
+    @Test
+    void submit_withAResultWhoseIdIsNullBesideOurs_isAccepted() {
+        var write = write();
+
+        assertThat(submit(Scripted.answering(accepted(null), accepted(write.transactionId())), write))
+                .isInstanceOf(WriteEvidence.Accepted.class);
+    }
+
+    /// F3 (mutant we-nonresult-not-filtered): batch merging can interleave a reply that is not a TransactionResult with ours; it is skipped,
+    /// not fatal.
+    @Test
+    void submit_withANonResultBesideOurs_isAccepted() {
+        var write = write();
+
+        assertThat(submit(Scripted.answering("a Get's value", accepted(write.transactionId())), write))
+                .isInstanceOf(WriteEvidence.Accepted.class);
+    }
+
+    /// F4 (mutant we-unrefused-always-accepted): a result of our id that is neither accepted nor carries a refusal (only a foreign or old-peer
+    /// result has that shape) claims nothing.
+    @Test
+    void submit_withOurResultNeitherAcceptedNorRefused_isUnknownNamingTheShape() {
+        var write = write();
+
+        var evidence = submit(Scripted.answering(new TransactionResult(write.transactionId(), false)), write);
+
+        assertThat(evidence).isInstanceOfSatisfying(WriteEvidence.Unknown.class,
+                                                    unknown -> assertThat(unknown.cause().message()).contains("neither accepted nor carrying a refusal"));
+    }
+
     @Test
     void submit_whenTheApplyFails_isUnknownCarryingTheCause() {
         var cause = Causes.cause("apply failed");

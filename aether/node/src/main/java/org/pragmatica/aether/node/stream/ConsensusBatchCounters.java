@@ -31,7 +31,9 @@ import org.pragmatica.lang.Unit;
 /// The class is decided by the KEY: a cursor key's `Put` is a checkpoint, unless its value is the rewind record (today a
 /// rewind is a flagged cursor value, `StreamCursorCheckpointValue.rewind`), a cursor key's `Noop` is a forwarding node's
 /// read barrier, an entity checkpoint key is an entity pointer, anything else is other. A `FencedWrite` is ONE command
-/// of its first put's key class, a rewind when any of its puts carries the rewind record.
+/// of its FIRST put's key class (`keyClass` reads `key()`, which is that key): an entity checkpoint first key is an entity
+/// pointer whatever the other puts hold, and a cursor first key is a rewind when ANY of its puts carries the rewind record,
+/// otherwise a checkpoint (#3885).
 public final class ConsensusBatchCounters {
     public enum KeyClass {
         CURSOR_PUT,

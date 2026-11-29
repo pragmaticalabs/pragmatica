@@ -36,14 +36,23 @@ class FencedWriteOnlyDropWitnessTest {
     private static final String DROP_SUFFIX = ".fenced-write-only-drop";
 
     private static List<Path> witnessesLeftBy(Class<?> fixture, Path module) throws Exception {
+        return witnessesLeftByPlans(module, fixture);
+    }
+
+    /// One witness instance over several plans in one JVM, one nested launcher run per fixture, in order (L2: a JVM that runs several plans).
+    private static List<Path> witnessesLeftByPlans(Path module, Class<?>... fixtures) throws Exception {
+        var witness = TestPlanWitness.rootedAt(module);
         var config = LauncherConfig.builder()
                                    .enableTestExecutionListenerAutoRegistration(false)
                                    .build();
-        var request = LauncherDiscoveryRequestBuilder.request()
-                                                     .selectors(selectClass(fixture))
-                                                     .build();
 
-        LauncherFactory.create(config).execute(request, TestPlanWitness.rootedAt(module));
+        for (var fixture : fixtures) {
+            var request = LauncherDiscoveryRequestBuilder.request()
+                                                         .selectors(selectClass(fixture))
+                                                         .build();
+
+            LauncherFactory.create(config).execute(request, witness);
+        }
 
         return dropWitnessesIn(module.resolve("target/test-plan-witness"));
     }
@@ -82,6 +91,20 @@ class FencedWriteOnlyDropWitnessTest {
     @Test
     void aDropOutsideAnyTest_leavesAWitness(@TempDir Path module) throws Exception {
         assertThat(witnessesLeftBy(DropOutsideAnyTestFixture.class, module)).as("a drop in class setup is attributed to the plan").hasSize(1);
+    }
+
+    /// L2: the drops a plan allowed (a tagged test) belong to that plan. They must not lower the next plan's count of drops outside any test.
+    @Test
+    void anAllowedDropInOnePlan_doesNotHideADropOutsideAnyTestInTheNext(@TempDir Path module) throws Exception {
+        assertThat(witnessesLeftByPlans(module, TaggedDropFixture.class, DropOutsideAnyTestFixture.class))
+                .as("the second plan's own drop outside any test is witnessed").hasSize(1);
+    }
+
+    /// L2: the droppers of one plan belong to that plan. A later plan with no drop at all must not rewrite them into a witness of its own.
+    @Test
+    void aDropperOfOnePlan_isNotReportedAgainByTheNext(@TempDir Path module) throws Exception {
+        assertThat(witnessesLeftByPlans(module, UntaggedDropFixture.class, NoDropFixture.class))
+                .as("one witness, the first plan's").hasSize(1);
     }
 
     @Test
