@@ -6,12 +6,13 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import java.util.function.Supplier;
+
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Option;
 
-import java.util.function.Supplier;
 
 /// Leader-election domain events layered on top of [`ClusterFsmEvent`]. The FSM's event type is
 /// `ClusterFsmEvent` (not a separate sealed interface), so domain events implement that marker

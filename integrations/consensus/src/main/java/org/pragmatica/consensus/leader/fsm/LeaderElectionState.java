@@ -94,6 +94,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// (`ViewReassertDue`, A11) is the same in every state and is taken here, so no state can drop it or take it
     /// differently; every other event goes to the state's own [#handleInState]. ENFORCER: no permitted state declares
     /// `handle` (`LeaderStepEventSingleSiteTest`, a reflection check over the permits).
+    @Contract
     @Override
     default void handle(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
         switch (event) {
@@ -103,6 +104,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     }
 
     /// The state's own handling of `event`: what [#handle] hands over for every event it does not take itself.
+    @Contract
     void handleInState(ClusterFsmEvent event, TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx);
 
     /// #3846 round 2: the entry hook the Fsm calls with the lifetime of THIS entry. It builds the entry's
