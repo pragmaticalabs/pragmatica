@@ -375,6 +375,39 @@ class FsmRuntimeRecoveryLatchTest {
         }
     }
 
+    /// Episode table, OPEN(k) + a step of ANOTHER kind failed -> OPEN(its kind): an input fails, then the entry fails inside the same episode. The
+    /// episode now awaits the entry: a successful input after the repair closes nothing, the successful entry closes it, once (v3886d mutant vi).
+    @Test
+    void anInputFailsThenAnEntryFails_theEpisodeAwaitsTheLatestFailedKind() {
+        var clock = new ManualTimerService();
+        var fsm = new Failing(clock);
+
+        fsm.start();
+        try {
+            fsm.deliver("fail-1");
+            await().atMost(Duration.ofSeconds(10)).until(() -> fsm.failed.size() == 1);
+            fsm.entryThrows = true;
+            fsm.requestEntry(false);
+            awaitStep(fsm, "ok-0");
+            clock.advance(PERIOD);
+            await().atMost(Duration.ofSeconds(10)).until(() -> fsm.rederiveCalls.get() == 1);
+            awaitStep(fsm, "ok-1");
+
+            assertThat(fsm.rederiveCalls.get()).as("control: the repair ran").isEqualTo(1);
+            assertThat(fsm.closed.get()).as("a successful input closes nothing: the episode awaits the entry that failed last").isZero();
+
+            fsm.entryThrows = false;
+            fsm.requestEntry(false);
+            await().atMost(Duration.ofSeconds(10)).until(() -> fsm.closed.get() == 1);
+            awaitStep(fsm, "ok-2");
+
+            assertThat(fsm.closed.get()).as("the entry that succeeds closes the episode, once").isEqualTo(1);
+            assertThat(fsm.failed).as("control: the entry's failure inside the episode reported nothing").hasSize(1);
+        } finally {
+            fsm.close();
+        }
+    }
+
     // -- R7 pins: planted bugs the v3886b matrix survived -----------------------------------------------------------------------------------
 
     /// a02 (guard forced true: no recovery is ever armed) and a03 (guard never set: one recovery per failure): two failures inside one period arm ONE.
