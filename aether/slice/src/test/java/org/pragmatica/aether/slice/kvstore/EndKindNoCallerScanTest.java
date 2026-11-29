@@ -9,7 +9,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
+
+import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,13 +29,13 @@ class EndKindNoCallerScanTest {
     private static final String KIND = "REPLACEMENT_ENDED";
 
     private static List<Path> mainSources(Path root) throws IOException {
-        try (Stream<Path> walk = Files.walk(root)) {
-            return walk.filter(path -> path.toString()
-                                           .endsWith(".java"))
-                       .filter(path -> path.toString()
-                                           .contains("/src/main/java/"))
-                       .toList();
-        }
+        return SourceWalk.files(root)
+                         .stream()
+                         .filter(path -> path.toString()
+                                             .endsWith(".java"))
+                         .filter(path -> path.toString()
+                                             .contains("/src/main/java/"))
+                         .toList();
     }
 
     private static boolean names(Path source) {
@@ -51,16 +52,16 @@ class EndKindNoCallerScanTest {
 
     private static List<String> namingSources(Path root) throws IOException {
         return mainSources(root).stream()
-                                .filter(EndKindNoCallerScanTest::names)
-                                .map(path -> path.getFileName()
-                                                 .toString())
-                                .collect(Collectors.toList());
+                          .filter(EndKindNoCallerScanTest::names)
+                          .map(path -> path.getFileName()
+                                           .toString())
+                          .collect(Collectors.toList());
     }
 
     @Test
     void replacementEnded_isNamedByNoMainSourceButItsDeclaration() throws IOException {
         assertThat(namingSources(AETHER_MODULES)).as("B5 adds a caller: classify REPLACEMENT_ENDED in EndKind.withdrawnBy(), then widen this scan")
-                                                 .containsExactly(DECLARING_FILE);
+                  .containsExactly(DECLARING_FILE);
     }
 
     @Test
@@ -69,7 +70,6 @@ class EndKindNoCallerScanTest {
 
         Files.createDirectories(planted.getParent());
         Files.writeString(planted, "class Planted { Object k = EndKind." + KIND + "; }\n");
-
         assertThat(namingSources(scratch)).containsExactly("Planted.java");
     }
 }
