@@ -44,8 +44,10 @@ import static org.pragmatica.lang.utils.OwnerLifetime.ownerLifetime;
 ///
 /// A dispatch made while a step runs on this thread (from a handler, a hook, an observer callback or a transition
 /// action) is queued in that step's frame with its own origin and started after the handler returns; it never runs
-/// nested, so code after it does not see its outcome. Outside any step a dispatch runs at once and then drains its
-/// frame. GUARANTEE: a top-level dispatch returns only after every step it queued is run, after the observer callback of
+/// nested, so code after it does not see its outcome. A refused step runs no handler and so has no frame of its own:
+/// [`FsmObserver#onStaleStep`] runs in the frame the refused step was drained from (a top-level one: in its own), so a
+/// dispatch it makes is queued behind that frame's earlier siblings. Outside any step a dispatch runs at once and then
+/// drains its frame. GUARANTEE: a top-level dispatch returns only after every step it queued is run, after the observer callback of
 /// the transition that queued it, FIFO among that step's queue, each one a full step (its own queue is drained before the
 /// next sibling). Within a drain, a step that throws stops neither its later siblings nor the rest of any enclosing queue:
 /// the drain continues, and once the queue is empty the first [Throwable] is rethrown (a checked one, which only a sneaky
@@ -225,20 +227,39 @@ public final class Fsm<S extends FsmState<S, E>, E> {
     private void runAndDrain(Step<E> step) {
         Queue<Step<E>> pending = new ArrayDeque<>();
 
-        startStep(step, pending);
+        runAndDrain(step, pending, pending);
+    }
+
+    /// `drained` is the queue `step` was taken from: where a refusal's observer dispatches are queued, behind
+    /// `drained`'s earlier siblings like any callback's dispatch. A top-level step has no such queue and reports into
+    /// its own `pending`.
+    private void runAndDrain(Step<E> step, Queue<Step<E>> pending, Queue<Step<E>> drained) {
+        startStep(step, pending, drained);
         drain(pending);
     }
 
     /// The one start check: every step, a top-level one or a drained one, starts here. A step whose origin is not
-    /// current at this read runs no handler and is reported through [`FsmObserver#onStaleStep`].
-    private void startStep(Step<E> step, Queue<Step<E>> pending) {
+    /// current at this read runs no handler and is reported through [`FsmObserver#onStaleStep`] (see [#reportStale]).
+    private void startStep(Step<E> step, Queue<Step<E>> pending, Queue<Step<E>> drained) {
         var entered = currentState.get();
 
         if (isCurrent(entered, step.origin())) {
             handleInFrame(step, entered, pending);
         } else {
-            observer.onStaleStep(tags, step.event());
+            reportStale(step, drained);
         }
+    }
+
+    /// The refusal is reported in a fresh frame, appended to `drained` after the callback returns: the observer's
+    /// dispatches queue behind `drained`'s earlier siblings, and no [TransitionRequest] of a sibling's handler (whose
+    /// frame `drained` may be) is live while the callback runs. A callback that throws delivers none of them, as a
+    /// handler does.
+    private void reportStale(Step<E> step, Queue<Step<E>> drained) {
+        Queue<Step<E>> reported = new ArrayDeque<>();
+
+        inFrame(reported,
+                () -> observer.onStaleStep(tags, step.event()));
+        drained.addAll(reported);
     }
 
     /// An origin is current when it is none, or the lifetime of `entered` and not ended. The entry is the one read the
@@ -252,11 +273,19 @@ public final class Fsm<S extends FsmState<S, E>, E> {
     /// that throws delivers none of its queued steps: the exception propagates out of the step before the drain, so a
     /// half-run transition starts no further steps (the caller decides what a failed dispatch means).
     private void handleInFrame(Step<E> step, Entered<S> entered, Queue<Step<E>> pending) {
+        inFrame(pending,
+                () -> entered.state()
+                             .handle(step.event(),
+                                     new TransitionRequest<>(this, entered, pending, step)));
+    }
+
+    /// Run `action` with `frame` as this thread's frame; the enclosing frame comes back on every exit.
+    private void inFrame(Queue<Step<E>> frame, Runnable action) {
         var enclosing = openFrame.get();
 
-        openFrame.set(Option.some(pending));
+        openFrame.set(Option.some(frame));
         try {
-            entered.state().handle(step.event(), new TransitionRequest<>(this, entered, pending, step));
+            action.run();
         } finally {
             openFrame.set(enclosing);
         }
@@ -270,12 +299,12 @@ public final class Fsm<S extends FsmState<S, E>, E> {
     /// the scheduler, so the ERROR line is the operator's signal.
     @Contract
     void requireFrame(Queue<Step<E>> frame) {
-        if (!inFrame(frame)) {
+        if (!isOpenFrame(frame)) {
             throw frameBreach();
         }
     }
 
-    private boolean inFrame(Queue<Step<E>> frame) {
+    private boolean isOpenFrame(Queue<Step<E>> frame) {
         return openFrame.get()
                         .filter(current -> current == frame)
                         .isPresent();
@@ -314,7 +343,7 @@ public final class Fsm<S extends FsmState<S, E>, E> {
         Option<Throwable> failure = Option.none();
 
         for (var next = pending.poll(); next != null; next = pending.poll()) {
-            failure = runRecordingFailure(next, failure);
+            failure = runRecordingFailure(next, pending, failure);
         }
 
         failure.onPresent(Fsm::rethrow);
@@ -324,9 +353,9 @@ public final class Fsm<S extends FsmState<S, E>, E> {
     /// A [VirtualMachineError] is rethrown unchanged at once: the step that raised it already restored its frame,
     /// and nothing is allocated on its path (the earlier failure, if any, is not attached).
     @SuppressWarnings("JBCT-EX-01")  // #3605 ruling: a throwing step never stops the drain; a VM error does, at once
-    private Option<Throwable> runRecordingFailure(Step<E> step, Option<Throwable> failure) {
+    private Option<Throwable> runRecordingFailure(Step<E> step, Queue<Step<E>> drained, Option<Throwable> failure) {
         try {
-            runAndDrain(step);
+            runAndDrain(step, new ArrayDeque<>(), drained);
 
             return failure;
         } catch (VirtualMachineError vmError) {
