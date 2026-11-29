@@ -5,7 +5,6 @@
 package org.pragmatica.aether.environment.docker;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.environment.EnvironmentError;
@@ -1098,19 +1097,6 @@ class DockerComputeProviderTest {
                     .onFailure(DockerComputeProviderTest::assertProvisionFailedError);
         }
 
-        /// TRIPWIRE: today the no-such-container text is flattened into ProvisionFailed. When #3413 P8d lands, delete this test and
-        /// enable `instanceStatus_noSuchContainerText_isInstanceNotFound` beside it.
-        @Test
-        void instanceStatus_noSuchContainerText_tripwire_isProvisionFailedToday() {
-            testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException(NO_SUCH_CONTAINER)).promise();
-
-            provider.instanceStatus(new InstanceId("gone"))
-                    .await()
-                    .onSuccess(info -> assertThat(info).isNull())
-                    .onFailure(DockerComputeProviderTest::assertProvisionFailedError);
-        }
-
-        @Disabled("#3413 P8d: enable with the toStatusError change; delete the tripwire beside it")
         @Test
         void instanceStatus_noSuchContainerText_isInstanceNotFound() {
             testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException(NO_SUCH_CONTAINER)).promise();
@@ -1132,18 +1118,6 @@ class DockerComputeProviderTest {
                     .onFailure(DockerComputeProviderTest::assertProvisionFailedError);
         }
 
-        /// TRIPWIRE: today the inspect command carries no `--type`, so a network named like the container answers it.
-        /// When #3413 P8d lands, delete this test and enable `instanceStatus_inspectsContainersOnly` beside it.
-        @Test
-        void instanceStatus_inspectCommand_tripwire_hasNoTypeFilterToday() {
-            testRunner.nextResponse = Promise.success("running\t/n\tn\tabc123");
-
-            provider.instanceStatus(new InstanceId("n")).await();
-
-            assertThat(testRunner.lastCommand).doesNotContain("--type");
-        }
-
-        @Disabled("#3413 P8d: enable with the buildInspectCommand change; delete the tripwire beside it")
         @Test
         void instanceStatus_inspectsContainersOnly() {
             testRunner.nextResponse = Promise.success("running\t/n\tn\tabc123");

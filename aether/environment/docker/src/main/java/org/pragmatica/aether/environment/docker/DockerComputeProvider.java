@@ -314,6 +314,8 @@ public record DockerComputeProvider(DockerCommandRunner runner, DockerConfig con
                                                                          + "refusing to touch a container on a shared Docker host"));
     }
 
+    private static final String NO_SUCH_CONTAINER = "No such container: ";
+
     private static final Cause LIST_SCOPE_UNKNOWN = EnvironmentError.listInstancesFailed(new IllegalStateException("no cluster scope known (neither the provider config nor AETHER_CLUSTER_NAME names one); "
                                                                                                                   + "refusing to list containers of a shared Docker host"));
 
@@ -323,7 +325,7 @@ public record DockerComputeProvider(DockerCommandRunner runner, DockerConfig con
 
         return runner.execute(command)
                      .map(output -> parseInspectOutput(output, instanceId))
-                     .mapError(DockerComputeProvider::toProvisionError);
+                     .mapError(cause -> toStatusError(instanceId, cause));
     }
 
     @Override
@@ -655,6 +657,8 @@ public record DockerComputeProvider(DockerCommandRunner runner, DockerConfig con
     private static List<String> buildInspectCommand(InstanceId instanceId) {
         return List.of("docker",
                        "inspect",
+                       "--type",
+                       "container",
                        "--format",
                        "{{.State.Status}}\t{{.Name}}\t{{.Config.Hostname}}\t{{.Id}}\t"
                       + "{{with index .Config.Labels \"aether.cluster\"}}{{.}}{{end}}\t"
@@ -810,6 +814,18 @@ public record DockerComputeProvider(DockerCommandRunner runner, DockerConfig con
         }
 
         return EnvironmentError.provisionFailed(new RuntimeException(cause.message()));
+    }
+
+    /// #3413 P8d: `docker inspect --type container <id>` answers an absent container with `No such container: <id>` (exit 1), which is
+    /// the daemon's answer, not a failure to ask, so it maps to [EnvironmentError.InstanceNotFound]; any other failure (daemon
+    /// unreachable, permission) stays a [EnvironmentError.ProvisionFailed]. The text is [unverified: Docker CLI versions other than
+    /// those DockerInstanceStatusDaemonTest records].
+    private static EnvironmentError toStatusError(InstanceId instanceId, Cause cause) {
+        if (cause.message().contains(NO_SUCH_CONTAINER + instanceId.value())) {
+            return EnvironmentError.instanceNotFound(instanceId);
+        }
+
+        return toProvisionError(cause);
     }
 
     private static EnvironmentError toTerminateError(InstanceId instanceId, Cause cause) {
