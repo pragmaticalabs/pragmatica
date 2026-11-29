@@ -55,8 +55,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// proposal's success and failure callbacks) runs its WHOLE body as one task of the node's serial executor.
 ///
 /// Round-3 ruling (know 6c68615e20, item 1): such a callback enters the node order through ONE path,
-/// a method on the state's `EpisodeHandle` (`serialized(...)`, #3846 round 2: the context offers no executor path); `EpisodeHandle#dispatch` is for already-confined code and has no queueing path of its own. This census
-/// has one behaviour row per handle `serialized(` site of leader main. Round-4 ruling (know 4c954b1c5d): a NEW unwrapped site
+/// a method on the state's `EpisodeHandle` (`serialized(...)` for a body that is not one event; `schedule`,
+/// `scheduleAtFixedRate` and `onResult` for one that is; #3846 round 2, A10: the context offers no executor path);
+/// `EpisodeHandle#dispatch` is for already-confined code and has no queueing path of its own. This census has one
+/// behaviour row per timer of leader main (the state's own timers are the step events `PollDue`, `ObservationDue` and
+/// `LeaseCheckDue` since #3846 L3a). Round-4 ruling (know 4c954b1c5d): a NEW unwrapped site
 /// is caught by enforcement, not by a count of the source: every leader dispatch goes through
 /// [LeaderElectionContext#dispatchConfined], which refuses a caller off the drainer ([LeaderDispatchConfinementTest]).
 /// What the `serialized` wrap adds beyond that is that the callback's READS (the KV leader, the ping freshness, the
@@ -172,7 +175,7 @@ class LeaderTimerSerialCensusTest {
     }
 
     /// `arm` runs on the test thread while the drainer is held and returns the cleanup that cancels what it armed.
-    /// #3809: a state's timer ticks act only while that state is the FSM's current one ([LeaderElectionContext.EpisodeHandle#serialized(Runnable)]),
+    /// #3809: a state's timer ticks act only while that state is the FSM's current one (the start check of its origin, [LeaderElectionContext.EpisodeHandle#schedule]),
     /// so a case whose timer a state arms makes that state the FSM's `initial` (the Fsm runs no `onEntry` for it): the test
     /// enters it ([#enterInitialState]) with the lifetime of the initial entry, and the state arms in its entry hook.
     record Case(Timings timings,
