@@ -142,6 +142,11 @@ final class LedgerIssuerHarness {
         return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), token, Origin.OPERATOR, started, Option.none());
     }
 
+    /// An entry of the given origin: a withdrawal END ends only an entry of its issuer's origin (G27), so a clear needs the manager's.
+    static OpenDrain openBy(NodeId target, long token, boolean started, Origin origin) {
+        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), token, origin, started, Option.none());
+    }
+
     static DrainLedger ledgerOf(OpenDrain... queue) {
         return DrainLedger.drainLedger(List.of(queue), List.of());
     }

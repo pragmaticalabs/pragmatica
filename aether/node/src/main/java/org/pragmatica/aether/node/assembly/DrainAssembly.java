@@ -45,7 +45,6 @@ import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.DuplicateOpenEntry;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceDetector;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
@@ -59,7 +58,6 @@ import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushObserver;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -358,25 +356,12 @@ public sealed interface DrainAssembly {
                                                       sink::inFlight);
     }
 
-    /// The operator's ACCEPT. A target that already has an open entry with the same (or an UNKNOWN) process token is answered "already
-    /// accepted" (D1 section 1.3 step 3): the ledger holds an entry of the target, the first accept's id stays and no second entry is
-    /// appended. Marked guess (the memo's [FencedDrainSink] has no production caller and no ACCEPT path, so the answer lives at this seam):
-    /// the entry may have another origin (the manager's), and the repeat is still answered success; what would settle it is a ruling on
-    /// whether an operator's repeat against a manager entry is a refusal. Every other refusal still fails the request.
     private static Promise<Unit> operatorAccept(DrainLedgerWriter writer, DrainRoster roster, NodeId target) {
         return writer.accept(target,
                              Origin.OPERATOR,
                              AcceptId.acceptId(UUID.randomUUID()),
                              roster.roleOf(target),
-                             roster::budget)
-                     .fold(answer -> answer.fold(DrainAssembly::alreadyAccepted,
-                                                 _ -> Promise.unitPromise()));
-    }
-
-    private static Promise<Unit> alreadyAccepted(Cause cause) {
-        return cause instanceof DuplicateOpenEntry
-               ? Promise.unitPromise()
-               : cause.promise();
+                             roster::budget);
     }
 
     /// #2063, #2315: an operator drain target stays in the leader's `DrainCommandRegistry` until the drain that set it is done or

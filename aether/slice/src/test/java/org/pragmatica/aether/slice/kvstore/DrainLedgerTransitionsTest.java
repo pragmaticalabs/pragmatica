@@ -71,6 +71,11 @@ class DrainLedgerTransitionsTest {
         return DrainLedger.drainLedger(queue, ends);
     }
 
+    /// An unstarted entry of `origin`: a withdrawal kind ends only an entry of its issuer's origin (G27).
+    private static OpenDrain openBy(NodeId target, long token, Origin origin) {
+        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), token, origin, false, Option.none());
+    }
+
     private static DrainLedger startedAThenB() {
         return ledger(List.of(open(A, TOKEN_A, true), open(B, TOKEN_B, false)), List.of());
     }
@@ -303,7 +308,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void end_ofAnUnstartedEntry_dequeuesCancelled_forEveryKind() {
         for (var kind : EndKind.values()) {
-            var expected = startedAThenB();
+            var expected = ledger(List.of(open(A, TOKEN_A, true), openBy(B, TOKEN_B, kind.withdrawnBy().or(Origin.OPERATOR))), List.of());
             var result = run(expected, Input.End.end(B, kind));
 
             assertThat(nextOf(result).queue()).as("kind %s", kind).extracting(OpenDrain::target).containsExactly(A);

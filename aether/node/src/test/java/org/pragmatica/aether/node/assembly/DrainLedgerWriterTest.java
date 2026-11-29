@@ -27,9 +27,13 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.Test;
 
@@ -110,6 +114,31 @@ class DrainLedgerWriterTest {
                                    none());
     }
 
+    private static OpenDrain openBy(NodeId target, long token, Origin origin, boolean started) {
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   token,
+                                   origin,
+                                   started,
+                                   started
+                                   ? some(ReportedInstance.reportedInstance("aws", "i-1").unwrap())
+                                   : none());
+    }
+
+    private static Option<Cause> failureOf(Result<Unit> result) {
+        return result.fold(cause -> some(cause), _ -> none());
+    }
+
+    private static Result<Unit> acceptAs(Fixture fixture, Origin origin) {
+        return fixture.writer()
+                      .accept(A,
+                              origin,
+                              AcceptId.acceptId(UUID.randomUUID()),
+                              TargetRole.CORE,
+                              () -> ROOMY)
+                      .await();
+    }
+
     private static DrainLedger ledgerOf(OpenDrain... entries) {
         return DrainLedger.drainLedger(List.of(entries), List.of());
     }
@@ -176,7 +205,7 @@ class DrainLedgerWriterTest {
     @Test
     void end_ofAnUnstartedEntry_commitsTheLedgerWithTheEntryEnded() {
         var fixture = new Fixture();
-        var committed = ledgerOf(open(A, TOKEN_A));
+        var committed = ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false));
 
         fixture.ledger.set(some(committed));
         var result = fixture.writer().end(A, EndKind.CLEARED).await();
@@ -190,15 +219,124 @@ class DrainLedgerWriterTest {
     }
 
     @Test
-    void end_withNoEntryForTheTarget_isRefusedWithoutACommit() {
+    void end_withNoEntryForTheTarget_succeedsWithoutACommit() {
         var fixture = new Fixture();
 
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
         var result = fixture.writer().end(A, EndKind.CLEARED).await();
 
-        assertThat(result.isFailure()).as("G28: Unchanged is a refusal for END as for ACCEPT").isTrue();
-        result.onFailure(cause -> assertThat(cause).isInstanceOf(DrainLedgerWriter.Failure.NotHeld.class));
+        assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.commands).as("a step that changes nothing commits nothing").isEmpty();
+    }
+
+    // ---- G28 r2/r3: the answer is decided by what the ledger holds, so a replay is a success
+
+    @Test
+    void g28_endCleared_twiceOnTheManagersEntry_theSecondSucceedsWithoutACommit() {
+        var fixture = new Fixture();
+
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false))));
+        var first = fixture.writer().end(A, EndKind.CLEARED).await();
+
+        fixture.ledger.set(some(fixture.committedReplacement(0)));
+        var second = fixture.writer().end(A, EndKind.CLEARED).await();
+
+        assertThat(first.isSuccess()).isTrue();
+        assertThat(second.isSuccess()).as("the retried clear reads no entry of the manager's: its request is not in the ledger").isTrue();
+        assertThat(fixture.commands).as("only the first clear commits").hasSize(1);
+    }
+
+    @Test
+    void g28_end_onAStartedEntry_isRefused_forAFactKindAndForTheWithdrawal() {
+        var fixture = new Fixture();
+
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, true))));
+        var cleared = failureOf(fixture.writer().end(A, EndKind.CLEARED).await());
+        var departed = failureOf(fixture.writer().end(A, EndKind.DEPARTED).await());
+
+        assertThat(cleared).as("a started entry of the issuer's origin is still open").isPresent();
+        assertThat(departed).as("a started entry is open").isPresent();
+        assertThat(cleared.unwrap()).isInstanceOf(Failure.NotHeld.class);
+        assertThat(cleared.unwrap().message()).contains("End").contains(A.id());
+        assertThat(fixture.commands).isEmpty();
+    }
+
+    @Test
+    void g28_endCleared_onAnOperatorsUnstartedEntry_succeedsAndTheEntryStays() {
+        var fixture = new Fixture();
+        var committed = ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false));
+
+        fixture.ledger.set(some(committed));
+        var result = fixture.writer().end(A, EndKind.CLEARED).await();
+
+        assertThat(result.isSuccess()).as("the manager's request is not in the ledger: nothing of it is held open").isTrue();
+        assertThat(fixture.commands).isEmpty();
+        assertThat(fixture.ledger.get().unwrap()).as("G27: the operator's drain stays").isEqualTo(committed);
+    }
+
+    @Test
+    void g28_endOfAFactKind_onAnUnstartedEntryOfAnyOrigin_commits_asBefore() {
+        var fixture = new Fixture();
+
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false))));
+        var result = fixture.writer().end(A, EndKind.DEPARTED).await();
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(fixture.committedReplacement(0).queue()).isEmpty();
+    }
+
+    @Test
+    void g28_accept_replayWithTheSameTokenAndOrigin_succeedsWithoutASecondEntry() {
+        var fixture = new Fixture();
+        var committed = ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false));
+
+        fixture.tokens.admit(A, TOKEN_A);
+        fixture.ledger.set(some(committed));
+        var result = acceptAs(fixture, Origin.OPERATOR);
+
+        assertThat(result.isSuccess()).as("already accepted").isTrue();
+        assertThat(fixture.commands).isEmpty();
+        assertThat(fixture.ledger.get().unwrap()).isEqualTo(committed);
+    }
+
+    @Test
+    void g28_accept_againstAnEntryOfAnotherOrigin_isRefusedAsOpenEntryOfAnotherOrigin() {
+        var fixture = new Fixture();
+
+        fixture.tokens.admit(A, TOKEN_A);
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false))));
+        var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
+
+        assertThat(failure).isPresent();
+        assertThat(failure.unwrap()).isInstanceOf(Failure.OpenEntryOfAnotherOrigin.class);
+        assertThat(fixture.commands).isEmpty();
+    }
+
+    @Test
+    void g28_accept_againstAnEntryWithAnUnknownToken_isRefused_aReplayCannotBeToldFromAnotherProcess() {
+        var fixture = new Fixture();
+
+        fixture.tokens.admit(A, TOKEN_A);
+        fixture.ledger.set(some(ledgerOf(openBy(A, 0L, Origin.OPERATOR, false))));
+        var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
+
+        assertThat(failure).isPresent();
+        assertThat(failure.unwrap()).isInstanceOf(Failure.NotHeld.class);
+        assertThat(fixture.commands).isEmpty();
+    }
+
+    @Test
+    void g28_accept_aKnownDifferentTokenAgainstAStartedHead_isRefused_andNamesTheInput() {
+        var fixture = new Fixture();
+
+        fixture.tokens.admit(A, TOKEN_B);
+        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, true))));
+        var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
+
+        assertThat(failure).isPresent();
+        assertThat(failure.unwrap()).isInstanceOf(Failure.NotHeld.class);
+        assertThat(failure.unwrap().message()).contains("Accept").contains(A.id());
+        assertThat(fixture.commands).isEmpty();
     }
 
     @Test

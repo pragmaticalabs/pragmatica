@@ -32,7 +32,6 @@ import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
-import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -47,9 +46,8 @@ import org.pragmatica.lang.utils.Causes;
 ///
 /// ACCEPT resolves the target's process token from [BootTokens] here and nowhere else (G24.4). The token is non-optional: a target with no
 /// recorded token (`0`) is refused as a failed [Promise], and nothing is committed. A step whose precondition does not hold on the ledger
-/// (the transition function refused it) fails with that refusal; a step that changes nothing (`Unchanged`: an ACCEPT against a started
-/// head, an END with no entry it may end) fails with [Failure.NotHeld] and commits nothing (G28: the answer "done" claims the ledger now
-/// holds the input, and `Unchanged` means it does not; a caller decides what the refusal means).
+/// (the transition function refused it) fails with that refusal; a step that changes nothing (an END with no unstarted entry) succeeds
+/// without a commit.
 ///
 /// A request succeeds only when its transaction is committed; it is never reported as done while the commit is in flight or refused.
 ///
@@ -87,13 +85,6 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
             }
         }
 
-        /// The transition function answered `Unchanged` (G28): the ledger does not hold the input, so the request is refused. `input` is the
-        /// step's kind (`Accept`, `End`), `target` the node it named.
-        record NotHeld(String input, NodeId target, String message) implements Failure {
-            static final Fn2<NotHeld, String, NodeId> FACTORY = Causes.forTwoValues("Drain ledger %s for node %s was refused: the ledger does not hold it",
-                                                                                    NotHeld::new);
-        }
-
         /// The apply seam refused a transaction for a reason a re-read does not cure.
         record Refused(RefusalKind kind, String message) implements Failure {
             static final Fn1<Refused, RefusalKind> FACTORY = Causes.forOneValue("Drain ledger transaction refused: %s",
@@ -115,7 +106,6 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     private enum Verdict {
         COMMITTED,
-        UNCHANGED,
         CONTENDED
     }
 
@@ -172,19 +162,17 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number) {
         var expected = ledger.get();
-        var step = input.get();
 
-        return DrainLedger.apply(expected, step)
+        return DrainLedger.apply(expected,
+                                 input.get())
                           .async()
                           .flatMap(transition -> submit(target, expected, transition))
-                          .flatMap(verdict -> settle(verdict, target, step, input, number));
+                          .flatMap(verdict -> settle(verdict, target, input, number));
     }
 
-    private Promise<Unit> settle(Verdict verdict, NodeId target, Input step, Supplier<Input> input, int number) {
+    private Promise<Unit> settle(Verdict verdict, NodeId target, Supplier<Input> input, int number) {
         return switch (verdict) {
             case COMMITTED -> Promise.unitPromise();
-            case UNCHANGED -> Failure.NotHeld.FACTORY.apply(step.getClass().getSimpleName(),
-                                                            target).promise();
             case CONTENDED -> number < MAX_ATTEMPTS
                               ? attempt(target, input, number + 1)
                               : Failure.Contended.FACTORY.apply(target).promise();
@@ -193,7 +181,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     private Promise<Verdict> submit(NodeId target, Option<DrainLedger> expected, Transition transition) {
         return switch (transition) {
-            case Transition.Unchanged _ -> mirrored(target, expected, Promise.success(Verdict.UNCHANGED));
+            case Transition.Unchanged _ -> mirrored(target, expected, Promise.success(Verdict.COMMITTED));
             case Transition.Next next -> authority.get().fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
                                                               leader -> mirrored(target,
                                                                                  Option.some(next.next()),
@@ -203,12 +191,12 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     /// Makes the registry mirror match `answered`, the ledger as the request left it, once `verdict` says the ledger answered.
     private Promise<Verdict> mirrored(NodeId target, Option<DrainLedger> answered, Promise<Verdict> verdict) {
-        return verdict.onSuccess(answer -> mirrorIfAnswered(answer, target, answered));
+        return verdict.onSuccess(answer -> mirrorIfCommitted(answer, target, answered));
     }
 
     @Contract
-    private void mirrorIfAnswered(Verdict verdict, NodeId target, Option<DrainLedger> answered) {
-        if (verdict != Verdict.CONTENDED) {
+    private void mirrorIfCommitted(Verdict verdict, NodeId target, Option<DrainLedger> answered) {
+        if (verdict == Verdict.COMMITTED) {
             openEntry(answered, target).onPresent(entry -> registry.requestDrain(target,
                                                                                  requesterOf(entry.origin())))
                      .onEmpty(() -> registry.clearEndedLife(target, Long.MAX_VALUE));

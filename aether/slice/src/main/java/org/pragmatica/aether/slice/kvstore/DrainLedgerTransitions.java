@@ -92,22 +92,21 @@ public interface DrainLedgerTransitions {
     ///
     /// A fact kind (DEPARTED, DEAD, IDENTITY_REMOVED, INCARNATION_CHANGED) is a fact about the node and ends an unstarted entry of any origin.
     /// A withdrawal kind is an issuer taking back its own request, so [#withdrawnBy] names that issuer and the END ends only an entry of that
-    /// origin (G27: the manager's clear never ends an operator's drain of the same node, #2315). REPLACEMENT_ENDED's issuer is set when the
-    /// REPLACEMENT caller exists (B5), until then it ends like a fact kind.
+    /// origin (G27: the manager's clear never ends an operator's drain of the same node, #2315). REPLACEMENT_ENDED is a fact kind until the
+    /// REPLACEMENT caller exists (B5); `EndKindNoCallerScanTest` goes red when one is added, and B5 then classifies it.
     enum EndKind {
-        CLEARED(some(Origin.MANAGER)),
-        REPLACEMENT_ENDED(none()),
-        DEPARTED(none()),
-        DEAD(none()),
-        IDENTITY_REMOVED(none()),
-        INCARNATION_CHANGED(none());
-        private final Option<Origin> withdrawnBy;
-        EndKind(Option<Origin> withdrawnBy) {
-            this.withdrawnBy = withdrawnBy;
-        }
-        /// The only origin whose entry this kind may end; empty for a fact kind.
+        CLEARED,
+        REPLACEMENT_ENDED,
+        DEPARTED,
+        DEAD,
+        IDENTITY_REMOVED,
+        INCARNATION_CHANGED;
+        /// The only origin whose entry this kind may end; empty for a fact kind. No default: a new kind must be classified to compile.
         public Option<Origin> withdrawnBy() {
-            return withdrawnBy;
+            return switch (this) {
+                case CLEARED -> some(Origin.MANAGER);
+                case REPLACEMENT_ENDED, DEPARTED, DEAD, IDENTITY_REMOVED, INCARNATION_CHANGED -> none();
+            };
         }
     }
 

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.consensus.drain.EndCause;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -20,6 +21,7 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.open;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.openBy;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 
 /// #3413 P11a lane A wrote the issuer-path reds as tripwire pairs; lane B turned them green and deleted the tripwires (B3+B6 the writer,
@@ -84,8 +86,8 @@ class LedgerIssuerRedsTest {
     @Test
     void r3Section4_6_clearRacingAnAuthorize_leavesTheStartedHead() {
         var h = new LedgerIssuerHarness();
-        var unstarted = ledgerOf(open(A, T_LEADER_VIEW, false), open(B, 8L, false));
-        var authorized = ledgerOf(open(A, T_LEADER_VIEW, true), open(B, 8L, false));
+        var unstarted = ledgerOf(openBy(A, T_LEADER_VIEW, false, Origin.MANAGER), open(B, 8L, false));
+        var authorized = ledgerOf(openBy(A, T_LEADER_VIEW, true, Origin.MANAGER), open(B, 8L, false));
 
         h.admitted(A, T_LEADER_VIEW);
         h.commit(Option.none(), unstarted);
@@ -101,14 +103,14 @@ class LedgerIssuerRedsTest {
     @Test
     void r3Section4_6_authorizeAfterACommittedClear_isRefused_andTheTargetNeverStarts() {
         var h = new LedgerIssuerHarness();
-        var unstarted = ledgerOf(open(A, T_LEADER_VIEW, false), open(B, 8L, false));
+        var unstarted = ledgerOf(openBy(A, T_LEADER_VIEW, false, Origin.MANAGER), open(B, 8L, false));
 
         h.admitted(A, T_LEADER_VIEW);
         h.commit(Option.none(), unstarted);
         h.topologyDrains().clear(A);
 
         assertThat(queueTargets(h.ledger())).as("A left the queue").containsExactly(B);
-        assertThat(h.commit(Option.option(unstarted), ledgerOf(open(A, T_LEADER_VIEW, true), open(B, 8L, false))))
+        assertThat(h.commit(Option.option(unstarted), ledgerOf(openBy(A, T_LEADER_VIEW, true, Origin.MANAGER), open(B, 8L, false))))
                 .as("an AUTHORIZE built on the pre-clear ledger is refused EXPECTED").isFalse();
         assertThat(h.ledger().unwrap().ends()).as("the clear is recorded as CANCELLED, not authorized")
                                               .anySatisfy(end -> {
@@ -134,6 +136,21 @@ class LedgerIssuerRedsTest {
         assertThat(h.port().request(A).await().isSuccess()).as("answered already accepted").isTrue();
         assertThat(queueTargets(h.ledger())).as("A is named once").containsExactly(A);
         assertThat(h.ledger().unwrap().queue().getFirst().acceptId()).as("the first accept's id stays").isEqualTo(first.acceptId());
+    }
+
+    /// G27 r2 (1): an entry has ONE origin. The operator's ACCEPT against the manager's open entry is refused, never answered as its own, and the
+    /// entry stays the manager's (reversible marked guess: the alternative transfers the entry to OPERATOR).
+    @Test
+    void anOperatorAccept_againstTheManagersOpenEntry_isRefused_andTheEntryStaysTheManagers() {
+        var h = new LedgerIssuerHarness();
+
+        h.admitted(A, T_LEADER_VIEW);
+        assertThat(h.topologyDrains().request(A).await().isSuccess()).isTrue();
+
+        var first = h.ledger().unwrap().queue().getFirst();
+
+        assertThat(h.port().request(A).await().isFailure()).as("the operator never believes the manager's entry is its own").isTrue();
+        assertThat(h.ledger().unwrap().queue()).singleElement().isEqualTo(first);
     }
 
     // ---- the two-accept budget race (r3:119-121) ----
