@@ -20,6 +20,7 @@ postgres:16 aether/db-migrations,aether/pg-tools/pg-codegen,aether/resource/db-a
 postgres:16-alpine aether/aether-deployment
 mysql:8.0 aether/db-migrations,aether/pg-tools/sql-splitter,aether/aether-deployment!
 localstack/localstack:3.8 aether/environment/aws
+alpine:3.20 aether/environment/docker  # named by DockerInstanceStatusDaemonTest (#3413 P8d): a sleeping container the real daemon is asked about
 edoburu/pgbouncer:v1.26.1-p0 aether/db-migrations
 apache/kafka:4.1.0 integrations/kafka-client
 redis:7 integrations/net/redis  # named by Redis7ContractTest.image() (#3646)

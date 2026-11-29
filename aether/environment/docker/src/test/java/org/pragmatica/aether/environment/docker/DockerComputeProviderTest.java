@@ -5,6 +5,7 @@
 package org.pragmatica.aether.environment.docker;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.environment.EnvironmentError;
@@ -36,6 +37,9 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 class DockerComputeProviderTest {
 
     private static final DockerConfig CONFIG = DockerConfig.dockerConfig().unwrap();
+    // Docker 29.2.1 texts [unverified: other CLI versions, #3413 G18]; the real-daemon test records the version it ran against.
+    private static final String NO_SUCH_CONTAINER = "Docker command failed (exit 1): []\nError response from daemon: No such container: gone";
+    private static final String DAEMON_UNREACHABLE = "Docker command failed (exit 1): Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
 
     /// `docker inspect` output reporting a RUNNING container, as parsed by
     /// `parseInspectOutput`: `{{.State.Status}}\t{{.Name}}\t{{.Config.Hostname}}\t{{.Id}}`.
@@ -1073,14 +1077,81 @@ class DockerComputeProviderTest {
                     .onSuccess(info -> assertThat(info.status()).isEqualTo(InstanceStatus.RUNNING));
         }
 
+        /// #3413 P8d hop 1 — a daemon that cannot be reached is a failure to ask, never an answer about the container.
         @Test
-        void instanceStatus_failure_mapsToEnvironmentError() {
-            testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException("no such container")).promise();
+        void instanceStatus_daemonUnreachable_staysProvisionFailed() {
+            testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException(DAEMON_UNREACHABLE)).promise();
 
             provider.instanceStatus(new InstanceId("missing"))
                     .await()
                     .onSuccess(info -> assertThat(info).isNull())
                     .onFailure(DockerComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Test
+        void instanceStatus_otherFailure_staysProvisionFailed() {
+            testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException("permission denied while trying to connect to the Docker daemon socket")).promise();
+
+            provider.instanceStatus(new InstanceId("missing"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(DockerComputeProviderTest::assertProvisionFailedError);
+        }
+
+        /// TRIPWIRE: today the no-such-container text is flattened into ProvisionFailed. When #3413 P8d lands, delete this test and
+        /// enable `instanceStatus_noSuchContainerText_isInstanceNotFound` beside it.
+        @Test
+        void instanceStatus_noSuchContainerText_tripwire_isProvisionFailedToday() {
+            testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException(NO_SUCH_CONTAINER)).promise();
+
+            provider.instanceStatus(new InstanceId("gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(DockerComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Disabled("#3413 P8d: enable with the toStatusError change; delete the tripwire beside it")
+        @Test
+        void instanceStatus_noSuchContainerText_isInstanceNotFound() {
+            testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException(NO_SUCH_CONTAINER)).promise();
+
+            provider.instanceStatus(new InstanceId("gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertThat(cause).isEqualTo(EnvironmentError.instanceNotFound(new InstanceId("gone"))));
+        }
+
+        /// The text of another container's absence does not answer for this id.
+        @Test
+        void instanceStatus_noSuchContainerTextForAnotherName_staysProvisionFailed() {
+            testRunner.nextResponse = new DockerError.CommandExecutionFailed(new RuntimeException("Error response from daemon: No such container: other")).promise();
+
+            provider.instanceStatus(new InstanceId("gone"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(DockerComputeProviderTest::assertProvisionFailedError);
+        }
+
+        /// TRIPWIRE: today the inspect command carries no `--type`, so a network named like the container answers it.
+        /// When #3413 P8d lands, delete this test and enable `instanceStatus_inspectsContainersOnly` beside it.
+        @Test
+        void instanceStatus_inspectCommand_tripwire_hasNoTypeFilterToday() {
+            testRunner.nextResponse = Promise.success("running\t/n\tn\tabc123");
+
+            provider.instanceStatus(new InstanceId("n")).await();
+
+            assertThat(testRunner.lastCommand).doesNotContain("--type");
+        }
+
+        @Disabled("#3413 P8d: enable with the buildInspectCommand change; delete the tripwire beside it")
+        @Test
+        void instanceStatus_inspectsContainersOnly() {
+            testRunner.nextResponse = Promise.success("running\t/n\tn\tabc123");
+
+            provider.instanceStatus(new InstanceId("n")).await();
+
+            assertThat(testRunner.lastCommand).containsSubsequence("inspect", "--type", "container");
+            assertThat(testRunner.lastCommand.getLast()).isEqualTo("n");
         }
     }
 
