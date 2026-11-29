@@ -68,6 +68,11 @@ public final class DrainProcedure {
     private static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
     /// The default hold answer: today's quiesced exit, until a source is bound.
     private static final Supplier<HoldAnswer> NOT_HELD = () -> HoldAnswer.NOT_HELD;
+
+    /// The push-settled emitter of the factories that carry no node-reported-state holder: they exist for tests and hosts with no
+    /// holder to latch. Production builds through the hold-aware factory, where the emitter is a required argument.
+    private static final Runnable NO_PUSH_SETTLED = () -> {};
+
     /// How long before the grace deadline the departure legs must resolve (#2034): time to log the outcome and reach the
     /// quiesced-fork exit before the grace fork forces it. [taste, marked: settle by forge drain timings]
     static final TimeSpan HALT_SLACK = timeSpan(1).seconds();
@@ -92,6 +97,9 @@ public final class DrainProcedure {
     /// UNKNOWN forgo it for good (the answer is never re-read) and only the grace fork exits. The grace fork never reads it,
     /// as it ignores both flags above. Every factory but the hold-aware one defaults it to NOT_HELD.
     private final Supplier<HoldAnswer> holdAnswer;
+    /// Invoked once, from [#onPushSettled], after the outcome is recorded and before the quiesced-exit check: the node's
+    /// `SETTLED` report (#3413 P6) is set here, and from no other path. Total by contract (a holder latch).
+    private final Runnable pushSettledEmitter;
     private final AtomicReference<DrainState> state = new AtomicReference<>(DrainState.INACTIVE);
     /// Why this node is draining, set by the single winning [#initiate] BEFORE anything the drain triggers
     /// (the drainee's consensus going passive happens synchronously inside it). Null until initiated.
@@ -116,7 +124,8 @@ public final class DrainProcedure {
                            Function<DrainWindow, Promise<DepartureOutcome>> departurePush,
                            Runnable jvmExit,
                            TimeSpan drainTimeout,
-                           Supplier<HoldAnswer> holdAnswer) {
+                           Supplier<HoldAnswer> holdAnswer,
+                           Runnable pushSettledEmitter) {
         this.tracker = tracker;
         this.swimLeaveEmitter = swimLeaveEmitter;
         this.drainInitiatedEmitter = drainInitiatedEmitter;
@@ -124,6 +133,7 @@ public final class DrainProcedure {
         this.jvmExit = jvmExit;
         this.drainTimeout = drainTimeout;
         this.holdAnswer = holdAnswer;
+        this.pushSettledEmitter = pushSettledEmitter;
     }
 
     /// Canonical factory. Production wiring passes
@@ -141,7 +151,8 @@ public final class DrainProcedure {
                                   NO_DEPARTURE_PUSH,
                                   jvmExit,
                                   drainTimeout,
-                                  NOT_HELD);
+                                  NOT_HELD,
+                                  NO_PUSH_SETTLED);
     }
 
     /// Factory variant that additionally takes a best-effort `drainInitiatedEmitter`, invoked once
@@ -159,7 +170,8 @@ public final class DrainProcedure {
                                   NO_DEPARTURE_PUSH,
                                   jvmExit,
                                   DEFAULT_DRAIN_TIMEOUT,
-                                  NOT_HELD);
+                                  NOT_HELD,
+                                  NO_PUSH_SETTLED);
     }
 
     /// Production factory (issue #427) that additionally takes a bounded, best-effort
@@ -196,7 +208,8 @@ public final class DrainProcedure {
                                   completedAfter(departurePush),
                                   jvmExit,
                                   drainTimeout,
-                                  NOT_HELD);
+                                  NOT_HELD,
+                                  NO_PUSH_SETTLED);
     }
 
     /// The #2034 production factory: the departure push receives the [DrainWindow] (absolute deadline, drain start, halt flag)
@@ -228,24 +241,28 @@ public final class DrainProcedure {
                                   departurePush,
                                   jvmExit,
                                   drainTimeout,
-                                  NOT_HELD);
+                                  NOT_HELD,
+                                  NO_PUSH_SETTLED);
     }
 
     /// The hold-aware factory (D1 C3): as the #2034 factory with the default drain grace window, plus the [HoldAnswer] source
-    /// consulted at the quiesced exit. The existing factories keep today's behaviour (NOT_HELD).
+    /// consulted at the quiesced exit, and the `pushSettledEmitter` run when the departure push settles (required: the node's
+    /// `SETTLED` report hangs on it). The existing factories keep today's behaviour (NOT_HELD, no emitter).
     public static DrainProcedure drainProcedure(InFlightRequestTracker tracker,
                                                 Runnable swimLeaveEmitter,
                                                 Consumer<DrainReason> drainInitiatedEmitter,
                                                 Function<DrainWindow, Promise<DepartureOutcome>> departurePush,
                                                 Runnable jvmExit,
-                                                Supplier<HoldAnswer> holdAnswer) {
+                                                Supplier<HoldAnswer> holdAnswer,
+                                                Runnable pushSettledEmitter) {
         return drainProcedure(tracker,
                               swimLeaveEmitter,
                               drainInitiatedEmitter,
                               departurePush,
                               jvmExit,
                               DEFAULT_DRAIN_TIMEOUT,
-                              holdAnswer);
+                              holdAnswer,
+                              pushSettledEmitter);
     }
 
     /// Fully-explicit variant of the hold-aware factory with a caller-supplied drain grace window. Package-private: production
@@ -256,14 +273,16 @@ public final class DrainProcedure {
                                          Function<DrainWindow, Promise<DepartureOutcome>> departurePush,
                                          Runnable jvmExit,
                                          TimeSpan drainTimeout,
-                                         Supplier<HoldAnswer> holdAnswer) {
+                                         Supplier<HoldAnswer> holdAnswer,
+                                         Runnable pushSettledEmitter) {
         return new DrainProcedure(tracker,
                                   swimLeaveEmitter,
                                   drainInitiatedEmitter,
                                   departurePush,
                                   jvmExit,
                                   drainTimeout,
-                                  holdAnswer);
+                                  holdAnswer,
+                                  pushSettledEmitter);
     }
 
     /// A legacy push knows nothing of sole copies: whatever it settles with, the outcome is [DepartureOutcome#COMPLETED].
@@ -360,7 +379,7 @@ public final class DrainProcedure {
     }
 
     /// Departure-push settled (acks in, or its bounded window ended). Records and logs the outcome, then flips the second exit
-    /// gate, so the outcome is known before `jvmExit` runs.
+    /// gate, so the outcome is known before `jvmExit` runs. Then runs the push-settled emitter: the node reports `SETTLED`.
     private void onPushSettled(DepartureOutcome outcome) {
         departureOutcome.set(Option.some(outcome));
         if (outcome == DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK) {
@@ -369,6 +388,7 @@ public final class DrainProcedure {
         }
 
         pushSettled.set(true);
+        pushSettledEmitter.run();
         maybeExit();
     }
 

@@ -845,10 +845,9 @@ public interface SystemTags {
         pin(table, 2928, "org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue");
         pin(table, 2929, "org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue.AssignmentToken");
         pin(table, 2930, "org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointValue");
-        // #3345: the HELD report carried on the pong. Inside the dht-3345-3347 reservation 2960..2961 of wire-tag-ranges.txt.
-        pin(table, 2960, "org.pragmatica.cluster.metrics.HeldReport");
-        pin(table, 2961, "org.pragmatica.cluster.metrics.HeldEnd");
-        // #3413: the drain row. Inside the drain-3413 reservation 2962..2979 of wire-tag-ranges.txt (know d2ce3461aa);
+        // RETIRED (#3413 P6, Q3): 2960 (`org.pragmatica.cluster.metrics.HeldReport`) and 2961 (`HeldEnd`) went with the hold wire and are never
+        // reused. No pin is kept: the reservation row 2960..2961 of wire-tag-ranges.txt (marked retired) is what the gate checks a new pin against.
+        // #3413: the drain row's key. Inside the drain-3413 reservation 2962..2979 of wire-tag-ranges.txt (know d2ce3461aa);
         // 2963..2970 are P2's block (CTO ruling G9), 2971..2972 P4's, 2973..2976 P5a's; 2977..2979 are spare, given out by the CTO.
         // RETIRED 2026-11-29 (#3413 P4): `DrainCommandKey` (the per-target drain row key) was deleted, replaced by the one `DrainLedgerKey`
         // under a fresh tag. It had no production writer or reader. The pin STAYS so the tag is never reused.

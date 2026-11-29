@@ -11,11 +11,9 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
-import org.pragmatica.cluster.metrics.HeldReport;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.lang.Contract;
-import org.pragmatica.lang.Option;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -100,12 +98,6 @@ public interface ClusterSyncPongSignalFan {
     /// CDM allocation gate (later phase).
     Map<NodeId, NodeReportedState> readinessSnapshot();
 
-    /// The latest `HELD` report the node sent under the boot token its readiness entry is pinned to. Empty when the node has
-    /// no entry, its latest pong carried none, or the only report seen came under another token. Default is empty.
-    default Option<HeldReport> latestHeldReport(NodeId nodeId) {
-        return Option.none();
-    }
-
     /// Wire the callback invoked when a stuck-SYNCING entry is reaped. Default is a no-op.
     @Contract
     void onStuckSyncing(Consumer<NodeId> callback);
@@ -151,11 +143,7 @@ public interface ClusterSyncPongSignalFan {
     /// Per-node readiness entry in the leader's in-memory view. `syncCountdown` is the remaining
     /// number of SYNCING pongs tolerated before the reaper fires; it is meaningful only while
     /// `state == SYNCING`.
-    record ReadinessEntry(NodeReportedState state,
-                          long incarnation,
-                          long lastSeenNanos,
-                          int syncCountdown,
-                          Option<HeldReport> heldReport) {}
+    record ReadinessEntry(NodeReportedState state, long incarnation, long lastSeenNanos, int syncCountdown) {}
 
     final class StatefulSignalFan implements ClusterSyncPongSignalFan {
         private final LeaderManager leaderManager;
@@ -201,11 +189,6 @@ public interface ClusterSyncPongSignalFan {
         }
 
         @Override
-        public Option<HeldReport> latestHeldReport(NodeId nodeId) {
-            return Option.option(readiness.get(nodeId)).flatMap(ReadinessEntry::heldReport);
-        }
-
-        @Override
         public Map<NodeId, NodeReportedState> readinessSnapshot() {
             var snapshot = new HashMap<NodeId, NodeReportedState>();
 
@@ -244,7 +227,7 @@ public interface ClusterSyncPongSignalFan {
             var incarnation = pong.incarnation();
             var now = nowNanos.getAsLong();
             var merged = readiness.merge(sender,
-                                         freshEntry(state, incarnation, now, pong.heldReport()),
+                                         freshEntry(state, incarnation, now),
                                          (existing, incoming) -> reconcile(existing, incoming, now));
 
             maybeReap(sender, merged);
@@ -264,8 +247,7 @@ public interface ClusterSyncPongSignalFan {
             return new ReadinessEntry(incoming.state(),
                                       existing.incarnation(),
                                       now,
-                                      nextCountdown(existing, incoming.state()),
-                                      incoming.heldReport());
+                                      nextCountdown(existing, incoming.state()));
         }
 
         private static int nextCountdown(ReadinessEntry existing, NodeReportedState state) {
@@ -274,17 +256,13 @@ public interface ClusterSyncPongSignalFan {
                    : SYNC_REAP_THRESHOLD;
         }
 
-        private static ReadinessEntry freshEntry(NodeReportedState state,
-                                                 long incarnation,
-                                                 long now,
-                                                 Option<HeldReport> heldReport) {
+        private static ReadinessEntry freshEntry(NodeReportedState state, long incarnation, long now) {
             return new ReadinessEntry(state,
                                       incarnation,
                                       now,
                                       state == NodeReportedState.SYNCING
                                       ? SYNC_REAP_THRESHOLD
-                                      : 0,
-                                      heldReport);
+                                      : 0);
         }
 
         private void maybeReap(NodeId sender, ReadinessEntry entry) {

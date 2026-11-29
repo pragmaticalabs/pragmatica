@@ -171,12 +171,12 @@ class SpokesmanPingLoopTest {
             assertThat(reports.getFirst().communityEpochCounter()).isEqualTo(3L);
         }
 
-        /// A HELD pong counts as a suspected (winding-down) member exactly as a DRAINING one does.
+        /// A SETTLED pong counts as a suspected (winding-down) member exactly as a DRAINING one does.
         /// Mutation: the suspected test back to a `DRAINING` name comparison.
         @Test
-        void drainingConsumersMatchHeld_spokesmanCountsHeldAsSuspected() {
+        void drainingConsumersMatchSettled_spokesmanCountsSettledAsSuspected() {
             activateWith(List.of("pool-a"));
-            loop.onClusterSyncPong(pongWithState(GOV_A, "HELD"));
+            loop.onClusterSyncPong(pongWithState(GOV_A, "SETTLED"));
 
             assertThat(loop.currentReports().getFirst().suspectedMembers()).isEqualTo(1);
             assertThat(loop.currentReports().getFirst().healthyMembers()).isEqualTo(0);

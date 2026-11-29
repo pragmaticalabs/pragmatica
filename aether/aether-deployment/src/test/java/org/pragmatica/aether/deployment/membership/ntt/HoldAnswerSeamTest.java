@@ -189,7 +189,8 @@ class HoldAnswerSeamTest {
                                                           window -> Promise.<DepartureOutcome>promise(),
                                                           exits::incrementAndGet,
                                                           timeSpan(200).millis(),
-                                                          () -> counted(asked, HoldAnswer.HELD));
+                                                          () -> counted(asked, HoldAnswer.HELD),
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
@@ -209,7 +210,8 @@ class HoldAnswerSeamTest {
                                                           window -> push,
                                                           exits::incrementAndGet,
                                                           timeSpan(30).seconds(),
-                                                          () -> counted(asked, HoldAnswer.NOT_HELD));
+                                                          () -> counted(asked, HoldAnswer.NOT_HELD),
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().during(SETTLE)
@@ -218,6 +220,28 @@ class HoldAnswerSeamTest {
             push.succeed(DepartureOutcome.COMPLETED);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
             assertThat(asked.get()).isEqualTo(1);
+        }
+
+        /// #3413 P6: the push-settled emitter runs once, when the push settles and not before, and whatever the hold answer says.
+        /// Mutation: never run the emitter in `onPushSettled`, or run it from `initiate`.
+        @Test
+        void pushSettledEmitter_runsOnceWhenThePushSettles_evenWhenHeld() {
+            var settled = new AtomicInteger(0);
+            var push = Promise.<DepartureOutcome>promise();
+            var procedure = DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                          () -> {},
+                                                          reason -> {},
+                                                          window -> push,
+                                                          () -> {},
+                                                          () -> HoldAnswer.HELD,
+                                                          settled::incrementAndGet);
+
+            procedure.initiate(TEST_REASON);
+            await().during(SETTLE)
+                 .atMost(Duration.ofSeconds(5))
+                 .untilAsserted(() -> assertThat(settled.get()).as("no emit while the push is pending").isZero());
+            push.succeed(DepartureOutcome.COMPLETED);
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(settled.get()).isEqualTo(1));
         }
 
         private static void assertWaits(DrainProcedure procedure, AtomicInteger exits, AtomicInteger asked) {
@@ -244,7 +268,8 @@ class HoldAnswerSeamTest {
                                                  window -> Promise.success(DepartureOutcome.COMPLETED),
                                                  exits::incrementAndGet,
                                                  grace,
-                                                 answer);
+                                                 answer,
+                                                 () -> {});
         }
     }
 
@@ -261,7 +286,8 @@ class HoldAnswerSeamTest {
                                                           reason -> {},
                                                           window -> Promise.success(DepartureOutcome.COMPLETED),
                                                           exits::incrementAndGet,
-                                                          () -> Gate.counted(asked, HoldAnswer.HELD));
+                                                          () -> Gate.counted(asked, HoldAnswer.HELD),
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(asked.get()).isEqualTo(1));
@@ -278,7 +304,8 @@ class HoldAnswerSeamTest {
                                                           reason -> {},
                                                           window -> settledAt(remainingNanos, window),
                                                           () -> {},
-                                                          () -> HoldAnswer.NOT_HELD);
+                                                          () -> HoldAnswer.NOT_HELD,
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(remainingNanos.get()).isNotNull());
