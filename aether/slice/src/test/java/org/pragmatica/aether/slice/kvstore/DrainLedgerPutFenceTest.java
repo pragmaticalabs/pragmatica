@@ -35,7 +35,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// #3413 P5a, r3 Enforcer 1 (value half), red (3) first arm: with a ledger COMMITTED, a bare `Put(DrainLedgerKey, v)` through the real applier
-/// leaves the stored value unchanged and publishes no `ValuePut`, because `DrainLedger` is `LeaderAuthorized`. The key-absent arm is
+/// leaves the stored value unchanged and publishes no `ValuePut`. Two markers each drop it (the value's `LeaderAuthorized` and, since P3, the key's
+/// `LeaderAuthorizedKey`), so this red cannot tell them apart; the value marker is pinned by the replacement test below and by `DrainLedgerTest`. The key-absent arm is
 /// `DrainLedgerKeyFenceTest`'s. The in-run control puts a value under a plain key and sees the notification, so the silence is the marker's
 /// and not a router that publishes nothing.
 class DrainLedgerPutFenceTest {
@@ -81,9 +82,13 @@ class DrainLedgerPutFenceTest {
     }
 
     private boolean commit(DrainLedger ledger) {
+        return transaction(Option.none(), ledger);
+    }
+
+    private boolean transaction(Option<Object> expected, Object replacement) {
         var mutation = new KVCommand.Mutation<StructuredKey, Object>(DrainLedgerKey.INSTANCE,
-                                                                     Option.none(),
-                                                                     Option.option(ledger));
+                                                                     expected,
+                                                                     Option.option(replacement));
         var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(DrainLedgerKey.INSTANCE,
                                                                              "tx",
                                                                              LEADER,
@@ -107,5 +112,21 @@ class DrainLedgerPutFenceTest {
         assertThat(store.get(DrainLedgerKey.INSTANCE).or((Object) null)).as("the committed ledger is unchanged")
                   .isSameAs(committed);
         assertThat(published).as("a dropped put publishes nothing").isEmpty();
+    }
+
+    /// The value marker's own arm, which the key marker does not cover: a leader transaction may not replace a committed ledger with a value
+    /// that carries no marker (the fence-drop arm of `staleKind`). A bare `Put` is dropped by the KEY marker whether or not the value is marked
+    /// (P3), so the red above does not tell the two markers apart; this one does. Control in the same run: replacing it with another ledger commits.
+    @Test
+    void leaderTransaction_replacingTheCommittedLedgerWithAnUnmarkedValue_isRefused_whileAnotherLedgerIsAccepted() {
+        var committed = ledgerOf(false);
+
+        assertThat(commit(committed)).isTrue();
+        assertThat(transaction(Option.option(committed), "unmarked")).as("an unmarked replacement is refused").isFalse();
+        assertThat(store.get(DrainLedgerKey.INSTANCE).or((Object) null)).isSameAs(committed);
+        var next = ledgerOf(true);
+
+        assertThat(transaction(Option.option(committed), next)).as("control: a ledger replaces a ledger").isTrue();
+        assertThat(store.get(DrainLedgerKey.INSTANCE).or((Object) null)).isSameAs(next);
     }
 }
