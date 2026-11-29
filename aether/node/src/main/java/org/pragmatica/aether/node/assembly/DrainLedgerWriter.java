@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.DuplicateOpenEntry;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -28,14 +29,18 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.drain.TokenCompare;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+
+import static org.pragmatica.lang.Option.some;
 
 
 /// The one writer of the drain ledger (#3413 P11a, G24.1 and G24.4). A step is [DrainLedger#apply] over the ledger READ from the store on
@@ -46,13 +51,21 @@ import org.pragmatica.lang.utils.Causes;
 ///
 /// ACCEPT resolves the target's process token from [BootTokens] here and nowhere else (G24.4). The token is non-optional: a target with no
 /// recorded token (`0`) is refused as a failed [Promise], and nothing is committed. A step whose precondition does not hold on the ledger
-/// (the transition function refused it) fails with that refusal; a step that changes nothing (an END with no unstarted entry) succeeds
-/// without a commit.
+/// (the transition function refused it) fails with that refusal.
 ///
-/// A request succeeds only when its transaction is committed; it is never reported as done while the commit is in flight or refused.
+/// The answer is decided by what the ledger HOLDS (G28 r2 to r4), never by how the transition ended: one predicate, [#holds], is applied
+/// to the ledger the request left (the committed one, or the one read when nothing was committed) and succeeds exactly when the ledger now
+/// holds the input. ACCEPT holds iff an open entry of the target has a KNOWN_EQUAL token and the same origin (an UNKNOWN comparison does
+/// not hold: a replay cannot be told from another process). A withdrawal END holds iff the target has no open entry of the origin that
+/// withdraws; a fact END holds iff the target has no open entry. A request the ledger does not hold fails with [Failure.NotHeld], or with
+/// [Failure.OpenEntryOfAnotherOrigin] when the target's open entry is another issuer's (G27 r2: the issuer never believes that entry is
+/// its own). A replay that holds succeeds without a commit.
+///
+/// A request succeeds only when the ledger holds its input after its transaction is committed; it is never reported as done while the
+/// commit is in flight or refused.
 ///
 /// The [DrainCommandRegistry] is a DERIVED mirror of the committed ledger (G24.2), and this is its only writer: after a request is answered
-/// by the ledger (committed, or a step that changes nothing), the target's entry in the registry is made to match the ledger's: an open entry
+/// by the ledger (the ledger holds the input), the target's entry in the registry is made to match the ledger's: an open entry
 /// is requested there under the requester its origin names, no entry clears every pin of the target. The mirror is written only after the
 /// ledger answered, so it never shows a drain the ledger does not hold; a mirror write the process does not survive is re-derived by the
 /// next request for the target. Readers of the registry (ping export, alerts, the DEAD-edge clear) move to the ledger in P10b, P10c and
@@ -83,6 +96,20 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
             public String message() {
                 return message;
             }
+        }
+
+        /// The ledger does not hold the input (G28): the request is refused. `input` is the step's kind (`Accept`, `End`), `target` the node
+        /// it named.
+        record NotHeld(String input, NodeId target, String message) implements Failure {
+            static final Fn2<NotHeld, String, NodeId> FACTORY = Causes.forTwoValues("Drain ledger %s for node %s was refused: the ledger does not hold it",
+                                                                                    NotHeld::new);
+        }
+
+        /// ACCEPT against an open entry of `target` that another issuer owns (G27 r2): an entry has one origin, and the request is refused so
+        /// the issuer never believes that entry is its own.
+        record OpenEntryOfAnotherOrigin(NodeId target, String message) implements Failure {
+            static final Fn1<OpenEntryOfAnotherOrigin, NodeId> FACTORY = Causes.forOneValue("Node %s has an open drain entry of another origin; the request is refused",
+                                                                                            OpenEntryOfAnotherOrigin::new);
         }
 
         /// The apply seam refused a transaction for a reason a re-read does not cure.
@@ -162,45 +189,132 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number) {
         var expected = ledger.get();
+        var step = input.get();
 
-        return DrainLedger.apply(expected,
-                                 input.get())
-                          .async()
-                          .flatMap(transition -> submit(target, expected, transition))
-                          .flatMap(verdict -> settle(verdict, target, input, number));
+        return DrainLedger.apply(expected, step).fold(refusal -> refused(expected, step, refusal),
+                                                      transition -> applied(expected,
+                                                                            step,
+                                                                            transition,
+                                                                            retry(target, input, number)));
     }
 
-    private Promise<Unit> settle(Verdict verdict, NodeId target, Supplier<Input> input, int number) {
+    private Supplier<Promise<Unit>> retry(NodeId target, Supplier<Input> input, int number) {
+        return () -> rerun(target, input, number);
+    }
+
+    private Promise<Unit> rerun(NodeId target, Supplier<Input> input, int number) {
+        return number < MAX_ATTEMPTS
+               ? attempt(target, input, number + 1)
+               : Failure.Contended.FACTORY.apply(target).promise();
+    }
+
+    private Promise<Unit> applied(Option<DrainLedger> expected,
+                                  Input step,
+                                  Transition transition,
+                                  Supplier<Promise<Unit>> again) {
+        return submit(expected, transition).flatMap(verdict -> settle(verdict,
+                                                                      afterOf(expected, transition),
+                                                                      step,
+                                                                      again));
+    }
+
+    private Promise<Unit> settle(Verdict verdict,
+                                 Option<DrainLedger> after,
+                                 Input step,
+                                 Supplier<Promise<Unit>> again) {
         return switch (verdict) {
-            case COMMITTED -> Promise.unitPromise();
-            case CONTENDED -> number < MAX_ATTEMPTS
-                              ? attempt(target, input, number + 1)
-                              : Failure.Contended.FACTORY.apply(target).promise();
+            case COMMITTED -> answered(after, step, unheld(after, step));
+            case CONTENDED -> again.get();
         };
     }
 
-    private Promise<Verdict> submit(NodeId target, Option<DrainLedger> expected, Transition transition) {
+    /// The transition function refused the step: the ledger may still hold its input (a replay), and a refusal that is no duplicate of an
+    /// open entry (the budget) passes through unchanged.
+    private Promise<Unit> refused(Option<DrainLedger> expected, Input step, Cause refusal) {
+        return answered(expected,
+                        step,
+                        refusal instanceof DuplicateOpenEntry
+                        ? unheld(expected, step)
+                        : refusal);
+    }
+
+    /// The one answer (G28 r2): the request succeeds iff `after` holds `step`, and only then is the mirror written. `notHeld` is the failure
+    /// otherwise.
+    private Promise<Unit> answered(Option<DrainLedger> after, Input step, Cause notHeld) {
+        return holds(after, step)
+               ? Promise.unitPromise().onSuccess(_ -> mirror(step.target(), after))
+               : notHeld.promise();
+    }
+
+    private static Option<DrainLedger> afterOf(Option<DrainLedger> expected, Transition transition) {
         return switch (transition) {
-            case Transition.Unchanged _ -> mirrored(target, expected, Promise.success(Verdict.COMMITTED));
-            case Transition.Next next -> authority.get().fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
-                                                              leader -> mirrored(target,
-                                                                                 Option.some(next.next()),
-                                                                                 commit(leader, expected, next)));
+            case Transition.Unchanged _ -> expected;
+            case Transition.Next next -> some(next.next());
         };
     }
 
-    /// Makes the registry mirror match `answered`, the ledger as the request left it, once `verdict` says the ledger answered.
-    private Promise<Verdict> mirrored(NodeId target, Option<DrainLedger> answered, Promise<Verdict> verdict) {
-        return verdict.onSuccess(answer -> mirrorIfCommitted(answer, target, answered));
+    private Promise<Verdict> submit(Option<DrainLedger> expected, Transition transition) {
+        return switch (transition) {
+            case Transition.Unchanged _ -> Promise.success(Verdict.COMMITTED);
+            case Transition.Next next -> authority.get().fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
+                                                              leader -> commit(leader, expected, next));
+        };
     }
 
+    /// Whether `ledger` holds `input` (G28 r2 to r4). The writer issues only ACCEPT and END; any other input is not a request it answers,
+    /// so it never holds (fail closed).
+    static boolean holds(Option<DrainLedger> ledger, Input input) {
+        return switch (input) {
+            case Input.Accept accept -> replayed(ledger, accept);
+            case Input.End end -> unended(ledger, end);
+            default -> false;
+        };
+    }
+
+    private static boolean replayed(Option<DrainLedger> ledger, Input.Accept accept) {
+        return openEntry(ledger,
+                         accept.target()).filter(entry -> replaysAccept(entry, accept))
+                        .isPresent();
+    }
+
+    private static boolean unended(Option<DrainLedger> ledger, Input.End end) {
+        return openEntry(ledger,
+                         end.target()).filter(entry -> endsBy(end.kind(),
+                                                              entry))
+                        .isEmpty();
+    }
+
+    private static boolean replaysAccept(OpenDrain entry, Input.Accept accept) {
+        return TokenCompare.compare(entry.processToken(), accept.processToken()) == TokenCompare.KNOWN_EQUAL && entry.origin() == accept.origin();
+    }
+
+    /// An open entry `kind` concerns: a withdrawal kind only its issuer's origin, a fact kind any entry.
+    private static boolean endsBy(EndKind kind, OpenDrain entry) {
+        return kind.withdrawnBy()
+                   .map(origin -> origin == entry.origin())
+                   .or(true);
+    }
+
+    private static Cause unheld(Option<DrainLedger> ledger, Input step) {
+        return switch (step) {
+            case Input.Accept accept when ownedByAnother(ledger, accept) -> Failure.OpenEntryOfAnotherOrigin.FACTORY.apply(accept.target());
+            default -> Failure.NotHeld.FACTORY.apply(step.getClass().getSimpleName(),
+                                                     step.target());
+        };
+    }
+
+    private static boolean ownedByAnother(Option<DrainLedger> ledger, Input.Accept accept) {
+        return openEntry(ledger,
+                         accept.target()).filter(entry -> entry.origin() != accept.origin())
+                        .isPresent();
+    }
+
+    /// Makes the registry mirror match `answered`, the ledger as the request left it, once the ledger holds the request's input.
     @Contract
-    private void mirrorIfCommitted(Verdict verdict, NodeId target, Option<DrainLedger> answered) {
-        if (verdict == Verdict.COMMITTED) {
-            openEntry(answered, target).onPresent(entry -> registry.requestDrain(target,
-                                                                                 requesterOf(entry.origin())))
-                     .onEmpty(() -> registry.clearEndedLife(target, Long.MAX_VALUE));
-        }
+    private void mirror(NodeId target, Option<DrainLedger> answered) {
+        openEntry(answered, target).onPresent(entry -> registry.requestDrain(target,
+                                                                             requesterOf(entry.origin())))
+                 .onEmpty(() -> registry.clearEndedLife(target, Long.MAX_VALUE));
     }
 
     private static Option<OpenDrain> openEntry(Option<DrainLedger> ledger, NodeId target) {
