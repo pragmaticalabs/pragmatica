@@ -3700,6 +3700,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
+    /// The bound on one E4 by-id read (#3413 G26 r2 M1): a read that has not answered by then completes as a failed read, which removes its marker and
+    /// grants nothing, so the next tick issues one fresh read.
+    private static final TimeSpan E4_READ_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+
     /// E4-1: the key for the open, started entry of `target`, or none (nothing read) when any clause fails. Total, and it reads nothing from a provider.
     /// The clauses: a tenure is in force (`e != 0`); the ledger holds an entry of `target` that is started (only the head can be) with a process token
     /// (`!= 0`) and a reported pair; the target's source is COMMITTED (never `sourceOf`'s DEFAULT fallback); and the source's kind is KNOWN and equals the
@@ -3749,29 +3753,27 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           reported.id()));
     }
 
-    /// E4-2 to E4-7 for `target`: derive the key (E4-1), read the reported instance by id at the committed source (E4-2), answer (E4-3 sighting, E4-4
-    /// grant), refuse while the entry's process is shown live (E4-5, `processLive` and no other liveness question; an unwired liveness refuses too, so a
-    /// grant is only ever delayed), derive again and require the same key (E4-6: a replaced entry, another tenure or another source ends the attempt),
-    /// and submit `Input.Terminated` (E4-7), at this ONE site. Every outcome but a failed submit completes with unit: no key, a failed read, no grant
-    /// and a refusal are all "nothing to do now".
-    Promise<Unit> e4Read(NodeId target) {
-        return deriveKey(target).fold(Promise::unitPromise,
-                                      key -> readInstance(key.id(),
-                                                          key.source()).map(read -> Option.option(key).filter(held -> e4Grants(held,
-                                                                                                                               read)))
-                                                         .map(grant -> grant.filter(granted -> processLiveness.get()
-                                                                                                              .filter(live -> !live.processLive(target,
-                                                                                                                                                granted.token()))
-                                                                                                              .isPresent()))
-                                                         .map(grant -> grant.flatMap(granted -> deriveKey(target).filter(granted::equals)))
-                                                         .flatMap(grant -> grant.fold(Promise::unitPromise,
-                                                                                      now -> ReportedInstance.reportedInstance(now.kind(),
-                                                                                                                               now.id())
-                                                                                                             .async()
-                                                                                                             .flatMap(reported -> drainLedgerSubmit.get()
-                                                                                                                                                   .apply(DrainLedgerTransitions.Input.Terminated.terminated(target,
-                                                                                                                                                                                                             now.token(),
-                                                                                                                                                                                                             reported))))));
+    /// E4-3 to E4-7 for `target`, given the answer `read` to the read of `key` (the completion of an issued read, [#e4Completed]): answer (E4-3 sighting,
+    /// E4-4 grant), refuse while the entry's process is shown live (E4-5, `processLive` and no other liveness question; an unwired liveness refuses too, so
+    /// a grant is only ever delayed), derive again and require the same key (E4-6: a replaced entry, another tenure or another source ends the attempt),
+    /// and submit `Input.Terminated` (E4-7), at this ONE site. Every outcome but a failed submit completes with unit: no grant and a refusal are both
+    /// "nothing to do now".
+    Promise<Unit> e4Read(NodeId target, E4Key key, ByIdRead read) {
+        return Option.option(key)
+                     .filter(held -> e4Grants(held, read))
+                     .filter(granted -> processLiveness.get()
+                                                       .filter(live -> !live.processLive(target,
+                                                                                         granted.token()))
+                                                       .isPresent())
+                     .flatMap(granted -> deriveKey(target).filter(granted::equals))
+                     .fold(Promise::unitPromise,
+                           now -> ReportedInstance.reportedInstance(now.kind(),
+                                                                    now.id())
+                                                  .async()
+                                                  .flatMap(reported -> drainLedgerSubmit.get()
+                                                                                        .apply(DrainLedgerTransitions.Input.Terminated.terminated(target,
+                                                                                                                                                  now.token(),
+                                                                                                                                                  reported))));
     }
 
     /// E4-3 and E4-4 for the answer `read` to the read of `key`. A found instance is SIGHTED (`key` joins the sighting set, only while the tenure the
@@ -3795,10 +3797,54 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return info.status() instanceof InstanceStatus.Terminated && info.poweredOff();
     }
 
-    /// Caller (iv): one step of the re-check tick, for the started head. The promise completes when the step is over (read, answer, any submit), so
-    /// a test drives a tick and awaits it. Unwired seam (#3413 P13a): the body arrives with the E4 core; today it reads nothing and submits nothing.
+    /// Caller (iv): one step of the re-check tick, for the started head (#3413 G26 r2). The promise completes when the step is over (read, answer, any
+    /// submit), so a test drives a tick and awaits it. A head that is not E4-pending (no key) does nothing.
     Promise<Unit> e4Recheck() {
-        return Promise.success(unit());
+        return e4Head().fold(Promise::unitPromise, this::e4Recheck);
+    }
+
+    private Option<NodeId> e4Head() {
+        return drainLedgerReader.get()
+                                .get()
+                                .flatMap(ledger -> Option.from(ledger.queue().stream().findFirst()))
+                                .map(OpenDrain::target);
+    }
+
+    private Promise<Unit> e4Recheck(NodeId head) {
+        return deriveKey(head).fold(Promise::unitPromise, key -> e4Issue(head, key));
+    }
+
+    /// M1: the read is issued ONLY when `putIfAbsent(head, issue)` itself returned empty; a head that has a marker skips (M2).
+    private Promise<Unit> e4Issue(NodeId head, E4Key key) {
+        var issue = E4Issue.e4Issue(key);
+
+        return Option.option(e4Issues.putIfAbsent(head, issue)).fold(() -> e4Issued(head, issue),
+                                                                     _ -> Promise.unitPromise());
+    }
+
+    /// M1: the read and its named timeout are ONE first-wins promise (`timeout` fails the read's own promise, so a late answer of a timed-out read is
+    /// dropped by the promise itself), completed as [#e4Completed]: a found, a not-found, a failed read or the timeout (a failed read).
+    private Promise<Unit> e4Issued(NodeId head, E4Issue issue) {
+        var key = issue.key();
+
+        return readInstance(key.id(),
+                            key.source()).timeout(E4_READ_TIMEOUT)
+                           .fold(result -> e4Completed(head,
+                                                       issue,
+                                                       answered(key, result)));
+    }
+
+    /// The read's result as what it showed: the timeout (the only failure the read's promise can carry) is a failed read.
+    private static ByIdRead answered(E4Key key, Result<ByIdRead> result) {
+        return result.fold(cause -> byIdFailure(key.id(), cause), read -> read);
+    }
+
+    /// M3: a completion does `remove(head, issue)` FIRST, then E4-3 and E4-4. M5: when the marker is not this issue's (an earlier tenure's or a
+    /// timed-out read's completion, after the head was re-issued or cleared) the completion is a no-op.
+    private Promise<Unit> e4Completed(NodeId head, E4Issue issue, ByIdRead read) {
+        return e4Issues.remove(head, issue)
+               ? e4Read(head, issue.key(), read)
+               : Promise.unitPromise();
     }
 
     private static Promise<ProviderSeen> judge(NodeId nodeId,

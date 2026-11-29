@@ -40,7 +40,6 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.reported;
 ///
 /// Pairs as in [DrainE4DeriveTest]: the real assertion `@Disabled`, a `_today` tripwire beside it.
 class DrainE4AnswerTest {
-    private static final String ENABLE = "e4Recheck is wired (item 4): switch DrainE4World.tick back to e4Recheck(), enable DrainE4AnswerTest rows 16 to 16f, delete this tripwire";
     /// The bound on a wait for E4's own timeout to fire. [unverified: the named read timeout is lane B's; it must stay under this, or raise it.]
     private static final Duration EXPIRY = Duration.ofSeconds(60);
     /// How long an expected no-op (an old completion) is watched for an effect it must not have.
@@ -194,7 +193,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 15: an InstanceNotFound cause after a sighting is NotFound, a grant").hasSize(1);
     }
 
-    @Disabled("lane B: enable with E4-9 (M1, M2); mutation: issue a read on every tick, marker or not")
     @Test
     void row16_aReadHeldOpenAcrossThreeTicks_issuesOne() {
         world.answerHeld();
@@ -207,7 +205,6 @@ class DrainE4AnswerTest {
         assertThat(world.ctm().e4Issues()).as("row 16: one marker, for A").containsOnlyKeys(A);
     }
 
-    @Disabled("lane B: enable with E4-9 (M1, M3); mutation: no timeout on the read, or the timeout does not remove the marker")
     @Test
     void row16b_aNeverCompletingRead_thenTheTimeout_theNextTickIssuesOne() {
         world.answerHeld();
@@ -235,7 +232,6 @@ class DrainE4AnswerTest {
         assertThat(world.ctm().e4Issues().get(A)).as("row 16c: one marker, a fresh issue").isNotNull().isNotSameAs(first);
     }
 
-    @Disabled("lane B: enable with E4-9 (M3, M5); mutation: the completion removes by head alone, not remove(head, issue)")
     @Test
     void row16d_anOldTenuresCompletionAfterTheNewIssue_leavesOneInFlight_andTheNextTickIssuesNone() {
         world.answerHeld();
@@ -251,7 +247,6 @@ class DrainE4AnswerTest {
         assertThat(world.reads()).as("row 16d: the old completion is a no-op: still one in flight, so the next tick issues none").hasSize(2);
     }
 
-    @Disabled("lane B: enable with E4-9 (M3, M5); mutation: the late answer of a timed-out read completes the read of the new issue")
     @Test
     void row16e_timeoutReissueThenTheFirstReadsLateAnswer_stillOneInFlight() {
         world.answerHeld();
@@ -267,7 +262,6 @@ class DrainE4AnswerTest {
         assertThat(world.reads()).as("row 16e: the late answer is dropped: still one in flight, so the next tick issues none").hasSize(2);
     }
 
-    @Disabled("lane B: enable with E4-9 (M1, M3); mutation: get-then-put instead of putIfAbsent, or the marker removed before the completion is processed")
     @Test
     void row16f_theIssueRacingTheCompletion_neverTwoInFlight() throws Exception {
         world.answerHeld();
@@ -361,16 +355,4 @@ class DrainE4AnswerTest {
 
         assertThat(world.terminatedSubmits()).as("row 22: the first sighting failed, the second landed, the delete is read: E4 commits").hasSize(1);
     }
-
-    // ---- tripwires: today nothing is read or submitted, with the valid started head of setUp as the control ----
-
-    @Test
-    void rows16to16f_today_noReadIsHeldAndNoMarkerIsPut() {
-        world.answerHeld();
-
-        world.assertUnwiredToday(ENABLE + " (rows 16 to 16f)");
-
-        assertThat(world.heldReads()).as("E4 is unwired: no read is handed out, held or not. One is handed out now: " + ENABLE + " (rows 16 to 16f)").isZero();
-    }
-
 }

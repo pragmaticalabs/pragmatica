@@ -112,20 +112,8 @@ class DrainE4CallersTest {
         assertThat(world.terminations()).as("R12: the tick terminates nothing").isLessThanOrEqualTo(1);
     }
 
-    @Test
-    void r8r12_today_theReapEndMakesNoRead() {
-        world.listing(List.of(info(InstanceStatus.TERMINATED, false)));
-        world.answerFound(InstanceStatus.TERMINATED, false);
-
-        world.nodeRemoved(A);
-
-        await().during(SETTLE).atMost(REAP).until(() -> world.reads().isEmpty());
-        world.assertUnwiredToday(ENABLE + " (R8, R12)");
-    }
-
     // ---- R10: the by-id read, not the label ----
 
-    @Disabled("lane B: enable with E4-2 and (iv); mutation: read by label instead of by id")
     @Test
     void r10_labelledListingEmpty_byIdFoundThenNotFound_commits() {
         world.startedHead(T1, "aws", ID);
@@ -140,14 +128,8 @@ class DrainE4CallersTest {
         assertThat(world.terminatedSubmits()).as("R10: i-1 deleted, NotFound by id after a sighting: E4 commits").hasSize(1);
     }
 
-    @Test
-    void r10_today_nothingIsRead() {
-        world.assertUnwiredToday(ENABLE + " (R10)");
-    }
-
     // ---- row 23: a read that straddles a re-activation ----
 
-    @Disabled("lane B: enable with E4-3; mutation: drop the epoch check (E4-3, E4-6 and the epoch in K)")
     @Test
     void row23a_readCompletesAfterReactivation_noWriteNoSubmit() {
         world.answerWith(_ -> {
@@ -164,7 +146,6 @@ class DrainE4CallersTest {
         assertThat(world.reads()).as("row 23 (a): A is E4-pending in e+1").hasSize(2);
     }
 
-    @Disabled("lane B: enable with E4-3; mutation: drop the epoch check (the late write lands after the clear)")
     @Test
     void row23b_foundRunningLandsAfterReactivation_theNextTicksNotFoundIsNoAnswer() {
         world.answerWith(_ -> {
@@ -179,7 +160,6 @@ class DrainE4CallersTest {
         assertThat(world.terminatedSubmits()).as("row 23 (b): K of e+1 is not in S, so NotFound is no answer").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-6; mutation: drop E4-6's re-derivation (apply would refuse it; the count is the red)")
     @Test
     void row23c_entryChangesBetweenReadAndSubmit_zeroSubmits() {
         world.answerWith(_ -> {
@@ -192,7 +172,6 @@ class DrainE4CallersTest {
         assertThat(world.submits()).as("row 23 (c): K' != K at the submit, the submit COUNT is zero, not only Unchanged").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-6; mutation: re-derive K' at E4-6 without the epoch")
     @Test
     void row23d_reactivationBetweenTheRefusalAndTheSubmit_zeroSubmitsKeyedByTheOldEpoch() {
         var epochBefore = new AtomicLong(world.ctm().drainTenure());
@@ -203,10 +182,5 @@ class DrainE4CallersTest {
 
         assertThat(world.livenessAsks()).as("row 23 (d): E4-5 asked once, so the double ran the re-activation").isPositive();
         assertThat(world.submitEpochs()).as("row 23 (d): zero submits whose key carries epoch e").doesNotContain(epochBefore.get());
-    }
-
-    @Test
-    void row23_today_nothingStraddlesBecauseNothingReads() {
-        world.assertUnwiredToday(ENABLE + " (row 23 (a)-(d))");
     }
 }

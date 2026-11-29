@@ -164,16 +164,4 @@ class DrainE4DeriveTest {
         assertThat(world.ctm().e4Sightings()).as("size red: activate clears the set before tenure.begin, with a read in flight").isEmpty();
         assertThat(world.ctm().e4Issues()).as("size red (M4): activate clears the issue map before tenure.begin, with a read in flight").isEmpty();
     }
-
-    @Test
-    void activate_sightingSetAndIssueMap_today_stayEmptyBecauseNothingWritesThem() {
-        world.activate();
-        world.startedHead(T0, KIND, ID);
-        world.answerFound(InstanceStatus.RUNNING, false);
-
-        world.recheckTick();
-
-        assertThat(world.ctm().e4Sightings()).as("E4 is unwired: no sighting is written. It writes now: " + ENABLE + " (the size red)").isEmpty();
-        assertThat(world.ctm().e4Issues()).as("E4 is unwired: no marker is put. It marks now: " + ENABLE + " (the size red)").isEmpty();
-    }
 }

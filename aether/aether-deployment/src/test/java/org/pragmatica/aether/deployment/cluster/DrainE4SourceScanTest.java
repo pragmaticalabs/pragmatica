@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DrainE4SourceScanTest {
     private static final Path CTMR = Path.of("src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java");
     private static final Path AETHER_ROOT = Path.of("..");
-    private static final Pattern E4_READ_BODY = Pattern.compile("Promise<Unit> e4Read\\(NodeId target\\) \\{(.*?)\\n    \\}", Pattern.DOTALL);
+    private static final Pattern E4_READ_BODY = Pattern.compile("Promise<Unit> e4Read\\(NodeId target, E4Key key, ByIdRead read\\) \\{(.*?)\\n    \\}", Pattern.DOTALL);
     private static final Pattern PROCESS_LIVE_CALL = Pattern.compile("\\.processLive\\(");
     private static final Pattern ACTIVATE_BODY = Pattern.compile("public synchronized void activate\\(\\) \\{(.*?)\\n    \\}", Pattern.DOTALL);
     private static final Pattern ISSUE_MAP_CALL = Pattern.compile("\\be4Issues\\.(\\w+)\\(");
@@ -49,11 +49,6 @@ class DrainE4SourceScanTest {
     void r3_theTerminatedInputIsConstructedAtOneSite_inE4Read() throws IOException {
         assertThat(terminatedConstructions()).as("R3: one constructor site in aether main sources").isEqualTo(1);
         assertThat(count(TERMINATED_INPUT, e4ReadBody())).as("R3: that site is e4Read's grant branch").isEqualTo(1);
-    }
-
-    @Test
-    void e4Issues_today_noCallSiteTouchesTheMap() throws IOException {
-        assertThat(issueMapCalls(code(Files.readString(CTMR))).count()).as("E4 is unwired: nothing calls the issue map. Something does now: enable e4Issues_ and delete this tripwire").isZero();
     }
 
     @Disabled("lane B: enable with E4-8 and E4-9 (G26 r2 M3, M4); mutation: a second remover (remove(head), removeIf, compute) or activate clearing after tenure.begin")
