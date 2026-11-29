@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.slice.kvstore;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.EndCause;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #3413 P5b part 1, r3 Enforcer 3: the legality of a ledger step is the one pure function `apply(expected, input) -> Result<Transition>`.
+/// These reds pin ACCEPT, E1 SETTLED, E5 ATTESTED and END (r5 section 2.1) and the invariant that a started core entry leaves only through
+/// E1, E4 or E5. Every refusal is paired with an accepted control in the same run, so a refusal is the rule's and not a blanket one.
+class DrainLedgerTransitionsTest {
+    private static final NodeId A = NodeId.nodeId("core-1").unwrap();
+    private static final NodeId B = NodeId.nodeId("core-2").unwrap();
+    private static final NodeId C = NodeId.nodeId("core-3").unwrap();
+    private static final NodeId W = NodeId.nodeId("worker-9").unwrap();
+    private static final long TOKEN_A = 11L;
+    private static final long TOKEN_B = 22L;
+    private static final long OTHER = 99L;
+    private static final Budget ALL_THREE = Budget.budget(Set.of(A, B, C), Set.of(A, B, C));
+
+    private static OpenDrain open(NodeId target, long token, boolean started) {
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   token,
+                                   Origin.OPERATOR,
+                                   started,
+                                   Option.none());
+    }
+
+    private static DrainEnd ended(NodeId target, EndCause cause) {
+        return DrainEnd.drainEnd(target,
+                                 AcceptId.acceptId(UUID.randomUUID()),
+                                 1L,
+                                 cause,
+                                 false);
+    }
+
+    private static DrainLedger ledger(List<OpenDrain> queue, List<DrainEnd> ends) {
+        return DrainLedger.drainLedger(queue, ends);
+    }
+
+    private static DrainLedger startedAThenB() {
+        return ledger(List.of(open(A, TOKEN_A, true), open(B, TOKEN_B, false)), List.of());
+    }
+
+    private static Input.Accept accept(NodeId target, long token, TargetRole role, Budget budget) {
+        return Input.Accept.accept(target,
+                                   token,
+                                   Origin.OPERATOR,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   role,
+                                   budget);
+    }
+
+    private static Result<Transition> run(DrainLedger expected, Input input) {
+        return DrainLedgerTransitions.apply(Option.some(expected), input);
+    }
+
+    private static DrainLedger nextOf(Result<Transition> result) {
+        return ((Transition.Next) result.unwrap()).next();
+    }
+
+    private static boolean refusedWith(Result<Transition> result, Class<? extends Refusal> type) {
+        return result.fold(type::isInstance, _ -> false);
+    }
+
+    private static boolean isUnchanged(Result<Transition> result) {
+        return result.unwrap() instanceof Transition.Unchanged;
+    }
+
+    private static List<DrainEnd> endsAfter(Result<Transition> result, DrainLedger expected) {
+        var added = new ArrayList<>(nextOf(result).ends());
+
+        added.removeAll(expected.ends());
+
+        return added;
+    }
+
+    // ---- ACCEPT
+    @Test
+    void accept_onNoLedger_appendsAnUnstartedEntry() {
+        var result = DrainLedgerTransitions.apply(Option.none(), accept(A, TOKEN_A, TargetRole.CORE, ALL_THREE));
+        var queue = nextOf(result).queue();
+
+        assertThat(queue).hasSize(1);
+        assertThat(queue.getFirst().target()).isEqualTo(A);
+        assertThat(queue.getFirst().processToken()).isEqualTo(TOKEN_A);
+        assertThat(queue.getFirst().started()).isFalse();
+    }
+
+    @Test
+    void accept_ofADuplicateWithTheSameToken_isRefused_andOfAnotherTargetIsAccepted() {
+        var expected = ledger(List.of(open(A, TOKEN_A, false)), List.of());
+        var duplicate = run(expected, accept(A, TOKEN_A, TargetRole.CORE, ALL_THREE));
+        var control = run(expected, accept(B, TOKEN_B, TargetRole.CORE, ALL_THREE));
+
+        assertThat(duplicate.isFailure()).isTrue();
+        assertThat(refusedWith(duplicate, Refusal.DuplicateOpenEntry.class)).isTrue();
+        assertThat(nextOf(control).queue()).hasSize(2);
+    }
+
+    @Test
+    void accept_ofADuplicateWithAnUnknownToken_isRefused_onEitherSide() {
+        var knownEntry = ledger(List.of(open(A, TOKEN_A, false)), List.of());
+        var unknownEntry = ledger(List.of(open(A, 0L, false)), List.of());
+
+        assertThat(run(knownEntry, accept(A, 0L, TargetRole.CORE, ALL_THREE)).isFailure()).isTrue();
+        assertThat(run(unknownEntry, accept(A, TOKEN_A, TargetRole.CORE, ALL_THREE)).isFailure()).isTrue();
+    }
+
+    @Test
+    void accept_ofAStartedEntryDuplicate_isRefused() {
+        var expected = ledger(List.of(open(A, TOKEN_A, true)), List.of());
+
+        assertThat(run(expected, accept(A, TOKEN_A, TargetRole.CORE, ALL_THREE)).isFailure()).isTrue();
+    }
+
+    @Test
+    void accept_withAKnownDifferentToken_supersedesAnUnstartedEntry() {
+        var expected = ledger(List.of(open(A, TOKEN_A, false), open(B, TOKEN_B, false)), List.of());
+        var result = run(expected, accept(A, OTHER, TargetRole.CORE, ALL_THREE));
+        var next = nextOf(result);
+
+        assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(B, A);
+        assertThat(next.queue().getLast().processToken()).isEqualTo(OTHER);
+        assertThat(next.queue().getLast().started()).isFalse();
+        assertThat(endsAfter(result, expected)).singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.target()).isEqualTo(A);
+                                 assertThat(end.cause()).isEqualTo(EndCause.SUPERSEDED);
+                                 assertThat(end.authorized()).isFalse();
+                                 assertThat(end.processToken()).isEqualTo(TOKEN_A);
+                             });
+    }
+
+    @Test
+    void accept_withAKnownDifferentToken_onAStartedEntry_isUnchanged() {
+        var expected = startedAThenB();
+
+        assertThat(isUnchanged(run(expected, accept(A, OTHER, TargetRole.CORE, ALL_THREE)))).isTrue();
+    }
+
+    @Test
+    void accept_neverDequeuesAStartedCoreEntry() {
+        var expected = startedAThenB();
+        var next = nextOf(run(expected, accept(C, 33L, TargetRole.CORE, ALL_THREE)));
+
+        assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(A, B, C);
+        assertThat(next.queue().getFirst().started()).isTrue();
+    }
+
+    @Test
+    void accept_ofACoreTarget_whoseBudgetDoesNotHold_isRefused_andWhenItHoldsIsAccepted() {
+        // voters {A,B,C}: a drain of C leaves {A,B} = 2 >= 3/2+1; with B already queued only {A} = 1 remains.
+        var queuedB = ledger(List.of(open(B, TOKEN_B, false)), List.of());
+        var refused = run(queuedB, accept(C, 33L, TargetRole.CORE, ALL_THREE));
+        var held = DrainLedgerTransitions.apply(Option.none(), accept(C, 33L, TargetRole.CORE, ALL_THREE));
+
+        assertThat(refused.isFailure()).isTrue();
+        assertThat(refusedWith(refused, Refusal.BudgetNotHeld.class)).isTrue();
+        assertThat(nextOf(held).queue()).hasSize(1);
+    }
+
+    @Test
+    void accept_ofACoreTarget_doesNotCountItsOwnVoterNorACountedNonVoter() {
+        var notVoters = Budget.budget(Set.of(A, B, C), Set.of(A, W));
+
+        assertThat(DrainLedgerTransitions.apply(Option.none(), accept(C, 33L, TargetRole.CORE, notVoters)).isFailure()).isTrue();
+    }
+
+    @Test
+    void accept_ofAWorker_skipsTheBudget() {
+        var failing = Budget.budget(Set.of(A, B, C), Set.of());
+        var expected = ledger(List.of(open(B, TOKEN_B, false)), List.of());
+        var worker = run(expected, accept(W, 44L, TargetRole.WORKER, failing));
+        var core = run(expected, accept(C, 33L, TargetRole.CORE, failing));
+
+        assertThat(nextOf(worker).queue()).extracting(OpenDrain::target).containsExactly(B, W);
+        assertThat(core.isFailure()).isTrue();
+    }
+
+    // ---- E1 SETTLED
+    @Test
+    void settled_atTheStartedHead_endsCompleted_authorized() {
+        var expected = startedAThenB();
+        var result = run(expected, Input.Settled.settled(A, TOKEN_A));
+        var next = nextOf(result);
+
+        assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(B);
+        assertThat(endsAfter(result, expected)).singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.target()).isEqualTo(A);
+                                 assertThat(end.cause()).isEqualTo(EndCause.COMPLETED);
+                                 assertThat(end.authorized()).isTrue();
+                                 assertThat(end.processToken()).isEqualTo(TOKEN_A);
+                             });
+    }
+
+    @Test
+    void settled_atANonHeadPosition_endsCompleted_notAuthorized_andKeepsTheStartedHead() {
+        var expected = startedAThenB();
+        var result = run(expected, Input.Settled.settled(B, TOKEN_B));
+        var next = nextOf(result);
+
+        assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(A);
+        assertThat(next.queue().getFirst().started()).isTrue();
+        assertThat(endsAfter(result, expected)).singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.cause()).isEqualTo(EndCause.COMPLETED);
+                                 assertThat(end.authorized()).isFalse();
+                             });
+    }
+
+    @Test
+    void settled_withAKnownDifferentIncarnation_isUnchanged_andAnUnknownOrEqualOneDequeues() {
+        var expected = startedAThenB();
+
+        assertThat(isUnchanged(run(expected, Input.Settled.settled(A, OTHER)))).isTrue();
+        assertThat(nextOf(run(expected, Input.Settled.settled(A, 0L))).queue()).hasSize(1);
+        assertThat(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A))).queue()).hasSize(1);
+    }
+
+    @Test
+    void settled_ofATargetWithNoOpenEntry_isUnchanged() {
+        assertThat(isUnchanged(run(startedAThenB(), Input.Settled.settled(C, 33L)))).isTrue();
+        assertThat(isUnchanged(DrainLedgerTransitions.apply(Option.none(), Input.Settled.settled(A, TOKEN_A)))).isTrue();
+    }
+
+    @Test
+    void settled_replacesAnEarlierEndOfTheSameTarget_soTheLedgerStaysValid() {
+        var expected = ledger(List.of(open(A, TOKEN_A, true)),
+                              List.of(ended(A, EndCause.CANCELLED), ended(B, EndCause.COMPLETED)));
+        var next = nextOf(run(expected, Input.Settled.settled(A, TOKEN_A)));
+
+        assertThat(next.ends()).extracting(DrainEnd::target).containsExactlyInAnyOrder(A, B);
+        assertThat(next.ends()).filteredOn(end -> end.target()
+                                                     .equals(A))
+                  .singleElement()
+                  .extracting(DrainEnd::cause)
+                  .isEqualTo(EndCause.COMPLETED);
+    }
+
+    // ---- E5 ATTESTED
+    @Test
+    void attested_atTheStartedHead_endsAttested_authorized() {
+        var expected = startedAThenB();
+        var result = run(expected, Input.Attested.attested(A));
+
+        assertThat(nextOf(result).queue()).extracting(OpenDrain::target).containsExactly(B);
+        assertThat(endsAfter(result, expected)).singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.cause()).isEqualTo(EndCause.ATTESTED);
+                                 assertThat(end.authorized()).isTrue();
+                             });
+    }
+
+    @Test
+    void attested_atAnUnstartedPosition_endsAttested_notAuthorized_andOfAnAbsentTargetIsUnchanged() {
+        var expected = startedAThenB();
+        var result = run(expected, Input.Attested.attested(B));
+
+        assertThat(endsAfter(result, expected)).singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.cause()).isEqualTo(EndCause.ATTESTED);
+                                 assertThat(end.authorized()).isFalse();
+                             });
+        assertThat(isUnchanged(run(expected, Input.Attested.attested(C)))).isTrue();
+    }
+
+    // ---- END
+    @Test
+    void end_ofAnUnstartedEntry_dequeuesCancelled_forEveryKind() {
+        for (var kind : EndKind.values()) {
+            var expected = startedAThenB();
+            var result = run(expected, Input.End.end(B, kind));
+
+            assertThat(nextOf(result).queue()).as("kind %s", kind).extracting(OpenDrain::target).containsExactly(A);
+            assertThat(endsAfter(result, expected)).as("kind %s", kind)
+                      .singleElement()
+                      .satisfies(end -> {
+                                     assertThat(end.target()).isEqualTo(B);
+                                     assertThat(end.cause()).isEqualTo(EndCause.CANCELLED);
+                                     assertThat(end.authorized()).isFalse();
+                                 });
+        }
+    }
+
+    @Test
+    void end_ofAStartedCoreEntry_isUnchanged_forEveryKind() {
+        for (var kind : EndKind.values()) {
+            assertThat(isUnchanged(run(startedAThenB(), Input.End.end(A, kind)))).as("kind %s", kind).isTrue();
+        }
+    }
+
+    @Test
+    void end_ofAbsentTarget_isUnchanged() {
+        assertThat(isUnchanged(run(startedAThenB(), Input.End.end(C, EndKind.DEAD)))).isTrue();
+    }
+
+    @Test
+    void aStartedHeadStaysHead_untilItsSettled_underEveryEndKind() {
+        // r3 red (1), apply level: DEPARTED-like kinds never move A; SETTLED(A) then does.
+        var expected = startedAThenB();
+
+        for (var kind : EndKind.values()) {
+            assertThat(isUnchanged(run(expected, Input.End.end(A, kind)))).as("kind %s", kind).isTrue();
+        }
+
+        assertThat(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A))).queue().getFirst().target()).isEqualTo(B);
+    }
+
+    // ---- r3 red (2), determinism
+    private static List<DrainLedger> ledgers() {
+        return List.of(ledger(List.of(), List.of()),
+                       startedAThenB(),
+                       ledger(List.of(open(A, TOKEN_A, false), open(B, 0L, false)),
+                              List.of(ended(C, EndCause.COMPLETED))),
+                       ledger(List.of(open(A, TOKEN_A, true)), List.of(ended(A, EndCause.CANCELLED))));
+    }
+
+    private static List<Input> everyInputKind() {
+        var inputs = new ArrayList<Input>();
+
+        for (var target : List.of(A, B, C, W)) {
+            inputs.add(accept(target, TOKEN_A, TargetRole.CORE, ALL_THREE));
+            inputs.add(accept(target,
+                              OTHER,
+                              TargetRole.WORKER,
+                              Budget.budget(Set.of(), Set.of())));
+            inputs.add(Input.Settled.settled(target, TOKEN_A));
+            inputs.add(Input.Settled.settled(target, OTHER));
+            inputs.add(Input.Attested.attested(target));
+            for (var kind : EndKind.values()) {
+                inputs.add(Input.End.end(target, kind));
+            }
+        }
+
+        return inputs;
+    }
+
+    @Test
+    void everyCompletedEnd_comesFromASettledInput() {
+        var completedSeen = 0;
+
+        for (var expected : ledgers()) {
+            for (var input : everyInputKind()) {
+                var result = run(expected, input);
+                var added = result.fold(_ -> List.<DrainEnd> of(),
+                                        transition -> transition instanceof Transition.Next next
+                                                      ? new ArrayList<>(next.next().ends())
+                                                      : List.<DrainEnd> of());
+
+                added.removeAll(expected.ends());
+                var completed = added.stream().filter(end -> end.cause() == EndCause.COMPLETED).count();
+
+                assertThat(completed).as("%s over %s", input, expected)
+                          .isLessThanOrEqualTo(input instanceof Input.Settled
+                                               ? 1
+                                               : 0);
+                completedSeen += (int) completed;
+            }
+        }
+
+        assertThat(completedSeen).as("the control: some SETTLED input did produce a COMPLETED end").isPositive();
+    }
+
+    @Test
+    void sameExpectedAndInput_twice_giveEqualTransitions_forEveryInputKind() {
+        for (var expected : ledgers()) {
+            for (var input : everyInputKind()) {
+                assertThat(run(expected, input)).as("%s over %s", input, expected).isEqualTo(run(expected, input));
+            }
+        }
+
+        for (var input : everyInputKind()) {
+            assertThat(DrainLedgerTransitions.apply(Option.none(), input)).isEqualTo(DrainLedgerTransitions.apply(Option.none(),
+                                                                                                                  input));
+        }
+    }
+
+    @Test
+    void everyInput_failsOnlyWithARefusal_andNeverThrows() {
+        for (var expected : ledgers()) {
+            for (var input : everyInputKind()) {
+                var result = run(expected, input);
+
+                assertThat(result.isSuccess() || result.fold(cause -> cause instanceof Refusal, _ -> false)).as("%s over %s",
+                                                                                                                input,
+                                                                                                                expected)
+                          .isTrue();
+            }
+        }
+    }
+
+    @Test
+    void theLedgerEntryPoint_delegatesToTheTransitionFunction() {
+        var expected = startedAThenB();
+        var input = Input.Settled.settled(A, TOKEN_A);
+
+        assertThat(DrainLedger.apply(Option.some(expected), input)).isEqualTo(DrainLedgerTransitions.apply(Option.some(expected),
+                                                                                                           input));
+        assertThat(isUnchanged(DrainLedger.apply(Option.some(expected), Input.End.end(A, EndKind.DEPARTED)))).isTrue();
+    }
+}
