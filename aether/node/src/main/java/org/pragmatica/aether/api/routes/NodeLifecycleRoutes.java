@@ -37,6 +37,9 @@ import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.BudgetNotHeld;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.FloorNotHeld;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter.Failure.OpenEntryOfAnotherOrigin;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -77,6 +80,9 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// has no terminal value (a halting node simply stops reporting), so the shutdown route uses
     /// this label for the audit + `NodeLifecycleChanged` event surface only.
     private static final String STOPPED_STATE = "STOPPED";
+    /// The decision note of an admitted request: the budget and the slice floor are the drain ledger's own, judged in its one admission
+    /// (#3413 P11a B5), so the note names that and no longer carries the counts the route used to compute.
+    private static final String ADMISSION_NOTE = "admitted by the drain ledger: disruption budget and slice floor held";
     /// `MembershipFsm.memberStates()` reports `getClass().getSimpleName()`; `MembershipState.Dead` is the terminal,
     /// committed departure of an identity.
     private static final String MEMBERSHIP_DEAD = "Dead";
@@ -120,6 +126,9 @@ public final class NodeLifecycleRoutes implements RouteSource {
         /// Asks for the drain of the target. Succeeds once the target is registered, and the leader's cluster-sync ping then
         /// carries it; fails with the cause that kept it from being queued.
         Promise<Unit> request(NodeId node);
+        /// The same request for an operator who forced it past the slice floor (#1720): the ledger's admission still holds the budget and
+        /// the open entries, and takes the floor as held.
+        Promise<Unit> requestForced(NodeId node);
         /// The drain targets with a request in flight, and the commanded-but-not-yet-departed ones.
         Set<NodeId> pending();
         /// The request in flight for the target, if any. Its promise succeeds only if the target is then registered.
@@ -128,7 +137,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
         /// The registry-backed port without an in-flight read; a null sink answers success, a null pending supplier reads an
         /// empty set.
         static DrainPort registry(Function<NodeId, Promise<Unit>> sink, Supplier<Set<NodeId>> pending) {
-            return Registry.registry(sink, pending, null);
+            return Registry.registry(sink, null, pending, null);
         }
 
         /// The registry-backed port; a null sink answers success, a null pending supplier reads an empty set, a null in-flight
@@ -136,7 +145,15 @@ public final class NodeLifecycleRoutes implements RouteSource {
         static DrainPort registry(Function<NodeId, Promise<Unit>> sink,
                                   Supplier<Set<NodeId>> pending,
                                   Function<NodeId, Option<Promise<Unit>>> inFlight) {
-            return Registry.registry(sink, pending, inFlight);
+            return Registry.registry(sink, null, pending, inFlight);
+        }
+
+        /// The registry-backed port whose forced request is its own sink (a null forced sink asks the plain sink).
+        static DrainPort registry(Function<NodeId, Promise<Unit>> sink,
+                                  Function<NodeId, Promise<Unit>> forcedSink,
+                                  Supplier<Set<NodeId>> pending,
+                                  Function<NodeId, Option<Promise<Unit>>> inFlight) {
+            return Registry.registry(sink, forcedSink, pending, inFlight);
         }
 
         /// The no-op port: requests are dropped, nothing is pending.
@@ -145,6 +162,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
         }
 
         record Registry(Function<NodeId, Promise<Unit>> sink,
+                        Function<NodeId, Promise<Unit>> forcedSink,
                         Supplier<Set<NodeId>> pendingSource,
                         Function<NodeId, Option<Promise<Unit>>> inFlightSource) implements DrainPort {
             /// NLR's null defaults: a null sink answers success, a null pending supplier reads an empty set, a null in-flight read
@@ -153,6 +171,9 @@ public final class NodeLifecycleRoutes implements RouteSource {
                 sink = sink == null
                        ? _ -> Promise.unitPromise()
                        : sink;
+                forcedSink = forcedSink == null
+                             ? sink
+                             : forcedSink;
                 pendingSource = pendingSource == null
                                 ? Set::of
                                 : pendingSource;
@@ -162,14 +183,20 @@ public final class NodeLifecycleRoutes implements RouteSource {
             }
 
             static Registry registry(Function<NodeId, Promise<Unit>> sink,
+                                     Function<NodeId, Promise<Unit>> forcedSink,
                                      Supplier<Set<NodeId>> pending,
                                      Function<NodeId, Option<Promise<Unit>>> inFlight) {
-                return new Registry(sink, pending, inFlight);
+                return new Registry(sink, forcedSink, pending, inFlight);
             }
 
             @Override
             public Promise<Unit> request(NodeId node) {
                 return sink.apply(node);
+            }
+
+            @Override
+            public Promise<Unit> requestForced(NodeId node) {
+                return forcedSink.apply(node);
             }
 
             @Override
@@ -187,6 +214,10 @@ public final class NodeLifecycleRoutes implements RouteSource {
             INSTANCE;
             @Override
             public Promise<Unit> request(NodeId node) {
+                return Promise.unitPromise();
+            }
+            @Override
+            public Promise<Unit> requestForced(NodeId node) {
                 return Promise.unitPromise();
             }
             @Override
@@ -514,83 +545,65 @@ public final class NodeLifecycleRoutes implements RouteSource {
                         .flatMap(promise -> promise);
     }
 
-    /// One routes instance is installed per management server. Check and reserve synchronously:
-    /// no Promise callback may interleave another operator admission before the sink updates its set.
-    ///
-    /// #1720 — the slice `minAvailable` floor is checked in this same critical section, so it is serialised
-    /// against concurrent operator drains by the SAME monitor (this method's `synchronized`, on the one routes
-    /// instance) and reads the pending set the sink has just updated: `drainPort.request` runs inside
-    /// `enqueueOperatorDrain`, under the lock, before the next admission can evaluate. Two requests therefore never
-    /// pass against one "pending drains" snapshot. Pinned by `NodeLifecycleRoutesSliceFloorTest`'s concurrent
-    /// admission test.
-    private synchronized Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node,
-                                                                              boolean requireReady,
-                                                                              boolean force) {
-        return refuseLeader(node, requireReady).flatMap(_ -> checkDisruptionBudgetForTarget(node.id(),
-                                                                                            node))
-                           .flatMap(budget -> checkDrainReadiness(node, requireReady).map(_ -> budget))
-                           .flatMap(budget -> checkSliceFloor(node, requireReady, force).map(notices -> enqueueOperatorDrain(node,
-                                                                                                                             budget.message(),
-                                                                                                                             requireReady,
-                                                                                                                             notices)));
+    /// The operator's admission: the leader and readiness checks answer here, and the request goes to the port. Everything that
+    /// admission must serialise (#1720: two requests never pass against one snapshot) is the ledger writer's: its pure transition
+    /// judges the disruption budget and the slice floor against the ledger's open entries, in ledger order, so this method holds no
+    /// monitor. The request's refusal is the writer's answer ([#drainRefusal], [SliceFloorBreached]).
+    private Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node, boolean requireReady, boolean force) {
+        return refuseLeader(node, requireReady).flatMap(_ -> checkDrainReadiness(node, requireReady))
+                           .map(_ -> enqueueOperatorDrain(node, requireReady, force));
     }
 
-    /// #1720: refuse, 409, an operator drain or shutdown that would leave a hosted slice below its `minAvailable`
-    /// ACTIVE instances, with `remaining = counted members - pending drains - target` (the automatic drain's rule,
-    /// [SliceOwnershipQuery#minAvailableDrainGuard]; workers are members here, slices run on them). `force`
-    /// overrides, and a forced breach raises an operator warning naming every slice, so it is never silent.
-    ///
-    /// The result is the warnings the request owes, as a notice: nothing is raised for an admitted request until its commit is
-    /// accepted ([#enqueueOperatorDrain]), so a refused drain raises and returns none. The refusal event of a request the floor
-    /// itself refuses is raised here: that request is the refusal.
-    private Result<Runnable> checkSliceFloor(NodeId node, boolean drain, boolean force) {
-        return sliceFloor.fold(() -> Result.success(NodeLifecycleRoutes::noNotices),
-                               floor -> applySliceFloor(floor, node, drain, force));
+    /// #1720: the notice an admitted request owes about the slice floor, as a Runnable: nothing is raised for a request until its commit
+    /// is accepted ([#enqueueOperatorDrain]), so a refused drain raises none. The floor itself is judged by the ledger's admission, not
+    /// here: an unforced request owes the recovery of a refusal it had, and a FORCED one, which the ledger took as held, owes an operator
+    /// warning naming every slice it takes below its `minAvailable` (so a forced breach is never silent), read here against the committed
+    /// queue for the report only.
+    private Runnable floorNotice(NodeId node, boolean drain, boolean force) {
+        return sliceFloor.fold(() -> NodeLifecycleRoutes::noNotices,
+                               floor -> noticeUnderFloor(floor, node, operationOf(drain), force));
+    }
+
+    private static String operationOf(boolean drain) {
+        return drain
+               ? "drain"
+               : "shutdown";
     }
 
     @Contract
     private static void noNotices() {}
 
-    private Result<Runnable> applySliceFloor(SliceFloor floor, NodeId node, boolean drain, boolean force) {
-        var remaining = new HashSet<>(nodeSupplier.get().membershipFsm().countedMembers());
+    private Runnable noticeUnderFloor(SliceFloor floor, NodeId node, String operation, boolean force) {
         var tracked = nodeSupplier.get().membershipFsm().memberStates();
 
         closeRefusalsOfDepartedTargets(floor, tracked);
-        if (hasLeftMembership(tracked, node.id())) {
-            // A drain or shutdown of a member that has already left changes no availability: its instances are not
-            // capacity any more, so a "breach" read from the artifact entries it still carries is not caused by this
-            // request. The floor protects the cluster from a departure, and this node has already departed. No refusal
-            // is raised or recorded, so repeating the request cannot alternate refusal and recovery events (#1720).
-            return Result.success(NodeLifecycleRoutes::noNotices);
-        }
+        // A drain or shutdown of a member that has already left changes no availability, so it owes no notice: repeating
+        // the request cannot alternate refusal and recovery events (#1720).
+        return hasLeftMembership(tracked, node.id())
+               ? NodeLifecycleRoutes::noNotices
+               : forcedBreachOrRecovery(floor, node, operation, force);
+    }
+
+    private Runnable forcedBreachOrRecovery(SliceFloor floor, NodeId node, String operation, boolean force) {
+        return force
+               ? forcedNotice(floor, node, operation, forcedBreaches(floor, node))
+               : recoveryNotice(floor, node, operation, "the floor cleared");
+    }
+
+    private Runnable forcedNotice(SliceFloor floor, NodeId node, String operation, List<DrainRefusal> breaches) {
+        return breaches.isEmpty()
+               ? recoveryNotice(floor, node, operation, "the floor cleared")
+               : forcedBreachNotice(floor, node, operation, forcingPrincipal(), describe(breaches));
+    }
+
+    private List<DrainRefusal> forcedBreaches(SliceFloor floor, NodeId node) {
+        var remaining = new HashSet<>(nodeSupplier.get().membershipFsm().countedMembers());
 
         remaining.removeAll(drainPort.pending());
         remaining.remove(node);
-        var breaches = floor.violations().apply(node, remaining);
-        var operation = drain
-                        ? "drain"
-                        : "shutdown";
 
-        if (breaches.isEmpty()) {
-            return Result.success(recoveryNotice(floor, node, operation, "the floor cleared"));
-        }
-
-        if (!force) {
-            if (floorRefusedTargets.add(node.id())) {
-                OperatorWarnings.raise(LOG,
-                                       floor.warnings(),
-                                       OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
-                                       node.id(),
-                                       "Refused {} of node {}: it would breach the slice floor: {}",
-                                       operation,
-                                       node.id(),
-                                       describe(breaches));
-            }
-
-            return new SliceFloorBreached(node.id(), operation, breaches).result();
-        }
-
-        return Result.success(forcedBreachNotice(floor, node, operation, forcingPrincipal(), describe(breaches)));
+        return floor.violations()
+                    .apply(node, remaining);
     }
 
     private Runnable recoveryNotice(SliceFloor floor, NodeId node, String operation, String how) {
@@ -678,7 +691,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
     private Promise<Unit> awaitPending(NodeId node) {
         return drainPort.inFlight(node)
                         .fold(() -> admitUnlessUnderWay(node),
-                              promise -> promise.mapError(NodeLifecycleRoutes::drainRefusal));
+                              promise -> promise.mapError(cause -> refusalAnswer(node, true, cause)));
     }
 
     private Promise<Unit> admitUnlessUnderWay(NodeId node) {
@@ -800,27 +813,53 @@ public final class NodeLifecycleRoutes implements RouteSource {
                           .result();
     }
 
-    /// The outcome is the commit's: "initiated" is reported, audited and emitted, and the floor's warnings raised, only once the
-    /// port's request succeeded, and a refusal is audited as "not queued" and answered as an [HttpError] of [#drainRefusal(Cause)].
-    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node,
-                                                           String guardNote,
-                                                           boolean requireReady,
-                                                           Runnable floorNotices) {
-        return drainPort.request(node)
-                        .map(_ -> initiatedResult(node, guardNote, requireReady))
+    /// The outcome is the commit's: "initiated" is reported, audited and emitted, and the floor's notices raised, only once the
+    /// port's request succeeded, and a refusal is audited as "not queued" and answered as an [HttpError] of [#refusalAnswer]. A forced
+    /// request asks the port's forced channel: the ledger's admission takes the floor as held and judges the budget all the same. The
+    /// notice is built here, in the admission: it reads the request's security context, which the commit's continuation no longer has.
+    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node, boolean requireReady, boolean force) {
+        return requestOf(node, force).map(_ -> initiatedResult(node, requireReady))
                         .onSuccess(result -> auditAndEmitLifecycleTransition(result,
                                                                              requireReady
                                                                              ? NodeReportedState.DRAINING.name()
                                                                              : STOPPED_STATE))
-                        .onSuccessRun(floorNotices)
+                        .onSuccessRun(floorNotice(node, requireReady, force))
                         .onFailure(cause -> auditNotQueued(node, requireReady, cause))
-                        .mapError(NodeLifecycleRoutes::drainRefusal);
+                        .onFailure(cause -> raiseFloorRefusal(node,
+                                                              operationOf(requireReady),
+                                                              cause))
+                        .mapError(cause -> refusalAnswer(node, requireReady, cause));
     }
 
-    private TransitionResult initiatedResult(NodeId node, String guardNote, boolean requireReady) {
+    private Promise<Unit> requestOf(NodeId node, boolean force) {
+        return force
+               ? drainPort.requestForced(node)
+               : drainPort.request(node);
+    }
+
+    /// The ledger refused the request for the slice floor, and the target has no refusal event open: raise it, once per refusal
+    /// episode (the next admitted request raises the recovery).
+    private void raiseFloorRefusal(NodeId node, String operation, Cause cause) {
+        sliceFloor.onPresent(floor -> raiseFloorRefusalOf(floor, node, operation, cause));
+    }
+
+    private void raiseFloorRefusalOf(SliceFloor floor, NodeId node, String operation, Cause cause) {
+        if (cause instanceof FloorNotHeld refused && floorRefusedTargets.add(node.id())) {
+            OperatorWarnings.raise(LOG,
+                                   floor.warnings(),
+                                   OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                   node.id(),
+                                   "Refused {} of node {}: it would breach the slice floor: {}",
+                                   operation,
+                                   node.id(),
+                                   describe(floorBreaches(node, refused)));
+        }
+    }
+
+    private TransitionResult initiatedResult(NodeId node, boolean requireReady) {
         return requireReady
-               ? drainInitiatedResult(node.id(), guardNote)
-               : shutdownInitiatedResult(node.id(), guardNote);
+               ? drainInitiatedResult(node.id(), ADMISSION_NOTE)
+               : shutdownInitiatedResult(node.id(), ADMISSION_NOTE);
     }
 
     private static void auditNotQueued(NodeId node, boolean requireReady, Cause cause) {
@@ -841,24 +880,43 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// | `NotLeader`, `LeadershipNotWitnessed`, `ActivationChanged` | 503: leadership moved, retry against the current leader |
     /// | `WitnessExpired`, `ApplyTimeout` | 504: the commit did not answer in time |
     /// | `AttemptCancelled` | 409: the attempt was cancelled while its witness was in flight |
+    /// | `BudgetNotHeld`, `OpenEntryOfAnotherOrigin` | 409: the ledger's admission refused the request: the disruption budget, or an open entry of another origin |
+    /// | `FloorNotHeld` | 409: the ledger's admission refused the request for the slice floor ([SliceFloorBreached], see [#refusalAnswer]) |
     /// | `CalledUnderOwnerMonitor` | 500: a code defect |
     /// | any other cause | 503 |
     static HttpError drainRefusal(Cause cause) {
         return HttpError.httpError(refusalStatus(cause), cause);
     }
 
+    /// The operator's answer to a refusal of a request for `node`: the slice floor's refusal is the [SliceFloorBreached] that names
+    /// every slice and the override, any other is [#drainRefusal]'s.
+    private static Cause refusalAnswer(NodeId node, boolean drain, Cause cause) {
+        return cause instanceof FloorNotHeld refused
+               ? new SliceFloorBreached(node.id(), operationOf(drain), floorBreaches(node, refused))
+               : drainRefusal(cause);
+    }
+
+    private static List<DrainRefusal> floorBreaches(NodeId node, FloorNotHeld refused) {
+        return refused.breaches()
+                      .stream()
+                      .map(breach -> DrainRefusal.drainRefusal(node,
+                                                               breach.artifact(),
+                                                               breach.remainingActive(),
+                                                               breach.minAvailable()))
+                      .toList();
+    }
+
     private static HttpStatus refusalStatus(Cause cause) {
         return switch (cause) {
             case NotLeader _, LeadershipNotWitnessed _, ActivationChanged _ -> HttpStatus.SERVICE_UNAVAILABLE;
             case WitnessExpired _, ConsensusError.ApplyTimeout _ -> HttpStatus.GATEWAY_TIMEOUT;
-            case AttemptCancelled _ -> HttpStatus.CONFLICT;
+            case AttemptCancelled _, BudgetNotHeld _, OpenEntryOfAnotherOrigin _, FloorNotHeld _ -> HttpStatus.CONFLICT;
             case CalledUnderOwnerMonitor _ -> HttpStatus.INTERNAL_SERVER_ERROR;
             default -> HttpStatus.SERVICE_UNAVAILABLE;
         };
     }
 
-    /// `guardNote` is the disruption-budget guard's own visible decision (see
-    /// `checkDisruptionBudget`) — which guard applied and why — carried into the audited
+    /// `guardNote` is the admission's visible decision ([#ADMISSION_NOTE]), carried into the audited
     /// `TransitionResult.message()` (`AuditLog.nodeLifecycleTransition`) so an operator watching
     /// a drain sees the decision instead of inferring it from silence.
     private TransitionResult drainInitiatedResult(String nodeIdStr, String guardNote) {
@@ -867,77 +925,6 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                     NodeReportedState.DRAINING.name(),
                                     "Drain command enqueued; target will self-drain via heartbeat DRAIN command (" + guardNote
                                    + ")");
-    }
-
-    /// Disruption-budget guard. The pre-fix version computed BOTH sides of the budget inequality
-    /// from the same live SWIM presence set and counted in-flight drains as still-operational:
-    /// a drain does NO lifecycle/KV write and DRAINING is not part of `presentMembers()`, so a
-    /// previously-commanded-but-not-yet-departed drain was invisible — `intendedSize` and the
-    /// post-drain operational count shrank in lockstep and the guard could NEVER reject sequential
-    /// in-flight drains, admitting a quorum-losing cascade.
-    ///
-    /// Fix: threshold against installed voting authority and subtract the leader's pending drains
-    /// plus this target from counted members of that exact electorate. Provisioned CORE observers
-    /// carry no votes until installed and cannot inflate availability. The current target is removed from the pending set before
-    /// counting so it is charged exactly once even if a prior call already registered it.
-    ///
-    /// A second, independent defect: the count on both sides was role-blind (`presentMembers()`
-    /// counts workers alongside cores) — an accidental worker-count floor made of miscounting.
-    /// Workers carry no consensus weight, so the core-minimum guard scopes to cores: a WORKER
-    /// drain target now BYPASSES this guard entirely (visibly — see `TransitionResult.message()`,
-    /// audited via `AuditLog.nodeLifecycleTransition`) rather than being checked against a
-    /// narrowed worker-scoped threshold nobody has specified. A worker-capacity floor, if ever
-    /// needed, is a new feature with its own semantics — not a side effect of this fix. A CORE
-    /// target is still checked, now counting CORES ONLY on both sides of the inequality so a
-    /// connected worker population never inflates the quorum floor or the post-drain count.
-    private Result<TransitionResult> checkDisruptionBudgetForTarget(String nodeIdStr, NodeId nodeId) {
-        var node = nodeSupplier.get();
-        var voters = Set.copyOf(node.coreNodeIds());
-
-        if (!voters.contains(nodeId) && isWorkerRole(nodeId)) {
-            return Result.success(new TransitionResult(true, nodeIdStr, "", "core-guard skipped (role=worker)"));
-        }
-
-        if (voters.isEmpty()) {
-            return HttpError.httpError(HttpStatus.SERVICE_UNAVAILABLE,
-                                       Causes.cause("Installed voter authority is unavailable; cannot admit core drain"))
-                            .result();
-        }
-
-        var available = new java.util.HashSet<>(node.membershipFsm().coreCountedMembers());
-
-        available.retainAll(voters);
-        available.removeAll(drainPort.pending());
-        available.remove(nodeId);
-        var minimum = voters.size() / 2 + 1;
-
-        return available.size() >= minimum
-               ? Result.success(new TransitionResult(true,
-                                                     nodeIdStr,
-                                                     "",
-                                                     "core-guard applied (role=core, available=" + available.size()
-                                                    + ", min=" + minimum
-                                                    + ")"))
-               : budgetExceededError(nodeIdStr, available.size(), minimum).result();
-    }
-
-    private static Cause budgetExceededError(String nodeIdStr, int availableAfterDrain, int minAvailable) {
-        var message = "Disruption budget exceeded: draining " + nodeIdStr
-                    + " would leave " + availableAfterDrain
-                    + " core-scoped operational nodes, minimum is " + minAvailable
-                    + " (role=core; worker drains bypass this guard)";
-
-        return HttpError.httpError(HttpStatus.CONFLICT, Causes.cause(message));
-    }
-
-    /// Committed activation role, falling back to the immutable membership descriptor.
-    /// Installed voters are never exempted by this check; the caller checks authority first.
-    private boolean isWorkerRole(NodeId nodeId) {
-        var label = nodeSupplier.get().membershipFsm().memberDescriptor(nodeId).map(MemberDescriptor::role);
-
-        return directiveRoleOverride(nodeId).orElse(label)
-                                    .map(role -> Set.of("worker", "spot").contains(role.toLowerCase(Locale.ROOT)))
-                                    .or(false);
     }
 
     /// Committed activation role when assigned; absent before assignment.

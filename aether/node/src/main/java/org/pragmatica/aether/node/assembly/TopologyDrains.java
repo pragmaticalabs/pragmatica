@@ -54,7 +54,8 @@ final class TopologyDrains {
                              Origin.MANAGER,
                              AcceptId.acceptId(UUID.randomUUID()),
                              roster.roleOf(target),
-                             roster::budget);
+                             roster::budget,
+                             () -> roster.floorFor(target));
     }
 
     /// END CLEARED of the entry of `target`. A refused or failed END is absorbed: FER (degrade forward). The entry stays in the ledger and

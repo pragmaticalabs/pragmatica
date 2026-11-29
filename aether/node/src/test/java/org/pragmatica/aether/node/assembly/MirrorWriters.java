@@ -11,10 +11,18 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
+
+import io.netty.buffer.ByteBuf;
 
 /// #3413 P11a lane B (B3/B6), a COMPILE SEAM for the tests that still drive a bare `DrainCommandRegistry` (the topology-drains and
 /// operator-drain-clear suites): the registry is no longer written by the assemblies, only by [DrainLedgerWriter], so each of them reaches
@@ -32,12 +40,31 @@ public final class MirrorWriters {
                                                    registry);
     }
 
+    /// A roster over no voters, no membership state machine, an empty store and no slice rows: the budget is empty and the floor is none.
+    static DrainRoster emptyRoster() {
+        return DrainRoster.drainRoster(Set::of, Option::none, emptyStore(), Option::none);
+    }
+
+    private static KVStore<AetherKey, AetherValue> emptyStore() {
+        return new KVStore<>(MessageRouter.mutable(),
+                             new Serializer() {
+                                 @Override
+                                 public <T> void write(ByteBuf buffer, T value) {}
+                             },
+                             new Deserializer() {
+                                 @Override
+                                 public <T> T read(ByteBuf buffer) {
+                                     return null;
+                                 }
+                             });
+    }
+
     static TopologyDrains topologyDrains(DrainCommandRegistry registry) {
-        return TopologyDrains.topologyDrains(over(registry), DrainRoster.drainRoster(Set::of, Set::of));
+        return TopologyDrains.topologyDrains(over(registry), emptyRoster());
     }
 
     public static NodeLifecycleRoutes.DrainPort drainPort(DrainCommandRegistry registry, MembershipFsm fsm) {
-        return DrainAssembly.drainPort(over(registry), fsm, DrainRoster.drainRoster(Set::of, Set::of));
+        return DrainAssembly.drainPort(over(registry), fsm, emptyRoster());
     }
 
     /// The pre-ledger production sink these suites were written against: the registry first, then the FSM.

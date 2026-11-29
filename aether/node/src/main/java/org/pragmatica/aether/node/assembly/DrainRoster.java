@@ -4,34 +4,104 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery;
+import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.aether.slice.kvstore.SliceRowSource;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 
-/// The leader's reads an ACCEPT carries (#3413 P11a, NLR's disruption-budget inputs): the installed voters and the cores the membership
-/// state machine counts. Both are read on every call, so a re-run of a lost race judges the current electorate.
+/// The leader's reads an ACCEPT carries (#3413 P11a B5, G30): the disruption budget's inputs (the installed voters and the cores the
+/// membership state machine counts), the target's role and the slice floor's inputs. Every read is taken on every call, so a re-run of a
+/// lost race judges the current electorate and the current slice rows.
 ///
-/// The role is a marked guess: a target is a CORE when it is a voter or a counted core, otherwise a WORKER, to which the budget does not
-/// apply. A provisioned core that is neither a voter nor counted reads as a WORKER here; the route's own role check (NLR) still runs first,
-/// and moving that check into the writer is P11a B5. What would settle it: a committed activation role the writer can read.
-record DrainRoster(Supplier<Set<NodeId>> voters, Supplier<Set<NodeId>> counted) {
-    static DrainRoster drainRoster(Supplier<Set<NodeId>> voters, Supplier<Set<NodeId>> counted) {
-        return new DrainRoster(voters, counted);
+/// The role rule is the route's former one, moved to where the writer's input is built (F4): a voter is a CORE; otherwise the committed
+/// activation role, then the membership descriptor's role, names a WORKER when it is `worker` or `spot`; anything else is a CORE.
+///
+/// The floor counts every member the state machine counts (workers carry slices), and is [Floor#none()] for a target that is not one of
+/// them: draining a node that is no longer capacity changes no availability, so the request is not blamed for a breach it did not cause
+/// (#1720). Before the state machine or the slice rows exist (the boot window) no slice is hosted and the floor is [Floor#none()] too.
+/// [marked guess: a counted-set test stands in for #1720's lifecycle-tracker test; what settles it: a drain of a DEPARTING member
+/// refused by the floor in an end-to-end run]
+record DrainRoster(Supplier<Set<NodeId>> voters,
+                   Supplier<Option<MembershipFsm>> fsm,
+                   KVStore<AetherKey, AetherValue> kvStore,
+                   Supplier<Option<SliceRowSource>> rows) {
+    static DrainRoster drainRoster(Supplier<Set<NodeId>> voters,
+                                   Supplier<Option<MembershipFsm>> fsm,
+                                   KVStore<AetherKey, AetherValue> kvStore,
+                                   Supplier<Option<SliceRowSource>> rows) {
+        return new DrainRoster(voters, fsm, kvStore, rows);
     }
 
     Budget budget() {
-        return Budget.budget(voters.get(), counted.get());
+        return Budget.budget(voters.get(), coreCounted());
     }
 
     TargetRole roleOf(NodeId target) {
         return voters.get()
-                     .contains(target) || counted.get()
-                                                 .contains(target)
+                     .contains(target)
                ? TargetRole.CORE
-               : TargetRole.WORKER;
+               : roleOfNonVoter(target);
+    }
+
+    Floor floorFor(NodeId target) {
+        var counted = counted();
+
+        return counted.contains(target)
+               ? rows.get()
+                     .map(source -> SliceOwnershipQuery.floorOf(kvStore, source, counted))
+                     .or(Floor.none())
+               : Floor.none();
+    }
+
+    private TargetRole roleOfNonVoter(NodeId target) {
+        return committedRole(target).orElse(descriptorRole(target))
+                            .map(DrainRoster::isWorkerLabel)
+                            .or(false)
+               ? TargetRole.WORKER
+               : TargetRole.CORE;
+    }
+
+    private Option<String> committedRole(NodeId target) {
+        return kvStore.get(ActivationDirectiveKey.activationDirectiveKey(target))
+                      .filter(ActivationDirectiveValue.class::isInstance)
+                      .map(ActivationDirectiveValue.class::cast)
+                      .map(ActivationDirectiveValue::role);
+    }
+
+    private Option<String> descriptorRole(NodeId target) {
+        return fsm.get()
+                  .flatMap(machine -> machine.memberDescriptor(target))
+                  .map(MemberDescriptor::role);
+    }
+
+    private static boolean isWorkerLabel(String role) {
+        return Set.of("worker", "spot").contains(role.toLowerCase(Locale.ROOT));
+    }
+
+    private Set<NodeId> coreCounted() {
+        return fsm.get()
+                  .map(MembershipFsm::coreCountedMembers)
+                  .or(Set.of());
+    }
+
+    private Set<NodeId> counted() {
+        return fsm.get()
+                  .map(MembershipFsm::countedMembers)
+                  .or(Set.of());
     }
 }

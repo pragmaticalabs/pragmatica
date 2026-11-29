@@ -19,6 +19,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -138,7 +139,8 @@ class DrainLedgerWriterTest {
                               origin,
                               AcceptId.acceptId(UUID.randomUUID()),
                               TargetRole.CORE,
-                              () -> ROOMY)
+                              () -> ROOMY,
+                              Floor::none)
                       .await();
     }
 
@@ -166,7 +168,8 @@ class DrainLedgerWriterTest {
                                     Origin.OPERATOR,
                                     AcceptId.acceptId(UUID.randomUUID()),
                                     TargetRole.CORE,
-                                    () -> ROOMY)
+                                    () -> ROOMY,
+                                    Floor::none)
                             .await();
         var mutation = fixture.commands.getFirst().mutations().getFirst();
 
@@ -187,7 +190,8 @@ class DrainLedgerWriterTest {
                                     Origin.OPERATOR,
                                     AcceptId.acceptId(UUID.randomUUID()),
                                     TargetRole.CORE,
-                                    () -> ROOMY)
+                                    () -> ROOMY,
+                                    Floor::none)
                             .await();
 
         assertThat(refused.isFailure()).isTrue();
@@ -198,7 +202,8 @@ class DrainLedgerWriterTest {
                                     Origin.OPERATOR,
                                     AcceptId.acceptId(UUID.randomUUID()),
                                     TargetRole.CORE,
-                                    () -> ROOMY)
+                                    () -> ROOMY,
+                                    Floor::none)
                             .await();
 
         assertThat(control.isSuccess()).as("the same writer commits once the token is recorded").isTrue();
@@ -398,7 +403,8 @@ class DrainLedgerWriterTest {
                                                Origin.OPERATOR,
                                                AcceptId.acceptId(UUID.randomUUID()),
                                                TargetRole.CORE,
-                                               () -> lone)
+                                               () -> lone,
+                                               Floor::none)
                                        .await());
 
         assertThat(failure.isPresent()).isTrue();
@@ -419,7 +425,8 @@ class DrainLedgerWriterTest {
                                     Origin.OPERATOR,
                                     AcceptId.acceptId(UUID.randomUUID()),
                                     TargetRole.CORE,
-                                    () -> ROOMY)
+                                    () -> ROOMY,
+                                    Floor::none)
                             .await();
 
         assertThat(result.isSuccess()).isTrue();
@@ -442,7 +449,8 @@ class DrainLedgerWriterTest {
                                     Origin.OPERATOR,
                                     AcceptId.acceptId(UUID.randomUUID()),
                                     TargetRole.CORE,
-                                    () -> ROOMY)
+                                    () -> ROOMY,
+                                    Floor::none)
                             .await();
 
         assertThat(result.isFailure()).isTrue();
@@ -461,7 +469,8 @@ class DrainLedgerWriterTest {
                                     Origin.OPERATOR,
                                     AcceptId.acceptId(UUID.randomUUID()),
                                     TargetRole.CORE,
-                                    () -> ROOMY)
+                                    () -> ROOMY,
+                                    Floor::none)
                             .await();
 
         assertThat(result.isFailure()).isTrue();
@@ -480,7 +489,8 @@ class DrainLedgerWriterTest {
                                     Origin.OPERATOR,
                                     AcceptId.acceptId(UUID.randomUUID()),
                                     TargetRole.CORE,
-                                    () -> ROOMY)
+                                    () -> ROOMY,
+                                    Floor::none)
                             .await();
 
         assertThat(result.isFailure()).isTrue();

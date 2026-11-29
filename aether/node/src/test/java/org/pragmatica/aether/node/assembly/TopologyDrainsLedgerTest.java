@@ -38,7 +38,9 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrains();
 
         h.admitted(A, TOKEN);
-        assertThat(topology.request(A).await().isSuccess()).as("the ACCEPT commits").isTrue();
+        var accepted = topology.request(A).await();
+
+        assertThat(accepted.isSuccess()).as("the ACCEPT commits: %s", accepted).isTrue();
         assertThat(queueTargets(h.ledger())).as("the accepted entry is queued").containsExactly(A);
         topology.clear(A);
         assertThat(queueTargets(h.ledger())).as("END CLEARED removed the entry").isEmpty();
@@ -55,7 +57,7 @@ class TopologyDrainsLedgerTest {
                                                          commands -> countedFailure(attempts),
                                                          BootTokens.bootTokens(99L),
                                                          DrainCommandRegistry.drainCommandRegistry());
-        var topology = TopologyDrains.topologyDrains(writer, DrainRoster.drainRoster(Set::of, Set::of));
+        var topology = TopologyDrains.topologyDrains(writer, MirrorWriters.emptyRoster());
 
         assertThatCode(() -> topology.clear(A)).as("a failed END is absorbed").doesNotThrowAnyException();
         assertThat(attempts.get()).as("instrument: the END reached the apply seam and failed there").isPositive();

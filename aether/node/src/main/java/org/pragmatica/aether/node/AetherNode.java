@@ -2791,6 +2791,8 @@ public interface AetherNode extends ManageableNode {
                                                                     clusterCommandApplier,
                                                                     bootTokens,
                                                                     drainCommandRegistry);
+        // The slice rows come from the deployment wiring, built after the topology manager the drain ledger's floor reads them for.
+        var sliceRowsRef = new AtomicReference<SliceRowSource>();
         var topologyManagerOut = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,
                                                                                                              kvStore,
                                                                                                              clusterNode,
@@ -2805,6 +2807,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                              clusterConfigReader,
                                                                                                              clusterCommandApplier,
                                                                                                              leaderAwareSnapshotSource,
+                                                                                                             sliceRowsRef,
                                                                                                              periodicTasks::defer));
         var effectivePhaseSupplier = topologyManagerOut.effectivePhaseSupplier();
         var swimHealthDetectorHolder = topologyManagerOut.swimHealthDetectorHolder();
@@ -2884,6 +2887,8 @@ public interface AetherNode extends ManageableNode {
                                                                  deploymentMeters,
                                                                  operatorWarningSink,
                                                                  identityRefusedExit);
+
+        sliceRowsRef.set(deploymentWiring.sliceRows());
         // #1564 / #1617 (R10): deploy warnings are raised through this node's operator-warning sink.
         var blueprintService = BlueprintService.blueprintService(clusterNode,
                                                                  kvStore,
@@ -3405,6 +3410,7 @@ public interface AetherNode extends ManageableNode {
                                                                   operatorWarningSink,
                                                                   periodicTasks::defer,
                                                                   kvStore,
+                                                                  deploymentWiring.sliceRows(),
                                                                   pongSignalFan);
         var quorumLossDrain = DrainAssembly.quorumLossDrain(quorumLossInputs);
 

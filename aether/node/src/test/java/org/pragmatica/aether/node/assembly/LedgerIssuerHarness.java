@@ -17,6 +17,7 @@ import org.pragmatica.aether.metrics.DrainSubject;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -60,7 +61,7 @@ final class LedgerIssuerHarness {
     final BootTokens tokens = BootTokens.bootTokens(99L);
     final MembershipFsm fsm = MembershipFsm.membershipFsm();
     final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    /// The leader's reads the writer's ACCEPT carries as `Budget(voters, counted)` (NLR:893-922): three cores, all counted.
+    /// The leader's reads the writer's ACCEPT carries as `Budget(voters, counted)` (NLR:893-922): three cores, all counted (applied to the state machine by [#roster()]).
     final Set<NodeId> voters = Set.of(A, B, C);
     Set<NodeId> counted = Set.of(A, B, C);
     private final List<Runnable> beforeLedgerCommit = new ArrayList<>();
@@ -91,7 +92,27 @@ final class LedgerIssuerHarness {
     }
 
     private DrainRoster roster() {
-        return DrainRoster.drainRoster(() -> voters, () -> counted);
+        applyCounted();
+        return DrainRoster.drainRoster(() -> voters, () -> Option.some(fsm), typedStore(), Option::none);
+    }
+
+    /// The roster reads the cores the membership state machine counts (B5), so the intended `counted` set is applied to the real
+    /// `MembershipFsm` when the wiring seam is built: a healthy SWIM observation plus a `core` descriptor label, as production counts a core; a role a test already labelled is kept.
+    private void applyCounted() {
+        counted.forEach(this::countAsCore);
+    }
+
+    private void countAsCore(NodeId node) {
+        fsm.onSwimHealthy(node, 1L);
+        fsm.memberDescriptor(node)
+           .filter(descriptor -> !descriptor.isCore() && !descriptor.isWorker())
+           .onPresent(_ -> labelled(node, "core"));
+    }
+
+    /// The same store viewed with the key and value types the production roster reads it with (the erasure is the only difference).
+    @SuppressWarnings("unchecked")
+    private KVStore<AetherKey, AetherValue> typedStore() {
+        return (KVStore<AetherKey, AetherValue>)(KVStore<?, ?>) store;
     }
 
     /// How many leader transactions on the ledger key reached [#applier()].

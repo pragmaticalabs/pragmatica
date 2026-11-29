@@ -201,6 +201,7 @@ public sealed interface TopologyAssembly {
                                  Supplier<Option<AetherValue.ClusterConfigValue>> clusterConfigReader,
                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
                                  GenerationSnapshotSource leaderAwareSnapshotSource,
+                                 AtomicReference<SliceRowSource> sliceRowsRef,
                                  Consumer<Supplier<ScheduledFuture<?>>> defer) {}
 
     /// What `topologyManager` hands back for the rest of the assembly.
@@ -265,9 +266,10 @@ public sealed interface TopologyAssembly {
         IntSupplier configuredCoreCountSupplier = ctmLiveness.configuredCoreCount();
         var topologyDrains = TopologyDrains.topologyDrains(drainLedgerWriter,
                                                            DrainRoster.drainRoster(() -> installedVoterIds(clusterNode),
-                                                                                   () -> Option.option(membershipFsmRef.get())
-                                                                                               .map(MembershipFsm::coreCountedMembers)
-                                                                                               .or(Set.of())));
+                                                                                   () -> Option.option(membershipFsmRef.get()),
+                                                                                   kvStore,
+                                                                                   () -> Option.option(in.sliceRowsRef()
+                                                                                                         .get())));
         var clusterTopologyManager = ClusterTopologyManager.clusterTopologyManager((TopologyObserver) clusterNode.topologyManager(),
                                                                                    lifecycleManager,
                                                                                    config.autoHeal(),

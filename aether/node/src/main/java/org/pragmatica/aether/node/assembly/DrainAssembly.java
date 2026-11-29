@@ -45,6 +45,8 @@ import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceDetector;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
@@ -120,6 +122,7 @@ public sealed interface DrainAssembly {
                             OperatorWarningSink operatorWarningSink,
                             Consumer<Supplier<ScheduledFuture<?>>> defer,
                             KVStore<AetherKey, AetherValue> kvStore,
+                            SliceRowSource sliceRows,
                             ClusterSyncPongSignalFan pongSignalFan) {}
 
     /// The quorum-loss listener chain and the core-absence detector, which the assembly later reads again.
@@ -325,7 +328,9 @@ public sealed interface DrainAssembly {
                                    drainPort(drainLedgerWriter,
                                              membershipFsm,
                                              DrainRoster.drainRoster(() -> installedVoterIds(clusterNode),
-                                                                     membershipFsm::coreCountedMembers)));
+                                                                     () -> Option.some(membershipFsm),
+                                                                     in.kvStore(),
+                                                                     () -> Option.some(in.sliceRows()))));
     }
 
     /// Operator/controller drain sink (M10, cluster-topology-overhaul Wave 7): every drain command is the drain ledger's ACCEPT
@@ -339,7 +344,7 @@ public sealed interface DrainAssembly {
                                                 DrainRoster roster,
                                                 AtomicReference<MembershipFsm> membershipFsmRef,
                                                 NodeId target) {
-        return operatorAccept(writer, roster, target).onSuccess(_ -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target)));
+        return operatorAccept(writer, roster, target, roster::floorFor).onSuccess(_ -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target)));
     }
 
     /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
@@ -348,20 +353,29 @@ public sealed interface DrainAssembly {
     static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer,
                                                    MembershipFsm membershipFsm,
                                                    DrainRoster roster) {
-        var sink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target),
+        var sink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target, roster::floorFor),
                                            membershipFsm::onDrainRequested);
+        var forcedSink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target, _ -> Floor.none()),
+                                                 membershipFsm::onDrainRequested);
 
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
+                                                      target -> forcedSink.request(target, DrainGate.always()),
                                                       writer::queuedTargets,
                                                       sink::inFlight);
     }
 
-    private static Promise<Unit> operatorAccept(DrainLedgerWriter writer, DrainRoster roster, NodeId target) {
+    /// The operator's ACCEPT. `floor` reads the slice floor the ledger's admission judges; a request forced past the floor (#1720) reads
+    /// [Floor#none()], and the budget and the open entries are judged all the same.
+    private static Promise<Unit> operatorAccept(DrainLedgerWriter writer,
+                                                DrainRoster roster,
+                                                NodeId target,
+                                                Function<NodeId, Floor> floor) {
         return writer.accept(target,
                              Origin.OPERATOR,
                              AcceptId.acceptId(UUID.randomUUID()),
                              roster.roleOf(target),
-                             roster::budget);
+                             roster::budget,
+                             () -> floor.apply(target));
     }
 
     /// #2063, #2315: an operator drain target stays in the leader's `DrainCommandRegistry` until the drain that set it is done or

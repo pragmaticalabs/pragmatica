@@ -21,6 +21,7 @@ import org.pragmatica.aether.deployment.cluster.FenceFailure.WitnessExpired;
 import org.pragmatica.aether.node.assembly.DrainLedgerWriter.Failure.OpenEntryOfAnotherOrigin;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.BudgetNotHeld;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
@@ -112,7 +113,8 @@ class NodeLifecycleRoutesDrainRefusalTest {
                                                                        Origin.OPERATOR,
                                                                        AcceptId.acceptId(UUID.randomUUID()),
                                                                        TargetRole.CORE,
-                                                                       Budget.budget(voters, Set.of())))
+                                                                       Budget.budget(voters, Set.of()),
+                                                                       Floor.none()))
                                               .fold(cause -> cause, _ -> Causes.cause("admitted"));
 
         assertThat(refusal).isInstanceOf(BudgetNotHeld.class);

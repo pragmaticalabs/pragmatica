@@ -17,6 +17,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.DuplicateOpenEntry;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
@@ -167,18 +168,20 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         registry.clearPriorLives(node, incarnation);
     }
 
-    /// ACCEPT `target` (r5 section 2.1). `budget` is read on every attempt: a re-run after a lost race judges the current voters.
+    /// ACCEPT `target` (r5 section 2.1). `budget` and `floor` are read on every attempt: a re-run after a lost race judges the current
+    /// voters and the current slice rows.
     public Promise<Unit> accept(NodeId target,
                                 Origin origin,
                                 AcceptId acceptId,
                                 TargetRole role,
-                                Supplier<Budget> budget) {
+                                Supplier<Budget> budget,
+                                Supplier<Floor> floor) {
         var token = tokens.tokenOf(target);
 
         return token == 0L
                ? Failure.NoBootToken.FACTORY.apply(target).promise()
                : attempt(target,
-                         () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get()),
+                         () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get(), floor.get()),
                          1);
     }
 

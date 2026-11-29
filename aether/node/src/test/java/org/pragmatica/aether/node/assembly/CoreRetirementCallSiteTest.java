@@ -142,6 +142,7 @@ class CoreRetirementCallSiteTest {
                                                                                                   () -> Option.some(clusterConfig),
                                                                                                   _ -> org.pragmatica.lang.Promise.success(List.of()),
                                                                                                   mock(GenerationSnapshotSource.class, ABSENT_OPTIONS),
+                                                                                                  new AtomicReference<>(),
                                                                                                   deferred::add));
         var reconciler = mock(LeaderReconciler.class);
 

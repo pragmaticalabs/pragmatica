@@ -314,7 +314,10 @@ class NodeLifecycleRoutesSliceFloorTest {
         assertThat(requests).as("the repeat does not ask the port again").hasSize(1);
         requests.getFirst().fail(org.pragmatica.lang.utils.Causes.cause("commit refused"));
         assertThat(joined.await(org.pragmatica.lang.io.TimeSpan.timeSpan(2).seconds()).isFailure()).isTrue();
-        assertThat(joined.await().fold(cause -> cause.message(), _ -> "")).contains("commit refused");
+        String failure = joined.await()
+                               .fold(cause -> cause.message(), _ -> "");
+
+        assertThat(failure).contains("commit refused");
     }
 
     /// v-2008 N1: the reconciler repeats the old node's drain admission every tick, and a new leader repeats it without knowing the
