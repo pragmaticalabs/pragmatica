@@ -733,17 +733,23 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
 
     /// The committed-state fences a mutation must pass once its expected value matches: no write to the [LeaderKey]; a
     /// removal never of a [RestoreAuthorityKey] cell, an [OwnerFenced] value, or a fenced value [#staleRemove] refuses
-    /// (a [LeaderAuthorized] value excepted); a replacement never one [#staleWrite] refuses.
+    /// (a [LeaderAuthorized] value or a [LeaderAuthorizedKey] key excepted: a leader transaction may delete them); a replacement never one [#staleWrite] refuses.
     private boolean armAdmits(KVCommand.Mutation<K, V> mutation) {
         return ! (mutation.key() instanceof LeaderKey)
                && mutation.replacement()
                           .fold(() -> !(mutation.key() instanceof RestoreAuthorityKey)
                                       && !(storage.get(mutation.key()) instanceof OwnerFenced<?, ?>)
-                                      && (storage.get(mutation.key()) instanceof LeaderAuthorized || !staleRemove(new Remove<>(mutation.key(),
-                                                                                                                               mutation.expected()
-                                                                                                                                       .map(value -> (Object) value)))),
+                                      && leaderMayRemove(mutation),
                                 value -> !staleWrite(mutation.key(),
                                                      value));
+    }
+
+    /// A leader transaction's removal of a key that no [OwnerFenced] value or [RestoreAuthorityKey] bars: admitted for a [LeaderAuthorized] value or a
+    /// [LeaderAuthorizedKey] key (de-authorizing means deleting through an authorized transaction), else unless [#staleRemove] refuses it.
+    private boolean leaderMayRemove(KVCommand.Mutation<K, V> mutation) {
+        return storage.get(mutation.key()) instanceof LeaderAuthorized || mutation.key() instanceof LeaderAuthorizedKey || !staleRemove(new Remove<>(mutation.key(),
+                                                                                                                                                     mutation.expected()
+                                                                                                                                                             .map(value -> (Object) value)));
     }
 
     private void applyMutation(KVCommand.Mutation<K, V> mutation) {
@@ -874,10 +880,10 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                                                                                                                                                                                                                                                                                                     incoming);
     }
 
-    /// Row 1 of [#putRefusal]: a [LeaderAuthorized] incoming or committed value, a [RestoreAuthorityKey] key or a [RetiredWithUnit] key. A plain
+    /// Row 1 of [#putRefusal]: a [LeaderAuthorized] incoming or committed value, a [RestoreAuthorityKey], [LeaderAuthorizedKey] or [RetiredWithUnit] key. A plain
     /// `Put` of such a key is dropped, a fenced write of it is refused SPECIAL.
     private boolean specialKey(K key, Object incoming) {
-        return incoming instanceof LeaderAuthorized || storage.get(key) instanceof LeaderAuthorized || key instanceof RestoreAuthorityKey || key instanceof RetiredWithUnit;
+        return incoming instanceof LeaderAuthorized || storage.get(key) instanceof LeaderAuthorized || key instanceof RestoreAuthorityKey || key instanceof LeaderAuthorizedKey || key instanceof RetiredWithUnit;
     }
 
     /// #3303 F-HOME: a [RestoreAuthority] value written to any key but a [RestoreAuthorityKey] one; see that type.
@@ -1155,7 +1161,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private boolean staleRemove(Remove<K> remove) {
         var key = remove.key();
 
-        if (storage.get(key) instanceof LeaderAuthorized || key instanceof RestoreAuthorityKey || removesLiveLife(remove)) {
+        if (storage.get(key) instanceof LeaderAuthorized || key instanceof RestoreAuthorityKey || key instanceof LeaderAuthorizedKey || removesLiveLife(remove)) {
             return true;
         }
 
