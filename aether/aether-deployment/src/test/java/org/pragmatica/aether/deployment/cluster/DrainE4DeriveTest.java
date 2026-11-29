@@ -54,6 +54,17 @@ class DrainE4DeriveTest {
         assertThat(world.reads()).as("deriving reads nothing").isEmpty();
     }
 
+    // ---- the entry is the target's own ----
+
+    @Test
+    void deriveKey_aStartedEntryOfAnotherNodeAheadOfTheTarget_noneForTheTarget() {
+        world.activate();
+        world.otherStartedHeadAheadOfA(DrainE4World.B);
+
+        assertThat(world.ctm().deriveKey(DrainE4World.B).isPresent()).as("the control: the started head derives for itself").isTrue();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("A's own entry is unstarted: another node's started entry is not A's key").isFalse();
+    }
+
     // ---- T2: token 0 ----
 
     @Test

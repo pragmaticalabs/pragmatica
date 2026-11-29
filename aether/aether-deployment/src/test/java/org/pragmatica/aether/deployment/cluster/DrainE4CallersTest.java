@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.A;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.ID;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.KIND;
@@ -27,8 +29,7 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.info;
 /// R15 row 23 arms (a) to (d) (a read that straddles a re-activation).
 ///
 /// Caller (iii) is driven by the production trigger, `onMembershipDecision(nodeRemoved(A))`, with A not shown live (L1-L3 false) and the lifecycle
-/// double's `instancesForNode` answering the scripted listing. [unverified: that drive reaches `reapOf`'s end for a node the observer never saw; the
-/// first enable of R3 proves it, and a red there that reads zero is the drive, not the hook.]
+/// double's `instancesForNode` answering the scripted listing. [verified: R3's first enable on host (ticket 1795980440588916037-3582845): the drive reaches `reapOf`'s end for a node the observer never saw, once the world wires the retirement check; R12 drives caller (iv) because an auto-heal-disabled reap is held before `reapOf`.]
 class DrainE4CallersTest {
     private DrainE4World world;
 
@@ -56,6 +57,18 @@ class DrainE4CallersTest {
 
         world.awaitReapRead();
         assertThat(world.terminatedSubmits()).as("R3: the reap's end triggers a read that answers Found(running): no TERMINATED input").isEmpty();
+    }
+
+    @Test
+    void r3b_theReapsReadIsIssuedBeforeTheTerminalHandlersRun() {
+        var readsAtRetirement = world.readsSeenByRetirement();
+        world.listing(List.of(info(InstanceStatus.TERMINATED, false)));
+        world.answerFound(InstanceStatus.TERMINATED, false);
+
+        world.nodeRemoved(A);
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> readsAtRetirement.get() >= 0);
+        assertThat(readsAtRetirement.get()).as("the hook is ahead of reapConfirmed: its read was issued before the retirement ran").isEqualTo(1);
     }
 
     // ---- R8, R12: AWS shutting-down, then the by-id read answers terminated ----
@@ -124,6 +137,31 @@ class DrainE4CallersTest {
         world.answerFound(InstanceStatus.RUNNING, false);
         world.tick();
         assertThat(world.reads()).as("row 23 (a): A is E4-pending in e+1").hasSize(2);
+    }
+
+    @Test
+    void row23e_aReactivationThenASightingAndANotFound_theNewTenureCommits() {
+        world.reactivate();
+        world.answerFound(InstanceStatus.RUNNING, false);
+        world.tick();
+        world.answerNotFound();
+
+        world.tick();
+
+        assertThat(world.terminatedSubmits()).as("row 23 (e): the sighting is made in the tenure the key was made in, so its NotFound grants").hasSize(1);
+        assertThat(world.submitEpochs()).as("row 23 (e): the submit is keyed by the new tenure").containsExactly(world.ctm().drainTenure());
+    }
+
+    @Test
+    void row23f_aReadCompletesAfterDeactivation_noSightingIsWritten() {
+        world.answerHeld();
+        world.heldTick();
+        world.ctm().deactivate();
+
+        world.completeHeld(0, InstanceStatus.TERMINATED, true);
+
+        assertThat(world.ctm().e4Sightings()).as("row 23 (f): the completion finds its marker (only activate clears it), the tenure guard writes no sighting").isEmpty();
+        assertThat(world.submits()).as("row 23 (f): zero submits").isEmpty();
     }
 
     @Test

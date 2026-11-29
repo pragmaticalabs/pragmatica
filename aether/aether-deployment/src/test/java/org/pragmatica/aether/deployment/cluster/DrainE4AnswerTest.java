@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.SourceName;
@@ -42,6 +43,7 @@ class DrainE4AnswerTest {
     /// How long an expected no-op (an old completion) is watched for an effect it must not have.
     private static final Duration ABSENT = Duration.ofMillis(500);
     private static final int RACE_REPETITIONS = 200;
+    private static final int CONCURRENT_TICKS = 4;
     private static final String DEFAULT_READ = read(SourceName.DEFAULT.value(), ID);
 
     private DrainE4World world;
@@ -94,6 +96,15 @@ class DrainE4AnswerTest {
 
         assertThat(world.reads()).hasSize(1);
         assertThat(world.terminatedSubmits()).as("row 3: an unlabelled running instance is not a grant").isEmpty();
+    }
+
+    @Test
+    void row3b_foundRunningButPoweredOff_noGrantEvenAfterwards() {
+        world.answerFound(InstanceStatus.RUNNING, true);
+
+        world.tick();
+
+        assertThat(world.terminatedSubmits()).as("row 3b: the grant needs terminated AND powered off, a powered-off flag alone is not a grant").isEmpty();
     }
 
     @Test
@@ -213,6 +224,50 @@ class DrainE4AnswerTest {
 
         assertThat(world.reads()).as("row 16b: the timed-out read is replaced by exactly one more").hasSize(2).containsOnly(DEFAULT_READ);
         assertThat(world.ctm().e4Issues().get(A)).as("row 16b: the new marker is a fresh issue").isNotNull().isNotSameAs(first);
+    }
+
+    @Test
+    void row16g_aSightedPair_thenAReadThatTimesOut_theTimeoutIsNotANotFound() {
+        world.answerFound(InstanceStatus.RUNNING, false);
+        world.tick();
+        world.answerHeld();
+        world.heldTick();
+
+        await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+
+        assertThat(world.terminatedSubmits()).as("row 16g: the timeout is a failed read, never the NotFound a sighted pair would be granted on").isEmpty();
+    }
+
+    @Test
+    void row16h_concurrentTicksOnOneHead_neverTwoReadsInFlight() throws Exception {
+        world.answerHeld();
+
+        for (var i = 0; i < RACE_REPETITIONS; i++) {
+            await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+            raceTicks(CONCURRENT_TICKS);
+            world.completeAllHeld(InstanceStatus.RUNNING, false);
+        }
+
+        assertThat(world.maxOutstanding()).as("row 16h: %d rounds of %d simultaneous ticks, one marker put wins, so one read at a time".formatted(RACE_REPETITIONS,
+                                                                                                                                                 CONCURRENT_TICKS))
+                                          .isEqualTo(1);
+    }
+
+    /// The racing ticks are not awaited: with a held read the winner's promise stays open until the read is completed.
+    private void raceTicks(int ticks) throws Exception {
+        var gate = new CountDownLatch(1);
+
+        try (var pool = Executors.newFixedThreadPool(ticks)) {
+            var started = IntStream.range(0, ticks)
+                                   .mapToObj(_ -> pool.submit(() -> startThen(gate, () -> world.ctm().e4Recheck())))
+                                                    .toList();
+
+            gate.countDown();
+
+            for (var tick : started) {
+                tick.get(EXPIRY.toSeconds(), TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Test

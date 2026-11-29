@@ -137,6 +137,13 @@ final class DrainE4World {
         ledger.set(Option.some(DrainLedger.drainLedger(List.of(entry(T0, true, Option.none())), List.of())));
     }
 
+    /// The ledger holds `other` as the started head (a token, a reported pair) and A behind it, open and unstarted: a started entry exists, but not A's.
+    void otherStartedHeadAheadOfA(NodeId other) {
+        var ahead = OpenDrain.openDrain(other, AcceptId.acceptId(new UUID(1L, 3L)), T0, Origin.OPERATOR, true, Option.some(reported(KIND, ID)));
+
+        ledger.set(Option.some(DrainLedger.drainLedger(List.of(ahead, entry(T0, false, Option.none())), List.of())));
+    }
+
     /// The ledger as another entry of the same pair: E1 ended, the entry of A is a new one with token `token` (row 11, row 23 arm (c)).
     void replaceEntry(long token) {
         startedHead(token, KIND, ID);
@@ -264,6 +271,21 @@ final class DrainE4World {
         await().atMost(SETTLE)
                .until(() -> !reads.isEmpty() && ctm.e4Issues()
                                                    .isEmpty());
+    }
+
+    /// Wires the confirmed-reap retirement (a terminal handler of the reap chain) to note how many by-id reads were issued when it ran; -1 until it runs.
+    AtomicInteger readsSeenByRetirement() {
+        var seen = new AtomicInteger(-1);
+
+        ctm.setTerminationRetirements(_ -> noteReads(seen), TerminationRetirement.NONE);
+
+        return seen;
+    }
+
+    private Promise<Unit> noteReads(AtomicInteger seen) {
+        seen.set(reads.size());
+
+        return Promise.unitPromise();
     }
 
     // ---- the outputs ----
