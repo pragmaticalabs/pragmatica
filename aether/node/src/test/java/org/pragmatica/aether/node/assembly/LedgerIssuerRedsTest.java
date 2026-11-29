@@ -4,9 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
@@ -37,6 +39,65 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTarge
 class LedgerIssuerRedsTest {
     private static final long T_LEADER_VIEW = 7L;
     private static final long T_COMMITTED = 9L;
+
+    // ---- B5: the role check lives with the writer's ACCEPT, the same rule NLR applied before (voter -> CORE; else the committed activation role,
+    // then the descriptor label, in {worker, spot} -> WORKER; else CORE) ----
+
+    private static final NodeId PROVISIONED = NodeId.nodeId("core-9").unwrap();
+
+    /// A provisioned core: neither an installed voter nor a counted member, labelled `core`. With only A counted of three voters, draining it
+    /// leaves one counted voter of the majority two, so the Budget refuses it. Pre-B5 the roster read it as a WORKER (not voter, not counted)
+    /// and the budget never applied.
+    @Test
+    void b5_provisionedCoreTarget_isHeldToTheBudget() {
+        var h = new LedgerIssuerHarness();
+
+        h.counted = Set.of(A);
+        h.admitted(PROVISIONED, T_LEADER_VIEW);
+        h.labelled(PROVISIONED, "core");
+
+        assertThat(h.port().request(PROVISIONED).await().isFailure()).as("the budget applies to a core target").isTrue();
+        assertThat(queueTargets(h.ledger())).isEmpty();
+    }
+
+    /// The committed activation role wins over the descriptor label (NLR's `directiveRoleOverride(nodeId).orElse(label)`): a node labelled
+    /// worker whose directive says CORE is a core.
+    @Test
+    void b5_directiveCoreOverridesAWorkerLabel_andIsHeldToTheBudget() {
+        var h = new LedgerIssuerHarness();
+
+        h.counted = Set.of(A);
+        h.admitted(PROVISIONED, T_LEADER_VIEW);
+        h.labelled(PROVISIONED, "worker");
+        h.directed(PROVISIONED, "CORE");
+
+        assertThat(h.port().request(PROVISIONED).await().isFailure()).as("the directive says core").isTrue();
+    }
+
+    /// The control: a worker target bypasses the budget entirely (a worker has no consensus weight), also when no voter is counted.
+    @Test
+    void b5_control_workerTarget_bypassesTheBudget() {
+        var h = new LedgerIssuerHarness();
+
+        h.counted = Set.of();
+        h.admitted(PROVISIONED, T_LEADER_VIEW);
+        h.labelled(PROVISIONED, "worker");
+
+        assertThat(h.port().request(PROVISIONED).await().isSuccess()).as("a worker target is not budgeted").isTrue();
+        assertThat(queueTargets(h.ledger())).containsExactly(PROVISIONED);
+    }
+
+    /// The control: a voter is a core whatever its label says (installed voters are never exempted, NLR:933-934).
+    @Test
+    void b5_control_voterLabelledWorker_isHeldToTheBudget() {
+        var h = new LedgerIssuerHarness();
+
+        h.counted = Set.of(B);
+        h.admitted(A, T_LEADER_VIEW);
+        h.labelled(A, "worker");
+
+        assertThat(h.port().request(A).await().isFailure()).as("a voter is never exempted").isTrue();
+    }
 
     // ---- R7: an ACCEPT with a stale token against a started head (memo r5 section 5 R7) ----
 

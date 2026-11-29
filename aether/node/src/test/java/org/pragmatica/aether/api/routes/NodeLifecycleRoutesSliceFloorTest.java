@@ -133,8 +133,30 @@ class NodeLifecycleRoutesSliceFloorTest {
         return NodeLifecycleRoutes.nodeLifecycleRoutes(this::nodeProxy,
                                                        sink,
                                                        () -> Set.copyOf(pendingDrains),
-                                                       NodeLifecycleRoutes.SliceFloor.sliceFloor(SliceOwnershipQuery.minAvailableDrainViolations(kvStore, SliceRowSource.legacy()),
-                                                                                                 OperatorWarningSink.handingOffTo(warnings::add)));
+                                                       floor());
+    }
+
+    private NodeLifecycleRoutes routesOver(NodeLifecycleRoutes.DrainPort port) {
+        return NodeLifecycleRoutes.withDrainPort(this::nodeProxy, port, floor());
+    }
+
+    private NodeLifecycleRoutes.SliceFloor floor() {
+        return NodeLifecycleRoutes.SliceFloor.sliceFloor(SliceOwnershipQuery.minAvailableDrainViolations(kvStore, SliceRowSource.legacy()),
+                                                         OperatorWarningSink.handingOffTo(warnings::add));
+    }
+
+    /// A port whose ACCEPT answers only when the test settles it: the commit round trip of the ledger writer, in flight. `pending` stays
+    /// empty until the test adds to `pendingDrains`, as the committed ledger does.
+    private NodeLifecycleRoutes.DrainPort slowPort(List<org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>> requests) {
+        return NodeLifecycleRoutes.DrainPort.registry(_ -> inFlightRequest(requests), () -> Set.copyOf(pendingDrains));
+    }
+
+    private static org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> inFlightRequest(List<org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>> requests) {
+        var request = org.pragmatica.lang.Promise.<org.pragmatica.lang.Unit>promise();
+
+        requests.add(request);
+
+        return request;
     }
 
     private Artifact slice(String name, int instances, int minAvailable) {
@@ -260,6 +282,40 @@ class NodeLifecycleRoutesSliceFloorTest {
         return NodeInfo.nodeInfo(id, NodeAddress.nodeAddress("host-x", 6000).unwrap(), labels);
     }
 
+
+    /// #3413 P11a B5: the ledger writer's ACCEPT is asynchronous, so a request whose commit is still in flight is not yet in the committed queue
+    /// the port reads as `pending`. The route still serialises admissions (#1720: two requests never pass against one pending snapshot), so it
+    /// counts an ACCEPT it has in flight as pending for the floor. Slice A, floor 2, on node-1..3: with the drain of node-1 in flight, draining
+    /// node-2 leaves A on node-3 only (1 < 2): refused. Without that count both are admitted and the slice drops below its floor.
+    @Test
+    void drain_withAnotherAcceptInFlight_theFloorCountsItAsPending() {
+        var a = slice("a", 3, 2);
+        var requests = new CopyOnWriteArrayList<org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>>();
+        var routes = routesOver(slowPort(requests));
+        host(a, node(1), node(2), node(3));
+
+        routes.drainNodeForTest(node(1).id());
+        var second = routes.drainNodeForTest(node(2).id()).await(org.pragmatica.lang.io.TimeSpan.timeSpan(2).seconds());
+
+        assertThat(breach(second).message()).as("the in-flight drain of node-1 is pending for the floor").contains(SLICE_A);
+        assertThat(requests).as("the refused drain was never handed to the port").hasSize(1);
+    }
+
+    /// The reconciler's repeat of a drain whose ACCEPT is still in flight joins that request's outcome instead of asking again: its failure
+    /// is the replacement's refusal. Pre-B5 the join was the port's `inFlight` read, which the ledger-backed port never answers.
+    @Test
+    void replacementDrain_ofANodeWithAnAcceptInFlight_joinsItsOutcome_andAsksOnce() {
+        var requests = new CopyOnWriteArrayList<org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>>();
+        var routes = routesOver(slowPort(requests));
+
+        routes.drainNodeForTest(node(2).id());
+        var joined = routes.admitReplacementDrain(node(2));
+
+        assertThat(requests).as("the repeat does not ask the port again").hasSize(1);
+        requests.getFirst().fail(org.pragmatica.lang.utils.Causes.cause("commit refused"));
+        assertThat(joined.await(org.pragmatica.lang.io.TimeSpan.timeSpan(2).seconds()).isFailure()).isTrue();
+        assertThat(joined.await().fold(cause -> cause.message(), _ -> "")).contains("commit refused");
+    }
 
     /// v-2008 N1: the reconciler repeats the old node's drain admission every tick, and a new leader repeats it without knowing the
     /// old one's request. A drain already under way (commanded, or reported by the node itself) is NOT admitted again: a second

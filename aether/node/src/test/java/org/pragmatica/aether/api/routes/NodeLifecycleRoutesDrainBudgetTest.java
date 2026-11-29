@@ -280,6 +280,19 @@ class NodeLifecycleRoutesDrainBudgetTest {
             result.onFailure(cause -> assertThat(cause.message()).contains("Disruption budget exceeded"));
         }
 
+        /// #3413 P11a B5: the budget is the ledger writer's (Input.Accept carries it), not the route's. With two drains pending a third
+        /// would breach it, and the route still hands the request to the port: the answer is the port's. Pre-B5 the route refused it itself.
+        @Test
+        void drainNode_budgetBreach_isNotPreCheckedByTheRoute_thePortAnswers() {
+            pendingDrains.add(node(1));
+            pendingDrains.add(node(2));
+
+            var result = routes().drainNodeForTest(node(3).id()).await();
+
+            assertThat(pendingDrains).as("the request reached the port").contains(node(3));
+            assertThat(result.isSuccess()).as("the port's answer is the route's").isTrue();
+        }
+
         @Test
         void drainNode_allowed_whenNoDrainsInFlight() {
             var result = routes().drainNodeForTest(node(1).id())

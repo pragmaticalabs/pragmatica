@@ -15,7 +15,9 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.metrics.DrainSubject;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -27,6 +29,8 @@ import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
@@ -58,7 +62,7 @@ final class LedgerIssuerHarness {
     final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
     /// The leader's reads the writer's ACCEPT carries as `Budget(voters, counted)` (NLR:893-922): three cores, all counted.
     final Set<NodeId> voters = Set.of(A, B, C);
-    final Set<NodeId> counted = Set.of(A, B, C);
+    Set<NodeId> counted = Set.of(A, B, C);
     private final List<Runnable> beforeLedgerCommit = new ArrayList<>();
     private int ledgerTransactions;
     private final DrainLedgerWriter writer;
@@ -118,6 +122,17 @@ final class LedgerIssuerHarness {
     void admitted(NodeId node, long token) {
         tokens.admit(node, token);
         fsm.onSwimHealthy(node, 1L);
+    }
+
+    /// The node's role label as its member descriptor announces it (what `MembershipFsm#memberDescriptor` reads).
+    void labelled(NodeId node, String role) {
+        fsm.onMemberDescriptor(NodeInfo.nodeInfo(node, NodeAddress.nodeAddress("host-x", 6000).unwrap(), java.util.Map.of(NodeInfo.LABEL_ROLE, role)));
+    }
+
+    /// The committed activation role of the node (what the activation directive key holds).
+    void directed(NodeId node, String role) {
+        process(new KVCommand.Put<>(ActivationDirectiveKey.activationDirectiveKey(node),
+                                    new ActivationDirectiveValue(role, "", "")));
     }
 
     Option<DrainLedger> ledger() {
