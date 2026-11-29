@@ -1,0 +1,820 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.cluster;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.environment.AutoHealConfig;
+import org.pragmatica.aether.environment.EnvironmentError;
+import org.pragmatica.aether.environment.InstanceId;
+import org.pragmatica.aether.environment.InstanceInfo;
+import org.pragmatica.aether.environment.InstanceStatus;
+import org.pragmatica.aether.environment.InstanceType;
+import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.UnconfirmedTerminationValue;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.topology.GenerationSnapshotSource;
+import org.pragmatica.consensus.topology.MembershipDecision;
+import org.pragmatica.consensus.topology.MembershipView;
+import org.pragmatica.consensus.topology.TopologyConfig;
+import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testlogging.LogCapture;
+
+import org.apache.logging.log4j.Level;
+
+import static org.pragmatica.consensus.NodeId.nodeId;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+
+/// The harness for the tenure reds (#3413): a real `ClusterTopologyManagerRecord`, active, with the production order of events for a reap that
+/// was ABANDONED while SWIM kept the node alive (`NodeRemoved`, then the liveness re-checks run out), and a hook that runs between the two
+/// reads of `onSwimFaulty` (its guard and the capture of its epoch).
+///
+/// The hook is not a seam in production code. `onSwimFaulty` logs one line between its guard and its capture, so a [LogCapture] observer,
+/// called on the logging thread, runs the hook at exactly that point and survives the migration to the tenure unchanged; if the line is ever
+/// reworded the hook does not fire and [#faultyAcrossReactivation] fails on that, not on a count.
+final class CtmTenureWorld implements AutoCloseable {
+    static final NodeId SELF = nodeId("node-self").unwrap();
+    static final NodeId PEER_D = nodeId("node-d").unwrap();
+    static final NodeId PEER_E = nodeId("node-e").unwrap();
+    static final NodeId PEER_F = nodeId("node-f").unwrap();
+    static final NodeId PEER_G = nodeId("node-g").unwrap();
+
+    private static final Set<NodeId> QUORUM = Set.of(nodeId("node-q1").unwrap(),
+                                                     nodeId("node-q2").unwrap(),
+                                                     nodeId("node-q3").unwrap());
+
+    private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
+    private static final String REARMING_LINE = "re-arming the abandoned reap";
+    private static final String ABANDONED_LINE = "ABANDONED";
+    private static final String DEFERRED_LINE = "DEFERRED";
+    private static final String REAPING_LINE = "drain grace expired for ";
+    private static final String REAPING_ACT = "reaping container";
+    /// Four times the span of one chain (150ms provisioning timeout, 12 re-checks): the margin an ABSENCE is asserted after.
+    private static final Duration SETTLE = Duration.ofMillis(600);
+    /// The margin an effect that follows a hook IMMEDIATELY on the same thread is awaited for, while the next tenure's own timer is parked.
+    private static final Duration PROBE = Duration.ofMillis(200);
+    private static final TimeSpan POLL = timeSpan(100).millis();
+    private static final String FORMATION_EXPIRED_LINE = "Formation cooldown expired";
+    private static final String FORMATION_COMPLETE_LINE = "Cluster formation complete";
+
+    private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
+
+    private final AtomicReference<Runnable> betweenGuardAndCapture = new AtomicReference<>(() -> {});
+
+    private final HookedCell cell = HookedCell.hookedCell();
+    /// The lifecycle calls that act on a node's instance (a listing for its reap, a termination), in order: what a tenure-fenced act leaves behind.
+    private final Queue<NodeId> acts = new ConcurrentLinkedQueue<>();
+    private final AtomicReference<Set<NodeId>> coreCounted = new AtomicReference<>(Set.of());
+
+    private final AtomicReference<Option<ClusterConfigValue>> clusterConfig = new AtomicReference<>(Option.none());
+
+    private final AtomicReference<NodeId> orphan = new AtomicReference<>();
+    private final AtomicInteger orphanListingsLeft = new AtomicInteger();
+
+    private final AtomicReference<Runnable> atSecondListing = new AtomicReference<>(() -> {});
+
+    private final AtomicReference<Map<NodeId, UnconfirmedTerminationValue>> markLoan = new AtomicReference<>(Map.of());
+
+    private final AtomicLong tenureAtArming = new AtomicLong();
+    /// Reconciliation passes the worker topology reached the placement reconciler with ([#installWorkerPasses]); a pass is what acts on a tenure.
+    private final AtomicInteger workerPasses = new AtomicInteger();
+    /// The promises the next passes answer with, in order (an unresolved one keeps its pass in flight); an empty queue answers at once.
+    private final Queue<Promise<Unit>> scriptedPasses = new ConcurrentLinkedQueue<>();
+
+    private final AtomicReference<Option<MembershipView>> snapshotView = new AtomicReference<>(Option.none());
+
+    /// Set when the replacement hook of an act has run to its end: what the refusal of a reap waits for, so it is never consumed by the hook.
+    private final AtomicBoolean hookDone = new AtomicBoolean();
+    private final AtomicBoolean refuseNextReap = new AtomicBoolean();
+    /// Holds the timer of a replacement tenure still, so the verdict is read before it acts on its own behalf; released at [#close].
+    private final AtomicBoolean timerReleased = new AtomicBoolean();
+    private final LogCapture capture;
+    private final ClusterTopologyManagerRecord ctm;
+
+    private CtmTenureWorld() {
+        capture = LogCapture.capture(LOGGER_NAME,
+                                     Level.INFO,
+                                     false,
+                                     event -> fireHook(event.getMessage().getFormattedMessage()));
+        ctm = newCtm();
+    }
+
+    static CtmTenureWorld ctmTenureWorld() {
+        return new CtmTenureWorld();
+    }
+
+    ClusterTopologyManagerRecord ctm() {
+        return ctm;
+    }
+
+    /// The production order of events up to a parked reap: activate, SWIM keeps `PEER_D` alive, `NodeRemoved` for it, and the re-checks run
+    /// out (`ABANDONED`, parked in `abandonedReaps`). Returns once that is logged.
+    void armAbandonedReap() {
+        swimAlive.set(Set.of(PEER_D));
+        ctm.activate();
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(PEER_D, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> abandonedLines() == 1);
+    }
+
+    /// SWIM FAULTY for the parked node, with the tenure replaced (`deactivate`, `activate`) between `onSwimFaulty`'s guard and its capture.
+    /// SWIM still shows `PEER_D` alive afterwards, so every pass of a reap chain that starts logs `DEFERRED` (or `ABANDONED` on the last one).
+    /// Returns the number of passes logged after the hook: the chain of the NEW tenure runs 13 (the first pass and 12 re-checks); a decision
+    /// that stayed in the old tenure runs its own first pass and its first re-check drops out, so 1.
+    long faultyAcrossReactivation() {
+        var passesAtHook = new AtomicLong(-1);
+        var tenureBefore = ctm.drainTenure();
+        var tenureAfter = new AtomicLong();
+
+        betweenGuardAndCapture.set(() -> replaceTenure(passesAtHook, tenureAfter));
+        ctm.onSwimFaulty(PEER_D);
+        settle();
+        assertThat(passesAtHook.get()).as("the hook did not fire: the log line between the guard and the capture changed")
+                  .isNotNegative();
+        assertThat(tenureAfter.get()).as("the hook must have replaced the tenure")
+                  .isPositive()
+                  .isNotEqualTo(tenureBefore);
+
+        return chainPasses() - passesAtHook.get();
+    }
+
+    /// Activates the manager for the drain chains: a drain of an unremarkable node is neither refused nor held by a hierarchy write.
+    void activateForDrains() {
+        ctm.setRetirementRefusal(_ -> refusalOfTheReap());
+        ctm.setHierarchyStateWriter(HierarchyStateWriter.unavailable());
+        ctm.activate();
+    }
+
+    /// The control of the drain chains: `node` is drained with no tenure change, and the world returns once its grace expiry has reaped it
+    /// (the line [#reapsOf] counts is logged). It proves the probe can answer a reap, so an absence asserted later is an absence of the act.
+    void drainAndAwaitReap(NodeId node) {
+        assertThat(ctm.drainNode(node, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("the drain was refused")
+                  .isTrue();
+        await().atMost(Duration.ofSeconds(10)).until(() -> reapsOf(node) == 1);
+    }
+
+    /// Chain A (G21): the tenure is replaced (`deactivate`, `activate`) right after the fence of the grace expiry read it
+    /// (`reapOwned`'s `holds(entry.epoch())`) and before the act of the chain (`reapDrainedNode`). Returns the reaps of `node` logged after
+    /// the grace expiry has run and the world settled: 0 when the act stayed on the tenure the fence checked and found it gone.
+    long reapsAfterReplacementAtTheFence(NodeId node) {
+        var tenureBefore = ctm.drainTenure();
+
+        cell.arm(HookedCell.When.AFTER, this::reactivate, "reapOwned");
+        assertThat(ctm.drainNode(node, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("the drain was refused")
+                  .isTrue();
+        await().atMost(Duration.ofSeconds(10)).until(cell::fired);
+        settle();
+        assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
+                  .isPositive()
+                  .isNotEqualTo(tenureBefore);
+
+        return reapsOf(node);
+    }
+
+    /// Chain B1 (G21), the control: `node` is removed while SWIM shows it alive, the reap is DEFERRED, and SWIM clears before the re-check, which then
+    /// acts on the node (a lifecycle call for it is recorded). Proves the probe can answer an act, so an absence asserted later is an absence of the act.
+    void deferredReapRunsToTheAct(NodeId node) {
+        swimAlive.set(Set.of(node));
+        cell.arm(HookedCell.When.AFTER, this::swimCleared, "recheckDeferredReap");
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        awaitActsOn(node);
+    }
+
+    /// Chain B1 (G21): the tenure is replaced right after the deferred re-check's fence (`recheckDeferredReap`'s `holds(epoch)`) and SWIM has cleared,
+    /// so `reapUnlessLive` goes on to the act (`terminateDeparted`). Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the
+    /// tenure the fence checked and found gone.
+    long actsAfterReplacementAtDeferredRecheck(NodeId node) {
+        swimAlive.set(Set.of(node));
+
+        return actsAfterReplacement(node,
+                                    this::swimClearedAndReactivated,
+                                    () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                    "recheckDeferredReap");
+    }
+
+    /// Chain C1 (G21), the control: `node` is removed with no evidence of life, the confirmed reap runs and lists the instance (a lifecycle call is
+    /// recorded).
+    void confirmedReapRunsToTheAct(NodeId node) {
+        swimAlive.set(Set.of());
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        awaitActsOn(node);
+    }
+
+    /// Chain C1 (G21): the tenure is replaced right after `confirmedReap`'s fence (`holds(epoch)`) and before the act (`reapOf`, which lists and
+    /// terminates through `reapRetiredIn`). Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the tenure the fence checked.
+    long actsAfterReplacementAtConfirmedReap(NodeId node) {
+        swimAlive.set(Set.of());
+
+        return actsAfterReplacement(node,
+                                    this::reactivate,
+                                    () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                    "confirmedReap");
+    }
+
+    /// Chain C2 (G21), the control: `node` carries an unconfirmed-termination mark, and the periodic re-check (`recheckUnconfirmed`) acts on it (a
+    /// lifecycle call is recorded). The mark is withdrawn afterwards.
+    void markedNodeIsRechecked(NodeId node) {
+        ctm.setUnconfirmedMarks(() -> Map.of(node, mark()));
+        awaitActsOn(node);
+        ctm.setUnconfirmedMarks(Map::of);
+    }
+
+    /// Chain C2 (G21): the tenure is replaced right after the periodic re-check's fence (`recheckUnconfirmed`'s `holds(epoch)`) and before the act
+    /// (`recheckMarked`, which reaps through `reapRetiredIn`). The mark is lent ONCE, to the re-check that has passed its fence: the new tenure
+    /// adopts and re-checks marks of its own and is not the subject, so it finds none. Returns the lifecycle calls recorded for `node`: 0 when the act
+    /// stayed on the tenure the fence checked.
+    long actsAfterReplacementAtMarkRecheck(NodeId node) {
+        swimAlive.set(Set.of());
+        ctm.setUnconfirmedMarks(() -> markLoan.getAndSet(Map.of()));
+        var recorded = actsAfterReplacement(node,
+                                            () -> reactivateLendingMark(node),
+                                            () -> {},
+                                            "recheckUnconfirmed");
+
+        ctm.setUnconfirmedMarks(Map::of);
+
+        return recorded;
+    }
+
+    /// Chain B2 (G21), the control: the activation replay reads the core inventory twice, `grace` apart, finds `node` unprotected at both, and its
+    /// terminate acts on it (a lifecycle call is recorded).
+    void orphanReplayRunsToTheAct(NodeId node) {
+        lendOrphan(node,
+                   () -> {});
+        reactivate();
+        awaitActsOn(node);
+    }
+
+    /// Chain B2 (G21): the tenure is replaced right after the guard of the replay's terminate (`terminateOrphans`' `replayMayAct(epoch)`), i.e. the
+    /// third read of the activation's decision, armed when the second inventory read is issued. The act is `terminateOrphan`. The new tenure's own
+    /// replay finds the inventory empty and is not the subject. Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the tenure
+    /// the guard checked and found gone.
+    long actsAfterReplacementAtOrphanGuard(NodeId node) {
+        lendOrphan(node, this::armReplacementAtTheGuard);
+        reactivate();
+        await().atMost(Duration.ofSeconds(10)).until(cell::fired);
+        settle();
+        assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
+                  .isPositive()
+                  .isNotEqualTo(tenureAtArming.get());
+
+        return actsOn(node);
+    }
+
+    /// Chain D1 (G21), the control: with a placement reconciler installed, the periodic worker poll runs a pass (the reconciler is reached). Proves the
+    /// probe can answer a pass, so an absence asserted later is an absence of the act. The poll is stopped afterwards (the tenure is re-activated).
+    void workerPollRunsAPass() {
+        installWorkerPasses();
+        var before = workerPasses.get();
+
+        ctm.startWorkerTopologyPolling(POLL);
+        await().atMost(Duration.ofSeconds(10)).until(() -> workerPasses.get() > before);
+        reactivate();
+    }
+
+    /// Chain D1 (G21): the tenure is replaced right after the poll's fence (`pollWorkerTopology`'s `holds(epoch)`) and before the act
+    /// (`reconcileWorkerTopologyIn`). Returns the passes run AFTER the hook finished (the new tenure's own activation pass is behind it): 0 when
+    /// the act stayed on the tenure the fence checked and found gone.
+    long workerPassesAfterReplacementAtPoll() {
+        var atHookEnd = new AtomicInteger(-1);
+        var tenureAtHook = new AtomicLong();
+
+        cell.arm(HookedCell.When.AFTER, () -> replaceTenureCountingPasses(tenureAtHook, atHookEnd), "pollWorkerTopology");
+        ctm.startWorkerTopologyPolling(POLL);
+
+        return passesAfterTheHook(tenureAtHook, atHookEnd);
+    }
+
+    /// Chain D2 (G21), the control: a trigger that arrives while a pass is in flight is recorded, and the completing pass replays it (the reconciler is
+    /// reached a second time).
+    void missedTriggerIsReplayed() {
+        installWorkerPasses();
+        var first = Promise.<Unit> promise();
+
+        scriptedPasses.add(first);
+        ctm.reconcileWorkerTopology();
+        ctm.reconcileWorkerTopology();
+        var before = workerPasses.get();
+
+        first.succeed(Unit.unit());
+        await().atMost(Duration.ofSeconds(10)).until(() -> workerPasses.get() > before);
+    }
+
+    /// Chain D2 (G21): the tenure is replaced right after the completing pass's fence (`completeWorkerReconcilePass`'s `holds(epoch)`), with the new
+    /// tenure's own pass in flight and a trigger recorded for it, so the replay (`reconcileWorkerTopologyIn`) has something to replay. Returns the
+    /// passes run AFTER the hook finished: 0 when the replay stayed on the tenure the fence checked and found gone.
+    long workerPassesAfterReplacementAtPassCompletion() {
+        var first = Promise.<Unit> promise();
+        var atHookEnd = new AtomicInteger(-1);
+        var tenureAtHook = new AtomicLong();
+
+        scriptedPasses.add(first);
+        ctm.reconcileWorkerTopology();
+        scriptedPasses.add(Promise.promise());
+        cell.arm(HookedCell.When.AFTER,
+                 () -> replaceTenureCountingPasses(tenureAtHook, atHookEnd, ctm::reconcileWorkerTopology),
+                 "completeWorkerReconcilePass");
+        first.succeed(Unit.unit());
+
+        return passesAfterTheHook(tenureAtHook, atHookEnd);
+    }
+
+    /// Chain D3 (G21), the control: an activation runs a worker pass (the reconciler is reached).
+    void activationRunsAWorkerPass() {
+        installWorkerPasses();
+        ctm.deactivate();
+        var before = workerPasses.get();
+
+        ctm.activate();
+        await().atMost(Duration.ofSeconds(10)).until(() -> workerPasses.get() > before);
+    }
+
+    /// Chain D3 (G21): the tenure is replaced between the write that began an activation and the first read of its tenure
+    /// (`reconcileWorkerTopologyIn`'s fence). Returns the passes run AFTER the hook finished: 0 when the activation acted on the tenure it began
+    /// and found it gone. (The polling it then starts reads the same tenure, and replaces the poll the new tenure scheduled with an equal one: no
+    /// effect to count within a test, the interval being fixed at ten seconds.)
+    long workerPassesAfterReplacementAtActivation() {
+        var atHookEnd = new AtomicInteger(-1);
+        var tenureAtHook = new AtomicLong();
+
+        ctm.deactivate();
+        cell.arm(HookedCell.When.BEFORE,
+                 () -> replaceTenureCountingPasses(tenureAtHook, atHookEnd),
+                 "reconcileWorkerTopology",
+                 "reconcileWorkerTopologyIn");
+        ctm.activate();
+
+        return passesAfterTheHook(tenureAtHook, atHookEnd);
+    }
+
+    /// Chain E (G21), the control: an activation that finds the cluster below its desired size forms, and the formation timer acts (logs the end of
+    /// the formation). Proves the probe can answer an act, so an absence asserted later is an absence of the act.
+    void formationCompletesUndisturbed() {
+        snapshotView.set(Option.some(viewOfDesiredSize(5)));
+        ctm.deactivate();
+        var before = formationLines();
+
+        ctm.activate();
+        await().atMost(Duration.ofSeconds(10)).until(() -> formationLines() > before);
+    }
+
+    /// Chain E (G21): the tenure is replaced right before the formation timer reads it (`checkFormationComplete`), with the new tenure still
+    /// forming and ITS timer parked until the verdict is read. Returns the formation ends logged after the hook: 0 when the timer of the first
+    /// activation did nothing in the tenure that replaced it.
+    long formationActsAfterReplacementAtTimer() {
+        var tenureAtHook = new AtomicLong();
+        var hookEnded = new AtomicBoolean();
+
+        ctm.deactivate();
+        var baseline = formationLines();
+
+        cell.arm(HookedCell.When.BEFORE,
+                 () -> replaceTenureParkingItsTimer(tenureAtHook, hookEnded),
+                 "checkFormationComplete");
+        ctm.activate();
+        await().atMost(Duration.ofSeconds(10)).until(hookEnded::get);
+        await().pollDelay(PROBE).atMost(PROBE.plusSeconds(5)).until(() -> true);
+        assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
+                  .isPositive()
+                  .isNotEqualTo(tenureAtHook.get());
+
+        return formationLines() - baseline;
+    }
+
+    /// The fences of the F3 pairs: a tenure read on the FIRST line of a method, and the act that method then performs on the epoch it read.
+    enum Fence {
+        /// `reapDrainedNode`: the acts are `terminateDrained` and, for a refused reap, `parkRefusedReap`.
+        DRAINED_NODE("reapDrainedNode"),
+        /// `surplusTrimGraceExpired`: the act is `reapUnlessLive`.
+        SURPLUS_TRIM("surplusTrimGraceExpired"),
+        /// `terminateDeparted`: the acts are `terminateRetired` and, for a refused reap, `parkRefusedReap`.
+        DEPARTED("terminateDeparted");
+        private final String method;
+        Fence(String method) {
+            this.method = method;
+        }
+    }
+
+    /// The control of an F3 pair: the hook of `fence` fires and replaces nothing, and the act that follows it reaches the node's instance (a lifecycle
+    /// call is recorded; a refused reap is retried first). Proves the probe can answer the act, so an absence asserted later is an absence of the act.
+    void reapRunsToTheAct(Fence fence, NodeId node, boolean refused) {
+        refuseNextReap.set(refused);
+        hookDone.set(false);
+        cell.arm(HookedCell.When.AFTER, () -> hookDone.set(true), fence.method);
+        triggerReap(fence, node);
+        await().atMost(Duration.ofSeconds(10)).until(cell::fired);
+        awaitActsOn(node);
+        assertThat(refuseNextReap.get()).as("the refusal arm of the act was not reached").isFalse();
+    }
+
+    /// An F3 pair (G21): the tenure is replaced right after the fence of `fence` and before its act. Returns the lifecycle calls recorded for `node`:
+    /// 0 when the act used the epoch the fence checked, instead of reading the tenure again.
+    long actsAfterReplacementAt(Fence fence, NodeId node, boolean refused) {
+        refuseNextReap.set(refused);
+        var recorded = actsAfterReplacement(node, this::reactivate, () -> triggerReap(fence, node), fence.method);
+
+        assertThat(refuseNextReap.get()).as("the refusal arm of the act was not reached").isFalse();
+
+        return recorded;
+    }
+
+    @Override
+    public void close() {
+        timerReleased.set(true);
+        ctm.deactivate();
+        capture.close();
+    }
+
+    @Contract
+    private void installWorkerPasses() {
+        ctm.installCommunityPlacement(new CountingReconciler());
+    }
+
+    @Contract
+    private void replaceTenureCountingPasses(AtomicLong tenureAtHook, AtomicInteger atHookEnd) {
+        replaceTenureCountingPasses(tenureAtHook,
+                                    atHookEnd,
+                                    () -> {});
+    }
+
+    /// The hook of the worker chains: replaces the tenure (the new one runs its own activation pass), runs `afterwards` on it, and records the
+    /// passes run so far: what a pass the old decision then runs adds to.
+    @Contract
+    private void replaceTenureCountingPasses(AtomicLong tenureAtHook, AtomicInteger atHookEnd, Runnable afterwards) {
+        tenureAtHook.set(ctm.drainTenure());
+        reactivate();
+        afterwards.run();
+        atHookEnd.set(workerPasses.get());
+    }
+
+    /// Waits for the worker hook, lets the world settle and asserts, before the verdict, that the hook ran to its end and replaced the tenure.
+    private long passesAfterTheHook(AtomicLong tenureAtHook, AtomicInteger atHookEnd) {
+        await().atMost(Duration.ofSeconds(10)).until(() -> atHookEnd.get() >= 0);
+        settle();
+        assertThat(cell.fired()).as("the hook did not fire").isTrue();
+        assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
+                  .isPositive()
+                  .isNotEqualTo(tenureAtHook.get());
+
+        return workerPasses.get() - atHookEnd.get();
+    }
+
+    @Contract
+    private void replaceTenureParkingItsTimer(AtomicLong tenureAtHook, AtomicBoolean hookEnded) {
+        tenureAtHook.set(ctm.drainTenure());
+        cell.arm(HookedCell.When.BEFORE, this::parkUntilReleased, "checkFormationComplete");
+        reactivate();
+        hookEnded.set(true);
+    }
+
+    @Contract
+    private void parkUntilReleased() {
+        await().atMost(Duration.ofSeconds(60)).until(timerReleased::get);
+    }
+
+    private long formationLines() {
+        return capture.messages()
+                      .stream()
+                      .filter(message -> message.contains(FORMATION_EXPIRED_LINE) || message.contains(FORMATION_COMPLETE_LINE))
+                      .count();
+    }
+
+    private static MembershipView viewOfDesiredSize(int desired) {
+        return new MembershipView() {
+            @Override
+            public Set<NodeId> coreMemberIds() {
+                return Set.of();
+            }
+
+            @Override
+            public Set<NodeId> onDutyMemberIds() {
+                return Set.of();
+            }
+
+            @Override
+            public int healthyOnDutyCount() {
+                return 0;
+            }
+
+            @Override
+            public int desiredCoreSize() {
+                return desired;
+            }
+        };
+    }
+
+    /// The act of each F3 pair's chain, started the way production starts it.
+    private void triggerReap(Fence fence, NodeId node) {
+        switch (fence) {
+            case DRAINED_NODE -> drain(node, DrainReason.OPERATOR_COMMAND);
+            case SURPLUS_TRIM -> {
+                coreCounted.set(QUORUM);
+                drain(node, DrainReason.OVERPROVISION_SCALE_DOWN);
+            }
+            case DEPARTED -> {
+                swimAlive.set(Set.of());
+                ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+            }
+        }
+    }
+
+    private void drain(NodeId node, DrainReason reason) {
+        assertThat(ctm.drainNode(node, reason).await().isSuccess()).as("the drain was refused").isTrue();
+    }
+
+    private void replaceTenure(AtomicLong passesAtHook, AtomicLong tenureAfter) {
+        passesAtHook.set(chainPasses());
+        ctm.deactivate();
+        ctm.activate();
+        tenureAfter.set(ctm.drainTenure());
+    }
+
+    @Contract
+    private void reactivate() {
+        ctm.deactivate();
+        ctm.activate();
+    }
+
+    /// Arms the one-shot hook at `methods`, runs `trigger`, and returns the lifecycle calls recorded for `node` once the hook has fired and the world
+    /// settled. Asserts, before returning, that the tenure was replaced (the hook cannot fire without a read, and cannot replace without the change).
+    private long actsAfterReplacement(NodeId node, Runnable hook, Runnable trigger, String... methods) {
+        var tenureBefore = ctm.drainTenure();
+
+        hookDone.set(false);
+        cell.arm(HookedCell.When.AFTER, () -> runThenMark(hook), methods);
+        trigger.run();
+        await().atMost(Duration.ofSeconds(10)).until(cell::fired);
+        settle();
+        assertThat(ctm.drainTenure()).as("the hook must have replaced the tenure")
+                  .isPositive()
+                  .isNotEqualTo(tenureBefore);
+
+        return actsOn(node);
+    }
+
+    @Contract
+    private void runThenMark(Runnable hook) {
+        hook.run();
+        hookDone.set(true);
+    }
+
+    /// The refusal of a reap, once, and only to the act that follows the replacement hook (never to the drain's own check before it).
+    private Option<String> refusalOfTheReap() {
+        return hookDone.get() && refuseNextReap.getAndSet(false)
+               ? Option.some("test refusal")
+               : Option.none();
+    }
+
+    private void awaitActsOn(NodeId node) {
+        await().atMost(Duration.ofSeconds(10)).until(() -> actsOn(node) > 0);
+    }
+
+    private long actsOn(NodeId node) {
+        return acts.stream()
+                   .filter(node::equals)
+                   .count();
+    }
+
+    /// The inventory shows `node` as an unprotected core instance for the first two reads of the replay and nothing afterwards (the new tenure's
+    /// replay finds none). `atSecondRead` runs when the second read is issued.
+    private void lendOrphan(NodeId node, Runnable atSecondRead) {
+        coreCounted.set(QUORUM);
+        clusterConfig.set(Option.some(new ClusterConfigValue(Option.none(),
+                                                             "c3413",
+                                                             "1.0.0",
+                                                             List.of(),
+                                                             3,
+                                                             9,
+                                                             "test",
+                                                             1L,
+                                                             0L)));
+        orphan.set(node);
+        atSecondListing.set(atSecondRead);
+        orphanListingsLeft.set(2);
+    }
+
+    @Contract
+    private void armReplacementAtTheGuard() {
+        tenureAtArming.set(ctm.drainTenure());
+        cell.arm(HookedCell.When.AFTER, this::reactivate, "replayMayAct");
+    }
+
+    @Contract
+    private void swimCleared() {
+        swimAlive.set(Set.of());
+    }
+
+    @Contract
+    private void swimClearedAndReactivated() {
+        swimCleared();
+        reactivate();
+    }
+
+    @Contract
+    private void reactivateLendingMark(NodeId node) {
+        reactivate();
+        markLoan.set(Map.of(node, mark()));
+    }
+
+    private static UnconfirmedTerminationValue mark() {
+        return new UnconfirmedTerminationValue("test mark", true, false);
+    }
+
+    private List<InstanceInfo> coreListing() {
+        var left = orphanListingsLeft.getAndUpdate(n -> Math.max(0, n - 1));
+
+        if (left == 1) {
+            atSecondListing.get().run();
+        }
+
+        return left > 0
+               ? List.of(orphanInstance(orphan.get()))
+               : List.of();
+    }
+
+    private static InstanceInfo orphanInstance(NodeId node) {
+        return new InstanceInfo(new InstanceId("instance-" + node.id()),
+                                InstanceStatus.RUNNING,
+                                List.of(),
+                                InstanceType.ON_DEMAND,
+                                Map.of(),
+                                Option.some(node.id()),
+                                Option.none());
+    }
+
+    private long reapsOf(NodeId node) {
+        return capture.messages()
+                      .stream()
+                      .filter(message -> message.contains(REAPING_LINE + node) && message.contains(REAPING_ACT))
+                      .count();
+    }
+
+    private long abandonedLines() {
+        return linesContaining(ABANDONED_LINE);
+    }
+
+    /// Passes of any reap chain so far: each logs `DEFERRED`, or `ABANDONED` when the re-checks run out.
+    private long chainPasses() {
+        return linesContaining(DEFERRED_LINE) + linesContaining(ABANDONED_LINE);
+    }
+
+    private long linesContaining(String text) {
+        return capture.messages()
+                      .stream()
+                      .filter(message -> message.contains(text))
+                      .count();
+    }
+
+    private static void settle() {
+        await().pollDelay(SETTLE).atMost(SETTLE.plusSeconds(5)).until(() -> true);
+    }
+
+    private void fireHook(String message) {
+        if (message.contains(REARMING_LINE)) {
+            betweenGuardAndCapture.getAndSet(() -> {}).run();
+        }
+    }
+
+    private MembershipLiveness evidence() {
+        return MembershipLiveness.membershipLiveness(coreCounted::get,
+                                                     Set::of,
+                                                     node -> swimAlive.get()
+                                                                      .contains(node),
+                                                     _ -> false,
+                                                     Set::of,
+                                                     () -> 5,
+                                                     _ -> Option.none());
+    }
+
+    private ClusterTopologyManagerRecord newCtm() {
+        var snapshotSource = new GenerationSnapshotSource() {
+            @Override
+            public Option<MembershipView> currentMembershipView() {
+                return snapshotView.get();
+            }
+
+            @Override
+            public long observedRabiaTerm() {
+                return 0L;
+            }
+        };
+        var info = NodeInfo.nodeInfo(SELF,
+                                     NodeAddress.nodeAddress("localhost", 5000).unwrap());
+        var config = new TopologyConfig(SELF, 1, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(info));
+        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource).unwrap();
+        var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(150).millis()).unwrap();
+
+        return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,
+                                                                         new RecordingLifecycleManager(),
+                                                                         autoHeal,
+                                                                         DeploymentMap.deploymentMap(),
+                                                                         snapshotSource,
+                                                                         clusterConfig::get,
+                                                                         _ -> Promise.success(List.of()),
+                                                                         () -> ClusterPhase.NORMAL,
+                                                                         System::currentTimeMillis,
+                                                                         DrainSink.synchronous(_ -> {},
+                                                                                               _ -> {}),
+                                                                         _ -> {},
+                                                                         Option::none,
+                                                                         Option::none,
+                                                                         evidence(),
+                                                                         new ActivationTenure(cell));
+    }
+
+    /// The placement reconciler of the worker chains: counts the passes that reach it, and answers each with the next scripted promise, or at once.
+    private final class CountingReconciler implements CommunityPlacementReconciler {
+        @Override
+        public Promise<Unit> reconcile() {
+            workerPasses.incrementAndGet();
+
+            return Option.option(scriptedPasses.poll()).or(Promise::unitPromise);
+        }
+
+        @Override
+        public Promise<Unit> requestRetirement(NodeId node, AetherValue.TopologyEntry expectedTopology) {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Boolean> onDrainCompleted(NodeId sender, String operationId) {
+            return Promise.success(false);
+        }
+    }
+
+    /// Never provisions or terminates: activation only lists inventory through the interface defaults. It records every call that acts on one node's
+    /// instance ([#acts]), answers the core inventory scripted by [#lendOrphan], and resolves every node to the default source, so a reap goes through
+    /// `reapRetiredIn` as it does in production.
+    private final class RecordingLifecycleManager implements NodeLifecycleManager {
+        @Override
+        public Promise<ActionResult> executeAction(NodeAction action) {
+            return EnvironmentError.operationNotSupported("executeAction").promise();
+        }
+
+        @Override
+        public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
+            return EnvironmentError.operationNotSupported("provisionNode").promise();
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(NodeId nodeId) {
+            acts.add(nodeId);
+
+            return Promise.success(Unit.unit());
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId) {
+            acts.add(nodeId);
+
+            return Promise.success(List.of());
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
+            return isCoreSweep(tagFilter)
+                   ? Promise.success(coreListing())
+                   : EnvironmentError.operationNotSupported("listInstances").promise();
+        }
+
+        @Override
+        public Option<SourceName> sourceOf(NodeId nodeId) {
+            return Option.some(SourceName.DEFAULT);
+        }
+
+        @Override
+        public boolean isCloudManaged() {
+            return false;
+        }
+
+        private static boolean isCoreSweep(Map<String, String> tagFilter) {
+            return "core".equals(tagFilter.get("aether-role")) && !tagFilter.containsKey("aether-source");
+        }
+    }
+}

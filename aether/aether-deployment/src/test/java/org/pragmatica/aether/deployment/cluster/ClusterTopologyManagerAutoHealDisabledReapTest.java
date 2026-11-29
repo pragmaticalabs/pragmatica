@@ -588,10 +588,10 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     }
 
     private void orphanSweepFinds(NodeId node) throws ReflectiveOperationException {
-        var method = ClusterTopologyManagerRecord.class.getDeclaredMethod("terminateOrphan", NodeId.class);
+        var method = ClusterTopologyManagerRecord.class.getDeclaredMethod("terminateOrphan", NodeId.class, long.class);
 
         method.setAccessible(true);
-        method.invoke(ctm, node);
+        method.invoke(ctm, node, ctm.drainTenure());
     }
 
     @Test

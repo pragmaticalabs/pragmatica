@@ -93,7 +93,7 @@ public interface ClusterTopologyManager extends TopologyManager {
     void deactivate();
 
     /// The tenure of this node's current activation: a positive value that changes on every activation, or 0 while the
-    /// manager is not active (after `activate` returns; during the activation window the value may lag). The
+    /// manager is not active. One read of one published value: there is no window in which the value lags. The
     /// drain-ledger consumers compare it to decide whether a drain entry belongs to the activation that issued it.
     /// Default 0, so implementations that never activate (test fakes) are untouched.
     default long drainTenure() {
