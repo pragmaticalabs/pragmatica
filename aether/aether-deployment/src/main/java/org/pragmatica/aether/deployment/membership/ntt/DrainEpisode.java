@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.membership.ntt;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.TokenCompare;
 
 
 /// One drain episode of one node. `processToken` 0 means unknown; it is compared only through [TokenCompare].
