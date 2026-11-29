@@ -38,10 +38,9 @@ import io.netty.buffer.ByteBuf;
 /// #3413 P11a lane A: the one fixture of the issuer-path reds ([LedgerIssuerRedsTest]). A REAL `KVStore` with a committed leader, a REAL
 /// `BootTokens`, a REAL `MembershipFsm` and a REAL `DrainCommandRegistry`, so a red reads the committed ledger and not a double of it.
 ///
-/// **The one wiring seam is [#port()].** At the lane-A base the drain channel is `DrainAssembly.drainPort(registry, fsm)`, which knows
-/// no ledger: nothing an issuer does reaches the store. Lane B (the writer, `DrainLedgerWriter` in `node/assembly`, G24) rewrites THIS
-/// method to build the port over the writer with [#store], [#applier()] and [#tokens]; every other line of the fixture and of the reds
-/// stays. Until then the enabled tripwires pin that the store is untouched, and the `@Disabled` assertions pin what lane B must make true.
+/// **The one wiring seam is [#port()]** (with its twin [#topologyDrains()]): the drain channel over the `DrainLedgerWriter` built from
+/// [#store], [#applier()], [#tokens] and [#registry], exactly as `AetherNode` wires it (#3413 P11a B3+B6). Every issuer reaches the store
+/// through it, so the reds assert the committed ledger.
 ///
 /// [#applier()] has the production type of the cluster apply seam (`ClusterSyncAssembly:81`), and runs a one-shot hook before the first
 /// leader transaction on the ledger key reaches the store: that is how a red places a competing commit between the writer's read and its
@@ -57,12 +56,12 @@ final class LedgerIssuerHarness {
     final BootTokens tokens = BootTokens.bootTokens(99L);
     final MembershipFsm fsm = MembershipFsm.membershipFsm();
     final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    /// The leader's reads the writer's ACCEPT carries as `Budget(voters, counted)` (NLR:893-922): three cores, all counted. LANE B WIRING
-    /// SEAM: the writer takes these two suppliers; today nothing reads them.
+    /// The leader's reads the writer's ACCEPT carries as `Budget(voters, counted)` (NLR:893-922): three cores, all counted.
     final Set<NodeId> voters = Set.of(A, B, C);
     final Set<NodeId> counted = Set.of(A, B, C);
     private final List<Runnable> beforeLedgerCommit = new ArrayList<>();
     private int ledgerTransactions;
+    private final DrainLedgerWriter writer;
 
     LedgerIssuerHarness() {
         store = new KVStore<>(MessageRouter.mutable(),
@@ -79,21 +78,26 @@ final class LedgerIssuerHarness {
         process(new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER));
         registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
                                                        node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
+        writer = DrainLedgerWriter.drainLedgerWriter(this::ledger, () -> Option.some(LEADER), applier(), tokens, registry);
     }
 
-    /// The topology manager's drain wiring (request, clear, release). LANE B WIRING SEAM, the twin of [#port()].
+    /// The topology manager's drain wiring (request, clear, release).
     TopologyDrains topologyDrains() {
-        return TopologyDrains.topologyDrains(registry);
+        return TopologyDrains.topologyDrains(writer, roster());
     }
 
-    /// How many leader transactions on the ledger key reached [#applier()]: zero while no issuer reaches the writer.
+    private DrainRoster roster() {
+        return DrainRoster.drainRoster(() -> voters, () -> counted);
+    }
+
+    /// How many leader transactions on the ledger key reached [#applier()].
     int ledgerTransactions() {
         return ledgerTransactions;
     }
 
-    /// The issuer channel under test: what the route and the topology manager both end in. LANE B WIRING SEAM (see the class doc).
+    /// The issuer channel under test: what the route and the topology manager both end in.
     NodeLifecycleRoutes.DrainPort port() {
-        return DrainAssembly.drainPort(registry, fsm);
+        return DrainAssembly.drainPort(writer, fsm, roster());
     }
 
     /// The cluster apply seam over the real store, with the one-shot hook of [#beforeNextLedgerCommit].

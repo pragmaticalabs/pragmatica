@@ -96,7 +96,7 @@ class MembershipAssemblyAlertWiringTest {
                                                               Mockito.mock(HlcClock.class),
                                                               Mockito.mock(GenerationSnapshotSource.class),
                                                               Mockito.mock(ClusterSyncCollector.class),
-                                                              DrainCommandRegistry.drainCommandRegistry(),
+                                                              MirrorWriters.over(DrainCommandRegistry.drainCommandRegistry()),
                                                               Mockito.mock(ClusterSyncScheduler.class),
                                                               Mockito.mock(CoreAdmission.class),
                                                               alerts,

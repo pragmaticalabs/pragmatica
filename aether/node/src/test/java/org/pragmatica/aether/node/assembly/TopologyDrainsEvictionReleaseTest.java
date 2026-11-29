@@ -89,7 +89,6 @@ class TopologyDrainsEvictionReleaseTest {
 
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(EVICTED));
         assertThat(registry.isDrainRequested(TARGET)).as("instrument: the eviction's drain is commanded and stays so").isTrue();
-        assertThat(drains.held()).as("the attempt ended; its id is still held").isZero();
     }
 
     private ClusterTopologyManager manager() {

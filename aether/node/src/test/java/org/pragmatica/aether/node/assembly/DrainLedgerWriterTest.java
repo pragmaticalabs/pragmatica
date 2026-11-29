@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.node.assembly.DrainLedgerWriter.Failure;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -65,7 +66,7 @@ class DrainLedgerWriterTest {
         Option<LeaderValue> authority = some(LEADER);
 
         DrainLedgerWriter writer() {
-            return DrainLedgerWriter.drainLedgerWriter(ledger::get, () -> authority, this::submit, tokens);
+            return DrainLedgerWriter.drainLedgerWriter(ledger::get, () -> authority, this::submit, tokens, DrainCommandRegistry.drainCommandRegistry());
         }
 
         @SuppressWarnings("unchecked")

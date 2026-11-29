@@ -127,10 +127,8 @@ class DrainEntryOwnershipTest {
         var evictionsPin = pins();
 
         assertThat(evictionsPin).as("instrument: the eviction's command is set").hasSize(1);
-        assertThat(drains.held()).as("instrument: the eviction's attempt ended by release").isZero();
         assertThat(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("instrument: the DRAIN attempt was accepted").isTrue();
         assertThat(pins()).as("instrument: the DRAIN attempt owns a new pin, not the eviction's").isNotEqualTo(evictionsPin);
-        assertThat(drains.held()).as("instrument: the DRAIN attempt holds the id").isEqualTo(1);
     }
 
     // ---- E1 through grace expiry whose reap does not run (M6 `reapOwned` clears at its end, :2980) ----
@@ -224,7 +222,6 @@ class DrainEntryOwnershipTest {
         var failedAttemptsPin = pins();
 
         assertThat(failedAttemptsPin).as("instrument: the failed attempt left its command").hasSize(1);
-        assertThat(drains.held()).as("instrument: the failed attempt released its id").isZero();
         assertThat(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("instrument: the second attempt was accepted").isTrue();
         assertThat(pins()).as("instrument: the second attempt owns a new pin, not the failed attempt's").isNotEqualTo(failedAttemptsPin);
         join();

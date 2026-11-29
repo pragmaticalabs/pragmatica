@@ -92,7 +92,6 @@ class TopologyDrainsAttemptEndTest {
     private void drainTheTarget() {
         ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await();
         assertThat(registry.isDrainRequested(TARGET)).as("instrument: the attempt's drain is commanded").isTrue();
-        assertThat(drains.held()).as("instrument: the attempt holds its id").isEqualTo(1);
     }
 
     /// Red when: deactivate clears the pending map without clearing the commands and releasing the ids.
@@ -101,7 +100,6 @@ class TopologyDrainsAttemptEndTest {
         start(AutoHealConfig.DEFAULT, productionSink());
         drainTheTarget();
         ctm.deactivate();
-        assertThat(drains.held()).as("deactivate left an id held").isZero();
         assertThat(registry.isDrainRequested(TARGET)).as("deactivate left the drain commanded").isFalse();
     }
 
@@ -112,7 +110,6 @@ class TopologyDrainsAttemptEndTest {
         drainTheTarget();
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(TARGET, "worker", HLC));
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(CANCELLED));
-        assertThat(drains.held()).as("the cancel left an id held").isZero();
         assertThat(registry.isDrainRequested(TARGET)).as("the cancel left the drain commanded").isFalse();
     }
 
@@ -123,7 +120,6 @@ class TopologyDrainsAttemptEndTest {
               productionSink());
         drainTheTarget();
         await().atMost(Duration.ofSeconds(10)).until(() -> !registry.isDrainRequested(TARGET));
-        assertThat(drains.held()).as("the grace-terminate left an id held").isZero();
     }
 
     /// Red when: a request that failed after the sink took its id leaves the attempt's id held. The synchronous sink fails before it
@@ -134,7 +130,6 @@ class TopologyDrainsAttemptEndTest {
         var outcome = ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await();
 
         assertThat(outcome.isFailure()).as("instrument: the request failed").isTrue();
-        assertThat(drains.held()).as("the failed attempt left an id held").isZero();
     }
 
     private DrainSink failingAfterTakingTheId() {
@@ -152,9 +147,7 @@ class TopologyDrainsAttemptEndTest {
             }
 
             @Override
-            public void release(NodeId target) {
-                drains.release(target);
-            }
+            public void release(NodeId target) {}
         };
     }
 

@@ -138,7 +138,7 @@ class CoreRetirementCallSiteTest {
                                                                                                   replacements,
                                                                                                   mock(ClusterSyncCollector.class),
                                                                                                   () -> true,
-                                                                                                  registry,
+                                                                                                  MirrorWriters.over(registry),
                                                                                                   () -> Option.some(clusterConfig),
                                                                                                   _ -> org.pragmatica.lang.Promise.success(List.of()),
                                                                                                   mock(GenerationSnapshotSource.class, ABSENT_OPTIONS),

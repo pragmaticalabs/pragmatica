@@ -38,7 +38,6 @@ class TopologyDrainsTest {
         drains.clear(NODE);
 
         assertThat(registry.isDrainRequested(NODE)).isFalse();
-        assertThat(drains.held()).isZero();
     }
 
     @Test
@@ -59,13 +58,5 @@ class TopologyDrainsTest {
         drains.clear(OTHER);
 
         assertThat(registry.isDrainRequested(OTHER)).as("an operator's drain is not the manager's to end").isTrue();
-    }
-
-    @Test
-    void request_forTheSameNodeTwice_holdsOneId() {
-        drains.request(NODE);
-        drains.request(NODE);
-
-        assertThat(drains.held()).isEqualTo(1);
     }
 }

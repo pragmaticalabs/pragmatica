@@ -14,7 +14,6 @@ import java.util.stream.Stream;
 
 import org.pragmatica.testlogging.SourceWalk;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -23,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #3413 P11a lane A, G24.2: `DrainCommandRegistry` is a DERIVED mirror of the committed ledger, written ONLY from the ledger writer's commit path
 /// (ledger first, then mirror), until its readers move (P10b ping export, P10c alerts, P11c DEAD-edge clear). So its mutators have exactly one
-/// caller, the writer. A tripwire pair: the enabled test pins the callers at the base, the `@Disabled` one is G24.2's scan, enabled in lane B.
+/// caller, the writer. The scan is G24.2, enabled with the writer (lane B, B3+B6); its tripwire twin is deleted.
 ///
 /// The mutators are `requestDrain`, `clearDrain`, `release`, `clearEndedLife` and `clearPriorLives` (DCR:102-147), called on a receiver named
 /// `registry` or `drainCommandRegistry`, as a call or a method reference, outside comments. A pinned convention, no more: a registry reached
@@ -81,15 +80,6 @@ class DrainRegistrySingleWriterScanTest {
                    .toList();
     }
 
-    @Test
-    void today_theRegistryMutators_haveTheTopologyWiringAndTheAssemblyAsCallers() throws IOException {
-        assertThat(callersInTheRepository())
-                .as("TRIPWIRE (#3413 P11a): the registry is still written by its issuers. Lane B moved the writes behind the ledger writer: "
-                    + "ENABLE onlyTheLedgerWriter_callsTheRegistryMutators and delete this test")
-                .containsExactly("DrainAssembly.java", "TopologyDrains.java");
-    }
-
-    @Disabled("#3413 P11a lane B (G24.2): enable once the registry mirror is written only from DrainLedgerWriter's commit path; delete today_*")
     @Test
     void onlyTheLedgerWriter_callsTheRegistryMutators() throws IOException {
         assertThat(callersInTheRepository()).as("main sources under aether/ and integrations/ that mutate the DrainCommandRegistry")

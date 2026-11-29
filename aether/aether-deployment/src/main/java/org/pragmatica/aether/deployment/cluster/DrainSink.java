@@ -96,8 +96,7 @@ public interface DrainSink {
                                                DrainGate gate) {
         var submitted = new AtomicReference<Promise<Unit>>();
 
-        return gate.runIfOwned(() -> submitted.set(accept.apply(target)
-                                                         .onSuccess(_ -> fsmCall.accept(target))))
+        return gate.runIfOwned(() -> submitted.set(accept.apply(target).onSuccess(_ -> fsmCall.accept(target))))
                ? submitted.get()
                : AttemptCancelled.attemptCancelled().promise();
     }

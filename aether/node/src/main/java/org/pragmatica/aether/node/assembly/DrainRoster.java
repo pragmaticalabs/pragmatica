@@ -28,7 +28,9 @@ record DrainRoster(Supplier<Set<NodeId>> voters, Supplier<Set<NodeId>> counted) 
     }
 
     TargetRole roleOf(NodeId target) {
-        return voters.get().contains(target) || counted.get().contains(target)
+        return voters.get()
+                     .contains(target) || counted.get()
+                                                 .contains(target)
                ? TargetRole.CORE
                : TargetRole.WORKER;
     }

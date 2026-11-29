@@ -197,15 +197,17 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     @Contract
     private void mirrorIfCommitted(Verdict verdict, NodeId target, Option<DrainLedger> answered) {
         if (verdict == Verdict.COMMITTED) {
-            openEntry(answered, target).onPresent(entry -> registry.requestDrain(target, requesterOf(entry.origin())))
-                                       .onEmpty(() -> registry.clearEndedLife(target, Long.MAX_VALUE));
+            openEntry(answered, target).onPresent(entry -> registry.requestDrain(target,
+                                                                                 requesterOf(entry.origin())))
+                     .onEmpty(() -> registry.clearEndedLife(target, Long.MAX_VALUE));
         }
     }
 
     private static Option<OpenDrain> openEntry(Option<DrainLedger> ledger, NodeId target) {
         return ledger.flatMap(l -> Option.from(l.queue()
                                                 .stream()
-                                                .filter(entry -> entry.target().equals(target))
+                                                .filter(entry -> entry.target()
+                                                                      .equals(target))
                                                 .findFirst()));
     }
 

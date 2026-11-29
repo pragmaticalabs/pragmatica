@@ -339,15 +339,17 @@ public sealed interface DrainAssembly {
                                                 DrainRoster roster,
                                                 AtomicReference<MembershipFsm> membershipFsmRef,
                                                 NodeId target) {
-        return operatorAccept(writer, roster, target).onSuccess(_ -> Option.option(membershipFsmRef.get())
-                                                                           .onPresent(fsm -> fsm.onDrainRequested(target)));
+        return operatorAccept(writer, roster, target).onSuccess(_ -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target)));
     }
 
     /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
     /// through the [DrainSink] (the FSM is told once it is committed), and the pending read is the committed ledger's open entries. A
     /// seam of its own so a test can pin both halves without building the quorum-loss inputs.
-    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer, MembershipFsm membershipFsm, DrainRoster roster) {
-        var sink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target), membershipFsm::onDrainRequested);
+    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer,
+                                                   MembershipFsm membershipFsm,
+                                                   DrainRoster roster) {
+        var sink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target),
+                                           membershipFsm::onDrainRequested);
 
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
                                                       writer::queuedTargets,

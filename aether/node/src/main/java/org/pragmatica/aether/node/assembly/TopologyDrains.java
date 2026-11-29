@@ -63,6 +63,8 @@ final class TopologyDrains {
     @Contract
     void clear(NodeId target) {
         writer.end(target, EndKind.CLEARED)
-              .onFailure(cause -> log.warn("Clear of the drain of {} did not commit: {}", target, cause.message()));
+              .onFailure(cause -> log.warn("Clear of the drain of {} did not commit: {}",
+                                           target,
+                                           cause.message()));
     }
 }
