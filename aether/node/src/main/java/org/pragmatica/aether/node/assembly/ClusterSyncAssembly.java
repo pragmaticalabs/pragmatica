@@ -36,6 +36,7 @@ import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewHolder;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -209,6 +210,13 @@ public sealed interface ClusterSyncAssembly {
                                                            clusterNode.topologyManager().topology().size() * 4));
         metricsCollector.addPongListener(pong -> metricsScheduler.onPongReceived(pong.sender()));
         metricsScheduler.setDrainTargets(drainCommandRegistry::drainTargets);
+        // #3413 P10b: the node's one drain-view holder. The collector offers each leader ping's view to it; the scheduler stamps the leader's own
+        // exact view from the store's drain-ledger snapshot and offers it to the same holder (the leader never receives its own ping).
+        var drainViewHolder = DrainViewHolder.drainViewHolder();
+
+        metricsCollector.setDrainViewHolder(drainViewHolder);
+        metricsScheduler.setDrainViewStamp(() -> kvStore.snapshotWithRevision(key -> key instanceof AetherKey.DrainLedgerKey),
+                                           drainViewHolder);
         // #114 — the leader never pings itself, so metricsCollector.observedEpoch() (follower-style,
         // updated only by RECEIVED pings) stays at 0:0 on the leader forever. The CURRENT generation
         // epoch is therefore the leader-minted epoch on the leader and the observed ping epoch elsewhere.

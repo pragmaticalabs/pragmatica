@@ -7,7 +7,6 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.consensus.drain.DrainView;
@@ -16,20 +15,11 @@ import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #3413 P10b tripwires (lane `oss/internal/s56/facts-i3413-p10b.md`): the ping's shape and the two injection seams at the
-/// rc6 integration base. The pair: the enabled pins assert today's surface; the `@Disabled` pins beside them assert the surface
-/// after the package (r3:189-217), and the code step enables them and deletes the pins they replace. The behaviour reds (INV-L4,
-/// the receiver's offer, the leader's own holder) need the new API to compile, so they arrive with the code step.
+/// #3413 P10b pins (lane `oss/internal/s56/facts-i3413-p10b.md`): the ping's shape and the two injection seams (r3:189-217).
+/// The behaviour (INV-L4, the receiver's offer, the leader's own holder) is in `DrainViewStampTest`.
 class DrainViewWireTripwireTest {
     @Test
-    void today_thePingCarriesNoDrainView() {
-        assertThat(componentNames()).doesNotContain("drainView");
-        assertThat(componentNames()).contains("drainNodes");
-    }
-
-    @Disabled("P10b: enable with the code step; delete today_thePingCarriesNoDrainView")
-    @Test
-    void afterP10b_thePingCarriesTheViewBesideTheKeptDrainNodes() throws NoSuchFieldException {
+    void thePingCarriesTheViewBesideTheKeptDrainNodes() {
         assertThat(componentNames()).contains("drainView", "drainNodes");
         assertThat(ClusterSyncPing.class.getRecordComponents()[componentNames().indexOf("drainView")]
                                         .getGenericType()
@@ -37,14 +27,7 @@ class DrainViewWireTripwireTest {
     }
 
     @Test
-    void today_neitherTheSchedulerNorTheCollectorTakesAHolder() {
-        assertThat(methodNames(ClusterSyncScheduler.class)).doesNotContain("setDrainViewStamp");
-        assertThat(methodNames(ClusterSyncCollector.class)).doesNotContain("setDrainViewHolder");
-    }
-
-    @Disabled("P10b: enable with the code step; delete today_neitherTheSchedulerNorTheCollectorTakesAHolder")
-    @Test
-    void afterP10b_theSchedulerTakesTheStampAndTheCollectorTakesTheHolder() {
+    void theSchedulerTakesTheStampAndTheCollectorTakesTheHolder() {
         assertThat(methodNames(ClusterSyncScheduler.class)).contains("setDrainViewStamp");
         assertThat(methodNames(ClusterSyncCollector.class)).contains("setDrainViewHolder");
         assertThat(Arrays.stream(ClusterSyncCollector.class.getMethods())

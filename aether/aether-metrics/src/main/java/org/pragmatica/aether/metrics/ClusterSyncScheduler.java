@@ -19,6 +19,10 @@ import org.pragmatica.aether.metrics.fsm.ClusterSyncEvents;
 import org.pragmatica.aether.metrics.fsm.ClusterSyncState;
 import org.pragmatica.aether.metrics.observation.PeerObservationStore;
 import org.pragmatica.aether.slice.generation.Epoch;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.cluster.state.kvstore.KVStore.RevisionedSnapshot;
+import org.pragmatica.consensus.drain.DrainViewHolder;
 import org.pragmatica.cluster.metrics.ClusterDirectory.DhtReplication;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.cluster.metrics.PeerConnectivityObservation;
@@ -88,6 +92,13 @@ public interface ClusterSyncScheduler extends PeerObservationBuffer {
     /// Default no-op for test doubles that don't drive drains.
     @Contract
     default void setDrainTargets(Supplier<Set<NodeId>> supplier) {}
+
+    /// #3413 P10b — inject the leader's drain-view stamp inputs: the store's labelled snapshot of the drain ledger and the node's one
+    /// holder. `AetherNode` wires them next to `setDrainTargets` so leader pings carry the stamped `drainView` and the leader offers the same
+    /// view to its own holder. Forwarded into the `ClusterSyncContext`. Default no-op for test doubles that don't drive drains.
+    @Contract
+    default void setDrainViewStamp(Supplier<RevisionedSnapshot<AetherKey, AetherValue>> snapshot,
+                                   DrainViewHolder holder) {}
 
     /// Provisioning-stickiness fix — inject the leader-local IN-FLIGHT provisioning supplier.
     /// `AetherNode` wires this to `LeaderReconciler::inFlightProvisioningKeys` after constructing the
@@ -427,6 +438,13 @@ final class ClusterSyncSchedulerAdapter implements ClusterSyncScheduler {
     @Contract
     public void setDrainTargets(Supplier<Set<NodeId>> supplier) {
         context.setDrainTargets(supplier);
+    }
+
+    @Override
+    @Contract
+    public void setDrainViewStamp(Supplier<RevisionedSnapshot<AetherKey, AetherValue>> snapshot,
+                                  DrainViewHolder holder) {
+        context.setDrainViewStamp(snapshot, holder);
     }
 
     @Override

@@ -322,9 +322,9 @@ class DrainCommandPlumbingTest {
         return buildContext(network, drainTargets, () -> true);
     }
 
-    private static ClusterSyncContext buildContext(ClusterNetwork network,
-                                                   Supplier<Set<NodeId>> drainTargets,
-                                                   BooleanSupplier isLeader) {
+    static ClusterSyncContext buildContext(ClusterNetwork network,
+                                           Supplier<Set<NodeId>> drainTargets,
+                                           BooleanSupplier isLeader) {
         var ctxRef = new AtomicReference<ClusterSyncContext>();
         Function<Fsm<ClusterSyncState, ClusterFsmEvent>, ClusterSyncState> factory = fsm -> {
             var ctx = new ClusterSyncContext(fsm,
@@ -375,8 +375,8 @@ class DrainCommandPlumbingTest {
 
     /// `ClusterNetwork` stub that records every outbound `ClusterSyncPing` — broadcast and unicast
     /// separately so the broadcast model can be asserted (one broadcast, zero per-peer sends).
-    private static final class RecordingNetwork implements ClusterNetwork {
-        private final CopyOnWriteArrayList<ClusterSyncPing> sentPings = new CopyOnWriteArrayList<>();
+    static final class RecordingNetwork implements ClusterNetwork {
+        final CopyOnWriteArrayList<ClusterSyncPing> sentPings = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<ClusterSyncPing> broadcastPings = new CopyOnWriteArrayList<>();
 
         @Override

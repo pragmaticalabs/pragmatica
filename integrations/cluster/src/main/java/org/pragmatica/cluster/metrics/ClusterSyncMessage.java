@@ -9,6 +9,7 @@ import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.StreamType;
 import org.pragmatica.serialization.Codec;
@@ -40,7 +41,41 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                            boolean completeMetricsRoster,
                            boolean carriesAuthority,
                            DirectoryVersion observedDirectoryGeneration,
-                           Option<ClusterDirectory> directory) implements ClusterSyncMessage {
+                           Option<ClusterDirectory> directory,
+                           Option<DrainView> drainView) implements ClusterSyncMessage {
+        /// The shape before the drain view: a sender that stamps none. The leader's authority ping is the one that carries a view (#3413),
+        /// and only while its store is exact; every other ping reads `none`.
+        public ClusterSyncPing(NodeId sender,
+                               Map<NodeId, MetricObservation> observations,
+                               long rabiaTerm,
+                               long epochIncarnation,
+                               long epochTerm,
+                               long epochCounter,
+                               Set<NodeId> evictionHints,
+                               Set<NodeId> drainNodes,
+                               Map<NodeId, String> readinessView,
+                               Set<NodeId> dispatchedNodes,
+                               boolean completeMetricsRoster,
+                               boolean carriesAuthority,
+                               DirectoryVersion observedDirectoryGeneration,
+                               Option<ClusterDirectory> directory) {
+            this(sender,
+                 observations,
+                 rabiaTerm,
+                 epochIncarnation,
+                 epochTerm,
+                 epochCounter,
+                 evictionHints,
+                 drainNodes,
+                 readinessView,
+                 dispatchedNodes,
+                 completeMetricsRoster,
+                 carriesAuthority,
+                 observedDirectoryGeneration,
+                 directory,
+                 Option.none());
+        }
+
         /// The shape before the directory path: a node that holds no directory and attaches none. Production senders use the canonical
         /// constructor so the pair they hold is always reported.
         public ClusterSyncPing(NodeId sender,
@@ -68,6 +103,7 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                  completeMetricsRoster,
                  carriesAuthority,
                  DirectoryVersion.NONE,
+                 Option.none(),
                  Option.none());
         }
 
@@ -94,7 +130,8 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                                        completeMetricsRoster,
                                        carriesAuthority,
                                        observedDirectoryGeneration,
-                                       some(attached));
+                                       some(attached),
+                                       drainView);
         }
 
         public Map<NodeId, Map<String, Double>> allMetrics() {

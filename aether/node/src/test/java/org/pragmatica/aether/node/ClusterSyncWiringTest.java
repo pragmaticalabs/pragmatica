@@ -45,6 +45,16 @@ class ClusterSyncWiringTest {
         assertThat(code).containsOnlyOnce("metricsScheduler.setDrainTargets(drainCommandRegistry::drainTargets);");
     }
 
+    /// #3413 P10b: ONE holder reaches both the collector (the follower's offer) and the scheduler (the leader's own stamp), and the stamp
+    /// reads the store's drain-ledger snapshot.
+    @Test
+    void assembly_sharesOneDrainViewHolderBetweenTheCollectorAndTheStamp() {
+        var code = assemblyCode();
+
+        assertThat(code).containsOnlyOnce("metricsCollector.setDrainViewHolder(drainViewHolder);");
+        assertThat(code).containsOnlyOnce("metricsScheduler.setDrainViewStamp(()->kvStore.snapshotWithRevision(key->keyinstanceofAetherKey.DrainLedgerKey),drainViewHolder);");
+    }
+
     /// The cluster deployment manager reads draining nodes from the pong fan.
     @Test
     void assembly_bindsTheDrainingNodesToTheDeploymentManagerSupplier() {

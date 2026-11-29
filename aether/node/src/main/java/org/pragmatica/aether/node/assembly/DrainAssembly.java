@@ -60,7 +60,6 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.pragmatica.aether.node.AetherNode.LOG;
@@ -250,10 +249,8 @@ public sealed interface DrainAssembly {
         var nodeReportedStateHolder = in.nodeReportedStateHolder();
         var drainProcedure = in.drainProcedure();
         var alertManager = in.alertManager();
-        var isLeaderSupplier = in.isLeaderSupplier();
         var drainCommandRegistry = in.drainCommandRegistry();
         var operatorWarningSink = in.operatorWarningSink();
-        var defer = in.defer();
         // P3 (membership unification): quorum-loss is detected by QuorumLossDetector from the
         // unified tracker's stable membership (armed after first quorum; grace =
         // quorumLossDrainThreshold) and drives the §8.2 unified `DrainProcedure` directly.
@@ -291,18 +288,8 @@ public sealed interface DrainAssembly {
         var holdsDeadLife = nodeHoldsDeadLife(membershipFsm);
 
         metricsCollector.setDrainSetObserver(drainSetObserver(alertManager, config.self(), drainEnded, holdsDeadLife));
-        // The leader never processes its own ping, so it re-derives its mark from its own registry each interval. Only
-        // the LEADER: an operator drain never leaves the registry, so a node that was leader once and is not now would
-        // keep re-marking a node that restarted under the new leader, silencing that node's next real crash (v-2043 N1).
-        var ownDrainRecord = leaderOnlyDrainRecordTick(isLeaderSupplier,
-                                                       drainCommandRegistry::drainTargets,
-                                                       drainSetObserver(alertManager,
-                                                                        config.self(),
-                                                                        drainEnded,
-                                                                        holdsDeadLife));
-
-        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(ownDrainRecord,
-                                                               config.timeouts().cluster().pingInterval()));
+        // #3413 P10b: the leader's own drain record is no longer fed from its registry on a timer. The leader stamps its view and offers it to
+        // its own holder (`ClusterSyncContext.broadcastPing`); the alert reads that holder from P10c, which also deletes this observer chain.
         // Workers renew core contact from identified core ping OR pong responses. This is
         // reachability evidence only; all mutations still require committed core authority.
         var coreAbsenceDetector = CoreAbsenceDetector.coreAbsenceDetector(config.timeouts().cluster().coreAbsence(),
@@ -448,19 +435,7 @@ public sealed interface DrainAssembly {
         }
     }
 
-    /// The leader's own-registry tick (#2014, v-2043 N1): feeds the registry's drain targets to `record` only while this
-    /// node is the leader. Package-private so the gate and the feed are pinned without booting a node.
-    static Runnable leaderOnlyDrainRecordTick(BooleanSupplier isLeader,
-                                              Supplier<Set<NodeId>> registryTargets,
-                                              Consumer<Set<NodeId>> record) {
-        return () -> {
-            if (isLeader.getAsBoolean()) {
-                record.accept(registryTargets.get());
-            }
-        };
-    }
-
-    /// #2014: the drain record (the leader's broadcast set, or the leader's own registry) marks each commanded node
+    /// #2014: the drain record (the leader's broadcast set) marks each commanded node
     /// (never self; the marks keep their order against each life's DEAD edge) as an announced departure on this observer. `drainEnded` is the only thing
     /// that ends a mark early. Package-private so the composition is pinned without booting a node.
     static Consumer<Set<NodeId>> drainSetObserver(AlertManager alertManager,
