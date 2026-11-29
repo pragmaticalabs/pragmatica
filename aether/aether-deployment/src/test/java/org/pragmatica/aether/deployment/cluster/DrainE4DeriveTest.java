@@ -171,7 +171,7 @@ class DrainE4DeriveTest {
         world.startedHead(T0, KIND, ID);
         world.answerFound(InstanceStatus.RUNNING, false);
 
-        world.tick();
+        world.recheckTick();
 
         assertThat(world.ctm().e4Sightings()).as("E4 is unwired: no sighting is written. It writes now: " + ENABLE + " (the size red)").isEmpty();
         assertThat(world.ctm().e4Issues()).as("E4 is unwired: no marker is put. It marks now: " + ENABLE + " (the size red)").isEmpty();

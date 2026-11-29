@@ -3749,9 +3749,50 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           reported.id()));
     }
 
-    /// E4-2 to E4-7 for `target`: derive, read, answer, refuse while live, re-derive at the submit, submit.
+    /// E4-2 to E4-7 for `target`: derive the key (E4-1), read the reported instance by id at the committed source (E4-2), answer (E4-3 sighting, E4-4
+    /// grant), refuse while the entry's process is shown live (E4-5, `processLive` and no other liveness question; an unwired liveness refuses too, so a
+    /// grant is only ever delayed), derive again and require the same key (E4-6: a replaced entry, another tenure or another source ends the attempt),
+    /// and submit `Input.Terminated` (E4-7), at this ONE site. Every outcome but a failed submit completes with unit: no key, a failed read, no grant
+    /// and a refusal are all "nothing to do now".
     Promise<Unit> e4Read(NodeId target) {
-        return Promise.success(unit());
+        return deriveKey(target).fold(Promise::unitPromise,
+                                      key -> readInstance(key.id(),
+                                                          key.source()).map(read -> Option.option(key).filter(held -> e4Grants(held,
+                                                                                                                               read)))
+                                                         .map(grant -> grant.filter(granted -> processLiveness.get()
+                                                                                                              .filter(live -> !live.processLive(target,
+                                                                                                                                                granted.token()))
+                                                                                                              .isPresent()))
+                                                         .map(grant -> grant.flatMap(granted -> deriveKey(target).filter(granted::equals)))
+                                                         .flatMap(grant -> grant.fold(Promise::unitPromise,
+                                                                                      now -> ReportedInstance.reportedInstance(now.kind(),
+                                                                                                                               now.id())
+                                                                                                             .async()
+                                                                                                             .flatMap(reported -> drainLedgerSubmit.get()
+                                                                                                                                                   .apply(DrainLedgerTransitions.Input.Terminated.terminated(target,
+                                                                                                                                                                                                             now.token(),
+                                                                                                                                                                                                             reported))))));
+    }
+
+    /// E4-3 and E4-4 for the answer `read` to the read of `key`. A found instance is SIGHTED (`key` joins the sighting set, only while the tenure the
+    /// key was made in is still in force) and grants only when it is terminated AND powered off; a not-found grants only for a key that was sighted
+    /// (a wrong id answers not-found for any id, so a first not-found proves nothing); a failed read grants nothing. The write is the point of the
+    /// call, not a side effect to hide: the grant of a later read stands on it.
+    private boolean e4Grants(E4Key key, ByIdRead read) {
+        return switch (read) {
+            case ByIdRead.Found(var info) -> sightedTerminated(key, info);
+            case ByIdRead.NotFound _ -> e4Sightings.contains(key);
+            case ByIdRead.Failed _ -> false;
+            case ByIdRead.Skipped _ -> false;
+        };
+    }
+
+    private boolean sightedTerminated(E4Key key, InstanceInfo info) {
+        if (tenure.holds(key.epoch())) {
+            e4Sightings.add(key);
+        }
+
+        return info.status() instanceof InstanceStatus.Terminated && info.poweredOff();
     }
 
     /// Caller (iv): one step of the re-check tick, for the started head. The promise completes when the step is over (read, answer, any submit), so

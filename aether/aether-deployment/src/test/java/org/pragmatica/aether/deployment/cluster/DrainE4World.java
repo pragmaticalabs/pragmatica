@@ -211,8 +211,16 @@ final class DrainE4World {
         ctm.activate();
     }
 
-    /// One tick of the re-check (caller (iv)): awaited, so its read, answer and any submit are over when it returns.
+    /// One tick, awaited: its read, answer and any submit are over when it returns. UNTIL ITEM 4 (part 2) it drives E4's read of the head directly
+    /// (`e4Read`), because caller (iv) `e4Recheck()` is still an unwired seam; item 4 switches this back to `e4Recheck()`, and
+    /// [#recheckTick] (the seam itself, pinned unwired by the rows 16 to 16f tripwire) is the reminder: that tripwire goes red when it is wired.
     void tick() {
+        ctm.e4Read(A)
+           .await();
+    }
+
+    /// One tick of the re-check (caller (iv)) as it is today: the unwired `e4Recheck()` seam, awaited.
+    void recheckTick() {
         ctm.e4Recheck()
            .await();
     }
@@ -300,7 +308,8 @@ final class DrainE4World {
     /// nothing, submits nothing and puts no marker (E4-1's derive is wired: DrainE4DeriveTest owns it). It goes red when the E4 core lands, which is the signal to enable the real tests and delete it.
     void assertUnwiredToday(String enable) {
         startedHead(T0, KIND, ID);
-        ticks(2);
+        recheckTick();
+        recheckTick();
         assertThat(reads).as("E4 is unwired: no by-id read is made. It reads now: " + enable).isEmpty();
         assertThat(submits).as("E4 is unwired: nothing is submitted. It submits now: " + enable).isEmpty();
         assertThat(ctm.e4Issues()).as("E4 is unwired: no read marker is put. It marks now: " + enable).isEmpty();

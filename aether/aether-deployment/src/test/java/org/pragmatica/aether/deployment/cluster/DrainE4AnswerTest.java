@@ -40,7 +40,7 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.reported;
 ///
 /// Pairs as in [DrainE4DeriveTest]: the real assertion `@Disabled`, a `_today` tripwire beside it.
 class DrainE4AnswerTest {
-    private static final String ENABLE = "E4 core landed: enable DrainE4AnswerTest's real tests, delete the _today tripwires";
+    private static final String ENABLE = "e4Recheck is wired (item 4): switch DrainE4World.tick back to e4Recheck(), enable DrainE4AnswerTest rows 16 to 16f, delete this tripwire";
     /// The bound on a wait for E4's own timeout to fire. [unverified: the named read timeout is lane B's; it must stay under this, or raise it.]
     private static final Duration EXPIRY = Duration.ofSeconds(60);
     /// How long an expected no-op (an old completion) is watched for an effect it must not have.
@@ -63,7 +63,6 @@ class DrainE4AnswerTest {
         world.ctm().deactivate();
     }
 
-    @Disabled("lane B: enable with E4-4; mutation: require NotFound only")
     @Test
     void row1_foundTerminatedPoweredOff_grantsAndSubmitsTerminated() {
         world.answerFound(InstanceStatus.TERMINATED, true);
@@ -78,7 +77,6 @@ class DrainE4AnswerTest {
         assertThat(submitted.reported()).isEqualTo(reported(KIND, ID));
     }
 
-    @Disabled("lane B: enable with E4-4; mutation: read status Terminated alone")
     @Test
     void row2_foundTerminatedNotPoweredOff_noGrantButSeen() {
         world.answerFound(InstanceStatus.TERMINATED, false);
@@ -92,7 +90,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 2: it was seen, so the later NotFound grants").hasSize(1);
     }
 
-    @Disabled("lane B: enable with E4-4; mutation: grant on any Found")
     @Test
     void row3_foundRunning_noGrantButSeen() {
         world.answerFound(InstanceStatus.RUNNING, false);
@@ -103,7 +100,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 3: an unlabelled running instance is not a grant").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-4 and R-p13a-1; mutation: drop the sighting record")
     @Test
     void row4_notFoundAfterASightingUnderTheSameEntry_grants() {
         world.answerFound(InstanceStatus.RUNNING, false);
@@ -115,7 +111,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 4: K is in S, NotFound grants (needs the head read again: R-p13a-1)").hasSize(1);
     }
 
-    @Disabled("lane B: enable with E4-4; mutation: drop the seen-before guard (E4 while T0 may run)")
     @Test
     void row5_notFoundNeverSeen_noAnswer() {
         world.answerNotFound();
@@ -126,7 +121,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 5: a wrong id answers NotFound for any non-live id; no sighting, no grant").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-4; mutation: key the sighting without the source")
     @Test
     void row6_notFoundForAPairSeenAtAnotherSource_noAnswer() {
         world.answerFound(InstanceStatus.RUNNING, false);
@@ -139,7 +133,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 6: the sighting was made at the default source").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-4; mutation: drop processToken from K at the membership check")
     @Test
     void row6a_notFoundForAReusedNameUnderANewToken_noAnswer() {
         world.answerFound(InstanceStatus.RUNNING, false);
@@ -152,7 +145,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 6a: E1's sighting (T0) never vouches for E2 (T1)").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-4; mutation: treat Failed as NotFound")
     @Test
     void row7_failed_noAnswer() {
         world.answerFailed();
@@ -163,7 +155,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 7: a provider error is not a termination").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-6; mutation: drop E4's token comparison (the later entry ends)")
     @Test
     void row11_entryReplacedDuringTheRead_noSubmitCarriesTheOldToken() {
         world.answerWith(_ -> {
@@ -176,7 +167,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 11: no submit carries token T0 against the T1 entry").noneMatch(submit -> submit.token() == T0);
     }
 
-    @Disabled("lane B: enable with E4-4 and E4-9; mutation: route through recheckMarked or reapRetired")
     @Test
     void row12_autoHealDisabled_theReadCommitsAndTerminatesNothing() {
         world.disableAutoHeal();
@@ -190,7 +180,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminations()).as("row 12: zero terminateNode calls").isZero();
     }
 
-    @Disabled("lane B: enable with E4-2; mutation: byIdFailure maps every cause to Failed or to NotFound")
     @Test
     void row15_ctmrHop_instanceNotFoundIsNotFound_otherCausesAreFailed() {
         world.answerFound(InstanceStatus.RUNNING, false);
@@ -315,7 +304,6 @@ class DrainE4AnswerTest {
         return Unit.unit();
     }
 
-    @Disabled("lane B: enable with E4-5; mutation: drop the refusal")
     @Test
     void row18a_grantWhileAIsShownLiveWithItsToken_refusedAndStillPending() {
         world.shownLive(T0);
@@ -327,7 +315,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 18 (a): REFUSED_LIVE").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-5; mutation: drop the refusal")
     @Test
     void row18b_grantWhileAIsShownLiveWithUnknownRecordedToken_refused() {
         world.shownLive(0L);
@@ -339,7 +326,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 18 (b): an unknown token is not 'different': the node stays live").isEmpty();
     }
 
-    @Disabled("lane B: enable with E4-5; mutation: make the refusal NodeId-only")
     @Test
     void row18c_grantWhileAIsLiveUnderAnotherToken_grants() {
         world.shownLive(T1);
@@ -350,7 +336,6 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 18 (c): the leader KNOWS another process runs there: not this entry's process").hasSize(1);
     }
 
-    @Disabled("lane B: enable with E4-8; mutation: drop the clear AND the epoch from K (each alone stays green)")
     @Test
     void row21_sightedThenReactivatedThenDeleted_noAnswerInTheNewTenure() {
         world.answerFound(InstanceStatus.RUNNING, false);
@@ -364,7 +349,6 @@ class DrainE4AnswerTest {
         assertThat(world.reads()).as("row 21: A is E4-pending in the new tenure").hasSize(3);
     }
 
-    @Disabled("lane B: enable with E4-9 and R-p13a-1; mutation: require DRAIN_HEAD_HELD for E4-pending")
     @Test
     void row22_failedThenFoundRunningThenDeleted_commitsWithoutAHeldHead() {
         world.answerFailed();
@@ -381,21 +365,6 @@ class DrainE4AnswerTest {
     // ---- tripwires: today nothing is read or submitted, with the valid started head of setUp as the control ----
 
     @Test
-    void rows1to7_today_nothingIsReadOrSubmitted() {
-        world.assertUnwiredToday(ENABLE + " (rows 1-7, 6a)");
-    }
-
-    @Test
-    void rows11to12_today_nothingIsReadOrSubmitted() {
-        world.assertUnwiredToday(ENABLE + " (rows 11, 12)");
-    }
-
-    @Test
-    void row15_today_nothingIsReadOrSubmitted() {
-        world.assertUnwiredToday(ENABLE + " (row 15)");
-    }
-
-    @Test
     void rows16to16f_today_noReadIsHeldAndNoMarkerIsPut() {
         world.answerHeld();
 
@@ -404,9 +373,4 @@ class DrainE4AnswerTest {
         assertThat(world.heldReads()).as("E4 is unwired: no read is handed out, held or not. One is handed out now: " + ENABLE + " (rows 16 to 16f)").isZero();
     }
 
-    @Test
-    void rows18to22_today_nothingIsReadOrSubmitted() {
-        world.shownLive(T0);
-        world.assertUnwiredToday(ENABLE + " (rows 18, 21, 22)");
-    }
 }

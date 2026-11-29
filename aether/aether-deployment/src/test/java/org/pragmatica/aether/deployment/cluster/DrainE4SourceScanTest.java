@@ -38,12 +38,6 @@ class DrainE4SourceScanTest {
     private static final Pattern TERMINATED_INPUT = Pattern.compile("Input\\.Terminated\\.terminated\\(|\\bTerminated\\.terminated\\([^)]");
 
     @Test
-    void row19_today_e4ReadDoesNotCallProcessLive() throws IOException {
-        assertThat(count(PROCESS_LIVE_CALL, e4ReadBody())).as("E4 is unwired: e4Read calls nothing. It calls processLive now: enable row19_ and delete this tripwire").isZero();
-    }
-
-    @Disabled("lane B: enable with E4-5; mutation: inline demonstrablyLive alone at E4's step")
-    @Test
     void row19_e4ReadCallsProcessLive_andNoE4SiteReadsDemonstrablyLive() throws IOException {
         var body = e4ReadBody();
 
@@ -51,12 +45,6 @@ class DrainE4SourceScanTest {
         assertThat(count(DEMONSTRABLY_LIVE_CALL, body)).as("row 19: no E4 site reads demonstrablyLive").isZero();
     }
 
-    @Test
-    void r3_today_noTerminatedInputIsConstructedInMainSources() throws IOException {
-        assertThat(terminatedConstructions()).as("E4 is unwired: no constructor site. One exists now: enable r3_ and delete this tripwire").isZero();
-    }
-
-    @Disabled("lane B: enable with E4-7; mutation: build a TERMINATED input in reapConfirmed")
     @Test
     void r3_theTerminatedInputIsConstructedAtOneSite_inE4Read() throws IOException {
         assertThat(terminatedConstructions()).as("R3: one constructor site in aether main sources").isEqualTo(1);
