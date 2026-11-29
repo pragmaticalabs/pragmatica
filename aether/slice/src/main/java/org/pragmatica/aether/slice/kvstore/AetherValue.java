@@ -1827,6 +1827,11 @@ public sealed interface AetherValue {
             return new DrainLedger(queue, ends);
         }
 
+        public static Result<DrainLedgerTransitions.Transition> apply(Option<DrainLedger> expected,
+                                                                      DrainLedgerTransitions.Input input) {
+            return DrainLedgerTransitions.apply(expected, input);
+        }
+
         @SuppressWarnings("JBCT-EX-01")
         private static void requireAtMostOnce(List<NodeId> targets, String where) {
             if (new HashSet<>(targets).size() != targets.size()) {
