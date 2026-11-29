@@ -259,10 +259,8 @@ public final class LeaderElectionContext {
     /// lifetime ([#handleOver]), an [Inbound] that was never granted.
     private final AtomicLong refusedNullIdentities = new AtomicLong(0);
     private final AtomicLong refusedInbound = new AtomicLong(0);
-    /// #3846 INV-E: dispatches refused by [#dispatchIfLive] because their episode is no longer current.
-    private final AtomicLong refusedDispatches = new AtomicLong(0);
     /// The handle of the node's own lifetime, for the sources no state owns (the view re-assertion).
-    private final EpisodeHandle nodeLifetime = new EpisodeHandle(NODE_LIFETIME, Option.none());
+    private final EpisodeHandle nodeLifetime = new EpisodeHandle(Option.none());
     private final AtomicReference<Option<NodeId>> currentLeader = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<NodeId>> lastAdoptedLeader = new AtomicReference<>(Option.none());
 
@@ -1170,47 +1168,7 @@ public final class LeaderElectionContext {
         return confinementBreaches.get();
     }
 
-    /// #3846, INV-E (admission): the identity of ONE episode of a source: a timer, a promise completion, a handler's own
-    /// dispatch, any callback that enters the election FSM later than the code that started it. A task or an event enters
-    /// the node's serial order only through a value its episode's source handed down ([EpisodeHandle]), and it is admitted
-    /// only while that episode is current. `isLive()` is read INSIDE the serial task, after every task queued ahead of the
-    /// completion (the exit of the episode, a re-entry) ran, so reading it and acting on it are one task. A state's episode
-    /// is one ENTRY into it (the [OwnerLifetime] that [Fsm] hands the entry hook, and the one a [TransitionRequest]
-    /// carries, which end when a successor's CAS wins), never the state record: an entry is new on every entry, a record
-    /// may be entered again.
-    ///
-    /// GUARANTEE: an identity is built only from an entry or the node's lifetime, never from a
-    /// caller's own predicate. MECHANISM: the interface is sealed, so a lambda is not a target for it and a new
-    /// implementation must be named in `permits`; every permitted type has a private constructor.
-    public sealed interface EpisodeIdentity permits NodeLifetime, Never, Entry {
-        boolean isLive();
-    }
-
-    /// The episode of a source that lives as long as the node: it ends with [Inbound#stop], when the executor closes and
-    /// rejects every later task (`SerialExecutor#execute`). Only the view re-assertion, which no state owns, has it.
-    private static final class NodeLifetime implements EpisodeIdentity {
-        private NodeLifetime() {}
-
-        @Override
-        public boolean isLive() {
-            return true;
-        }
-    }
-
-    /// The identity that is never live: what a missing identity becomes ([#handleOver]), so a missing identity never
-    /// reads as live.
-    private static final class Never implements EpisodeIdentity {
-        private Never() {}
-
-        @Override
-        public boolean isLive() {
-            return false;
-        }
-    }
-
-    private static final EpisodeIdentity NODE_LIFETIME = new NodeLifetime();
-    private static final EpisodeIdentity NEVER = new Never();
-    /// The one lifetime a missing identity is bound to ([#handleOver]): built and ended at class load, so every step
+    /// The one lifetime a missing entry is bound to ([#handleOver]): built and ended at class load, so every step
     /// bound to it is refused at the [Fsm] start check (`!ENDED.isEnded()` is false) and `isCurrent()` is false.
     private static final OwnerLifetime ENDED = endedLifetime();
 
@@ -1222,44 +1180,31 @@ public final class LeaderElectionContext {
         return lifetime;
     }
 
-    /// The identity of one ENTRY: the lifetime the Fsm handed that entry's hook. It is live only while that very lifetime
-    /// is the Fsm's current entry and has not ended ([#isCurrentEntry]): the check compares the entry's identity, never a
-    /// state object, so a record that is entered again is a different episode.
-    private final class Entry implements EpisodeIdentity {
-        private final OwnerLifetime lifetime;
-
-        private Entry(OwnerLifetime lifetime) {
-            this.lifetime = lifetime;
-        }
-
-        @Override
-        public boolean isLive() {
-            return ! lifetime.isEnded() && isCurrentEntry(lifetime);
-        }
-    }
-
+    /// Whether `lifetime` is the lifetime of the Fsm's current entry and has not ended: the same test as the Fsm's start
+    /// check (`Fsm#isCurrent`), for an effect OUTSIDE the order ([EpisodeHandle#isCurrent]) that the start check cannot
+    /// cover. The entry's identity is compared, never a state object, so a record that is entered again is a different
+    /// episode.
     private boolean isCurrentEntry(OwnerLifetime lifetime) {
-        return Option.option(fsm.entered())
-                     .map(Fsm.Entered::lifetime)
-                     .filter(current -> current == lifetime)
-                     .isPresent();
+        return ! lifetime.isEnded() && Option.option(fsm.entered())
+                                             .map(Fsm.Entered::lifetime)
+                                             .filter(current -> current == lifetime)
+                                             .isPresent();
     }
 
     /// #3846 round 2, INV-E: the ONE way for FSM code to reach the serial executor, [Fsm#dispatch] from
     /// outside the current dispatch frame, and the only value a state sends an event through. GUARANTEE: a call through
     /// the handle takes effect only if its episode is still the current one when it runs; otherwise it is a no-op that the
-    /// debug log and the refusal counters show. MECHANISM: the handle is the
+    /// Fsm reports as a stale step (`FsmObserver#onStaleStep`). MECHANISM: the handle is the
     /// RECEIVER, never an argument, so a `null` cannot stand in for it; its constructor is private to this class, so code
     /// of `leader.fsm` cannot build one; a state receives its own at entry ([LeaderElectionState#onEntered]) and keeps no
     /// path to the executor or the Fsm besides it. Every event goes to the Fsm bound to the handle's origin
-    /// ([Fsm#dispatch(Option, Object)]): the Fsm's start check refuses a step whose entry is no longer current. The
-    /// run-time check of [#dispatch] is [#dispatchIfLive] ([EpisodeIdentity#isLive]).
+    /// ([Fsm#dispatch(Option, Object)]): the Fsm's start check is the ONE liveness check of a dispatch, and it refuses a
+    /// step whose entry is no longer current. A handle holds only its origin: no entry's liveness is held in a second
+    /// value beside it.
     public final class EpisodeHandle {
-        private final EpisodeIdentity identity;
         private final Option<OwnerLifetime> origin;
 
-        private EpisodeHandle(EpisodeIdentity identity, Option<OwnerLifetime> origin) {
-            this.identity = identity;
+        private EpisodeHandle(Option<OwnerLifetime> origin) {
             this.origin = origin;
         }
 
@@ -1294,19 +1239,19 @@ public final class LeaderElectionContext {
             serial.execute(() -> fsm.dispatch(origin, event));
         }
 
-        /// #3846 INV-E: `event` into the FSM, in the node's one order, only while this episode is current ([#dispatchIfLive]).
-        /// The receiver is the episode, never an argument: a state dispatches through the handle its own entry or request
-        /// yielded, so an event of a left episode is refused and counted ([#refusedDispatchesForTest]) instead of reaching
-        /// the state that replaced it. A call from a thread that is not the drainer throws, as [#dispatchConfined] does.
+        /// #3846 INV-E: `event` into the FSM, in the node's one order, as a step bound to this handle's origin. The
+        /// receiver is the episode, never an argument: a state dispatches through the handle its own entry or request
+        /// yielded, so an event of a left episode is refused by the [Fsm] start check instead of reaching the state that
+        /// replaced it. A call from a thread that is not the drainer throws, as [#dispatchConfined] does.
         @Contract
         public void dispatch(ClusterFsmEvent event) {
-            dispatchIfLive(identity, origin, event);
+            dispatchConfined(origin, event);
         }
 
         /// Whether this handle's episode is current now: the check for an effect OUTSIDE the order (a proposal to the
         /// consensus engine), which admission does not cover. Read it on the drainer, in the task that acts on it.
         boolean isCurrent() {
-            return identity.isLive();
+            return origin.fold(() -> true, LeaderElectionContext.this::isCurrentEntry);
         }
     }
 
@@ -1325,39 +1270,23 @@ public final class LeaderElectionContext {
     }
 
     private EpisodeHandle entryHandle(OwnerLifetime lifetime) {
-        return new EpisodeHandle(new Entry(lifetime), Option.some(lifetime));
+        return new EpisodeHandle(Option.some(lifetime));
     }
 
-    /// A missing identity yields the handle that is never live and whose origin is the one ENDED lifetime.
+    /// A missing entry yields the handle that is never live and whose origin is the one ENDED lifetime.
     private EpisodeHandle handleOver(Option<EpisodeHandle> built) {
         return built.onEmpty(this::refuseNullIdentity)
                     .or(this::neverHandle);
     }
 
     private EpisodeHandle neverHandle() {
-        return new EpisodeHandle(NEVER, Option.some(ENDED));
+        return new EpisodeHandle(Option.some(ENDED));
     }
 
     @Contract
     private void refuseNullIdentity() {
         refusedNullIdentities.incrementAndGet();
         log.error("Refused a missing episode identity: the handle built over it is never live");
-    }
-
-    @Contract
-    private void dispatchIfLive(EpisodeIdentity episode, Option<OwnerLifetime> origin, ClusterFsmEvent event) {
-        if (!serial.isConfined()) {
-            throw confinementBreach(event);
-        }
-
-        if (episode.isLive()) {
-            dispatchConfined(origin, event);
-        } else {
-            refusedDispatches.incrementAndGet();
-            log.debug("Refused a dispatch {} of an exited episode: the FSM is in {}",
-                      event.getClass().getSimpleName(),
-                      fsm.current().getClass().getSimpleName());
-        }
     }
 
     /// #3846 round 2: the node's inbound boundary (`LeaderManager`): the entry of work that no episode started into the
@@ -1460,13 +1389,8 @@ public final class LeaderElectionContext {
         return reassertionArmed.get();
     }
 
-    /// Test seam (#3846 INV-E): the dispatches [#dispatchIfLive] refused because their episode was no longer current.
-    long refusedDispatchesForTest() {
-        return refusedDispatches.get();
-    }
-
     /// #3605 round-4 ruling: the ONE FSM dispatch of leader code. It is private (#3846): [Inbound#submit], the stop and
-    /// [EpisodeHandle#dispatch] (through [#dispatchIfLive]) are its only callers, so no code of the package reaches it
+    /// [EpisodeHandle#dispatch] are its only callers, so no code of the package reaches it
     /// without an episode or the inbound grant. GUARANTEE: no leader-code dispatch runs off the node's serial drainer; one that
     /// would is refused before it reaches the FSM. MECHANISM: the caller must be the drainer
     /// ([SerialExecutor#isConfined]); otherwise this logs the breach, counts it ([#confinementBreachesForTest]) and
