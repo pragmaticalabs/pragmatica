@@ -32,7 +32,7 @@ class OperatorDrainRealTokensTest {
 
         registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
                                                        node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
-        fsm.onTransition(record -> DrainAssembly.clearOperatorDrainOnDeath(registry, record));
+        fsm.onTransition(record -> DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), record));
 
         assertThat(tokens.admit(NODE, 1L).admitted()).as("the first process is admitted").isTrue();
         fsm.onSwimHealthy(NODE, 1L);

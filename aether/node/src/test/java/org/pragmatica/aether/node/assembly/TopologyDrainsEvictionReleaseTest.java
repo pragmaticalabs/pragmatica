@@ -61,7 +61,7 @@ class TopologyDrainsEvictionReleaseTest {
     private static final String EVICTED = OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED.code();
 
     private final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    private final TopologyDrains drains = TopologyDrains.topologyDrains(registry);
+    private final TopologyDrains drains = MirrorWriters.topologyDrains(registry);
     private final CopyOnWriteArrayList<String> raised = new CopyOnWriteArrayList<>();
     private ClusterTopologyManager ctm;
 

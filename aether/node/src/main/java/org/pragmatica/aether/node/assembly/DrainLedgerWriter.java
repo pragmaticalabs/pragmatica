@@ -5,10 +5,13 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
@@ -23,9 +26,11 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.TransactionResult;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -45,10 +50,18 @@ import org.pragmatica.lang.utils.Causes;
 /// without a commit.
 ///
 /// A request succeeds only when its transaction is committed; it is never reported as done while the commit is in flight or refused.
+///
+/// The [DrainCommandRegistry] is a DERIVED mirror of the committed ledger (G24.2), and this is its only writer: after a request is answered
+/// by the ledger (committed, or a step that changes nothing), the target's entry in the registry is made to match the ledger's: an open entry
+/// is requested there under the requester its origin names, no entry clears every pin of the target. The mirror is written only after the
+/// ledger answered, so it never shows a drain the ledger does not hold; a mirror write the process does not survive is re-derived by the
+/// next request for the target. Readers of the registry (ping export, alerts, the DEAD-edge clear) move to the ledger in P10b, P10c and
+/// P11c; the registry is deleted by the last of them, and the two edge clears below go with it.
 public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 Supplier<Option<LeaderValue>> authority,
                                 Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
-                                BootTokens tokens) {
+                                BootTokens tokens,
+                                DrainCommandRegistry registry) {
     static final int MAX_ATTEMPTS = 5;
 
     /// Why a request did not commit. The transition function's own refusals pass through unchanged.
@@ -99,8 +112,32 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     public static DrainLedgerWriter drainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                       Supplier<Option<LeaderValue>> authority,
                                                       Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
-                                                      BootTokens tokens) {
-        return new DrainLedgerWriter(ledger, authority, apply, tokens);
+                                                      BootTokens tokens,
+                                                      DrainCommandRegistry registry) {
+        return new DrainLedgerWriter(ledger, authority, apply, tokens, registry);
+    }
+
+    /// The targets with an open entry in the committed ledger: the drains commanded and not yet ended.
+    public Set<NodeId> queuedTargets() {
+        return ledger.get()
+                     .map(DrainLedger::queue)
+                     .or(List.of())
+                     .stream()
+                     .map(OpenDrain::target)
+                     .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /// The edge into DEAD ended the life of `node` that reached `incarnation` (G24.3: the DEAD-edge clear stays here until P11c moves it
+    /// to an END of the ledger entry): the mirror drops the entry unless it is pinned at a later incarnation.
+    @Contract
+    public void clearEndedLife(NodeId node, long incarnation) {
+        registry.clearEndedLife(node, incarnation);
+    }
+
+    /// The edge out of DEAD re-admitted `node` at `incarnation` (G24.3, as [#clearEndedLife]): the mirror drops an entry pinned earlier.
+    @Contract
+    public void clearPriorLives(NodeId node, long incarnation) {
+        registry.clearPriorLives(node, incarnation);
     }
 
     /// ACCEPT `target` (r5 section 2.1). `budget` is read on every attempt: a re-run after a lost race judges the current voters.
@@ -129,7 +166,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         return DrainLedger.apply(expected,
                                  input.get())
                           .async()
-                          .flatMap(transition -> submit(expected, transition))
+                          .flatMap(transition -> submit(target, expected, transition))
                           .flatMap(verdict -> settle(verdict, target, input, number));
     }
 
@@ -142,12 +179,40 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         };
     }
 
-    private Promise<Verdict> submit(Option<DrainLedger> expected, Transition transition) {
+    private Promise<Verdict> submit(NodeId target, Option<DrainLedger> expected, Transition transition) {
         return switch (transition) {
-            case Transition.Unchanged _ -> Promise.success(Verdict.COMMITTED);
+            case Transition.Unchanged _ -> mirrored(target, expected, Promise.success(Verdict.COMMITTED));
             case Transition.Next next -> authority.get().fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
-                                                              leader -> commit(leader, expected, next));
+                                                              leader -> mirrored(target,
+                                                                                 Option.some(next.next()),
+                                                                                 commit(leader, expected, next)));
         };
+    }
+
+    /// Makes the registry mirror match `answered`, the ledger as the request left it, once `verdict` says the ledger answered.
+    private Promise<Verdict> mirrored(NodeId target, Option<DrainLedger> answered, Promise<Verdict> verdict) {
+        return verdict.onSuccess(answer -> mirrorIfCommitted(answer, target, answered));
+    }
+
+    @Contract
+    private void mirrorIfCommitted(Verdict verdict, NodeId target, Option<DrainLedger> answered) {
+        if (verdict == Verdict.COMMITTED) {
+            openEntry(answered, target).onPresent(entry -> registry.requestDrain(target, requesterOf(entry.origin())))
+                                       .onEmpty(() -> registry.clearEndedLife(target, Long.MAX_VALUE));
+        }
+    }
+
+    private static Option<OpenDrain> openEntry(Option<DrainLedger> ledger, NodeId target) {
+        return ledger.flatMap(l -> Option.from(l.queue()
+                                                .stream()
+                                                .filter(entry -> entry.target().equals(target))
+                                                .findFirst()));
+    }
+
+    private static DrainCommandRegistry.Requester requesterOf(Origin origin) {
+        return origin == Origin.MANAGER
+               ? DrainCommandRegistry.Requester.MANAGER
+               : DrainCommandRegistry.Requester.OPERATOR;
     }
 
     private Promise<Verdict> commit(LeaderValue leader, Option<DrainLedger> expected, Transition.Next next) {

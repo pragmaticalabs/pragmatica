@@ -35,7 +35,7 @@ final class MembershipSequence {
 
     private void onEdge(DrainCommandRegistry registry, MembershipTransitionRecord record) {
         edges.add(record.nodeId().id() + ":" + record.fromState() + ">" + record.toState());
-        DrainAssembly.clearOperatorDrainOnDeath(registry, record);
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), record);
     }
 
     /// A HEALTHY observation of `node` from the process holding `token`. Returns whether the token registry admitted the process

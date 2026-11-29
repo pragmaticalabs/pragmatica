@@ -4,7 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
@@ -65,6 +67,39 @@ public interface DrainSink {
                 registryRelease.accept(target);
             }
         };
+    }
+
+    /// A sink whose write is the ledger's ACCEPT (#3413 P11a): it reads [DrainGate#ownerMonitorHeld] at entry and fails with
+    /// [FenceFailure.CalledUnderOwnerMonitor] as [#synchronous] does. Otherwise it submits `accept` under [DrainGate#runIfOwned]; when the gate ran,
+    /// the answer is the ACCEPT's own, and `fsmCall` runs only once the ACCEPT is committed (ledger first, then the membership state machine). A
+    /// refused or failed ACCEPT fails the request and never reaches `fsmCall`; when the gate did not run it fails with
+    /// [FenceFailure.AttemptCancelled]. It keeps no request in flight and no attempt to release: an accepted entry leaves the ledger by its own END.
+    static DrainSink acknowledging(Function<NodeId, Promise<Unit>> accept, Consumer<NodeId> fsmCall) {
+        return new DrainSink() {
+            @Override
+            public Promise<Unit> request(NodeId target, DrainGate gate) {
+                return gate.ownerMonitorHeld()
+                       ? refuseUnderOwnerMonitor(target)
+                       : acceptIfOwned(accept, fsmCall, target, gate);
+            }
+
+            @Override
+            public Option<Promise<Unit>> inFlight(NodeId target) {
+                return Option.none();
+            }
+        };
+    }
+
+    private static Promise<Unit> acceptIfOwned(Function<NodeId, Promise<Unit>> accept,
+                                               Consumer<NodeId> fsmCall,
+                                               NodeId target,
+                                               DrainGate gate) {
+        var submitted = new AtomicReference<Promise<Unit>>();
+
+        return gate.runIfOwned(() -> submitted.set(accept.apply(target)
+                                                         .onSuccess(_ -> fsmCall.accept(target))))
+               ? submitted.get()
+               : AttemptCancelled.attemptCancelled().promise();
     }
 
     private static Promise<Unit> refuseUnderOwnerMonitor(NodeId target) {

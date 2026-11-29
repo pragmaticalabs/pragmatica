@@ -65,7 +65,7 @@ class TopologyDrainsAttemptEndTest {
     private static final String CANCELLED = OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED.code();
 
     private final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    private final TopologyDrains drains = TopologyDrains.topologyDrains(registry);
+    private final TopologyDrains drains = MirrorWriters.topologyDrains(registry);
     private final CopyOnWriteArrayList<String> raised = new CopyOnWriteArrayList<>();
     private ClusterTopologyManager ctm;
 

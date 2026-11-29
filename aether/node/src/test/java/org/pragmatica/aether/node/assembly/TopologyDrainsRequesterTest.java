@@ -21,7 +21,7 @@ class TopologyDrainsRequesterTest {
 
     private final BootTokens tokens = BootTokens.bootTokens(99L);
     private final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    private final TopologyDrains drains = TopologyDrains.topologyDrains(registry);
+    private final TopologyDrains drains = MirrorWriters.topologyDrains(registry);
 
     private void admitTheNode() {
         tokens.admit(NODE, 1L);

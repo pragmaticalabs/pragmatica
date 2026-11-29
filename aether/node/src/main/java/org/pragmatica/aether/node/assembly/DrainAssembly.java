@@ -4,9 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -20,7 +20,7 @@ import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
-import org.pragmatica.aether.deployment.cluster.FencePort;
+import org.pragmatica.aether.deployment.cluster.DrainSink;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipTransitionRecord;
@@ -53,6 +53,8 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushObserver;
@@ -114,6 +116,7 @@ public sealed interface DrainAssembly {
                             AlertManager alertManager,
                             BooleanSupplier isLeaderSupplier,
                             DrainCommandRegistry drainCommandRegistry,
+                            DrainLedgerWriter drainLedgerWriter,
                             OperatorWarningSink operatorWarningSink,
                             Consumer<Supplier<ScheduledFuture<?>>> defer,
                             KVStore<AetherKey, AetherValue> kvStore,
@@ -252,6 +255,7 @@ public sealed interface DrainAssembly {
         var alertManager = in.alertManager();
         var isLeaderSupplier = in.isLeaderSupplier();
         var drainCommandRegistry = in.drainCommandRegistry();
+        var drainLedgerWriter = in.drainLedgerWriter();
         var operatorWarningSink = in.operatorWarningSink();
         var defer = in.defer();
         // P3 (membership unification): quorum-loss is detected by QuorumLossDetector from the
@@ -316,49 +320,46 @@ public sealed interface DrainAssembly {
         metricsCollector.setCorePingObserver(coreAbsenceDetector::recordCorePing);
         coreAbsenceDetector.start();
 
-        return new QuorumLossDrain(quorumLossChain, coreAbsenceDetector, drainPort(drainCommandRegistry, membershipFsm));
+        return new QuorumLossDrain(quorumLossChain,
+                                   coreAbsenceDetector,
+                                   drainPort(drainLedgerWriter,
+                                             membershipFsm,
+                                             DrainRoster.drainRoster(() -> installedVoterIds(clusterNode),
+                                                                     membershipFsm::coreCountedMembers)));
     }
 
-    /// Operator/controller drain sink (M10, cluster-topology-overhaul Wave 7): every drain command
-    /// is BOTH enqueued into the `DrainCommandRegistry` (the leader's cluster-sync ping carries it;
-    /// the target self-drains via its `DrainProcedure`, unchanged) AND routed through the
-    /// authoritative `MembershipFsm` as a `DrainRequested` event — the target transitions to
-    /// DEPARTING (stops counting toward effective, H2 timeout terminalizes it if it goes silent,
-    /// higher-incarnation `SwimHealthy` recovers it mid-drain) instead of the drain bypassing the
-    /// FSM entirely. The FSM holder is deref'd lazily: the registry-backed sinks are wired before
-    /// the FSM exists; pre-FSM the registry path alone applies (boot window only).
-    @Contract
-    static void requestDrainThroughFsm(DrainCommandRegistry drainCommandRegistry,
-                                       AtomicReference<MembershipFsm> membershipFsmRef,
-                                       NodeId target) {
-        drainCommandRegistry.requestDrain(target);
-        Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target));
+    /// Operator/controller drain sink (M10, cluster-topology-overhaul Wave 7): every drain command is the drain ledger's ACCEPT
+    /// (#3413 P11a: the leader's cluster-sync ping carries it from the registry mirror the writer derives from the committed ledger; the
+    /// target self-drains via its `DrainProcedure`, unchanged) and, once the ACCEPT is committed, a `DrainRequested` event through the
+    /// authoritative `MembershipFsm` — the target transitions to DEPARTING (stops counting toward effective, H2 timeout terminalizes it
+    /// if it goes silent, higher-incarnation `SwimHealthy` recovers it mid-drain) instead of the drain bypassing the FSM entirely. A
+    /// refused ACCEPT fails the request and never reaches the FSM. The FSM holder is deref'd lazily: pre-FSM the ledger path alone
+    /// applies (boot window only).
+    static Promise<Unit> requestDrainThroughFsm(DrainLedgerWriter writer,
+                                                DrainRoster roster,
+                                                AtomicReference<MembershipFsm> membershipFsmRef,
+                                                NodeId target) {
+        return operatorAccept(writer, roster, target).onSuccess(_ -> Option.option(membershipFsmRef.get())
+                                                                           .onPresent(fsm -> fsm.onDrainRequested(target)));
     }
 
-    /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request goes through
-    /// the [FencedDrainSink], over an UNFENCED port adapter in this lane (the fence wires in with the AetherNode lane), and the
-    /// pending read is the sink's: the targets with a witness in flight and the registry's commanded-but-not-departed set. A
+    /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
+    /// through the [DrainSink] (the FSM is told once it is committed), and the pending read is the committed ledger's open entries. A
     /// seam of its own so a test can pin both halves without building the quorum-loss inputs.
-    static NodeLifecycleRoutes.DrainPort drainPort(DrainCommandRegistry drainCommandRegistry,
-                                                   MembershipFsm membershipFsm) {
-        var sink = FencedDrainSink.fencedDrainSink(unfencedPort(),
-                                                   drainCommandRegistry::requestDrain,
-                                                   drainCommandRegistry::drainTargets,
-                                                   new AtomicReference<>(membershipFsm));
+    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer, MembershipFsm membershipFsm, DrainRoster roster) {
+        var sink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target), membershipFsm::onDrainRequested);
 
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
-                                                      sink::pending,
+                                                      writer::queuedTargets,
                                                       sink::inFlight);
     }
 
-    /// Runs the effect at once, with no witness: the port adapter of this lane, replaced by the CCL port when the fence is wired.
-    private static FencePort unfencedPort() {
-        return new FencePort() {
-            @Override
-            public <T> Promise<T> fenced(List<KVCommand.ReadWitness<AetherKey>> guards, Supplier<Promise<T>> effect) {
-                return effect.get();
-            }
-        };
+    private static Promise<Unit> operatorAccept(DrainLedgerWriter writer, DrainRoster roster, NodeId target) {
+        return writer.accept(target,
+                             Origin.OPERATOR,
+                             AcceptId.acceptId(UUID.randomUUID()),
+                             roster.roleOf(target),
+                             roster::budget);
     }
 
     /// #2063, #2315: an operator drain target stays in the leader's `DrainCommandRegistry` until the drain that set it is done or
@@ -376,12 +377,11 @@ public sealed interface DrainAssembly {
     ///   withdrawal) while the command is still in flight and the target is still to be told to drain; its entry stays, or the
     ///   leader stops pinging the DRAIN and the node never leaves.
     @Contract
-    static void clearOperatorDrainOnDeath(DrainCommandRegistry drainCommandRegistry,
-                                          MembershipTransitionRecord record) {
+    static void clearOperatorDrainOnDeath(DrainLedgerWriter writer, MembershipTransitionRecord record) {
         if ("Dead".equals(record.toState())) {
-            drainCommandRegistry.clearEndedLife(record.nodeId(), record.incarnation());
+            writer.clearEndedLife(record.nodeId(), record.incarnation());
         } else if ("Dead".equals(record.fromState())) {
-            drainCommandRegistry.clearPriorLives(record.nodeId(), record.incarnation());
+            writer.clearPriorLives(record.nodeId(), record.incarnation());
         }
     }
 

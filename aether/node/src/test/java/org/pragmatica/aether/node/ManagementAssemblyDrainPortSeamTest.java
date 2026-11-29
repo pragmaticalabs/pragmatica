@@ -9,7 +9,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
-import org.pragmatica.aether.node.assembly.DrainAssembly;
+import org.pragmatica.aether.node.assembly.MirrorWriters;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.io.TimeSpan;
@@ -44,7 +44,7 @@ class ManagementAssemblyDrainPortSeamTest {
 
         fsm.onMemberDescriptor(NodeInfo.nodeInfo(TARGET, new NodeAddress(TARGET.id(), 6000), Map.of(NodeInfo.LABEL_ROLE, "core")));
         fsm.onSwimHealthy(TARGET, 1L);
-        DrainAssembly.drainPort(registry, fsm).request(TARGET);
+        MirrorWriters.drainPort(registry, fsm).request(TARGET);
 
         assertThat(registry.isDrainRequested(TARGET)).as("the registry holds the command").isTrue();
         assertThat(fsm.memberStates()).as("the FSM saw DrainRequested").containsEntry(TARGET, "Departing");
@@ -53,7 +53,7 @@ class ManagementAssemblyDrainPortSeamTest {
     /// A2: the pending read is the registry's commanded set, read live (a request made after the port was built shows).
     @Test
     void pending_isTheRegistrysDrainTargets_readLive() {
-        var port = DrainAssembly.drainPort(registry, fsm());
+        var port = MirrorWriters.drainPort(registry, fsm());
 
         assertThat(port.pending()).isEmpty();
 

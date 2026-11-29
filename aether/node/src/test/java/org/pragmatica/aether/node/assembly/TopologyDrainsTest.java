@@ -21,7 +21,7 @@ class TopologyDrainsTest {
 
     private final AtomicLong process = new AtomicLong(1);
     private final DrainCommandRegistry registry = boundRegistry();
-    private final TopologyDrains drains = TopologyDrains.topologyDrains(registry);
+    private final TopologyDrains drains = MirrorWriters.topologyDrains(registry);
 
     private DrainCommandRegistry boundRegistry() {
         var created = DrainCommandRegistry.drainCommandRegistry();
