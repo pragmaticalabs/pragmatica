@@ -9,8 +9,10 @@ package org.pragmatica.consensus.leader.fsm;
 import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -22,7 +24,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
-import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.FsmTestHarness;
@@ -147,38 +148,39 @@ class LeaderEpisodeDispatchTest {
         assertThat(harness.state()).as("a handle over a missing lifetime moved the FSM").isSameAs(before);
     }
 
-    /// Timer rows: the timers fire 1 ms after arming and the marker 300 ms after them, so the marker passing means they
-    /// ran (a margin, not a handshake: `ScheduledFuture#get` is unsupported by the shared scheduler's handle). A late
-    /// timer can only make the live row red, never the stale row green by accident of the order.
+    /// Timer rows: `schedule` returns the scheduler's one-shot handle, whose `isDone()` turns true when the timer's body (the
+    /// enqueue of the step) has finished on its virtual thread (`VirtualThreadScheduler:168-181`: timekeeping is one thread,
+    /// bodies run on a thread each, so a later timer firing would NOT prove the earlier body ended; `get()` is unsupported,
+    /// `:302`). Waiting for `isDone()` is a condition wait, not a margin; [OnDrainer#drained] then flushes the drainer.
     @Test
-    void schedule_ofTheLiveEntry_reachesTheFsm() throws Exception {
+    void schedule_ofTheLiveEntry_reachesTheFsm() {
         start();
         var live = handleOfTheCurrentEntry();
         var before = harness.state();
 
-        live.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis());
-        afterTimers();
+        afterTimer(live.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis()));
 
         assertThat(harness.state()).as("a live episode's timed event did not reach the FSM").isNotSameAs(before);
     }
 
     @Test
-    void schedule_ofAnExitedEntry_isRefusedByTheOriginStartCheck() throws Exception {
+    void schedule_ofAnExitedEntry_isRefusedByTheOriginStartCheck() {
         var stale = exitQuorumWaiting();
         var exited = harness.state();
 
-        stale.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis());
-        afterTimers();
+        afterTimer(stale.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis()));
 
         assertThat(harness.state()).as("a timed event of a left episode reached the state that replaced it")
                                    .isSameAs(exited);
     }
 
-    private void afterTimers() throws InterruptedException {
-        var marker = new CountDownLatch(1);
+    private void afterTimer(ScheduledFuture<?> timer) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(FOREIGN_WITHIN_SECONDS);
 
-        SharedScheduler.schedule(marker::countDown, TimeSpan.timeSpan(300).millis());
-        assertThat(marker.await(FOREIGN_WITHIN_SECONDS, TimeUnit.SECONDS)).as("the marker timer did not fire").isTrue();
+        while (!timer.isDone() && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        assertThat(timer.isDone()).as("the timer's body did not finish within the bound").isTrue();
         OnDrainer.drained(ctx);
     }
 
