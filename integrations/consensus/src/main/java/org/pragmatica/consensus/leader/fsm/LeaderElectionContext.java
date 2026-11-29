@@ -59,7 +59,7 @@ import org.slf4j.LoggerFactory;
 ///
 /// Thread safety: atomic fields are thread-safe on their own. The context is referenced by all
 /// state instances for a given FSM; states mutate atomic fields directly inside their handlers.
-public final class LeaderElectionContext {
+final class LeaderElectionContext {
     private static final Logger log = LoggerFactory.getLogger(LeaderElectionContext.class);
     /// How many grace windows a pending sync may stretch the `AwaitingKvSync` wait to (#1803).
     static final long KV_SYNC_MAX_WAIT_GRACES = 10L;
@@ -146,10 +146,10 @@ public final class LeaderElectionContext {
     /// keeps the recurrence, `VirtualThreadScheduler` `runGuarded`) and Promise (which contains and logs callback
     /// throws) report it without the rule context; the ERROR line and the count carry the rule.
     private final AtomicLong confinementBreaches = new AtomicLong(0);
-    /// #3846 round 2: whether the one [Inbound] was handed out ([#claimInbound]).
+    /// #3846 round 2: whether the one [LeaderInbound] was handed out ([LeaderInbound#leaderInbound]).
     final AtomicBoolean inboundClaimed = new AtomicBoolean(false);
     /// #3846 round 2: refusals of the run-time fence that no episode check counts: a missing (`null`) identity or entry
-    /// lifetime ([#handleOver]), an [Inbound] that was never granted.
+    /// lifetime ([#handleOver]), a [LeaderInbound] that was never granted.
     private final AtomicLong refusedNullIdentities = new AtomicLong(0);
     private final AtomicLong refusedInbound = new AtomicLong(0);
     /// The handle of the node's own lifetime, for the sources no state owns (the view re-assertion).
@@ -194,7 +194,6 @@ public final class LeaderElectionContext {
     /// the fence reference. Updated only when a leader is actually adopted into `Led`.
     private final AtomicLong adoptedViewSequence = new AtomicLong(0);
     private final AtomicLong proposalEpoch = new AtomicLong(0);
-    private final AtomicLong quorumSequence = new AtomicLong(0);
 
     LeaderElectionContext(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
                           NodeId self,
@@ -1001,10 +1000,6 @@ public final class LeaderElectionContext {
         return proposalEpoch.incrementAndGet();
     }
 
-    public AtomicLong quorumSequence() {
-        return quorumSequence;
-    }
-
     // --- Per-FSM state instances ---
     public LeaderElectionState.Dormant dormant() {
         return dormant;
@@ -1185,71 +1180,11 @@ public final class LeaderElectionContext {
         log.error("Refused a missing episode identity: the handle built over it is never live");
     }
 
-    /// #3846 round 2: the node's inbound boundary (`LeaderManager`): the entry of work that no episode started into the
-    /// node's one total order. A RECEIVER, like [EpisodeHandle]: it is handed out once ([#claimInbound]), to the code that
-    /// builds the context, and the context keeps no accessor for it, so FSM code cannot reach `serially`, `submit` or
-    /// `stop`. Its constructor is private; an instance that was not granted refuses every call and counts it.
-    public final class Inbound {
-        private final boolean granted;
-
-        private Inbound(boolean granted) {
-            this.granted = granted;
-        }
-
-        /// #3587: run `task` in the node's one total order ([SerialExecutor#execute]). Every `LeaderManager` entry point
-        /// that reads or writes election state takes this path.
-        @Contract
-        public void serially(Runnable task) {
-            admitted("serially", () -> serial.execute(task));
-        }
-
-        /// #3587: deliver `event` to the FSM in the node's one total order. Inside a task (a handler following up, a
-        /// callback already serialized) it is dispatched at once, as part of that task; from any other thread it is
-        /// queued.
-        ///
-        /// Every leader event, a pushed commit and every view write alike, is delivered through here, so Passive's
-        /// admission check and its write are one task, atomic against every view write. Without it ("serial" dropped from
-        /// `Fixed`) the model splits the admission into `P_Check` and `P_Write` (`LeaderElectionState`), and the configs
-        /// `interleave`, `interleavelearns` and `interleavemono` fail; the Fixed twin `interleavefixed` passes with the
-        /// same constants.
-        ///
-        /// The model step this makes atomic (`LeaderAdmission:P_Push`) is carried by [LeaderInbound#submit], this method's
-        /// successor, which holds the fragment (#3846 S3); this nested receiver goes at L4b.
-        @Contract
-        public void submit(ClusterFsmEvent event) {
-            admitted("submit", () -> submitInOrder(event));
-        }
-
-        /// #3587: stop in order. GUARANTEE: no event reaches the FSM after the `Shutdown` task: every event submitted
-        /// before the stop is handled first, then `Shutdown`, then the executor rejects every later task
-        /// ([SerialExecutor#close]). It does NOT guarantee that `Shutdown` ran when this returns: called while another
-        /// thread drains, it queues the `Shutdown` task and returns before that task (and every event queued ahead of it)
-        /// has run ([SerialExecutor#execute] never waits). A caller that stops a collaborator right after this call may
-        /// still see election steps from the events queued ahead of `Shutdown`.
-        @Contract
-        public void stop() {
-            admitted("stop", () -> serial.execute(LeaderElectionContext.this::shutdownInOrder));
-        }
-
-        private void admitted(String operation, Runnable action) {
-            if (granted) {
-                action.run();
-            } else {
-                refuseInbound(operation);
-            }
-        }
-    }
-
-    /// The one [Inbound] of this context: the first claim is granted, every later one is not. The builder of the context
-    /// claims it before any FSM code runs, so FSM code can only ever hold a refused one.
-    Inbound claimInbound() {
-        return new Inbound(inboundClaimed.compareAndSet(false, true));
-    }
-
     @Contract
     void refuseInbound(String operation) {
         refusedInbound.incrementAndGet();
-        log.error("Refused inbound {}: this receiver was not granted by the first claimInbound()", operation);
+        log.error("Refused inbound {}: this receiver was not granted, or the call is outside the node's order",
+                  operation);
     }
 
     @Contract
@@ -1266,7 +1201,7 @@ public final class LeaderElectionContext {
         return refusedNullIdentities.get();
     }
 
-    /// Test seam (#3846 round 2): the calls of an [Inbound] that was not granted.
+    /// Test seam (#3846 round 2): the calls of a [LeaderInbound] that was not granted.
     long refusedInboundForTest() {
         return refusedInbound.get();
     }
@@ -1276,7 +1211,7 @@ public final class LeaderElectionContext {
         return reassertionArmed.get();
     }
 
-    /// #3605 round-4 ruling: the ONE FSM dispatch of leader code. It is private (#3846): [Inbound#submit], the stop and
+    /// #3605 round-4 ruling: the ONE FSM dispatch of leader code. It is private (#3846): [LeaderInbound#submit], the stop and
     /// [EpisodeHandle#dispatch] are its only callers, so no code of the package reaches it
     /// without an episode or the inbound grant. GUARANTEE: no leader-code dispatch runs off the node's serial drainer; one that
     /// would is refused before it reaches the FSM. MECHANISM: the caller must be the drainer

@@ -99,4 +99,10 @@ public final class LeaderView {
     public Supplier<Long> rabiaTermSupplier() {
         return ctx.rabiaTermSupplier();
     }
+
+    /// The view sequence the next leader proposal carries: one above the highest committed sequence this node has observed.
+    /// Not a per-attempt counter, and it changes no state (the H4 fence).
+    public long nextViewSequence() {
+        return ctx.nextViewSequence();
+    }
 }

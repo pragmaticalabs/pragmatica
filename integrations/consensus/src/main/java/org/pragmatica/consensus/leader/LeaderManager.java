@@ -7,6 +7,7 @@
 package org.pragmatica.consensus.leader;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -14,11 +15,13 @@ import java.util.function.Supplier;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmRouter;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionContext;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
+import org.pragmatica.consensus.leader.fsm.LeaderInbound;
+import org.pragmatica.consensus.leader.fsm.LeaderView;
+import org.pragmatica.consensus.leader.fsm.LeaderWiring;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteRequest;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteResponse;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
@@ -36,7 +39,6 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.messaging.MessageRouter;
-import org.pragmatica.statemachine.FsmObserver;
 import org.pragmatica.utility.react.ReactExecutor;
 
 
@@ -370,71 +372,69 @@ public interface LeaderManager {
                                                 Supplier<Boolean> consensusReadySupplier,
                                                 Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
                                                 Predicate<NodeId> leaderPingFreshFn) {
-        var built = LeaderElectionFsm.leaderElectionFsm(self,
-                                                        proposalHandler,
-                                                        expectedCluster,
-                                                        router,
-                                                        proposalRetryDelay,
-                                                        baseElectionDelay,
-                                                        perRankDelay,
-                                                        FsmObserver.noop(),
-                                                        rabiaTermSupplier,
-                                                        consensusReadySupplier,
-                                                        currentLeaderFromKvSupplier,
-                                                        leaderPingFreshFn);
+        var wiring = LeaderElectionFsm.leaderElectionFsm(self,
+                                                         proposalHandler,
+                                                         expectedCluster,
+                                                         router,
+                                                         proposalRetryDelay,
+                                                         baseElectionDelay,
+                                                         perRankDelay,
+                                                         rabiaTermSupplier,
+                                                         consensusReadySupplier,
+                                                         currentLeaderFromKvSupplier,
+                                                         leaderPingFreshFn);
 
-        return FsmBackedLeaderManager.fsmBackedLeaderManager(built.context(), built.inbound(), proposalHandler.isEmpty());
+        return FsmBackedLeaderManager.fsmBackedLeaderManager(wiring, proposalHandler.isEmpty());
     }
 
     /// FSM-backed implementation. `localMode=true` means no consensus; we synthesize
     /// `LeaderCommitted` events locally to drive the FSM.
     ///
     /// #3587: every entry point that delivers a leader-election event, or reads and writes election state on the way to
-    /// one, enters the node's one serial executor ([LeaderElectionContext.Inbound#serially], [LeaderElectionContext.Inbound#submit]), as
+    /// one, enters the node's one serial executor ([LeaderInbound#serially], [LeaderInbound#submit]), as
     /// the FSM's own timers and proposal completions do: every event of the node is handled in one total order, so a
     /// handler's check-then-act is atomic against every other event. A call made while another thread is draining
     /// returns before its event is handled. The install-time wiring (`install*`, `enableLeaderPreVote`) and the reads
     /// (`leader`, `isLeader`, `currentLeaderEpoch`, `replaying`) are not events and stay on the caller's thread.
-    /// `stop` handles every earlier event, then `Shutdown`, and rejects every later one ([LeaderElectionContext.Inbound#stop]).
+    /// `stop` handles every earlier event, then `Shutdown`, and rejects every later one ([LeaderInbound#stop]).
     ///
-    /// The manager never holds the Fsm (#3846): it reads state through the public [LeaderElectionContext#current], and
-    /// it has no accessor for the Inbound or the mode, so a test cannot reach the node's order through it.
+    /// The manager never holds the Fsm or the context (#3846): it reads state through [LeaderView], writes through
+    /// [LeaderInbound] and wires through [LeaderWiring], and it has no accessor for any of them or for the mode, so a
+    /// test cannot reach the node's order through it.
     final class FsmBackedLeaderManager implements LeaderManager {
-        private final LeaderElectionContext context;
-        private final LeaderElectionContext.Inbound inbound;
+        private final LeaderWiring wiring;
+        private final LeaderView view;
+        private final LeaderInbound inbound;
         private final boolean localMode;
+        /// The cluster-state sequence fence of `watchClusterState`: not leader state, so it lives here (#3846 S9).
+        private final AtomicLong quorumSequence = new AtomicLong(0);
 
-        private FsmBackedLeaderManager(LeaderElectionContext context,
-                                       LeaderElectionContext.Inbound inbound,
-                                       boolean localMode) {
-            this.context = context;
+        private FsmBackedLeaderManager(LeaderWiring wiring, LeaderView view, LeaderInbound inbound, boolean localMode) {
+            this.wiring = wiring;
+            this.view = view;
             this.inbound = inbound;
             this.localMode = localMode;
         }
 
-        public static FsmBackedLeaderManager fsmBackedLeaderManager(LeaderElectionContext context,
-                                                                    LeaderElectionContext.Inbound inbound,
-                                                                    boolean localMode) {
-            return new FsmBackedLeaderManager(context, inbound, localMode);
-        }
+        public static FsmBackedLeaderManager fsmBackedLeaderManager(LeaderWiring wiring, boolean localMode) {
+            var runtime = wiring.start();
 
-        public LeaderElectionContext context() {
-            return context;
+            return new FsmBackedLeaderManager(wiring, runtime.view(), runtime.inbound(), localMode);
         }
 
         @Override
         public org.pragmatica.lang.Unit installReactExecutor(ReactExecutor executor) {
-            return context.installReactExecutor(executor);
+            return wiring.installReactExecutor(executor);
         }
 
         @Override
         public org.pragmatica.lang.Unit installReplaySource(BooleanSupplier replaying) {
-            return context.installReplaySource(replaying);
+            return wiring.installReplaySource(replaying);
         }
 
         @Override
         public boolean replaying() {
-            return context.replaying();
+            return view.replaying();
         }
 
         @Override
@@ -445,7 +445,7 @@ public interface LeaderManager {
         }
 
         private void applyVoterConfiguration(VoterConfiguration configuration) {
-            if (configuration.contains(context.self())) {
+            if (configuration.contains(view.self())) {
                 installLeaderEligibility(configuration.members());
                 inbound.submit(new LeaderElectionEvents.VoterReadmitted());
             } else {
@@ -462,30 +462,30 @@ public interface LeaderManager {
 
         /// A leader that lost eligibility is removed view-free (#3044): no read of the view, no re-dispatched view.
         private void installLeaderEligibility(List<NodeId> members) {
-            var previous = context.currentLeader();
+            var previous = view.currentLeader();
 
-            context.installVoters(members);
-            previous.filter(node -> !context.isEligible(node))
+            inbound.votersChanged(members);
+            previous.filter(node -> !view.isEligible(node))
                     .onPresent(node -> inbound.submit(new LeaderElectionEvents.PeerRemovedFromView(node)));
         }
 
         @Override
         public Unit installKvSyncProgress(Supplier<Boolean> pending) {
-            context.installKvSyncPending(pending);
+            wiring.installKvSyncPending(pending);
 
             return Unit.unit();
         }
 
         @Override
         public Unit installTransportView(Supplier<Option<TransportView>> view) {
-            context.installTransportView(view, LeaderElectionDefaults.DEFAULT_REASSERT_PERIOD);
+            wiring.installTransportView(view, LeaderElectionDefaults.DEFAULT_REASSERT_PERIOD);
 
             return Unit.unit();
         }
 
         @Override
         public Unit enableLeaderPreVote() {
-            context.enablePreVote();
+            wiring.enablePreVote();
 
             return Unit.unit();
         }
@@ -493,31 +493,29 @@ public interface LeaderManager {
         @Contract
         @Override
         public void leaderPreVoteRequest(LeaderPreVoteRequest request) {
-            inbound.serially(() -> context.preVote()
-                                          .onPresent(preVote -> preVote.onRequest(request)));
+            inbound.serially(() -> inbound.preVoteRequest(request));
         }
 
         @Contract
         @Override
         public void leaderPreVoteResponse(LeaderPreVoteResponse response) {
-            inbound.serially(() -> context.preVote()
-                                          .onPresent(preVote -> preVote.onResponse(response)));
+            inbound.serially(() -> inbound.preVoteResponse(response));
         }
 
         @Override
         public Option<NodeId> leader() {
-            return context.currentLeader();
+            return view.currentLeader();
         }
 
         @Override
         public boolean isLeader() {
-            return context.isLeader();
+            return view.isLeader();
         }
 
         @Override
         public Option<Long> currentLeaderEpoch() {
-            return context.isLeader()
-                   ? Option.some(context.rabiaTermSupplier().get())
+            return view.isLeader()
+                   ? Option.some(view.rabiaTermSupplier().get())
                    : Option.none();
         }
 
@@ -528,7 +526,7 @@ public interface LeaderManager {
         }
 
         private void commitLeader(NodeId leader) {
-            if (!context.isEligible(leader)) {
+            if (!view.isEligible(leader)) {
                 return;
             }
 
@@ -537,7 +535,7 @@ public interface LeaderManager {
 
         /// The push of a committed leader with its view sequence enters the node's serial executor (#3587, #3605), the one
         /// every view write also enters; the model step this makes atomic (`P_Push`) is carried by
-        /// `LeaderElectionContext#submit`, where the dispatch is confined to that executor.
+        /// `LeaderInbound#submit`, where the dispatch is confined to that executor.
         @Contract
         @Override
         public void onLeaderCommitted(NodeId leader, long viewSequence) {
@@ -545,13 +543,13 @@ public interface LeaderManager {
         }
 
         private void commitLeader(NodeId leader, long viewSequence) {
-            if (!context.isEligible(leader)) {
+            if (!view.isEligible(leader)) {
                 return;
             }
             // S9 (#3846 L3b2): every FSM state with a LeaderCommitted arm observes the carried sequence itself; this call stays
             // for the two states that have no arm (Dormant, whose model row D_Push drops the commit, and Stopped), whose
             // baseline the push boundary has always advanced. Delete it only with an observation arm in both (ruling).
-            context.observeViewSequence(viewSequence);
+            inbound.viewSequenceObserved(viewSequence);
             // Carry the committed sequence on the event so the `Led` swap fence (FIX 2) can reject
             // a later-arriving lower-sequence commit. The sequence-less `onLeaderCommitted(leader)`
             // path (local mode / test stubs) dispatches `LeaderCommitted.NO_SEQUENCE` and bypasses
@@ -589,7 +587,7 @@ public interface LeaderManager {
             var nodeGone = new ClusterFsmEvent.NodeGone(peerDisconnected.nodeId(),
                                                         peerDisconnected.topology()
                                                                         .stream()
-                                                                        .filter(context::isEligible)
+                                                                        .filter(view::isEligible)
                                                                         .toList(),
                                                         peerDisconnected.sequence());
 
@@ -597,7 +595,7 @@ public interface LeaderManager {
         }
 
         private void dispatchView(ClusterFsmEvent.TopologyChange event) {
-            dispatchViewChange(() -> context.applyTopology(event), event);
+            dispatchViewChange(() -> inbound.viewChanged(event), event);
         }
 
         /// Every view change (a sequenced view, a view-free removal) takes this one path. Cluster mode dispatches it.
@@ -630,8 +628,7 @@ public interface LeaderManager {
             // storage removes nothing, because a removal is never stale and `Led` loses a leader named failed.
             var nodeId = peerObservedFaulty.nodeId();
 
-            dispatchViewChange(() -> context.removeFromView(nodeId),
-                               new LeaderElectionEvents.PeerRemovedFromView(nodeId));
+            dispatchViewChange(() -> inbound.peerRemoved(nodeId), new LeaderElectionEvents.PeerRemovedFromView(nodeId));
         }
 
         @Contract
@@ -657,23 +654,23 @@ public interface LeaderManager {
                                          peerReconnected.topology(),
                                          peerReconnected.sequence()));
             } else {
-                context.applyTopology(nodeAdded(peerReconnected.nodeId(),
-                                                peerReconnected.topology(),
-                                                peerReconnected.sequence()));
+                inbound.viewChanged(nodeAdded(peerReconnected.nodeId(),
+                                              peerReconnected.topology(),
+                                              peerReconnected.sequence()));
             }
         }
 
         private boolean restoresTheView(NodeId nodeId, List<NodeId> topology) {
-            var stored = context.currentTopology();
-            var eligibleView = topology.stream().filter(context::isEligible).sorted().toList();
-            var peerMissing = context.isEligible(nodeId) && !stored.contains(nodeId);
+            var stored = view.currentTopology();
+            var eligibleView = topology.stream().filter(view::isEligible).sorted().toList();
+            var peerMissing = view.isEligible(nodeId) && !stored.contains(nodeId);
 
             return peerMissing || !stored.equals(eligibleView);
         }
 
         private ClusterFsmEvent.NodeAdded nodeAdded(NodeId nodeId, List<NodeId> topology, long sequence) {
             return new ClusterFsmEvent.NodeAdded(nodeId,
-                                                 topology.stream().filter(context::isEligible).toList(),
+                                                 topology.stream().filter(view::isEligible).toList(),
                                                  sequence);
         }
 
@@ -691,7 +688,7 @@ public interface LeaderManager {
         }
 
         private void applyClusterState(ClusterStateNotification clusterState) {
-            if (!clusterState.advanceSequence(context.quorumSequence())) {
+            if (!clusterState.advanceSequence(quorumSequence)) {
                 return;
             }
 
@@ -712,8 +709,8 @@ public interface LeaderManager {
         /// No external FSM-state read here: each state's handler ignores or logs a `LeaderCommitted` that does not fit
         /// it. An empty applied view has no candidate and commits nothing (I1: it is the view, not the one it replaced).
         private void electLocallyIfPossible() {
-            context.localLeaderCandidate()
-                   .onPresent(leader -> inbound.submit(new LeaderElectionEvents.LeaderCommitted(leader)));
+            view.localLeaderCandidate()
+                .onPresent(leader -> inbound.submit(new LeaderElectionEvents.LeaderCommitted(leader)));
         }
     }
 }

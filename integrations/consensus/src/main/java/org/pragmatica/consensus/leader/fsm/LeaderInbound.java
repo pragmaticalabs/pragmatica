@@ -7,6 +7,7 @@
 package org.pragmatica.consensus.leader.fsm;
 
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
@@ -16,17 +17,19 @@ import org.pragmatica.lang.Contract;
 
 
 /// #3846 S3: the node's inbound boundary (`LeaderManager`): the entry of work that no episode started into the node's
-/// one total order. It is [`LeaderElectionContext.Inbound`] moved to a top-level type, because a public nested class
-/// of a package-private class cannot be reached from another package (JLS 6.6.1), which the Ctx becomes at L4b.
+/// one total order. It replaced the public nested class of [LeaderElectionContext], which a package-private context
+/// cannot hand to another package (JLS 6.6.1).
 ///
 /// A RECEIVER, like `EpisodeHandle`: the one grant is the first [#leaderInbound] on a context, and the context keeps no
-/// accessor for it, so FSM code cannot reach `serially`, `submit` or `stop`. The grant flag is the context's own
-/// `inboundClaimed`, shared with the nested receiver it replaces, so the two can never both be granted. An instance that
-/// was not granted refuses every call and counts it.
+/// accessor for it, so FSM code cannot reach `serially`, `submit` or `stop`. An instance that was not granted refuses
+/// every call and counts it.
 ///
-/// Besides the three entries of the nested receiver, it carries the serial tasks that keep the Ctx's mutators out of the
-/// foreign package: [#votersChanged], [#viewChanged], [#peerRemoved], [#preVoteRequest] and [#preVoteResponse]. Each one
-/// is exactly the body `LeaderManager` runs inside `serially` today, made one named call.
+/// Besides the three entries, it carries the calls that keep the context's mutators out of the foreign package:
+/// [#votersChanged], [#viewChanged], [#peerRemoved], [#viewSequenceObserved], [#preVoteRequest] and [#preVoteResponse]. Each
+/// is exactly the call `LeaderManager` makes inside its [#serially] task, made one named call: it acts AT ONCE, on the
+/// draining thread, because a call queued behind the running task would reorder that task's body (the executor queues a
+/// task submitted from inside a task, [SerialExecutor#execute]). Called outside a task of the node's order it is refused
+/// and counted, like a call on a receiver that was not granted.
 public final class LeaderInbound {
     private final LeaderElectionContext ctx;
     private final boolean granted;
@@ -36,8 +39,8 @@ public final class LeaderInbound {
         this.granted = granted;
     }
 
-    /// The one [LeaderInbound] of `ctx`: the first claim is granted, every later one is not (the flag is shared with
-    /// [`LeaderElectionContext#claimInbound`]). The builder of the context claims it before any FSM code runs, so FSM
+    /// The one [LeaderInbound] of `ctx`: the first claim is granted, every later one is not (the claim flag is the
+    /// context's `inboundClaimed`). The builder of the context claims it before any FSM code runs, so FSM
     /// code can only ever hold a refused one.
     static LeaderInbound leaderInbound(LeaderElectionContext ctx) {
         return new LeaderInbound(ctx, ctx.inboundClaimed.compareAndSet(false, true));
@@ -88,44 +91,69 @@ public final class LeaderInbound {
         admitted("stop", () -> ctx.serial.execute(ctx::shutdownInOrder));
     }
 
-    /// The voter set of the cluster changed: install it as the electorate, in order. Replaces `LeaderManager`'s
-    /// `installVoters` call inside `serially`.
+    /// The voter set of the cluster changed: install it as the electorate. Only inside a [#serially] task. Replaces
+    /// `LeaderManager`'s `installVoters` call.
     @Contract
     public void votersChanged(List<NodeId> members) {
-        admitted("votersChanged",
-                 () -> ctx.serial.execute(() -> ctx.installVoters(members)));
+        inTask("votersChanged", () -> ctx.installVoters(members));
     }
 
-    /// A sequenced view change reached this node: apply it to the stored view, in order. Replaces `LeaderManager`'s
+    /// A sequenced view change reached this node: apply it to the stored view. Answers whether the view changed (a stale
+    /// view changes nothing). Only inside a [#serially] task, refused (`false`) outside one. Replaces `LeaderManager`'s
     /// `applyTopology` call.
-    @Contract
-    public void viewChanged(ClusterFsmEvent.TopologyChange event) {
-        admitted("viewChanged",
-                 () -> ctx.serial.execute(() -> ctx.applyTopology(event)));
+    public boolean viewChanged(ClusterFsmEvent.TopologyChange event) {
+        return inTaskAnswer("viewChanged", () -> ctx.applyTopology(event));
     }
 
-    /// The observer saw `node` fail, with no sequenced view: remove exactly that node from the stored view, in order.
-    /// Replaces `LeaderManager`'s `removeFromView` call.
-    @Contract
-    public void peerRemoved(NodeId node) {
-        admitted("peerRemoved",
-                 () -> ctx.serial.execute(() -> ctx.removeFromView(node)));
+    /// The observer saw `node` fail, with no sequenced view: remove exactly that node from the stored view. Answers
+    /// whether the view changed. Only inside a [#serially] task, refused (`false`) outside one. Replaces
+    /// `LeaderManager`'s `removeFromView` call.
+    public boolean peerRemoved(NodeId node) {
+        return inTaskAnswer("peerRemoved", () -> ctx.removeFromView(node));
     }
 
-    /// A leader pre-vote request arrived: answer it from the pre-vote, in order (a no-op while the pre-vote is off).
+    /// A pushed commit carried `viewSequence`: max-merge it into the observed view sequence. Only inside a [#serially]
+    /// task. Replaces `LeaderManager`'s `observeViewSequence` call, which stays for the two states without a
+    /// `LeaderCommitted` arm (Dormant, Stopped): the push boundary has always advanced their baseline.
+    @Contract
+    public void viewSequenceObserved(long viewSequence) {
+        inTask("viewSequenceObserved", () -> ctx.observeViewSequence(viewSequence));
+    }
+
+    /// A leader pre-vote request arrived: answer it from the pre-vote (a no-op while the pre-vote is off). Only inside a
+    /// [#serially] task.
     @Contract
     public void preVoteRequest(LeaderPreVoteRequest request) {
-        admitted("preVoteRequest",
-                 () -> ctx.serial.execute(() -> ctx.preVote()
-                                                   .onPresent(preVote -> preVote.onRequest(request))));
+        inTask("preVoteRequest",
+               () -> ctx.preVote()
+                        .onPresent(preVote -> preVote.onRequest(request)));
     }
 
-    /// A leader pre-vote response arrived: count it in the pre-vote, in order (a no-op while the pre-vote is off).
+    /// A leader pre-vote response arrived: count it in the pre-vote (a no-op while the pre-vote is off). Only inside a
+    /// [#serially] task.
     @Contract
     public void preVoteResponse(LeaderPreVoteResponse response) {
-        admitted("preVoteResponse",
-                 () -> ctx.serial.execute(() -> ctx.preVote()
-                                                   .onPresent(preVote -> preVote.onResponse(response))));
+        inTask("preVoteResponse",
+               () -> ctx.preVote()
+                        .onPresent(preVote -> preVote.onResponse(response)));
+    }
+
+    private void inTask(String operation, Runnable action) {
+        if (granted && ctx.serial.isConfined()) {
+            action.run();
+        } else {
+            ctx.refuseInbound(operation);
+        }
+    }
+
+    private boolean inTaskAnswer(String operation, BooleanSupplier action) {
+        if (granted && ctx.serial.isConfined()) {
+            return action.getAsBoolean();
+        }
+
+        ctx.refuseInbound(operation);
+
+        return false;
     }
 
     private void admitted(String operation, Runnable action) {
