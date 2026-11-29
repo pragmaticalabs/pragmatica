@@ -37,7 +37,8 @@ import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeaderOnDr
 /// `LeaseCheckDue` of Led) are step events bound to the origin of the entry that armed them. INVARIANT: a timer's body
 /// runs as an FSM step through its origin, so the Fsm start check refuses it once its entry has exited. ENFORCER:
 /// the origin start check of `EpisodeHandle` (L1, L2); these rows pin it per event. Per event, two rows: the stale
-/// event (a handle taken before the exit) leaves the body's read counter and the state untouched, and the live event
+/// event (a handle taken before the exit, the FSM now in a NEW entry of the same state, whose arm would run the body
+/// were the origin not checked) leaves the body's read counter and the state untouched, and the live event
 /// (control) moves that counter, so the counter can fail. Deterministic: the timer's own body is awaited by `isDone()`
 /// and the drainer is flushed ([OnDrainer#drained]); no margin.
 class LeaderTimerStepEventTest {
@@ -142,19 +143,39 @@ class LeaderTimerStepEventTest {
         start();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
 
-        return exitCurrentEntry();
+        var stale = exitCurrentEntry();
+
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        assertThat(harness.state()).as("control: the QuorumWaiting that replaced the exited one is a new entry")
+                                   .isInstanceOf(LeaderElectionState.QuorumWaiting.class);
+
+        return stale;
     }
 
     private LeaderElectionContext.EpisodeHandle exitElecting() {
         enterElecting();
 
-        return exitCurrentEntry();
+        var stale = exitCurrentEntry();
+
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.dispatch(harness, new KvSyncGraceTimeout());
+        assertThat(harness.state()).as("control: the Electing that replaced the exited one is a new entry")
+                                   .isInstanceOf(LeaderElectionState.Electing.class);
+
+        return stale;
     }
 
     private LeaderElectionContext.EpisodeHandle exitLed() {
         enterLed();
 
-        return exitCurrentEntry();
+        var stale = exitCurrentEntry();
+
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        commitLeaderOnDrainer(harness, PEER);
+        assertThat(harness.state()).as("control: the Led that replaced the exited one is a new entry")
+                                   .isInstanceOf(LeaderElectionState.Led.class);
+
+        return stale;
     }
 
     /// The handle of the current entry, taken before the FSM leaves it: the stale handle of a left episode.
