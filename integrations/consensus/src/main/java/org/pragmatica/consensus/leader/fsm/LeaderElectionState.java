@@ -393,8 +393,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     private static void rearmGrace(LeaderElectionContext ctx, EpisodeHandle episode, AwaitingKvSync waiting) {
         log.info("AwaitingKvSync: KV state still catching up and no committed leader visible yet — waiting another {}ms",
                  ctx.kvSyncGraceDelay().millis());
-        waiting.graceTimeoutFuture()
-               .set(episode.schedule(new KvSyncGraceTimeout(), ctx.kvSyncGraceDelay()));
+        waiting.graceTimeoutFuture().set(episode.schedule(new KvSyncGraceTimeout(), ctx.kvSyncGraceDelay()));
     }
 
     /// Periodic re-check of (a) consensus readiness AND (b) KV-committed leader. R6: pulls
@@ -1667,7 +1666,8 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                  ctx.perRankDelay().millis(),
                  ctx.peerObservationInterval().millis());
 
-        return episode.schedule(new ElectionTick(), TimeSpan.timeSpan(delayMs).millis());
+        return episode.schedule(new ElectionTick(),
+                                TimeSpan.timeSpan(delayMs).millis());
     }
 
     /// Schedules a fresh election tick and stores its `ScheduledFuture` into the supplied holder,
@@ -1682,7 +1682,8 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         var jitterMs = (long)(ctx.proposalRetryDelay().millis() * (1.0 + ctx.jitterSource().getAsDouble()));
 
         log.debug("Scheduling election tick #{} in {}ms", retry, jitterMs);
-        var future = episode.schedule(new ElectionTick(), TimeSpan.timeSpan(jitterMs).millis());
+        var future = episode.schedule(new ElectionTick(),
+                                      TimeSpan.timeSpan(jitterMs).millis());
 
         Option.option(holder.getAndSet(future)).onPresent(prior -> prior.cancel(false));
     }

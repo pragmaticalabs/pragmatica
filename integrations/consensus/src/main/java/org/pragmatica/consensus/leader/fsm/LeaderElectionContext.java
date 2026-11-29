@@ -1221,6 +1221,7 @@ public final class LeaderElectionContext {
         var lifetime = OwnerLifetime.ownerLifetime();
 
         lifetime.end();
+
         return lifetime;
     }
 
