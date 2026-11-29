@@ -353,6 +353,13 @@ class DrainLedgerTransitionsRowsTest {
         assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEPARTED))), A, EndCause.CANCELLED, false);
     }
 
+    @Test
+    void g27_aFactKind_endsTheManagersUnstartedEntryToo() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEPARTED))), A, EndCause.CANCELLED, false);
+    }
+
     // ---- E3 IDENTITY_REMOVED
     @Test
     void e3_identityRemoved_ofAStartedWorker_dequeuesCancelled_authorized() {

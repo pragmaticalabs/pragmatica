@@ -16,6 +16,7 @@ import org.pragmatica.aether.node.assembly.DrainLedgerWriter.Failure;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
@@ -384,6 +385,26 @@ class DrainLedgerWriterTest {
     @Test
     void holds_anInputTheWriterNeverIssues_neverHolds() {
         assertThat(DrainLedgerWriter.holds(none(), Input.Settled.settled(A, 1L))).isFalse();
+    }
+
+    @Test
+    void accept_thatWouldBreakTheVoterMajority_failsWithTheBudgetRefusal_notAsNotHeld() {
+        var fixture = new Fixture();
+        var lone = Budget.budget(Set.of(A), Set.of(A));
+
+        fixture.tokens.admit(A, TOKEN_A);
+        var failure = failureOf(fixture.writer()
+                                       .accept(A,
+                                               Origin.OPERATOR,
+                                               AcceptId.acceptId(UUID.randomUUID()),
+                                               TargetRole.CORE,
+                                               () -> lone)
+                                       .await());
+
+        assertThat(failure.isPresent()).isTrue();
+        assertThat(failure.unwrap()).as("a refusal that is no duplicate of an open entry passes through unchanged")
+                  .isInstanceOf(DrainLedgerTransitions.Refusal.BudgetNotHeld.class);
+        assertThat(fixture.commands).isEmpty();
     }
 
     @Test
