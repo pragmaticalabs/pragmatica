@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +49,7 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -65,6 +67,7 @@ final class DrainE4World {
     static final long T1 = 9L;
     static final String KIND = "gcp";
     static final String ID = "i-1";
+    private static final Duration SETTLE = Duration.ofSeconds(10);
     static final SourceName OTHER_SOURCE = SourceName.sourceName("other").unwrap();
 
     private final List<Input> submits = new CopyOnWriteArrayList<>();
@@ -85,6 +88,11 @@ final class DrainE4World {
     private final Map<NodeId, Long> recordedToken = new ConcurrentHashMap<>();
     private final AtomicReference<Runnable> onLivenessAsked = new AtomicReference<>(() -> {});
     private final AtomicLong livenessAsks = new AtomicLong();
+    /// Every read the held answer handed out, in issue order: the test completes them, the double never does.
+    private final List<HeldRead> held = new CopyOnWriteArrayList<>();
+    /// Reads handed out by the held answer and not yet completed by the test, and the highest that count reached.
+    private final AtomicInteger outstanding = new AtomicInteger();
+    private final AtomicInteger maxOutstanding = new AtomicInteger();
     private final ClusterTopologyManagerRecord ctm;
 
     private DrainE4World() {
@@ -142,6 +150,11 @@ final class DrainE4World {
 
     void answerNotFound() {
         answer.set(DrainE4World::notFound);
+    }
+
+    /// Every read is held open: it completes only when the test completes it with [#completeHeld], or when E4's own timeout wins first.
+    void answerHeld() {
+        answer.set(this::hold);
     }
 
     void answerFailed() {
@@ -204,6 +217,34 @@ final class DrainE4World {
            .await();
     }
 
+    /// One tick of the re-check that does NOT wait for its read: with a held read the tick's promise stays open until the read or its timeout
+    /// completes it. Returns once the tick has either finished (a skip) or issued its read, so the issue (marker put, read recorded) is in place.
+    void heldTick() {
+        var before = reads.size();
+        var step = ctm.e4Recheck();
+
+        await().atMost(SETTLE)
+               .until(() -> step.isResolved() || reads.size() > before);
+    }
+
+    /// Completes the `index`-th held read (issue order) with a found instance; a second completion of the same read is a no-op.
+    void completeHeld(int index, InstanceStatus status, boolean poweredOff) {
+        var read = held.get(index);
+
+        if (read.done()
+                .compareAndSet(false, true)) {
+            outstanding.decrementAndGet();
+            read.promise()
+                .succeed(info(status, poweredOff));
+        }
+    }
+
+    void completeAllHeld(InstanceStatus status, boolean poweredOff) {
+        for (var i = 0; i < held.size(); i++) {
+            completeHeld(i, status, poweredOff);
+        }
+    }
+
     void ticks(int count) {
         for (var i = 0; i < count; i++) {
             tick();
@@ -230,6 +271,15 @@ final class DrainE4World {
         return List.copyOf(submitEpochs);
     }
 
+    int heldReads() {
+        return held.size();
+    }
+
+    /// The most held reads ever handed out and not yet completed by the test at one moment: more than one is two reads in flight for one head.
+    int maxOutstanding() {
+        return maxOutstanding.get();
+    }
+
     int terminations() {
         return terminations.get();
     }
@@ -254,6 +304,7 @@ final class DrainE4World {
         assertThat(reads).as("E4 is unwired: no by-id read is made. It reads now: " + enable).isEmpty();
         assertThat(submits).as("E4 is unwired: nothing is submitted. It submits now: " + enable).isEmpty();
         assertThat(ctm.deriveKey(A).isPresent()).as("E4 is unwired: deriveKey is none. It derives now: " + enable).isFalse();
+        assertThat(ctm.e4Issues()).as("E4 is unwired: no read marker is put. It marks now: " + enable).isEmpty();
     }
 
     static String read(String source, String id) {
@@ -276,6 +327,16 @@ final class DrainE4World {
         submitEpochs.add(ctm.drainTenure());
 
         return Promise.success(Unit.unit());
+    }
+
+    private Promise<InstanceInfo> hold(String id) {
+        maxOutstanding.accumulateAndGet(outstanding.incrementAndGet(), Math::max);
+
+        var read = HeldRead.heldRead();
+
+        held.add(read);
+
+        return read.promise();
     }
 
     private boolean swimAsked(NodeId node) {
@@ -333,6 +394,12 @@ final class DrainE4World {
                                                                          () -> Option.some(new AutoHealStateValue(autoHealEnabled.get(), "test", 0L, 0L, Map.of())),
                                                                          MembershipLiveness.UNWIRED,
                                                                          ActivationTenure.activationTenure());
+    }
+
+    private record HeldRead(Promise<InstanceInfo> promise, AtomicBoolean done) {
+        static HeldRead heldRead() {
+            return new HeldRead(Promise.promise(), new AtomicBoolean());
+        }
     }
 
     /// Never provisions. Records every by-id read and every termination; `instancesForNode` answers the scripted listing (the reap's own listings).

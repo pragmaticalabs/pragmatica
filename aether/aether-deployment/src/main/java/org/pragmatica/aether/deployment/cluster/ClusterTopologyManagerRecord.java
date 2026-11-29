@@ -165,7 +165,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<Supplier<Option<DrainLedger>>> drainLedgerReader,
                                     AtomicReference<Function<DrainLedgerTransitions.Input, Promise<Unit>>> drainLedgerSubmit,
                                     AtomicReference<Option<MembershipLiveness.ProcessLiveness>> processLiveness,
-                                    Set<E4Key> e4Sightings) implements ClusterTopologyManager {
+                                    Set<E4Key> e4Sightings,
+                                    ConcurrentMap<NodeId, E4Issue> e4Issues) implements ClusterTopologyManager {
     private static final Logger log = LoggerFactory.getLogger(ClusterTopologyManager.class);
     private static final int MINIMUM_CLUSTER_SIZE = 3;
     private static final int MAX_CONSECUTIVE_PROVISIONING_FAILURES = 3;
@@ -368,7 +369,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(Option::none),
                                                 new AtomicReference<>(_ -> NO_LEDGER_WRITER.promise()),
                                                 new AtomicReference<>(Option.none()),
-                                                ConcurrentHashMap.newKeySet());
+                                                ConcurrentHashMap.newKeySet(),
+                                                new ConcurrentHashMap<>());
     }
 
     @Override
@@ -3667,6 +3669,24 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     record E4Key(long epoch, long token, SourceName source, String kind, String id) {
         static E4Key e4Key(long epoch, long token, SourceName source, String kind, String id) {
             return new E4Key(epoch, token, source, kind, id);
+        }
+    }
+
+    /// E4 (#3413 G26 r2), the read marker: one object per issued read, put against the head by `putIfAbsent` and removed only as `remove(head, issue)`. It
+    /// is compared by identity (no `equals`), so a completion of an earlier issue never removes a later one; it carries the key the read was issued under.
+    static final class E4Issue {
+        private final E4Key key;
+
+        private E4Issue(E4Key key) {
+            this.key = key;
+        }
+
+        static E4Issue e4Issue(E4Key key) {
+            return new E4Issue(key);
+        }
+
+        E4Key key() {
+            return key;
         }
     }
 

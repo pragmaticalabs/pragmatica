@@ -4,10 +4,16 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +21,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.A;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.ID;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.KIND;
@@ -25,15 +32,20 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.info;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.read;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.reported;
 
-/// E4-2 to E4-8, the answer table driven through caller (iv) (#3413 P13a, lane A): R15 rows 1-7, 6a, 11, 12, 15 (the CTMR hop), 16, 18, 21, 22.
+/// E4-2 to E4-8, the answer table driven through caller (iv) (#3413 P13a, lane A): R15 rows 1-7, 6a, 11, 12, 15 (the CTMR hop), 16 to 16f (the read marker, G26 r2, replacing the old row 16), 18, 21, 22.
 /// Every row drives the process NOT shown live (L1, L2, L3 all false) unless the row says otherwise, so the refusal cannot mask a mutation.
 ///
 /// E4-pending is read as `derive(t) = some(K)` (facts-i3413-p13a.md section R, ruling R-p13a-1): a started head with a derivable key is read on
-/// every tick, one head so one read per tick. Rows 4, 5, 22 depend on it; [#row16_tenTicks_atMostTenReads] pins its cost.
+/// every tick the head has no marker (G26 r2: the map head to issue). Rows 4, 5, 22 depend on it; rows 16 to 16f pin its cost.
 ///
 /// Pairs as in [DrainE4DeriveTest]: the real assertion `@Disabled`, a `_today` tripwire beside it.
 class DrainE4AnswerTest {
     private static final String ENABLE = "E4 core landed: enable DrainE4AnswerTest's real tests, delete the _today tripwires";
+    /// The bound on a wait for E4's own timeout to fire. [unverified: the named read timeout is lane B's; it must stay under this, or raise it.]
+    private static final Duration EXPIRY = Duration.ofSeconds(60);
+    /// How long an expected no-op (an old completion) is watched for an effect it must not have.
+    private static final Duration ABSENT = Duration.ofMillis(500);
+    private static final int RACE_REPETITIONS = 200;
     private static final String DEFAULT_READ = read(SourceName.DEFAULT.value(), ID);
 
     private DrainE4World world;
@@ -193,14 +205,114 @@ class DrainE4AnswerTest {
         assertThat(world.terminatedSubmits()).as("row 15: an InstanceNotFound cause after a sighting is NotFound, a grant").hasSize(1);
     }
 
-    @Disabled("lane B: enable with E4-9; mutation: read every marked node's instance on the tick")
+    @Disabled("lane B: enable with E4-9 (M1, M2); mutation: issue a read on every tick, marker or not")
     @Test
-    void row16_tenTicks_atMostTenReads() {
-        world.answerFound(InstanceStatus.RUNNING, false);
+    void row16_aReadHeldOpenAcrossThreeTicks_issuesOne() {
+        world.answerHeld();
 
-        world.ticks(10);
+        world.heldTick();
+        world.heldTick();
+        world.heldTick();
 
-        assertThat(world.reads()).as("row 16: one head, one read per tick, all for A's pair").hasSizeLessThanOrEqualTo(10).containsOnly(DEFAULT_READ);
+        assertThat(world.reads()).as("row 16: the first tick issues the read, the marker makes the next two skip").containsExactly(DEFAULT_READ);
+        assertThat(world.ctm().e4Issues()).as("row 16: one marker, for A").containsOnlyKeys(A);
+    }
+
+    @Disabled("lane B: enable with E4-9 (M1, M3); mutation: no timeout on the read, or the timeout does not remove the marker")
+    @Test
+    void row16b_aNeverCompletingRead_thenTheTimeout_theNextTickIssuesOne() {
+        world.answerHeld();
+        world.heldTick();
+        var first = world.ctm().e4Issues().get(A);
+
+        await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        world.heldTick();
+
+        assertThat(world.reads()).as("row 16b: the timed-out read is replaced by exactly one more").hasSize(2).containsOnly(DEFAULT_READ);
+        assertThat(world.ctm().e4Issues().get(A)).as("row 16b: the new marker is a fresh issue").isNotNull().isNotSameAs(first);
+    }
+
+    @Disabled("lane B: enable with E4-8 and E4-9 (M4); mutation: activate clears the sightings but not the issue map")
+    @Test
+    void row16c_aNeverCompletingRead_thenActivate_theFirstTickIssuesOne() {
+        world.answerHeld();
+        world.heldTick();
+        var first = world.ctm().e4Issues().get(A);
+
+        world.reactivate();
+        world.heldTick();
+
+        assertThat(world.reads()).as("row 16c: the marker of the old tenure is gone, so the new tenure's first tick reads").hasSize(2);
+        assertThat(world.ctm().e4Issues().get(A)).as("row 16c: one marker, a fresh issue").isNotNull().isNotSameAs(first);
+    }
+
+    @Disabled("lane B: enable with E4-9 (M3, M5); mutation: the completion removes by head alone, not remove(head, issue)")
+    @Test
+    void row16d_anOldTenuresCompletionAfterTheNewIssue_leavesOneInFlight_andTheNextTickIssuesNone() {
+        world.answerHeld();
+        world.heldTick();
+        world.reactivate();
+        world.heldTick();
+        var second = world.ctm().e4Issues().get(A);
+
+        world.completeHeld(0, InstanceStatus.TERMINATED, true);
+
+        await().atMost(EXPIRY).during(ABSENT).until(() -> world.ctm().e4Issues().get(A) == second && world.terminatedSubmits().isEmpty());
+        world.heldTick();
+        assertThat(world.reads()).as("row 16d: the old completion is a no-op: still one in flight, so the next tick issues none").hasSize(2);
+    }
+
+    @Disabled("lane B: enable with E4-9 (M3, M5); mutation: the late answer of a timed-out read completes the read of the new issue")
+    @Test
+    void row16e_timeoutReissueThenTheFirstReadsLateAnswer_stillOneInFlight() {
+        world.answerHeld();
+        world.heldTick();
+        await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+        world.heldTick();
+        var second = world.ctm().e4Issues().get(A);
+
+        world.completeHeld(0, InstanceStatus.TERMINATED, true);
+
+        await().atMost(EXPIRY).during(ABSENT).until(() -> world.ctm().e4Issues().get(A) == second && world.terminatedSubmits().isEmpty());
+        world.heldTick();
+        assertThat(world.reads()).as("row 16e: the late answer is dropped: still one in flight, so the next tick issues none").hasSize(2);
+    }
+
+    @Disabled("lane B: enable with E4-9 (M1, M3); mutation: get-then-put instead of putIfAbsent, or the marker removed before the completion is processed")
+    @Test
+    void row16f_theIssueRacingTheCompletion_neverTwoInFlight() throws Exception {
+        world.answerHeld();
+
+        for (var i = 0; i < RACE_REPETITIONS; i++) {
+            await().atMost(EXPIRY).until(() -> world.ctm().e4Issues().isEmpty());
+            world.heldTick();
+            raceCompletionAgainstATick(world.heldReads() - 1);
+            world.completeAllHeld(InstanceStatus.RUNNING, false);
+        }
+
+        assertThat(world.maxOutstanding()).as("row 16f: %d races of a tick against the completion of the read in flight, never two reads open at once".formatted(RACE_REPETITIONS))
+                                          .isEqualTo(1);
+    }
+
+    /// The racing tick is not awaited: with a held read its promise stays open until the read or its timeout completes it.
+    private void raceCompletionAgainstATick(int index) throws Exception {
+        var gate = new CountDownLatch(1);
+
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var completion = pool.submit(() -> startThen(gate, () -> world.completeHeld(index, InstanceStatus.RUNNING, false)));
+            var tick = pool.submit(() -> startThen(gate, () -> world.ctm().e4Recheck()));
+
+            gate.countDown();
+            completion.get(EXPIRY.toSeconds(), TimeUnit.SECONDS);
+            tick.get(EXPIRY.toSeconds(), TimeUnit.SECONDS);
+        }
+    }
+
+    private static Unit startThen(CountDownLatch gate, Runnable action) throws InterruptedException {
+        gate.await();
+        action.run();
+
+        return Unit.unit();
     }
 
     @Disabled("lane B: enable with E4-5; mutation: drop the refusal")
@@ -279,8 +391,17 @@ class DrainE4AnswerTest {
     }
 
     @Test
-    void rows15to16_today_nothingIsReadOrSubmitted() {
-        world.assertUnwiredToday(ENABLE + " (rows 15, 16)");
+    void row15_today_nothingIsReadOrSubmitted() {
+        world.assertUnwiredToday(ENABLE + " (row 15)");
+    }
+
+    @Test
+    void rows16to16f_today_noReadIsHeldAndNoMarkerIsPut() {
+        world.answerHeld();
+
+        world.assertUnwiredToday(ENABLE + " (rows 16 to 16f)");
+
+        assertThat(world.heldReads()).as("E4 is unwired: no read is handed out, held or not. One is handed out now: " + ENABLE + " (rows 16 to 16f)").isZero();
     }
 
     @Test

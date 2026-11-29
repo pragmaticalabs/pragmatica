@@ -187,22 +187,26 @@ class DrainE4DeriveTest {
 
     // ---- the size red (E4-8) ----
 
-    @Disabled("lane B: enable with E4-8; mutation: drop the clear from activate (red on size only)")
+    @Disabled("lane B: enable with E4-8 (M4); mutation: drop the clear of the sightings or of the issue map from activate (each is red on size only)")
     @Test
-    void activate_withNoReadInFlight_theSightingSetIsEmpty() {
+    void activate_withAReadInFlight_theSightingSetAndTheIssueMapAreBothEmpty() {
         world.activate();
         world.startedHead(T0, KIND, ID);
         world.answerFound(InstanceStatus.RUNNING, false);
         world.tick();
+        world.answerHeld();
+        world.heldTick();
         assertThat(world.ctm().e4Sightings()).as("the control: the Found(running) tick wrote one sighting").hasSize(1);
+        assertThat(world.ctm().e4Issues()).as("the control: the held read left one marker for A").containsOnlyKeys(A);
 
         world.reactivate();
 
-        assertThat(world.ctm().e4Sightings()).as("size red: activate clears the set before tenure.begin, with no read in flight").isEmpty();
+        assertThat(world.ctm().e4Sightings()).as("size red: activate clears the set before tenure.begin, with a read in flight").isEmpty();
+        assertThat(world.ctm().e4Issues()).as("size red (M4): activate clears the issue map before tenure.begin, with a read in flight").isEmpty();
     }
 
     @Test
-    void activate_sightingSet_today_staysEmptyBecauseNothingWritesIt() {
+    void activate_sightingSetAndIssueMap_today_stayEmptyBecauseNothingWritesThem() {
         world.activate();
         world.startedHead(T0, KIND, ID);
         world.answerFound(InstanceStatus.RUNNING, false);
@@ -210,5 +214,6 @@ class DrainE4DeriveTest {
         world.tick();
 
         assertThat(world.ctm().e4Sightings()).as("E4 is unwired: no sighting is written. It writes now: " + ENABLE + " (the size red)").isEmpty();
+        assertThat(world.ctm().e4Issues()).as("E4 is unwired: no marker is put. It marks now: " + ENABLE + " (the size red)").isEmpty();
     }
 }
