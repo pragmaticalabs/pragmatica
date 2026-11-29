@@ -18,8 +18,10 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 
 
 /// The interpreter of the cluster (leader) FSM (phase-3 design 2, 3, 5): the same mailbox discipline as the node's, with the cluster FSM's
@@ -77,14 +79,19 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     // -- the consumer ------------------------------------------------------------------------------------------------
     @Override
     Unit step(ClusterInput input) {
+        return stepAt(input, ClusterFsm.NO_REVISION);
+    }
+
+    @Override
+    Unit stepAt(ClusterInput input, long revision) {
         var started = System.nanoTime();
-        var stepped = parts.fsm().step(state, input);
+        var stepped = parts.fsm().step(state, input, revision);
 
         state = stepped.state();
         dispatch(stepped.effects());
         parts.observer().stepped(FSM, inputName(input), System.nanoTime() - started);
 
-        return Unit.unit();
+        return stepCommitted(!(state instanceof ClusterState.Dormant));
     }
 
     @Override
@@ -132,6 +139,49 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
         return step(new ClusterInput.Activate());
     }
 
+    /// #3886: the operator event of a failed item (a catalogued warning through the same sink as the FSM's own `Warn`s).
+    @Override
+    Unit stepFailed(String input, Cause cause) {
+        parts.sink()
+             .accept(new ClusterEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
+                                            FSM,
+                                            "the " + input
+                                           + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+
+        return Unit.unit();
+    }
+
+    /// #3886: whatever a failed step left latched (a guard set by a step whose clear was lost) lives in the model, and the model is derived data: a
+    /// `Rebuild` from a fresh snapshot replaces it. While Active that is the FSM's own re-incarnation (`rebuiltAgain`: timers cancelled, the correlation
+    /// sequence and the generation counter continue), while Rebuilding it is the `Rebuild` that a failed snapshot read never delivered; Dormant holds
+    /// nothing to re-derive.
+    @Override
+    Unit rederive() {
+        return state instanceof ClusterState.Dormant
+               ? Unit.unit()
+               : rebuild();
+    }
+
+    /// R4 (#3886): the episode closed, a step succeeded after the model was re-derived.
+    @Override
+    Unit episodeClosed() {
+        parts.sink()
+             .accept(new ClusterEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code(),
+                                            FSM,
+                                            "the model was re-derived from the committed store and a later step succeeded"));
+
+        return Unit.unit();
+    }
+
+    /// The tick period: the cadence at which this FSM re-derives its work anyway.
+    @Override
+    long recoveryDelayMs() {
+        return parts.fsm()
+                    .settings()
+                    .timing()
+                    .tick();
+    }
+
     // -- effects -----------------------------------------------------------------------------------------------------
     private void dispatch(List<ClusterEffect> effects) {
         var submits = new ArrayList<ClusterEffect.Submit>();
@@ -154,11 +204,13 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     }
 
     /// R-3.1.6: the snapshot is read at a revision and stepped in this very dispatch.
-    private void rebuild() {
+    private Unit rebuild() {
         var cut = parts.snapshotter().clusterSnapshot(parts.seams(), parts.admissions(), parts.dead());
 
         snapshotTakenAt(cut.revision());
-        step(new ClusterInput.Rebuild(cut.snapshot()));
+
+        return stepAt(new ClusterInput.Rebuild(cut.snapshot()),
+                      cut.revision());
     }
 
     /// One `apply` for the whole step, after the self-check.

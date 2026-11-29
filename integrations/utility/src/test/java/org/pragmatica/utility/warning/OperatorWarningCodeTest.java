@@ -157,6 +157,18 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.DEPLOYMENT_FSM_BACKLOG.hasRecovery()).isTrue();
     }
 
+    /// #3886: a deployment FSM step that threw is a WARNING of the `deployment` subsystem, closed by an INFO recovery once the model was re-derived.
+    @Test
+    void deploymentFsmStepFailed_isAWarning_withAnInfoRecoveryOfTheSameSubsystem() {
+        assertThat(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code()).isEqualTo("deployment-fsm-step-failed");
+        assertThat(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.subsystem()).isEqualTo("deployment");
+        assertThat(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code()).isEqualTo("deployment-fsm-step-recovered");
+        assertThat(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED);
+        assertThat(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.hasRecovery()).isTrue();
+    }
+
     /// F1 survivor u16: a retirement refused for longer than its overdue bound leaves a terminated node's identity in the cluster view, so the
     /// alarm is a WARNING; its recovery is the INFO.
     @Test

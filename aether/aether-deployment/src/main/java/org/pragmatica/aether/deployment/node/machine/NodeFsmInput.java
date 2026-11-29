@@ -26,6 +26,10 @@ public sealed interface NodeFsmInput {
     /// in Active it does nothing, so self-ready is not signalled twice.
     record ReconcileActivation(RebuildSnapshot snapshot) implements NodeFsmInput {}
 
+    /// The recovery of a failed step (#3886): re-derives the Active model from `snapshot` of the committed store. It is no quorum event: no
+    /// serving, published or suspended state of an instance changes unless the store's state for it differs. Ignored while Dormant.
+    record Rederive(RebuildSnapshot snapshot) implements NodeFsmInput {}
+
     /// NI-2: own `SliceDesiredKey` put.
     record DesiredPut(Artifact artifact, SliceDesiredValue value) implements NodeFsmInput {}
 

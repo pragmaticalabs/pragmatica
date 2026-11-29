@@ -9,7 +9,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -41,12 +43,22 @@ import org.slf4j.LoggerFactory;
 /// it, because the signal carries no incarnation tag; and a worker whose process restarted holds nothing for `ReplicaApplier.admits` to order against.
 /// Within one process and one lineage a snapshot below what the replica holds (a lagging core, #2776) is refused before it reaches the store, so no
 /// regressed burst is stepped from it (#3359).
+///
+/// **A failed step is repaired here, once, for both FSMs (#3886).** [#handle] is the one place below the generic `FsmMailbox` catch that sees every
+/// item of either FSM fail, M1 (the step threw: the old model is kept, the step's own clears are lost) and M2 (the dispatch threw after the commit:
+/// the model says "queued/armed/in-flight" and the effect that would clear it was dropped). A guard latch whose clear rides in the lost step or
+/// effect then never opens again, so the FSM is deaf to its own TICK. Nothing here knows a latch: a failed item makes the model untrustworthy, so
+/// the runtime (1) says so to the operator ([#stepFailed]), and (2) re-derives the model from the committed store ([#rederive]) one
+/// [#recoveryDelayMs] later, as an item of its own. The delay is the one pacing: a poison input that fails again after every re-derivation costs one
+/// re-derivation and one warning per period, never a hot loop. A failure during the re-derivation schedules the next one.
 abstract class FsmRuntime<I, K, A> {
     private static final Logger log = LoggerFactory.getLogger(FsmRuntime.class);
     /// How long a stop waits for an interpreter (design 7, 2b; the cluster's stop bound): `[guess: 10 s; settled by E-07]`.
     public static final long STOP_WAIT_MS = 10_000L;
     /// How long the mailbox is joined once the consumer has reached `Close`: it exits at once, so this only bounds a consumer that stalls after it.
     private static final long JOIN_MS = 5_000L;
+    /// The default recovery period (#3886).
+    static final long RECOVERY_DELAY_MS = 30_000L;
     /// No install has been read yet: no revision is negative.
     private static final long NO_INSTALL = -1L;
 
@@ -59,6 +71,17 @@ abstract class FsmRuntime<I, K, A> {
     /// Counted down when the shutdown has run, by whoever ran it; every `close()` caller waits on this one completion.
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final ReplayRule replayRule;
+    private final FsmTimers.TimerService clock;
+    /// A recovery is scheduled and has not run yet; the consumer's only.
+    private boolean recoveryPending;
+    /// The failure episode (R4, #3886): [Episode#CLEAR], or open since FAILED was reported and until a successful step of the awaited kind closes it.
+    /// The consumer's only.
+    private Episode episode = Episode.CLEAR;
+    /// The item in hand ran a step to the end of its dispatch, and the FSM is live after it (set by [#stepCommitted]; the consumer's only).
+    private boolean stepRan;
+
+    private Runnable cancelRecovery = () -> {};
+
     private long watermark;
     /// The revision of the last install the FSM has read: the open burst's, or the entry snapshot's. A worker's only (design D8).
     private long installRevision = NO_INSTALL;
@@ -75,6 +98,7 @@ abstract class FsmRuntime<I, K, A> {
 
     FsmRuntime(String threadName, FsmTimers.TimerService clock, long stopWaitMs, ReplayRule replayRule) {
         this.name = threadName;
+        this.clock = clock;
         this.replayRule = replayRule;
         this.stopWaitMs = stopWaitMs;
         this.mailbox = FsmMailbox.fsmMailbox(threadName, this::handle, this::shutdown);
@@ -183,8 +207,121 @@ abstract class FsmRuntime<I, K, A> {
     }
 
     // -- the consumer's side ----------------------------------------------------------------------------------------
-    /// One item, on the consumer thread.
+    /// One item, on the consumer thread. `Close` is outside the repair: a failed stop is not a model to re-derive.
     private void handle(FsmItem<I, K> item) {
+        if (item instanceof FsmItem.Close<I, K> close) {
+            shutdown();
+            mailbox.close();
+            close.done().countDown();
+        } else {
+            Result.lift(Causes::fromThrowable, () -> processed(item)).onFailure(cause -> failed(item, cause));
+        }
+    }
+
+    /// One item, and the close of the episode it may complete. A close whose sink throws leaves the episode open: the item is a failed item, and the
+    /// next successful step closes it.
+    private void processed(FsmItem<I, K> item) {
+        stepRan = false;
+        process(item);
+        closeEpisode(item);
+    }
+
+    /// FER with a repair (#3886): the consumer survives and the failed input is lost, as before; the model it may have left latched is re-derived
+    /// by [#recovered] one period later. The recovery is scheduled BEFORE the event is emitted, so a sink that throws cannot cost the repair.
+    private void failed(FsmItem<I, K> item, Cause cause) {
+        log.error("{} failed on an input and continues: {}", name, cause.message());
+        recoveryDue();
+        openEpisode(item, cause);
+    }
+
+    /// R4 (#3886, invariant E): a persistent failure is ONE episode. Only the failure that finds it CLEAR reports; the ones inside it are logged, still
+    /// schedule their repair, and name the step whose success closes it ([#failedKind]). The episode opens only once the report has returned, so a sink
+    /// that throws loses nothing: the next failure reports.
+    private void openEpisode(FsmItem<I, K> item, Cause cause) {
+        if (!episode.open()) {
+            stepFailed(itemName(item), cause);
+        }
+
+        episode = episode.afterFailure(failedKind(item));
+    }
+
+    /// The step an item's failure waits for: its own kind, except the repair's, which waits for the kind that failed before it.
+    private static <I, K> Option<String> failedKind(FsmItem<I, K> item) {
+        return item instanceof FsmItem.Recover<I, K>
+               ? Option.none()
+               : Option.some(itemName(item));
+    }
+
+    /// R4 (#3886): the episode closes only on a successful step OF THE AWAITED KIND: the item returned normally, ran a step to the end of its dispatch,
+    /// the FSM is live after it, and the repair the failure scheduled has run (a success before the repair proves nothing about a latched model). A
+    /// recovery is never that step ([#recovered] clears it), nothing is while Dormant, and a success of another kind is not evidence: a poison tick
+    /// does not recover because an unrelated input succeeded between two ticks. `[guess: the item's name is the kind; a failing kind that never occurs
+    /// again keeps the episode open until it does]`.
+    private void closeEpisode(FsmItem<I, K> item) {
+        if (stepRan && !recoveryPending && episode.closesOn(itemName(item))) {
+            episodeClosed();
+            episode = Episode.CLEAR;
+        }
+    }
+
+    /// The episode's state, one table (R4, #3886):
+    ///
+    /// | state | outcome | next | event |
+    /// |---|---|---|---|
+    /// | CLEAR | a step failed | OPEN(its kind) | FAILED |
+    /// | CLEAR | the repair failed (the report was lost) | OPEN(any) | FAILED |
+    /// | OPEN(k) | a step failed | OPEN(its kind) | none |
+    /// | OPEN(k) | the repair failed | OPEN(k) | none |
+    /// | OPEN(k) | a live step of kind k, repair done | CLEAR | RECOVERED |
+    /// | OPEN(k) | a live step of kind k, repair pending | OPEN(k) | none |
+    /// | OPEN(k) | a live step of another kind | OPEN(k) | none |
+    /// | OPEN(k) | a Dormant step, the repair that ran, or no step | OPEN(k) | none |
+    /// | CLEAR | anything but a failure | CLEAR | none |
+    ///
+    /// `kind` is empty for OPEN(any): any live step closes it.
+    private record Episode(boolean open, Option<String> kind) {
+        static final Episode CLEAR = new Episode(false, Option.none());
+
+        Episode afterFailure(Option<String> failedKind) {
+            return failedKind.isPresent() || !open
+                   ? new Episode(true, failedKind)
+                   : this;
+        }
+
+        boolean closesOn(String stepKind) {
+            return open && kind.map(stepKind::equals)
+                               .or(true);
+        }
+    }
+
+    /// The latch is set only once the schedule has returned: a schedule that throws leaves nothing latched, so the next failure arms the recovery (R2, #3886).
+    private void recoveryDue() {
+        if (!recoveryPending) {
+            cancelRecovery = clock.schedule(() -> mailbox.offer(new FsmItem.Recover<>()), recoveryDelayMs());
+            recoveryPending = true;
+        }
+    }
+
+    /// The recovery item: re-derive. It tells the operator nothing: a recovery that ran is not a recovered episode (R4, #3886), and the steps it runs are
+    /// not evidence of one. A re-derivation that throws is a failed item like any other, and schedules the next.
+    private Unit recovered() {
+        recoveryPending = false;
+        var rederived = rederive();
+
+        stepRan = false;
+
+        return rederived;
+    }
+
+    private static String itemName(FsmItem<?, ?> item) {
+        return switch (item) {
+            case FsmItem.Input<?, ?> input -> inputName(input.input());
+            case FsmItem.Kv<?, ?> kv -> inputName(kv.input());
+            default -> item.getClass().getSimpleName();
+        };
+    }
+
+    private void process(FsmItem<I, K> item) {
         switch (item) {
             case FsmItem.Input<I, K> input -> step(input.input());
             case FsmItem.Kv<I, K> kv -> keyValue(kv);
@@ -193,11 +330,8 @@ abstract class FsmRuntime<I, K, A> {
             case FsmItem.Entry<I, K> entry -> entry(entry.reconcile());
             case FsmItem.Barrier<I, K> barrier -> barrier.reached().succeed(Unit.unit());
             case FsmItem.Restored<I, K>_ -> restored();
-            case FsmItem.Close<I, K> close -> {
-                shutdown();
-                mailbox.close();
-                close.done().countDown();
-            }
+            case FsmItem.Recover<I, K>_ -> recovered();
+            case FsmItem.Close<I, K>_ -> {}
         }
     }
 
@@ -206,11 +340,11 @@ abstract class FsmRuntime<I, K, A> {
         if (kv.replay() && replayRule == ReplayRule.CORE) {
             count(inputName(kv.input()), "dropped_replay");
         } else if (kv.replay() && burstOpen) {
-            step(kv.input());
+            stepAt(kv.input(), kv.revision());
         } else if (kv.revision() <= watermark) {
             count(inputName(kv.input()), "dropped_revision");
         } else {
-            step(kv.input());
+            stepAt(kv.input(), kv.revision());
         }
     }
 
@@ -236,6 +370,7 @@ abstract class FsmRuntime<I, K, A> {
     /// alive. Never on a caller while the consumer thread is alive: the timer map and the FSM state belong to the consumer.
     private void shutdown() {
         if (shutDown.compareAndSet(false, true)) {
+            cancelRecovery.run();
             closing();
             timers.close();
             stopped.countDown();
@@ -298,6 +433,13 @@ abstract class FsmRuntime<I, K, A> {
 
     /// Steps `input` and dispatches its effects.
     abstract Unit step(I input);
+
+    /// Steps a KV-sourced `input` notified at `revision` of the store. The node FSM has no use for it; the cluster FSM judges what it holds
+    /// against the snapshot that follows (R5, #3886).
+    Unit stepAt(I input, long revision) {
+        return step(input);
+    }
+
     /// The consumer was asked to enter.
     abstract Unit entry(boolean reconcile);
     /// A timer the FSM armed fired and is still the live one.
@@ -313,4 +455,26 @@ abstract class FsmRuntime<I, K, A> {
     abstract Unit count(String input, String result);
     /// The FSM is being closed; its pure state needs no further step unless the subclass says so.
     abstract Unit closing();
+    /// A failure episode opened (#3886): the operator-visible event, through the interpreter's own sink. `input` names the item, `cause` what it threw.
+    /// Called once per episode, by [#openEpisode] only.
+    abstract Unit stepFailed(String input, Cause cause);
+    /// The model is re-derived from the committed store (#3886), the way the FSM's own entry derives it, and nothing latched by the failed step
+    /// survives. Throws like any step; a throw schedules the next attempt. It reports nothing: a recovery is not a success (R4).
+    abstract Unit rederive();
+    /// The episode closed: a step succeeded after the repair ran. Closes the event of [#stepFailed]. Called by [#closeEpisode] only.
+    abstract Unit episodeClosed();
+
+    /// A step ran to the end of its dispatch (a throw never gets here). `live` is whether the FSM is active after it: a Dormant FSM's step proves
+    /// nothing. The last step of an item decides, so a deactivate-then-activate item is judged by its activation.
+    final Unit stepCommitted(boolean live) {
+        stepRan = live;
+
+        return Unit.unit();
+    }
+
+    /// One recovery period: the pacing between a failed item and the re-derivation (and between two re-derivations of a poison input). `[guess: the
+    /// cluster FSM's default tick period, the cadence at which it re-derives its work anyway]`.
+    long recoveryDelayMs() {
+        return RECOVERY_DELAY_MS;
+    }
 }

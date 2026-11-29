@@ -20,6 +20,7 @@ import org.pragmatica.aether.deployment.node.machine.LocalStep;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmTimings;
 import org.pragmatica.testlogging.LogCapture;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -96,6 +97,21 @@ class CloseAndOverrunProbeTest {
             closingRan = true;
             consumerThread = Thread.currentThread();
             closings.incrementAndGet();
+            return Unit.unit();
+        }
+
+        @Override
+        Unit stepFailed(String input, Cause cause) {
+            return Unit.unit();
+        }
+
+        @Override
+        Unit rederive() {
+            return Unit.unit();
+        }
+
+        @Override
+        Unit episodeClosed() {
             return Unit.unit();
         }
     }
