@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.cluster;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+
+import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.environment.AutoHealConfig;
+import org.pragmatica.aether.environment.EnvironmentError;
+import org.pragmatica.aether.environment.InstanceId;
+import org.pragmatica.aether.environment.InstanceInfo;
+import org.pragmatica.aether.environment.InstanceStatus;
+import org.pragmatica.aether.environment.InstanceType;
+import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.ReportedInstance;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.topology.GenerationSnapshotSource;
+import org.pragmatica.consensus.topology.MembershipDecision;
+import org.pragmatica.consensus.topology.MembershipView;
+import org.pragmatica.consensus.topology.TopologyConfig;
+import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.net.tcp.NodeAddress;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.consensus.NodeId.nodeId;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
+/// The harness of the E4 reds (#3413 P13a): a real `ClusterTopologyManagerRecord`, its ledger read, ledger submit and process-liveness seams driven
+/// by doubles, and a lifecycle double that records every by-id read (`instanceStatus`) and every termination. A "tick" is one await of
+/// `e4Recheck()`; the knobs of the table's inputs (the ledger value, the committed source and its kind, the liveness inputs L1-L3 and the
+/// recorded token, the answer of the read) are fields the scenario sets before it ticks.
+///
+/// Not a test class: the classes that use it are `DrainE4DeriveTest`, `DrainE4AnswerTest` and `DrainE4CallersTest`.
+final class DrainE4World {
+    static final NodeId SELF = nodeId("node-self").unwrap();
+    static final NodeId A = nodeId("node-a").unwrap();
+    static final NodeId B = nodeId("node-b").unwrap();
+    static final long T0 = 7L;
+    static final long T1 = 9L;
+    static final String KIND = "gcp";
+    static final String ID = "i-1";
+    static final SourceName OTHER_SOURCE = SourceName.sourceName("other").unwrap();
+
+    private final List<Input> submits = new CopyOnWriteArrayList<>();
+    /// The tenure (`drainTenure()`) in force at each submit, parallel to [#submits]: a key's epoch is the tenure it was made in.
+    private final List<Long> submitEpochs = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean autoHealEnabled = new AtomicBoolean(true);
+    private final List<String> reads = new CopyOnWriteArrayList<>();
+    private final AtomicInteger terminations = new AtomicInteger();
+    private final AtomicInteger sightingWrites = new AtomicInteger();
+    private final AtomicReference<Option<DrainLedger>> ledger = new AtomicReference<>(Option.none());
+    private final AtomicReference<Function<String, Promise<InstanceInfo>>> answer = new AtomicReference<>(DrainE4World::notFound);
+    private final AtomicReference<Option<SourceName>> committedSource = new AtomicReference<>(Option.some(SourceName.DEFAULT));
+    private final AtomicReference<Result<String>> sourceKind = new AtomicReference<>(Result.success(KIND));
+    private final AtomicReference<List<InstanceInfo>> listing = new AtomicReference<>(List.of());
+    private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
+    private final AtomicReference<Set<NodeId>> transportUp = new AtomicReference<>(Set.of());
+    private final AtomicReference<Set<NodeId>> counted = new AtomicReference<>(Set.of());
+    private final Map<NodeId, Long> recordedToken = new ConcurrentHashMap<>();
+    private final AtomicReference<Runnable> onLivenessAsked = new AtomicReference<>(() -> {});
+    private final AtomicLong livenessAsks = new AtomicLong();
+    private final ClusterTopologyManagerRecord ctm;
+
+    private DrainE4World() {
+        ctm = newCtm();
+        ctm.setDrainLedgerReader(ledger::get);
+        ctm.setDrainLedgerSubmit(this::record);
+        ctm.setProcessLiveness(MembershipLiveness.membershipLiveness(counted::get,
+                                                                     Set::of,
+                                                                     this::swimAsked,
+                                                                     node -> transportUp.get()
+                                                                                        .contains(node),
+                                                                     Set::of,
+                                                                     () -> 5,
+                                                                     _ -> Option.none())
+                                                 .withTokenOf(node -> recordedToken.getOrDefault(node, 0L)));
+    }
+
+    static DrainE4World drainE4World() {
+        return new DrainE4World();
+    }
+
+    ClusterTopologyManagerRecord ctm() {
+        return ctm;
+    }
+
+    // ---- the table's inputs ----
+
+    /// The ledger holds A as the started head with the given process token and reported pair.
+    void startedHead(long token, String kind, String id) {
+        ledger.set(Option.some(DrainLedger.drainLedger(List.of(entry(token, true, Option.some(reported(kind, id)))), List.of())));
+    }
+
+    /// The ledger holds A as the open head, unstarted, carrying a reported pair (row 10 arm (b)).
+    void unstartedHeadWithPair() {
+        ledger.set(Option.some(DrainLedger.drainLedger(List.of(entry(T0, false, Option.some(reported(KIND, ID)))), List.of())));
+    }
+
+    /// The ledger holds A as the started head with no reported pair (row 10 arm (a)).
+    void startedHeadWithoutPair() {
+        ledger.set(Option.some(DrainLedger.drainLedger(List.of(entry(T0, true, Option.none())), List.of())));
+    }
+
+    /// The ledger as another entry of the same pair: E1 ended, the entry of A is a new one with token `token` (row 11, row 23 arm (c)).
+    void replaceEntry(long token) {
+        startedHead(token, KIND, ID);
+    }
+
+    void answerWith(Function<String, Promise<InstanceInfo>> function) {
+        answer.set(function);
+    }
+
+    void answerFound(InstanceStatus status, boolean poweredOff) {
+        answer.set(_ -> Promise.success(info(status, poweredOff)));
+    }
+
+    void answerNotFound() {
+        answer.set(DrainE4World::notFound);
+    }
+
+    void answerFailed() {
+        answer.set(_ -> EnvironmentError.operationNotSupported("instanceStatus: provider error").promise());
+    }
+
+    void committedSource(Option<SourceName> source) {
+        committedSource.set(source);
+    }
+
+    void sourceKind(Result<String> kind) {
+        sourceKind.set(kind);
+    }
+
+    void listing(List<InstanceInfo> instances) {
+        listing.set(instances);
+    }
+
+    /// L1-L3 false for A: SWIM does not show it, the link is down, it is not counted.
+    void notShownLive() {
+        swimAlive.set(Set.of());
+        transportUp.set(Set.of());
+        counted.set(Set.of());
+    }
+
+    /// A is shown live (SWIM HEALTHY) with the leader's recorded token `recorded` (0: a restarted leader that recorded none).
+    void shownLive(long recorded) {
+        swimAlive.set(Set.of(A));
+        recordedToken.put(A, recorded);
+    }
+
+    void recordedToken(long token) {
+        recordedToken.put(A, token);
+    }
+
+    /// Runs `action` the first time E4-5 asks whether A is live (row 23 arm (d): the re-activation between E4-5 and E4-6).
+    void onLivenessAsked(Runnable action) {
+        onLivenessAsked.set(action);
+    }
+
+    /// Auto-heal off: a reap through `recheckMarked` or `reapRetired` would be refused or reach `terminateNode`; E4's read must do neither (row 12).
+    void disableAutoHeal() {
+        autoHealEnabled.set(false);
+    }
+
+    // ---- the drive ----
+
+    void activate() {
+        ctm.activate();
+    }
+
+    void reactivate() {
+        ctm.deactivate();
+        ctm.activate();
+    }
+
+    /// One tick of the re-check (caller (iv)): awaited, so its read, answer and any submit are over when it returns.
+    void tick() {
+        ctm.e4Recheck()
+           .await();
+    }
+
+    void ticks(int count) {
+        for (var i = 0; i < count; i++) {
+            tick();
+        }
+    }
+
+    /// Caller (iii): the departed node's reap chain, the production trigger. Awaiting the chain is the test's job (`awaitReads`).
+    void nodeRemoved(NodeId node) {
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+    }
+
+    // ---- the outputs ----
+
+    List<Input> submits() {
+        return List.copyOf(submits);
+    }
+
+    /// `source/id` of every by-id read, in order.
+    List<String> reads() {
+        return List.copyOf(reads);
+    }
+
+    List<Long> submitEpochs() {
+        return List.copyOf(submitEpochs);
+    }
+
+    int terminations() {
+        return terminations.get();
+    }
+
+    long livenessAsks() {
+        return livenessAsks.get();
+    }
+
+    /// The submitted inputs that are `Terminated` (E4's one input), and nothing else.
+    List<Input.Terminated> terminatedSubmits() {
+        return submits.stream()
+                      .filter(Input.Terminated.class::isInstance)
+                      .map(Input.Terminated.class::cast)
+                      .toList();
+    }
+
+    /// The one assertion every tripwire makes (today's behaviour, #3413 P13a lane A): with a VALID started head and the tenure active, ticking reads
+    /// nothing, submits nothing and derives no key. It goes red when the E4 core lands, which is the signal to enable the real tests and delete it.
+    void assertUnwiredToday(String enable) {
+        startedHead(T0, KIND, ID);
+        ticks(2);
+        assertThat(reads).as("E4 is unwired: no by-id read is made. It reads now: " + enable).isEmpty();
+        assertThat(submits).as("E4 is unwired: nothing is submitted. It submits now: " + enable).isEmpty();
+        assertThat(ctm.deriveKey(A).isPresent()).as("E4 is unwired: deriveKey is none. It derives now: " + enable).isFalse();
+    }
+
+    static String read(String source, String id) {
+        return source + "/" + id;
+    }
+
+    static ReportedInstance reported(String kind, String id) {
+        return ReportedInstance.reportedInstance(kind, id)
+                               .unwrap();
+    }
+
+    // ---- doubles ----
+
+    private OpenDrain entry(long token, boolean started, Option<ReportedInstance> reported) {
+        return OpenDrain.openDrain(A, AcceptId.acceptId(new UUID(1L, 2L)), token, Origin.OPERATOR, started, reported);
+    }
+
+    private Promise<Unit> record(Input input) {
+        submits.add(input);
+        submitEpochs.add(ctm.drainTenure());
+
+        return Promise.success(Unit.unit());
+    }
+
+    private boolean swimAsked(NodeId node) {
+        livenessAsks.incrementAndGet();
+        onLivenessAsked.getAndSet(() -> {})
+                       .run();
+
+        return swimAlive.get()
+                        .contains(node);
+    }
+
+    private static Promise<InstanceInfo> notFound(String id) {
+        return EnvironmentError.instanceNotFound(new InstanceId(id))
+                               .promise();
+    }
+
+    static InstanceInfo info(InstanceStatus status, boolean poweredOff) {
+        return new InstanceInfo(new InstanceId(ID), status, List.of(), InstanceType.ON_DEMAND, Map.of(), Option.none(), Option.none(), poweredOff);
+    }
+
+    private ClusterTopologyManagerRecord newCtm() {
+        var snapshotSource = new GenerationSnapshotSource() {
+            @Override
+            public Option<MembershipView> currentMembershipView() {
+                return Option.none();
+            }
+
+            @Override
+            public long observedRabiaTerm() {
+                return 0L;
+            }
+        };
+        var info = NodeInfo.nodeInfo(SELF,
+                                     NodeAddress.nodeAddress("localhost", 5000)
+                                                .unwrap());
+        var config = new TopologyConfig(SELF, 1, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(info));
+        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource)
+                                       .unwrap();
+        var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(150).millis())
+                                     .unwrap();
+
+        return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,
+                                                                         new RecordingLifecycle(),
+                                                                         autoHeal,
+                                                                         DeploymentMap.deploymentMap(),
+                                                                         snapshotSource,
+                                                                         Option::none,
+                                                                         _ -> Promise.success(List.of()),
+                                                                         () -> ClusterPhase.NORMAL,
+                                                                         System::currentTimeMillis,
+                                                                         DrainSink.synchronous(_ -> {},
+                                                                                               _ -> {}),
+                                                                         _ -> {},
+                                                                         Option::none,
+                                                                         () -> Option.some(new AutoHealStateValue(autoHealEnabled.get(), "test", 0L, 0L, Map.of())),
+                                                                         MembershipLiveness.UNWIRED,
+                                                                         ActivationTenure.activationTenure());
+    }
+
+    /// Never provisions. Records every by-id read and every termination; `instancesForNode` answers the scripted listing (the reap's own listings).
+    private final class RecordingLifecycle implements NodeLifecycleManager {
+        @Override
+        public Promise<ActionResult> executeAction(NodeAction action) {
+            return EnvironmentError.operationNotSupported("executeAction")
+                                   .promise();
+        }
+
+        @Override
+        public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
+            return EnvironmentError.operationNotSupported("provisionNode")
+                                   .promise();
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(NodeId nodeId) {
+            terminations.incrementAndGet();
+
+            return Promise.success(Unit.unit());
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId) {
+            return Promise.success(listing.get());
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
+            reads.add(read(source.value(), instanceId.value()));
+
+            return answer.get()
+                         .apply(instanceId.value());
+        }
+
+        @Override
+        public Option<SourceName> committedSourceOf(NodeId nodeId) {
+            return committedSource.get();
+        }
+
+        @Override
+        public Result<String> providerKindOf(SourceName source) {
+            return sourceKind.get();
+        }
+
+        @Override
+        public Option<SourceName> sourceOf(NodeId nodeId) {
+            return Option.some(SourceName.DEFAULT);
+        }
+
+        @Override
+        public boolean isCloudManaged() {
+            return false;
+        }
+    }
+}
