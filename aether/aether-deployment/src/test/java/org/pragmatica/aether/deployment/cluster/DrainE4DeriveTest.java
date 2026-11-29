@@ -6,8 +6,8 @@ package org.pragmatica.aether.deployment.cluster;
 
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.SourceName;
-import org.pragmatica.lang.Causes;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
