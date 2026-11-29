@@ -3063,6 +3063,7 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.JSON_CONFIG_APPLIED,
                 OperatorWarningCode.CONFIG_WATCH_CALLBACK_RECOVERED,
                 OperatorWarningCode.DEPLOYMENT_FSM_BACKLOG_CLEARED,
+                OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED,
                 OperatorWarningCode.ROLLBACK_RECORD_RECONCILED,
                 OperatorWarningCode.CONSENSUS_RESTORE_RECOVERED,
                 OperatorWarningCode.SCHEMA_MIGRATION_FENCE_RELEASED,
