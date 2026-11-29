@@ -12,11 +12,13 @@ import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GossipKeyRotationKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EntityFoldCheckpointValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GossipKeyRotationValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -111,6 +113,27 @@ class RestoreGateTest {
                                                                                                                        terminal)
                                                                                                                    .isTrue();
         }
+    }
+
+    /// #3885 Fgate (M6): a FencedWrite is gated like the equivalent LeaderTransaction, on EVERY put's key and not only `key()`
+    /// (its first put's). The first put here is a runtime key the gate lets through; the SECOND is an entity checkpoint key,
+    /// which is backed up. Mutation: gate only `key()`, or skip FencedWrite altogether (the first assertion then goes red).
+    @Test
+    void aFencedWrite_isGatedOnEveryPutKey() {
+        var runtime = runtimePut();
+        var entity = new KVCommand.Put<AetherKey, AetherValue>(EntityCheckpointKey.entityCheckpointKey("orders", 0),
+                                                              EntityFoldCheckpointValue.entityFoldCheckpointValue(10L, "ab"));
+
+        Cause refusal = RestoreGate.admit(kvStore, List.of(KVCommand.FencedWrite.fencedWrite(List.of(runtime, entity))))
+                                   .fold(cause -> cause, _ -> Causes.cause("admitted"));
+
+        assertThat(refusal).as("the second put's key is backed up").isInstanceOf(RestoreGate.RestorePending.class);
+        assertThat(RestoreGate.admit(kvStore, List.of(KVCommand.FencedWrite.fencedWrite(List.of(runtime)))).isSuccess())
+            .as("control: a FencedWrite of runtime keys only is admitted").isTrue();
+    }
+
+    private static KVCommand.Put<AetherKey, AetherValue> runtimePut() {
+        return new KVCommand.Put<>(GossipKeyRotationKey.gossipKeyRotationKey(), GossipKeyRotationValue.gossipKeyRotationValue(1, "k1"));
     }
 
     /// #3303 RA-3b: the walk IN_PROGRESS, UNKNOWN, RESTORED, FRESH... is no row sequence of restore-authority r3.1 §2 (a bare
