@@ -40,7 +40,14 @@ class DrainLedgerTransitionsTest {
     private static final long TOKEN_A = 11L;
     private static final long TOKEN_B = 22L;
     private static final long OTHER = 99L;
+    private static final NodeId D = NodeId.nodeId("core-4").unwrap();
+    private static final NodeId E = NodeId.nodeId("core-5").unwrap();
+    private static final NodeId F = NodeId.nodeId("core-6").unwrap();
+    private static final NodeId G = NodeId.nodeId("core-7").unwrap();
     private static final Budget ALL_THREE = Budget.budget(Set.of(A, B, C), Set.of(A, B, C));
+
+    /// Seven counted voters: a majority of four stays after any two queued targets and one more accepted (r3 Budget).
+    private static final Budget ROOMY = Budget.budget(Set.of(A, B, C, D, E, F, G), Set.of(A, B, C, D, E, F, G));
 
     private static OpenDrain open(NodeId target, long token, boolean started) {
         return OpenDrain.openDrain(target,
@@ -116,7 +123,7 @@ class DrainLedgerTransitionsTest {
     void accept_ofADuplicateWithTheSameToken_isRefused_andOfAnotherTargetIsAccepted() {
         var expected = ledger(List.of(open(A, TOKEN_A, false)), List.of());
         var duplicate = run(expected, accept(A, TOKEN_A, TargetRole.CORE, ALL_THREE));
-        var control = run(expected, accept(B, TOKEN_B, TargetRole.CORE, ALL_THREE));
+        var control = run(expected, accept(B, TOKEN_B, TargetRole.CORE, ROOMY));
 
         assertThat(duplicate.isFailure()).isTrue();
         assertThat(refusedWith(duplicate, Refusal.DuplicateOpenEntry.class)).isTrue();
@@ -142,7 +149,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void accept_withAKnownDifferentToken_supersedesAnUnstartedEntry() {
         var expected = ledger(List.of(open(A, TOKEN_A, false), open(B, TOKEN_B, false)), List.of());
-        var result = run(expected, accept(A, OTHER, TargetRole.CORE, ALL_THREE));
+        var result = run(expected, accept(A, OTHER, TargetRole.CORE, ROOMY));
         var next = nextOf(result);
 
         assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(B, A);
@@ -167,7 +174,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void accept_neverDequeuesAStartedCoreEntry() {
         var expected = startedAThenB();
-        var next = nextOf(run(expected, accept(C, 33L, TargetRole.CORE, ALL_THREE)));
+        var next = nextOf(run(expected, accept(C, 33L, TargetRole.CORE, ROOMY)));
 
         assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(A, B, C);
         assertThat(next.queue().getFirst().started()).isTrue();
@@ -369,10 +376,11 @@ class DrainLedgerTransitionsTest {
         for (var expected : ledgers()) {
             for (var input : everyInputKind()) {
                 var result = run(expected, input);
-                var added = result.fold(_ -> List.<DrainEnd> of(),
-                                        transition -> transition instanceof Transition.Next next
-                                                      ? new ArrayList<>(next.next().ends())
-                                                      : List.<DrainEnd> of());
+                var added = new ArrayList<>(result.fold(_ -> List.<DrainEnd> of(),
+                                                        transition -> transition instanceof Transition.Next next
+                                                                      ? next.next()
+                                                                            .ends()
+                                                                      : List.<DrainEnd> of()));
 
                 added.removeAll(expected.ends());
                 var completed = added.stream().filter(end -> end.cause() == EndCause.COMPLETED).count();
