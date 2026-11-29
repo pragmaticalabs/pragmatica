@@ -161,36 +161,10 @@ class LeaderRunTimeRowsTest {
     // ---------------------------------------------------------------------------------------------------------------
     // Group 2: K24 (forged pre-vote over the node's ctx) and K24b (the installed pre-vote).
     // ---------------------------------------------------------------------------------------------------------------
-    /// K24 (INV-E anchor): a pre-vote the node did NOT install (`LeaderPreVote.leaderPreVote(ctx, ...)`, package-private) mints
-    /// Suspicions that are never live, so its `LeaderDoubtConfirmed` is refused and counted and `Led` stays. The leader is
-    /// suspected through the public `removeFromView`, which dispatches nothing, so the only thing that could end the tenure
-    /// here is the forged verdict (the instrument lines pin that no pre-vote is installed and that `Led` still stands
-    /// before the forged round).
-    @Test
-    void k24_forgedPreVoteOverTheNodesCtx_underInvE_isRefusedAndLedStays() {
-        var h = ledUnderPeerA(MessageRouter.mutable());
-
-        try {
-            var ctx = h.state().ctx();
-            var forged = LeaderPreVote.leaderPreVote(ctx, LONG);
-
-            var refusedBefore = ctx.refusedDispatchesForTest();
-
-            assertThat(ctx.preVote().isEmpty()).as("instrument: the node installed no pre-vote, the verdict is the forged one's")
-                      .isTrue();
-            assertThat(ctx.removeFromView(PEER_A)).as("instrument: the leader left the stored view").isTrue();
-            assertThat(h.state()).as("instrument: a removal through removeFromView alone leaves Led standing")
-                      .isInstanceOf(LeaderElectionState.Led.class);
-            roundWithDoubtingMajorityOnDrainer(ctx, forged);
-            assertThat(h.state()).as("the forged verdict was refused: Led stays")
-                      .isInstanceOf(LeaderElectionState.Led.class);
-            assertThat(ctx.refusedDispatchesForTest()).as("the refusal is counted: one forged verdict, one refused dispatch")
-                                                      .isEqualTo(refusedBefore + 1);
-        } finally {
-            shutdown(h);
-        }
-    }
-
+    /// K24 (the forged pre-vote refused by the installed-pre-vote anchor of `Suspicion.isLive`) was deleted with `Suspicion` by A13
+    /// (#3846 L3b2): the verdict is now admitted by the `Led` entry's handle, the authority a pre-vote receives from the state
+    /// that suspects ([LeaderPreVote#suspect(NodeId, LeaderElectionContext.EpisodeHandle)]); a pre-vote built over the context
+    /// without such a handle opens no episode. The stale-handle half is pinned by [#a13_staleLedHandle_timerAndVerdictDoNothing].
     /// K24b (pin, no lane flips it): the same round through the pre-vote the node INSTALLED. Its verdict is the supported
     /// path and acts (`Led` leaves), whoever supplied the responses: pinned, not claimed (memo 7.7, 7.10).
     @Test
@@ -203,7 +177,8 @@ class LeaderRunTimeRowsTest {
             ctx.enablePreVote(LONG);
             assertThat(ctx.removeFromView(PEER_A)).as("instrument: the leader left the stored view").isTrue();
             roundWithDoubtingMajorityOnDrainer(ctx,
-                                               ctx.preVote().unwrap());
+                                               ctx.preVote().unwrap(),
+                                               ledHandle(h));
             assertThat(h.state()).as("K24b pin changed: the installed pre-vote's verdict no longer takes Led to ReElecting")
                       .isInstanceOf(LeaderElectionState.ReElecting.class);
         } finally {
@@ -227,15 +202,16 @@ class LeaderRunTimeRowsTest {
 
             ctx.enablePreVote(LONG);
             var preVote = ctx.preVote().unwrap();
+            var led = ledHandle(h);
 
-            roundWithDoubtingMajorityOnDrainer(ctx, preVote);
+            roundWithDoubtingMajorityOnDrainer(ctx, preVote, led);
             assertThat(h.state()).as("instrument: the verdict was discarded (the leader is in the view), Led stays")
                       .isInstanceOf(LeaderElectionState.Led.class);
             assertThat(ctx.confinementBreachesForTest()).as("instrument: the verdict dispatch was admitted, not refused")
                       .isZero();
             assertThat(requestRounds(sends)).as("instrument: round 1 asked the two other voters")
                       .containsExactlyInAnyOrder(1L, 1L);
-            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A));
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, led));
             assertThat(requestRounds(sends)).as("K29: the suspicion after a discarded verdict opens round 2")
                       .contains(2L);
         } finally {
@@ -256,15 +232,16 @@ class LeaderRunTimeRowsTest {
 
             ctx.enablePreVote(LONG);
             var preVote = ctx.preVote().unwrap();
+            var led = ledHandle(h);
 
-            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A));
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, led));
             assertThatThrownBy(() -> preVote.onResponse(doubt(PEER_B, 1L))).as("the verdict dispatch off the drainer throws to the caller")
                               .isInstanceOf(IllegalStateException.class);
             assertThat(ctx.confinementBreachesForTest()).as("instrument: the throw is the confinement refusal")
                       .isEqualTo(1);
             assertThat(h.state()).as("instrument: the refused verdict left Led standing")
                       .isInstanceOf(LeaderElectionState.Led.class);
-            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A));
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, led));
             assertThat(requestRounds(sends)).as("K30: the suspicion after a throwing verdict opens round 2")
                       .contains(2L);
         } finally {
@@ -294,19 +271,230 @@ class LeaderRunTimeRowsTest {
             var fired = new AtomicBoolean(false);
 
             assertThat(ctx.removeFromView(PEER_A)).as("instrument: the leader left the stored view").isTrue();
-            hook.set(() -> suspectPeerBOnce(preVote, fired));
-            roundWithDoubtingMajorityOnDrainer(ctx, preVote);
+            var led = ledHandle(h);
+
+            hook.set(() -> suspectPeerBOnce(preVote, led, fired));
+            roundWithDoubtingMajorityOnDrainer(ctx, preVote, led);
             assertThat(h.state()).as("instrument: the verdict was honoured, Led left for ReElecting")
                       .isInstanceOf(LeaderElectionState.ReElecting.class);
             assertThat(fired.get()).as("instrument: the entry hook's KV read opened the newer episode inside the dispatch")
                       .isTrue();
-            assertThat(requestRounds(sends)).as("instrument: the newer episode asked in round 2")
-                      .contains(2L);
-            OnDrainer.run(ctx, () -> preVote.suspect(PEER_B));
+            assertThat(requestRounds(sends)).as("instrument: the newer episode asked in round 2").contains(2L);
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_B, led));
             assertThat(requestRounds(sends)).as("K31: the newer episode survived the verdict's end, so no round 3 opens")
                       .doesNotContain(3L);
         } finally {
             shutdown(h);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Group 3b: A13 and D2 (#3846 L3b2): the pre-vote's timers and verdict go through the Led entry's handle.
+    // ---------------------------------------------------------------------------------------------------------------
+    /// A13 control: with the LIVE `Led` handle the round timer (a `PreVoteRoundDue` step) refrains and the retry timer (a
+    /// `PreVoteRetryDue` step) opens round 2, observed as the requests the node sends. It is the control of the stale-handle
+    /// rows below: the same sequence, only the handle's entry differs, and the timers are the instrument that fires.
+    @Test
+    void a13Control_liveLedHandle_roundTimerRefrains_thenRetryOpensRound2() {
+        var sends = new CopyOnWriteArrayList<Send>();
+        var h = ledUnderPeerA(routerCapturing(sends), SHORT);
+
+        try {
+            var ctx = h.state().ctx();
+
+            ctx.enablePreVote(SHORT);
+            assertThat(ctx.removeFromView(PEER_A)).as("instrument: the leader left the stored view, so the retry still suspects it")
+                      .isTrue();
+            var preVote = ctx.preVote().unwrap();
+            var led = ledHandle(h);
+
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, led));
+            Awaitility.await("the round timer refrained and the retry timer opened round 2")
+                      .atMost(POLL_WITHIN_SECONDS, TimeUnit.SECONDS)
+                      .until(() -> requestRounds(sends).contains(2L));
+            assertThat(h.handled()).as("both timers arrived as steps of the Led entry")
+                      .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.PreVoteRoundDue)
+                      .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.PreVoteRetryDue);
+        } finally {
+            shutdown(h);
+        }
+    }
+
+    /// A13: a pre-vote timer armed through a handle of a `Led` entry that has ENDED is refused by the Fsm's start check
+    /// (`FsmObserver#onStaleStep`): no refrain, no retry, no round 2. The entry ends by the leader swap to `PEER_B`; the
+    /// episode is then opened through the old handle (the pre-vote does not check it: the handle does).
+    @Test
+    void a13_staleLedHandle_roundTimerIsRefused_noRefrainNoRetry() {
+        var sends = new CopyOnWriteArrayList<Send>();
+        var h = ledUnderPeerA(routerCapturing(sends), SHORT);
+
+        try {
+            var ctx = h.state().ctx();
+
+            ctx.enablePreVote(SHORT);
+            var preVote = ctx.preVote().unwrap();
+            var stale = ledHandle(h);
+
+            LeaderCommits.commitLeaderOnDrainer(h, PEER_B, 2L);
+            assertThat(((LeaderElectionState.Led) h.state()).leader()).as("instrument: the Led(PEER_A) entry ended")
+                      .isEqualTo(PEER_B);
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, stale));
+            Awaitility.await("instrument: the round timer fired and the Fsm refused it at its start")
+                      .atMost(POLL_WITHIN_SECONDS, TimeUnit.SECONDS)
+                      .until(() -> h.staleSteps()
+                                    .stream()
+                                    .anyMatch(LeaderElectionEvents.PreVoteRoundDue.class::isInstance));
+            OnDrainer.drained(ctx);
+            assertThat(requestRounds(sends)).as("A13: the refused timer neither refrained nor opened round 2")
+                      .containsExactlyInAnyOrder(1L, 1L);
+            assertThat(h.handled()).as("A13: no pre-vote step ran in the new entry")
+                      .noneMatch(handled -> handled.event() instanceof LeaderElectionEvents.PreVoteRoundDue || handled.event() instanceof LeaderElectionEvents.PreVoteRetryDue);
+        } finally {
+            shutdown(h);
+        }
+    }
+
+    /// A13: a verdict reached through a handle of an ended `Led` entry is refused at dispatch (counted, `Led(PEER_B)` stays).
+    @Test
+    void a13_staleLedHandle_verdictIsRefused() {
+        var h = ledUnderPeerA(MessageRouter.mutable());
+
+        try {
+            var ctx = h.state().ctx();
+
+            ctx.enablePreVote(LONG);
+            var preVote = ctx.preVote().unwrap();
+            var stale = ledHandle(h);
+
+            LeaderCommits.commitLeaderOnDrainer(h, PEER_B, 2L);
+            assertThat(((LeaderElectionState.Led) h.state()).leader()).as("instrument: the Led(PEER_A) entry ended")
+                      .isEqualTo(PEER_B);
+            assertThat(ctx.refusedDispatchesForTest()).as("instrument: nothing refused so far").isZero();
+            roundWithDoubtingMajorityOnDrainer(ctx, preVote, stale);
+            assertThat(ctx.refusedDispatchesForTest()).as("A13: the verdict of the ended entry was refused at dispatch")
+                      .isEqualTo(1);
+            assertThat(h.state()).as("A13: the ended entry's verdict deposed nobody")
+                      .isInstanceOf(LeaderElectionState.Led.class);
+        } finally {
+            shutdown(h);
+        }
+    }
+
+    /// D2 failure row: the electorate shrinks to the asker alone DURING the retry delay (`installVoters`). The retry step
+    /// then decides on the shrunk electorate: the asker alone is a majority, the verdict is dispatched from inside the
+    /// `PreVoteRetryDue` step (the Fsm defers it until the step returns) and `Led` leaves for `ReElecting`. REACHABLE: the
+    /// retry delay is the window and `installVoters` the shrink; `loseLeader`'s `electorate().size() > 1` guard only fences
+    /// the FIRST round, which this row passes at full size.
+    @Test
+    void d2_electorateShrinksDuringRetryDelay_retryDecidesOnTheShrunkElectorate_ledLeaves() {
+        var sends = new CopyOnWriteArrayList<Send>();
+        var h = ledUnderPeerA(routerCapturing(sends),
+                              TimeSpan.timeSpan(400).millis());
+
+        try {
+            var ctx = h.state().ctx();
+
+            ctx.enablePreVote(SHORT);
+            assertThat(ctx.removeFromView(PEER_A)).as("instrument: the leader left the stored view, so the retry still suspects it")
+                      .isTrue();
+            var preVote = ctx.preVote().unwrap();
+            var led = ledHandle(h);
+
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, led));
+            Awaitility.await("instrument: round 1 timed out and the retry is armed")
+                      .atMost(POLL_WITHIN_SECONDS, TimeUnit.SECONDS)
+                      .until(() -> h.handled()
+                                    .stream()
+                                    .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.PreVoteRoundDue));
+            assertThat(h.state()).as("instrument: round 1 decided nothing").isInstanceOf(LeaderElectionState.Led.class);
+            ctx.installVoters(List.of(SELF));
+            Awaitility.await("D2: the retry decided on the shrunk electorate and Led left")
+                      .atMost(POLL_WITHIN_SECONDS, TimeUnit.SECONDS)
+                      .until(() -> h.state() instanceof LeaderElectionState.ReElecting);
+            assertThat(h.handled()).as("instrument: the verdict came from the retry step")
+                      .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.PreVoteRetryDue);
+            assertThat(ctx.refusedDispatchesForTest()).as("D2: the deferred verdict was admitted by the live Led entry")
+                      .isZero();
+            assertThat(requestRounds(sends)).as("instrument: no second round was asked: the shrunk electorate has no one to ask")
+                      .containsExactlyInAnyOrder(1L, 1L);
+        } finally {
+            shutdown(h);
+        }
+    }
+
+    /// D2: a verdict whose episode has ended dispatches nothing (`isLive` in `verdict`). The sequential API cannot reach it
+    /// (a response is accepted only for a live episode), so the row drives the window the guard exists for: the effect was
+    /// built while the episode was live, and a `cancel` (`Led.onExit`) ended it before the effect ran. The effect is built
+    /// here by hand: the episode is read from the pre-vote, cancelled, and its `verdict` run afterwards.
+    @Test
+    void d2_verdictOfAnEndedEpisode_dispatchesNothing() throws ReflectiveOperationException {
+        var h = ledUnderPeerA(MessageRouter.mutable());
+
+        try {
+            var ctx = h.state().ctx();
+
+            ctx.enablePreVote(LONG);
+            assertThat(ctx.removeFromView(PEER_A)).as("instrument: the leader left the stored view, so Led honours a verdict")
+                      .isTrue();
+            var preVote = ctx.preVote().unwrap();
+            var led = ledHandle(h);
+
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, led));
+            var field = LeaderPreVote.class.getDeclaredField("episode");
+
+            field.setAccessible(true);
+            var ended = ((Option<?>) field.get(preVote)).unwrap();
+            var verdict = LeaderPreVote.class.getDeclaredMethod("verdict", ended.getClass(), NodeId.class);
+
+            verdict.setAccessible(true);
+            preVote.cancel(PEER_A);
+            OnDrainer.run(ctx, () -> invokeVerdict(verdict, preVote, ended));
+            OnDrainer.drained(ctx);
+            assertThat(h.state()).as("D2: the ended episode's verdict deposed nobody (the control row shows a live one does)")
+                      .isInstanceOf(LeaderElectionState.Led.class);
+        } finally {
+            shutdown(h);
+        }
+    }
+
+    /// Control of the row above: the same hand-run `verdict` on the LIVE episode dispatches the doubt confirmation and `Led`
+    /// honours it (the leader left the stored view, so `Led` suspects it), so the row above can see a dispatch when there is
+    /// one. Without the suspicion `Led` discards the verdict and both rows read `Led`: the control would not be one.
+    @Test
+    void d2Control_verdictOfALiveEpisode_dispatchesTheConfirmation() throws ReflectiveOperationException {
+        var h = ledUnderPeerA(MessageRouter.mutable());
+
+        try {
+            var ctx = h.state().ctx();
+
+            ctx.enablePreVote(LONG);
+            assertThat(ctx.removeFromView(PEER_A)).as("instrument: the leader left the stored view, so Led honours a verdict")
+                      .isTrue();
+            var preVote = ctx.preVote().unwrap();
+            var led = ledHandle(h);
+
+            OnDrainer.run(ctx, () -> preVote.suspect(PEER_A, led));
+            var field = LeaderPreVote.class.getDeclaredField("episode");
+
+            field.setAccessible(true);
+            var live = ((Option<?>) field.get(preVote)).unwrap();
+            var verdict = LeaderPreVote.class.getDeclaredMethod("verdict", live.getClass(), NodeId.class);
+
+            verdict.setAccessible(true);
+            OnDrainer.run(ctx, () -> invokeVerdict(verdict, preVote, live));
+            OnDrainer.drained(ctx);
+            assertThat(h.state()).as("D2 control: the verdict of the live episode dispatched the doubt confirmation, Led honoured it")
+                      .isInstanceOf(LeaderElectionState.ReElecting.class);
+        } finally {
+            shutdown(h);
+        }
+    }
+
+    private static void invokeVerdict(java.lang.reflect.Method verdict, LeaderPreVote preVote, Object episode) {
+        try {
+            verdict.invoke(preVote, episode, PEER_A);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("verdict is not reachable: " + e, e);
         }
     }
 
@@ -316,20 +504,31 @@ class LeaderRunTimeRowsTest {
         return none();
     }
 
-    private static void suspectPeerBOnce(LeaderPreVote preVote, AtomicBoolean fired) {
+    private static void suspectPeerBOnce(LeaderPreVote preVote,
+                                         LeaderElectionContext.EpisodeHandle led,
+                                         AtomicBoolean fired) {
         if (fired.compareAndSet(false, true)) {
-            preVote.suspect(PEER_B);
+            preVote.suspect(PEER_B, led);
         }
     }
 
     /// One serial task: the installed or forged pre-vote suspects `PEER_A` (round 1, the node counts itself as doubting)
     /// and `PEER_B` answers that it doubts too, a majority of three, so the verdict is dispatched on the drainer.
-    private static void roundWithDoubtingMajorityOnDrainer(LeaderElectionContext ctx, LeaderPreVote preVote) {
-        OnDrainer.run(ctx, () -> suspectAndAnswer(preVote));
+    private static void roundWithDoubtingMajorityOnDrainer(LeaderElectionContext ctx,
+                                                           LeaderPreVote preVote,
+                                                           LeaderElectionContext.EpisodeHandle led) {
+        OnDrainer.run(ctx, () -> suspectAndAnswer(preVote, led));
     }
 
-    private static void suspectAndAnswer(LeaderPreVote preVote) {
-        preVote.suspect(PEER_A);
+    /// The handle of the entry the harness's Fsm holds: what the `Led` state hands the pre-vote when it suspects.
+    private static LeaderElectionContext.EpisodeHandle ledHandle(FsmTestHarness<LeaderElectionState, ClusterFsmEvent> h) {
+        return h.state()
+                .ctx()
+                .entryEpisode(h.fsm().entered().lifetime());
+    }
+
+    private static void suspectAndAnswer(LeaderPreVote preVote, LeaderElectionContext.EpisodeHandle led) {
+        preVote.suspect(PEER_A, led);
         preVote.onResponse(doubt(PEER_B, 1L));
     }
 
@@ -565,7 +764,12 @@ class LeaderRunTimeRowsTest {
     // ---------------------------------------------------------------------------------------------------------------
     /// `Led(PEER_A)` reached the way production reaches it: view, quorum, then the leader commit on the drainer.
     private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> ledUnderPeerA(MessageRouter router) {
-        var h = awaitingKvSync(router);
+        return ledUnderPeerA(router, LONG);
+    }
+
+    private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> ledUnderPeerA(MessageRouter router,
+                                                                                      TimeSpan retryDelay) {
+        var h = awaitingKvSync(router, retryDelay);
 
         LeaderCommits.commitLeaderOnDrainer(h, PEER_A, 1L);
         assertThat(h.state()).as("instrument: the commit moved the node to Led(PEER_A)")
@@ -576,7 +780,12 @@ class LeaderRunTimeRowsTest {
 
     /// Consensus ready and no KV leader: the view, then `QuorumEstablished`, leave the node in `AwaitingKvSync` (long grace).
     private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> awaitingKvSync(MessageRouter router) {
-        var h = harness(() -> true, Option::none, LONG, router);
+        return awaitingKvSync(router, LONG);
+    }
+
+    private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> awaitingKvSync(MessageRouter router,
+                                                                                       TimeSpan retryDelay) {
+        var h = harness(() -> true, Option::none, LONG, router, retryDelay);
 
         OnDrainer.dispatch(h, new ClusterFsmEvent.NodeAdded(PEER_A, ALL, seq()));
         OnDrainer.dispatch(h, new ClusterFsmEvent.QuorumEstablished());
@@ -596,12 +805,22 @@ class LeaderRunTimeRowsTest {
                                                                                 Supplier<Option<LeaderCommitted>> kv,
                                                                                 TimeSpan grace,
                                                                                 MessageRouter router) {
+        return harness(consensusReady, kv, grace, router, LONG);
+    }
+
+    /// `retryDelay` is the context's proposal retry delay, which is also the pre-vote's back-off between two rounds.
+    private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness(BooleanSupplier consensusReady,
+                                                                                Supplier<Option<LeaderCommitted>> kv,
+                                                                                TimeSpan grace,
+                                                                                MessageRouter router,
+                                                                                TimeSpan retryDelay) {
         return FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("run-time-rows",
                                                                              fsm -> context(fsm,
                                                                                             consensusReady,
                                                                                             kv,
                                                                                             grace,
-                                                                                            router).dormant());
+                                                                                            router,
+                                                                                            retryDelay).dormant());
     }
 
     /// The lease and its checks are long (a lease check never ends a tenure inside a test); the grace is the caller's.
@@ -609,13 +828,14 @@ class LeaderRunTimeRowsTest {
                                                  BooleanSupplier consensusReady,
                                                  Supplier<Option<LeaderCommitted>> kv,
                                                  TimeSpan grace,
-                                                 MessageRouter router) {
+                                                 MessageRouter router,
+                                                 TimeSpan retryDelay) {
         return new LeaderElectionContext(fsm,
                                          SELF,
                                          some(CLUSTER_HANDLER),
                                          ALL,
                                          router,
-                                         LONG,
+                                         retryDelay,
                                          LONG,
                                          LONG,
                                          LONG,

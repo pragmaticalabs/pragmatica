@@ -67,6 +67,13 @@ class LeaderAuthorityCensusTest {
                                                       // static final built once by `endedLifetime()`; it is an ended lifetime, so it runs nothing.
                                                       "LeaderElectionContext.ENDED",
                                                       "LeaderElectionContext.Entry.lifetime",
+                                                      // #3846 A13: the Led entry's handle the pre-vote's episode keeps for its two timers and its
+                                                      // verdict: a final field of the private Episode, set once by `suspect` from the handler's own
+                                                      // handle, never handed on. It is the receiver of `schedule` and `dispatch`, both fenced by the entry.
+                                                      "LeaderPreVote.Episode.led",
+                                                      // #3846 A13: the pre-vote's one live episode (an `Option<Episode>`, guarded by the pre-vote's
+                                                      // lock): it reaches `Episode.led` only to hand it to `schedule` and `dispatch`; never returned.
+                                                      "LeaderPreVote.episode",
                                                       // holds source 4, the one grant
                                                       "LeaderManager.FsmBackedLeaderManager.inbound",
                                                       // the one grant, handed to the builder's caller
@@ -96,7 +103,7 @@ class LeaderAuthorityCensusTest {
                                     .isEmpty();
     }
 
-    /// The authority set is computed: by assignability the memo names `Entry`, `NodeLifetime`, `Never` and `Suspicion`, and
+    /// The authority set is computed: by assignability the memo names `Entry`, `NodeLifetime` and `Never` (`Suspicion` was deleted by A13), and
     /// `Fsm.Entered` is in it through its `lifetime` component. A census that lists names would not need this.
     @Test
     void authoritySet_isComputed_andContainsTheTypesTheMemoNames() throws Exception {
@@ -106,7 +113,6 @@ class LeaderAuthorityCensusTest {
                              .contains("LeaderElectionContext.Entry",
                                        "LeaderElectionContext.NodeLifetime",
                                        "LeaderElectionContext.Never",
-                                       "LeaderPreVote.Suspicion",
                                        "LeaderElectionContext.EpisodeHandle",
                                        "LeaderElectionContext.Inbound");
         assertThat(authority).as("through the public `lifetime` component of another package")

@@ -71,6 +71,11 @@ class LeaderEntryPointAtomicityTest {
     private final List<Object> observed = new CopyOnWriteArrayList<>();
     private final List<Object> sent = new CopyOnWriteArrayList<>();
 
+    /// The handle of the fixture's current entry (A13, #3846): the `Led` entry's handle a pre-vote episode keeps, here the
+    /// initial entry's, which is the Fsm's current one. Set by [#manager]; read by the static `prepare` step [#suspectPeer],
+    /// which a static case table cannot reach through `this`. The tests of one class run one at a time.
+    private static volatile LeaderElectionContext.EpisodeHandle currentEntry;
+
     enum Fixture {
         DORMANT,
         ELECTING,
@@ -237,7 +242,7 @@ class LeaderEntryPointAtomicityTest {
     private static void suspectPeer(LeaderElectionContext ctx) {
         ctx.enablePreVote(LONG);
         ctx.preVote()
-           .onPresent(preVote -> preVote.suspect(PEER));
+           .onPresent(preVote -> preVote.suspect(PEER, currentEntry));
     }
 
     /// A newer cluster-state notification observed first: the entry point's own notification is then stale.
@@ -309,6 +314,10 @@ class LeaderEntryPointAtomicityTest {
         var fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-entry-point-atomicity",
                                                                  f -> initial(context(f, router), fixture),
                                                                  recorder());
+
+        currentEntry = fsm.current()
+                   .ctx()
+                   .entryEpisode(fsm.entered().lifetime());
 
         return FsmBackedLeaderManager.fsmBackedLeaderManager(fsm.current().ctx(), inbound(fsm.current().ctx()), fixture == Fixture.LOCAL_DORMANT);
     }

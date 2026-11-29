@@ -188,7 +188,7 @@ class LeaderTimerSerialCensusTest {
     static Stream<Arguments> timers() {
         return Stream.of(timer("pv01 pre-vote round timeout",
                                new Case(Timings.allLong(),
-                                        LeaderElectionContext::dormant,
+                                        ctx -> LeaderElectionState.Led.fresh(ctx, PEER),
                                         ctx -> ctx.enablePreVote(SHORT),
                                         LeaderTimerSerialCensusTest::openPreVoteRound,
                                         READ_JITTER::equals,
@@ -433,7 +433,7 @@ class LeaderTimerSerialCensusTest {
     private Runnable openPreVoteRound(LeaderElectionContext ctx) {
         var preVote = ctx.preVote().unwrap();
 
-        preVote.suspect(PEER);
+        preVote.suspect(PEER, ctx.entryEpisode(fsm.entered().lifetime()));
 
         return () -> preVote.cancel(PEER);
     }
@@ -443,7 +443,7 @@ class LeaderTimerSerialCensusTest {
     private Runnable backOffPreVoteRound(LeaderElectionContext ctx) {
         var preVote = ctx.preVote().unwrap();
 
-        preVote.suspect(PEER);
+        preVote.suspect(PEER, ctx.entryEpisode(fsm.entered().lifetime()));
         var round = trace.stream()
                          .filter(LeaderTimerSerialCensusTest::asksPeer)
                          .map(LeaderTimerSerialCensusTest::round)

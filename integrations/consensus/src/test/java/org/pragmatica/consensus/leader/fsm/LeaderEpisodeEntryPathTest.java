@@ -56,7 +56,7 @@ class LeaderEpisodeEntryPathTest {
     void controlProbe_armingATimerThroughAnEpisode_compiles() throws Exception {
         var errors = compile(HEAD
                              + "  static Runnable arm(LeaderElectionContext.EpisodeHandle episode, Runnable task) {\n"
-                             + "    return episode.serialized(task);\n"
+                             + "    return () -> episode.dispatch(null);\n"
                              + "  }\n}\n");
 
         assertThat(errors).as("instrument: the probe class path compiles an arm site through the fenced path")
@@ -107,7 +107,7 @@ class LeaderEpisodeEntryPathTest {
     private static final String SUBMIT_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.submit(event); }";
     private static final String STOP_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.stop(); }";
     private static final String FORGED_INBOUND_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new Inbound(true).serially(task); }";
-    private static final String FORGED_HANDLE_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return ctx.new EpisodeHandle(null, null).serialized(task); }";
+    private static final String FORGED_HANDLE_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new EpisodeHandle(null, null).dispatch(null); }";
     private static final String FSM_DISPATCH_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.fsm().dispatch(event); }";
     private static final String FSM_ACCESSOR_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.fsm(); }";
     private static final String FORGED_IDENTITY_SITE = "static final class Forged implements LeaderElectionContext.EpisodeIdentity { public boolean isLive() { return true; } }";
@@ -143,7 +143,7 @@ class LeaderEpisodeEntryPathTest {
 
     // ---- #3846 round 2 (v3855c C1-C4): the rows the round-1 enforcer left compiling ----
     static final String EVENT = "org.pragmatica.consensus.fsm.ClusterFsmEvent";
-    private static final String CONTROL_FENCED = "static Runnable arm(LeaderElectionContext.EpisodeHandle episode, Runnable task) { return episode.serialized(task); }";
+    private static final String CONTROL_FENCED = "static Runnable arm(LeaderElectionContext.EpisodeHandle episode, Runnable task) { return () -> episode.dispatch(null); }";
     static final String CONTROL_CURRENT = "static LeaderElectionState arm(LeaderElectionContext ctx) { return ctx.current(); }";
 
     /// One round-2 row: the `code` that must not compile, and the `control` next to it that must compile at every head.

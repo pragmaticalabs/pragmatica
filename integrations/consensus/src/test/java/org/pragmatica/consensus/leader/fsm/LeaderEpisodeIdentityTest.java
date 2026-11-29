@@ -160,12 +160,14 @@ class LeaderEpisodeIdentityTest {
         var dormantEntry = handleOfTheCurrentEntry();
 
         enterAwaitingKvSync();
-        var ran = new AtomicInteger();
+        var refusedBefore = ctx.refusedDispatchesForTest();
 
-        dormantEntry.serialized(ran::incrementAndGet).run();
-        handleOfTheCurrentEntry().serialized(ran::incrementAndGet).run();
-        OnDrainer.drained(ctx);
-        assertThat(ran).as("only the arm by the current entry ran").hasValue(1);
+        OnDrainer.run(ctx, () -> dormantEntry.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
+        assertThat(ctx.refusedDispatchesForTest()).as("the dispatch of the entry that is not current is refused")
+                                                  .isEqualTo(refusedBefore + 1);
+        OnDrainer.run(ctx, () -> handleOfTheCurrentEntry().dispatch(new ClusterFsmEvent.QuorumDisappeared()));
+        assertThat(ctx.refusedDispatchesForTest()).as("only the dispatch by the current entry was admitted")
+                                                  .isEqualTo(refusedBefore + 1);
     }
 
     /// The handle the current state received at its entry ([LeaderElectionState#onEntered]), rebuilt over the lifetime the
@@ -263,24 +265,23 @@ class LeaderEpisodeIdentityTest {
     /// that is never live, and stays never live after the Fsm holds its first entry, though the owner IS that entry.
     @Test
     void arm_insideTheFsmFactory_whereNoEntryExists_isNeverLive() {
-        var armed = new AtomicReference<Runnable>();
-        var ran = new AtomicInteger();
+        var armed = new AtomicReference<LeaderElectionContext.EpisodeHandle>();
 
         harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("episode-identity",
-                                                                                 fsm -> armInFactory(fsm, armed, ran));
+                                                                                 fsm -> armInFactory(fsm, armed));
         ctx = harness.state().ctx();
+        var refusedBefore = ctx.refusedDispatchesForTest();
 
-        armed.get().run();
-        OnDrainer.drained(ctx);
-        assertThat(ran).as("an arm made before the Fsm held an entry ran").hasValue(0);
+        OnDrainer.run(ctx, () -> armed.get().dispatch(new ClusterFsmEvent.QuorumEstablished()));
+        assertThat(ctx.refusedDispatchesForTest()).as("a dispatch armed before the Fsm held an entry was admitted")
+                                                  .isEqualTo(refusedBefore + 1);
     }
 
     private LeaderElectionState armInFactory(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
-                                             AtomicReference<Runnable> armed,
-                                             AtomicInteger ran) {
+                                             AtomicReference<LeaderElectionContext.EpisodeHandle> armed) {
         var dormant = contextOver(fsm);
 
-        armed.set(dormant.ctx().entryEpisode(null).serialized(ran::incrementAndGet));
+        armed.set(dormant.ctx().entryEpisode(null));
 
         return dormant;
     }

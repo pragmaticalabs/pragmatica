@@ -38,7 +38,7 @@ class LeaderSinkScanTest {
     private static final String CTX_KEY = "LeaderElectionContext.java:LeaderElectionContext.";
     private static final String STATE_KEY = "LeaderElectionState.java:LeaderElectionState.";
 
-    /// Head set at #3846 L2. `serial.execute`: EpisodeHandle.serialized, EpisodeHandle.enqueue (the handle's one entry for a
+    /// Head set at #3846 L2. `serial.execute`: EpisodeHandle.enqueue (the handle's one entry for a
     /// timer or promise result, reached through `schedule` and `onResult`), Inbound.serially, Inbound.stop, submitInOrder.
     /// `dispatch`: `dispatchConfined` (the one `Fsm.dispatch`), `EpisodeHandle.enqueue` and the node lifetime's
     /// `dispatchTransportView` (both `EpisodeHandle.dispatch` shape), and the `LeaderElectionState` / `LeaderPreVote` rows,
@@ -48,7 +48,6 @@ class LeaderSinkScanTest {
     /// their timers and results enter through `EpisodeHandle.schedule`/`onResult`, whose only sink is `enqueue`.
     private static final Map<String, Integer> SINK_SET = Map.ofEntries(Map.entry(CTX_KEY + "EpisodeHandle.enqueue > dispatch", 1),
                                                                        Map.entry(CTX_KEY + "EpisodeHandle.enqueue > execute", 1),
-                                                                       Map.entry(CTX_KEY + "EpisodeHandle.serialized > execute", 1),
                                                                        Map.entry(CTX_KEY + "Inbound.serially > execute", 1),
                                                                        Map.entry(CTX_KEY + "Inbound.stop > execute", 1),
                                                                        Map.entry(CTX_KEY + "submitInOrder > execute", 1),

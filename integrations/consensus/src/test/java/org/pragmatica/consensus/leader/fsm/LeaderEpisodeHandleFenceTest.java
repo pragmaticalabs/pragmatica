@@ -12,8 +12,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.apache.logging.log4j.Level;
-import org.apache.logging.log4j.core.LogEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
@@ -26,7 +24,6 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.FsmTestHarness;
-import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
@@ -43,8 +40,9 @@ import static org.pragmatica.lang.utils.OwnerLifetime.ownerLifetime;
 /// receiver ([LeaderElectionContext.EpisodeHandle], [LeaderElectionContext.Inbound]) instead of an argument. Where a
 /// finding's old spelling no longer exists (`serially(null, ...)`, `serializedFor(ctx.current(), ...)`), the compile rows
 /// of `LeaderEpisodeEntryPathTest` pin its absence and the row here pins the nearest spelling that still compiles.
+/// A13 (#3846 L3b) deleted the pre-vote's own identity (`Suspicion`) and `EpisodeHandle#serialized`: C4's route (a null
+/// suspicion) went with the first, and the handle rows read a handle through [#actsOnTheDrainer] instead of a callback.
 class LeaderEpisodeHandleFenceTest {
-    private static final String SERIAL_LOGGER = "org.pragmatica.consensus.leader.fsm.SerialExecutor";
     private static final NodeId SELF = new NodeId("node-1");
     private static final NodeId PEER = new NodeId("node-2");
     private static final NodeId PEER_B = new NodeId("node-3");
@@ -55,16 +53,12 @@ class LeaderEpisodeHandleFenceTest {
     private FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness;
     private LeaderElectionContext ctx;
     private final AtomicReference<RuntimeException> foreignRefusal = new AtomicReference<>();
-    private LogCapture serialLog;
     private LeaderElectionContext.EpisodeHandle exitedHandle;
 
     @AfterEach
     void stopTimersAndRestoreLog() {
         if (harness != null) {
             OnDrainer.dispatch(ctx, new ClusterFsmEvent.Shutdown());
-        }
-        if (serialLog != null) {
-            serialLog.close();
         }
     }
 
@@ -130,75 +124,33 @@ class LeaderEpisodeHandleFenceTest {
     }
 
     private boolean launderedTaskRanInTheNextEpisode() {
-        var storedRan = new AtomicInteger();
-        var launderedRan = new AtomicInteger();
-
         start();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
         var episodeOne = harness.state();
         var handleOne = handleOfTheCurrentEntry();
-        var stored = handleOne.serialized(storedRan::incrementAndGet);
-        Runnable callbackOfOne = () -> handleOne.serialized(launderedRan::incrementAndGet)
-                                                .run();
 
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumDisappeared());
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
         assertThat(harness.state()).as("instrument: episode N+1 is a different entry").isNotSameAs(episodeOne);
-        stored.run();
-        onForeignThread(callbackOfOne);
-        OnDrainer.drained(ctx);
-        assertThat(storedRan).as("instrument: the Runnable armed in N is dropped in N+1").hasValue(0);
+        onForeignThread(() -> handleOne.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
 
-        return launderedRan.get() > 0;
-    }
-
-    // ---- C4: null identity fenced only by an accidental NullPointerException ----
-    @Test
-    void c4_nullIdentity_isRefusedByANamedCheck() {
-        assertThat(nullIdentityEndedInAnAbsorbedNpe())
-            .as("a null identity was refused by an accidental NullPointerException that the serial executor absorbed (C4)")
-            .isFalse();
-        assertThat(ctx.refusedNullIdentitiesForTest()).as("the refusal is the named check, and it is counted")
-                                                      .isPositive();
-    }
-
-    private boolean nullIdentityEndedInAnAbsorbedNpe() {
-        var ran = new AtomicInteger();
-
-        start();
-        serialLog = LogCapture.capture(SERIAL_LOGGER, Level.ERROR, true);
-        ctx.suspicionEpisode((LeaderPreVote.Suspicion) null)
-           .serialized(ran::incrementAndGet)
-           .run();
-        OnDrainer.drained(ctx);
-        assertThat(ran).as("a null identity ran the task").hasValue(0);
-
-        return serialLog.events()
-                        .stream()
-                        .map(LogEvent::getThrown)
-                        .anyMatch(NullPointerException.class::isInstance);
+        return actsOnTheDrainer(handleOne);
     }
 
     // ---- stale handle: a handle of N, used after the same record is re-entered as N+1, is refused ----
     @Test
     void staleHandle_ofEntryN_usedInEntryNPlusOne_isRefused() {
-        var staleRan = new AtomicInteger();
-        var freshRan = new AtomicInteger();
-
         start();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
         var saved = harness.state();
-        var staleHandle = handleOfTheCurrentEntry().serialized(staleRan::incrementAndGet);
+        var staleHandle = handleOfTheCurrentEntry();
 
         OnDrainer.run(ctx, () -> harness.reenter(saved));
         assertThat(harness.state()).as("instrument: the same record, a new entry").isSameAs(saved);
-        var freshHandle = handleOfTheCurrentEntry().serialized(freshRan::incrementAndGet);
+        var freshHandle = handleOfTheCurrentEntry();
 
-        staleHandle.run();
-        freshHandle.run();
-        OnDrainer.drained(ctx);
-        assertThat(freshRan).as("instrument: a handle taken in the new entry acts").hasValue(1);
-        assertThat(staleRan).as("a handle of entry N acted in entry N+1").hasValue(0);
+        assertThat(actsOnTheDrainer(staleHandle)).as("a handle of entry N acted in entry N+1").isFalse();
+        assertThat(actsOnTheDrainer(freshHandle)).as("instrument: a handle taken in the new entry acts").isTrue();
     }
 
     // ---- the run-time enforcer: a handle's liveness is its entry's IDENTITY (round-2 invariant, enforcer 2) ----
@@ -207,9 +159,15 @@ class LeaderEpisodeHandleFenceTest {
     // the two never disagree on the drainer; these rows build the disagreement the way the receiver is specified (a
     // lifetime handed to `entryEpisode`), so a check that kept only one conjunct, or compared the state, goes red.
     @Test
-    void handle_ofAnEndedLifetime_thatIsStillTheFsmsEntry_isRefused() {
-        var ran = new AtomicInteger();
+    void handle_ofTheLiveCurrentEntry_acts() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
 
+        assertThat(actsOnTheDrainer(handleOfTheCurrentEntry())).as("instrument: the live current entry acts").isTrue();
+    }
+
+    @Test
+    void handle_ofAnEndedLifetime_thatIsStillTheFsmsEntry_isRefused() {
         start();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
         var lifetime = harness.fsm()
@@ -217,40 +175,24 @@ class LeaderEpisodeHandleFenceTest {
                               .lifetime();
         var handle = ctx.entryEpisode(lifetime);
 
-        handle.serialized(ran::incrementAndGet).run();
-        OnDrainer.drained(ctx);
-        assertThat(ran).as("instrument: the live current entry acts").hasValue(1);
         lifetime.end();
-        handle.serialized(ran::incrementAndGet).run();
-        OnDrainer.drained(ctx);
-        assertThat(ran).as("a handle over an ended lifetime acted although the Fsm still holds it").hasValue(1);
+        assertThat(actsOnTheDrainer(handle)).as("a handle over an ended lifetime acted although the Fsm still holds it").isFalse();
     }
 
     @Test
     void handle_ofAUnendedLifetime_thatIsNotTheFsmsEntry_isRefused() {
-        var ran = new AtomicInteger();
-
         start();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
-        var foreign = ownerLifetime();
 
-        ctx.entryEpisode(foreign)
-           .serialized(ran::incrementAndGet)
-           .run();
-        OnDrainer.drained(ctx);
-        assertThat(ran).as("a handle over a lifetime the Fsm does not hold acted (identity not compared)").hasValue(0);
+        assertThat(actsOnTheDrainer(ctx.entryEpisode(ownerLifetime()))).as("a handle over a lifetime the Fsm does not hold acted (identity not compared)")
+                                                                          .isFalse();
     }
 
     @Test
     void entryEpisode_ofAMissingLifetime_isRefusedByANamedCheck() {
-        var ran = new AtomicInteger();
-
         start();
-        ctx.entryEpisode(null)
-           .serialized(ran::incrementAndGet)
-           .run();
-        OnDrainer.drained(ctx);
-        assertThat(ran).as("a missing lifetime ran the task").hasValue(0);
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        assertThat(actsOnTheDrainer(ctx.entryEpisode(null))).as("a missing lifetime acted").isFalse();
         assertThat(ctx.refusedNullIdentitiesForTest()).as("the refusal is the named, counted check").isEqualTo(1);
     }
 
@@ -290,6 +232,17 @@ class LeaderEpisodeHandleFenceTest {
     }
 
     // ---- fixture ----
+    /// The probe of a handle (it replaces the run-time `serialized` callback this row used before A13 deleted it): one
+    /// `QuorumDisappeared` through the handle on the drainer. The state it is read in (`QuorumWaiting`) leaves for `QuorumLost`
+    /// on that event, so a moved FSM is a handle that acted and an unmoved one a refusal.
+    private boolean actsOnTheDrainer(LeaderElectionContext.EpisodeHandle handle) {
+        var before = harness.state();
+
+        OnDrainer.run(ctx, () -> handle.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
+
+        return harness.state() != before;
+    }
+
     private LeaderElectionState exitQuorum() {
         start();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());

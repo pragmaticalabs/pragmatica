@@ -67,8 +67,9 @@ final class SourceScans {
     static final Set<String> HANDLE_RECEIVERS = Set.of("episode");
     static final Set<String> HANDLE_SCHEDULES = Set.of("schedule", "scheduleAtFixedRate");
     /// The receivers whose `schedule` is a step bound to a handle's origin: a state's `episode` and the context's own
-    /// `nodeLifetime` handle (the view re-assertion, A11, #3846 L3b).
-    static final Set<String> HANDLE_SCHEDULE_RECEIVERS = Set.of("episode", "nodeLifetime");
+    /// `nodeLifetime` handle (the view re-assertion, A11, #3846 L3b), and the pre-vote's `current.led`, the `Led` entry's
+    /// handle its episode keeps for the round and retry timers (A13, #3846 L3b2).
+    static final Set<String> HANDLE_SCHEDULE_RECEIVERS = Set.of("episode", "nodeLifetime", "current.led");
     /// Calls out of the drainer into code the scan cannot read (ruling R1): the message router and the react executor.
     /// Every one is a row of the paths table marked "not claimed". The observer lives inside `Fsm` (statemachine, S2's
     /// scope; production's is `FsmObserver.noop()`), and listeners are reached through `route`.
