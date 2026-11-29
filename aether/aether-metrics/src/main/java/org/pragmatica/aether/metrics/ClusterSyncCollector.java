@@ -38,6 +38,7 @@ import org.pragmatica.cluster.metrics.PeerObservationBuffer;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewHolder;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.lang.Contract;
@@ -258,6 +259,12 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDrainSetObserver(java.util.function.Consumer<Set<NodeId>> observer) {}
 
+    /// The holder the ping handler offers the leader's stamped drain view to (#3413 P10b). One holder per node, shared
+    /// with the node's own leader stamp, so the leader and a follower read the ledger through the same type. Default no-op
+    /// for test doubles; `null` resets an implementation to a private holder.
+    @Contract
+    default void setDrainViewHolder(DrainViewHolder holder) {}
+
     /// The global `drainNodes` set carried by the latest authoritative `ClusterSyncPing` — every node
     /// the leader has commanded to drain, self included when targeted. Read by the departure push so a
     /// drainer excludes the nodes leaving WITH it (issue #1818): this ping is the only carrier of that
@@ -397,6 +404,9 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<java.util.function.Consumer<Set<NodeId>>> drainSetObserver = new AtomicReference<>(_ -> {});
 
     private final AtomicReference<Runnable> drainCommandHandler = new AtomicReference<>(() -> {});
+
+    /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
+    private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
 
     /// Global drain set of the latest authoritative ping (issue #1818), recorded before the
     /// self-check so a drainer can see the nodes commanded to leave with it.
@@ -778,6 +788,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     /// `drainNodes` set targets THIS node. The leader broadcasts one uniform ping carrying the
     /// global drain set; each receiver self-checks `drainNodes.contains(self)`.
     private void handleDrainCommand(ClusterSyncPing ping) {
+        ping.drainView().onPresent(view -> drainViewHolder.get()
+                                                          .offer(view));
         commandedDrainNodes.set(ping.drainNodes());
         drainSetObserver.get().accept(ping.drainNodes());
         if (!ping.drainNodes().contains(self)) {
@@ -1002,6 +1014,14 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         drainSetObserver.set(observer == null
                              ? _ -> {}
                              : observer);
+    }
+
+    @Override
+    @Contract
+    public void setDrainViewHolder(DrainViewHolder holder) {
+        drainViewHolder.set(holder == null
+                            ? DrainViewHolder.drainViewHolder()
+                            : holder);
     }
 
     @Override

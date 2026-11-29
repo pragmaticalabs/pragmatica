@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The scan covers the five modules that hold every reader; a module that is not found fails loudly, because a scan of
 /// nothing passes every "none" pin.
 class DrainSetReadersTripwireTest {
-    private static final Pattern OFFER_TO_HOLDER = Pattern.compile( "drainViewHolder\\.(?:get\\(\\)\\.)?offer\\(");
+    private static final Pattern OFFER_TO_HOLDER = Pattern.compile("drainViewHolder\\.(?:get\\(\\)\\.)?offer\\(");
     private static final String[] MODULES = {"aether/node", "aether/aether-metrics", "aether/aether-deployment", "integrations/dht", "integrations/cluster"};
 
     /// Readers and holders of the ping's drain set on the receiving side: the getter the departure push reads, its
@@ -48,7 +48,7 @@ class DrainSetReadersTripwireTest {
         assertThat(occurrences("setDrainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 2),
                                                                      Map.entry("DrainAssembly.java", 1));
         assertThat(occurrences("drainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 3),
-                                                                 Map.entry("DrainAssembly.java", 3));
+                                                                 Map.entry("DrainAssembly.java", 2));
     }
 
     /// The wire field: the ping record (CSM:37, :53, :65, :77, :91) and the one receiving read (CSC:789-795). The sender
@@ -56,7 +56,7 @@ class DrainSetReadersTripwireTest {
     @Test
     void drainNodes_isCarriedByThePingRecordAndReadByTheCollectorOnly() {
         assertThat(occurrences("drainNodes")).containsOnly(Map.entry("ClusterSyncCollector.java", 4),
-                                                           Map.entry("ClusterSyncMessage.java", 6));
+                                                           Map.entry("ClusterSyncMessage.java", 8));
     }
 
     /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the drain port and the
@@ -67,7 +67,7 @@ class DrainSetReadersTripwireTest {
         assertThat(occurrences("drainTargets")).containsOnly(Map.entry("ClusterSyncAssembly.java", 1),
                                                              Map.entry("ClusterSyncContext.java", 7),
                                                              Map.entry("DeparturePushRun.java", 6),
-                                                             Map.entry("DrainAssembly.java", 2),
+                                                             Map.entry("DrainAssembly.java", 1),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }
@@ -84,20 +84,12 @@ class DrainSetReadersTripwireTest {
                                                                      Map.entry("TopologyDrains.java", 5));
     }
 
-    /// P10b, today: nothing offers a view to a holder, and the leader's own observer tick is still wired (DA:293-304, definition DA:453).
-    /// The pair beside it (`@Disabled`) asserts the package's end state: exactly the ping handler and the leader's stamp offer
-    /// (r3:201-206, a pinned limit: the records are public), and the tick is gone (r3:197-199).
+    /// P10b: exactly the collector's ping handler and the leader's stamp offer a view to the holder (r3:201-206, a pinned limit: the
+    /// records are public, so this is a source scan, not an impossibility), and the leader's own observer tick is gone (r3:197-199).
     @Test
-    void today_noViewIsOffered_andTheLeaderOwnDrainRecordTickIsStillWired() {
-        assertThat(scan(OFFER_TO_HOLDER)).isEmpty();
-        assertThat(occurrences("leaderOnlyDrainRecordTick")).containsOnly(Map.entry("DrainAssembly.java", 2));
-    }
-
-    @Disabled("P10b: enable with the code step; delete today_noViewIsOffered_andTheLeaderOwnDrainRecordTickIsStillWired")
-    @Test
-    void afterP10b_exactlyTheCollectorAndTheStampOffer_andTheTickIsGone() {
+    void exactlyTheCollectorAndTheStampOffer_andTheLeaderTickIsGone() {
         assertThat(scan(OFFER_TO_HOLDER)).containsOnly(Map.entry("ClusterSyncCollector.java", 1),
-                                                              Map.entry("ClusterSyncContext.java", 1));
+                                                       Map.entry("ClusterSyncContext.java", 1));
         assertThat(occurrences("leaderOnlyDrainRecordTick")).isEmpty();
     }
 
