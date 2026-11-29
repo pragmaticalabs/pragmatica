@@ -114,6 +114,32 @@ class LeaderTimerStepEventTest {
                                  .isGreaterThan(reads);
     }
 
+    // ---- ObservationDue (ReElecting) ----
+    @Test
+    void observationDue_ofAnExitedReElecting_runsNoBody() {
+        var stale = exitReElecting();
+        var exited = harness.state();
+        var reads = kvReads.get();
+
+        afterTimer(stale.schedule(new ObservationDue(), ONE_MS));
+
+        assertThat(kvReads.get()).as("an ObservationDue of an exited ReElecting ran the observation body")
+                                 .isEqualTo(reads);
+        assertThat(harness.state()).as("an ObservationDue of an exited entry reached the state that replaced it")
+                                   .isSameAs(exited);
+    }
+
+    @Test
+    void observationDue_ofTheLiveReElecting_runsTheBody() {
+        enterReElecting();
+        var reads = kvReads.get();
+
+        afterTimer(handleOfTheCurrentEntry().schedule(new ObservationDue(), ONE_MS));
+
+        assertThat(kvReads.get()).as("control: a live ObservationDue did not run the observation body")
+                                 .isGreaterThan(reads);
+    }
+
     // ---- LeaseCheckDue (Led, follower tenure) ----
     @Test
     void leaseCheckDue_ofAnExitedLed_runsNoBody() {
@@ -165,6 +191,19 @@ class LeaderTimerStepEventTest {
         return stale;
     }
 
+    private LeaderElectionContext.EpisodeHandle exitReElecting() {
+        enterReElecting();
+
+        var stale = exitCurrentEntry();
+
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.dispatch(harness, new KvSyncGraceTimeout());
+        assertThat(harness.state()).as("control: the ReElecting that replaced the exited one is a new entry")
+                                   .isInstanceOf(LeaderElectionState.ReElecting.class);
+
+        return stale;
+    }
+
     private LeaderElectionContext.EpisodeHandle exitLed() {
         enterLed();
 
@@ -192,6 +231,16 @@ class LeaderTimerStepEventTest {
         OnDrainer.dispatch(harness, new KvSyncGraceTimeout());
         assertThat(harness.state()).as("control: the grace fall-through reached Electing")
                                    .isInstanceOf(LeaderElectionState.Electing.class);
+    }
+
+    /// A node that has led before re-elects: Led, the quorum lost and back, the grace elapsed with no committed leader.
+    private void enterReElecting() {
+        enterLed();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumDisappeared());
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.dispatch(harness, new KvSyncGraceTimeout());
+        assertThat(harness.state()).as("control: the grace fall-through of a node that has led reached ReElecting")
+                                   .isInstanceOf(LeaderElectionState.ReElecting.class);
     }
 
     private void enterLed() {
