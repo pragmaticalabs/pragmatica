@@ -1,6 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
-// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
 import java.io.IOException;
@@ -9,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Pattern;
+
+import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -59,14 +62,14 @@ class DrainLedgerMutationSourceScanTest {
     }
 
     private static List<String> offenders(Path root) throws IOException {
-        try (var files = Files.walk(root)) {
-            return files.filter(DrainLedgerMutationSourceScanTest::isMainSource)
-                        .filter(DrainLedgerMutationSourceScanTest::buildsLedgerMutation)
-                        .map(path -> path.getFileName()
-                                         .toString())
-                        .sorted()
-                        .toList();
-        }
+        return SourceWalk.files(root)
+                         .stream()
+                         .filter(DrainLedgerMutationSourceScanTest::isMainSource)
+                         .filter(DrainLedgerMutationSourceScanTest::buildsLedgerMutation)
+                         .map(path -> path.getFileName()
+                                          .toString())
+                         .sorted()
+                         .toList();
     }
 
     @Test
