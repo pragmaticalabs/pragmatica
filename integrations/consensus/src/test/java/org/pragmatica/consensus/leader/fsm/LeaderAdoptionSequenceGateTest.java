@@ -59,9 +59,9 @@ class LeaderAdoptionSequenceGateTest {
                                                         LONG,
                                                         LONG,
                                                         LONG,
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                         () -> true,
                                                         () -> kvLeader.get().map(leader -> leaderCommitted(leader, 1L)),
                                                         LONG,
@@ -121,9 +121,9 @@ class LeaderAdoptionSequenceGateTest {
             "readmitted-voter", fsm -> new LeaderElectionContext(fsm,
                 SELF, Option.some((LeaderProposalHandler) (candidate, sequence) -> Promise.promise()),
                 List.of(SELF, LEADER, SUCCESSOR), MessageRouter.mutable(), LONG, LONG, LONG, LONG,
-                LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER, ready::get, Option::none, LONG, LONG).dormant());
+                LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER, ready::get, Option::none, LONG, LONG).dormant());
         var ctx = ctxOf(h);
         var manager = org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager.fsmBackedLeaderManager(ctx, inbound(ctx), false);
         manager.installVoterConfiguration(org.pragmatica.consensus.rabia.VoterConfiguration.voterConfiguration(1, List.of(LEADER, SUCCESSOR)).unwrap());

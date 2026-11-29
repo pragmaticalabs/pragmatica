@@ -300,9 +300,9 @@ class LeaderEpisodeDispatchTest {
                                               TimeSpan.timeSpan(0)
                                                       .millis(),
                                               LONG,
-                                              LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                              LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
                                               () -> 0.0,
-                                              LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                              LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                               () -> false,
                                               Option::<LeaderCommitted> none,
                                               LONG,

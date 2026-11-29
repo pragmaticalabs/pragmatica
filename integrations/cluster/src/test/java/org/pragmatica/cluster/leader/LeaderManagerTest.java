@@ -174,7 +174,7 @@ class LeaderManagerTest {
 
             // Wait for proposal (KvSync grace 3s + BASE_ELECTION_DELAY of 2s + margin).
             // The cold-boot self-proposal gate (AwaitingKvSync) defers the first proposal by
-            // [`LeaderElectionContext#DEFAULT_KV_SYNC_GRACE_DELAY`] (3s); the test runs without
+            // [`LeaderElectionDefaults#DEFAULT_KV_SYNC_GRACE_DELAY`] (3s); the test runs without
             // a peer KV-sync, so it falls through via the timeout path.
             await("leader proposal submitted").atMost(ELECTION_DEADLINE)
                    .until(() -> !localProposals.isEmpty());

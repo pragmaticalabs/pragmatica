@@ -518,7 +518,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// The only data-carrying leadership state — fresh instance per entry, `leader` identifies the
     /// tenure. A FOLLOWER tenure (`leader != self`) also owns a periodic lease `ScheduledFuture`
     /// that re-checks the believed leader's leader-ping freshness and an [`AtomicInteger`] counting
-    /// CONSECUTIVE silent checks. After [`LeaderElectionContext#LEADER_SILENCE_THRESHOLD_INTERVALS`]
+    /// CONSECUTIVE silent checks. After [`LeaderElectionDefaults#LEADER_SILENCE_THRESHOLD_INTERVALS`]
     /// silent checks the lease trips a `LeaderSilent` → `ReElecting` — the recovery edge for the
     /// crossed-pointer zero-leader wedge (every node `Led(other)`, nobody believes self, no
     /// `NodeGone` for a SWIM-alive leader). A LEADER tenure (`leader == self`) schedules NO timer:
@@ -560,7 +560,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                       leader,
                       ctx.leaderLeaseWarmup().millis(),
                       ctx.leaderLeaseCheckInterval().millis(),
-                      LeaderElectionContext.LEADER_SILENCE_THRESHOLD_INTERVALS);
+                      LeaderElectionDefaults.LEADER_SILENCE_THRESHOLD_INTERVALS);
             // Tenure warm-up: delay the FIRST check by `leaderLeaseWarmup` so a freshly-elected
             // leader has time to activate, broadcast its readiness view, and refresh this
             // follower's freshness cache before the lease can observe it. Without the warm-up the
@@ -606,7 +606,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         /// view, or its leader ping has been silent for the full lease threshold. Read by the pre-vote both to
         /// keep retrying while it holds and to answer other followers' questions about this leader.
         public boolean isLeaderSuspected() {
-            return ! isInStoredView(ctx, leader) || consecutiveSilentChecks.get() >= LeaderElectionContext.LEADER_SILENCE_THRESHOLD_INTERVALS;
+            return ! isInStoredView(ctx, leader) || consecutiveSilentChecks.get() >= LeaderElectionDefaults.LEADER_SILENCE_THRESHOLD_INTERVALS;
         }
 
         @Override
@@ -640,7 +640,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// Lease tick body for a follower [`Led`] tenure. Reads the believed leader's ping freshness
     /// via [`LeaderElectionContext#leaderPingFreshFn`]: a fresh ping resets the consecutive-silent
     /// counter to 0; a silent check increments it. Once the counter reaches
-    /// [`LeaderElectionContext#LEADER_SILENCE_THRESHOLD_INTERVALS`] a `LeaderSilent(leader)` is
+    /// [`LeaderElectionDefaults#LEADER_SILENCE_THRESHOLD_INTERVALS`] a `LeaderSilent(leader)` is
     /// dispatched (the `Led` handler then transitions to `ReElecting`). The dispatch is fenced by
     /// the carried `silentLeader` so a tick that races a leadership swap cannot re-elect away from
     /// the NEW leader. Idempotent against state changes: if the FSM has already left this `Led`
@@ -657,11 +657,11 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
 
         var silent = led.consecutiveSilentChecks().incrementAndGet();
 
-        if (silent < LeaderElectionContext.LEADER_SILENCE_THRESHOLD_INTERVALS) {
+        if (silent < LeaderElectionDefaults.LEADER_SILENCE_THRESHOLD_INTERVALS) {
             log.debug("Led({}): leader ping silent ({}/{} consecutive checks) — lease not yet expired",
                       leader,
                       silent,
-                      LeaderElectionContext.LEADER_SILENCE_THRESHOLD_INTERVALS);
+                      LeaderElectionDefaults.LEADER_SILENCE_THRESHOLD_INTERVALS);
 
             return;
         }
@@ -671,7 +671,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 + "non-committing leader)",
                  leader,
                  silent,
-                 LeaderElectionContext.LEADER_SILENCE_THRESHOLD_INTERVALS);
+                 LeaderElectionDefaults.LEADER_SILENCE_THRESHOLD_INTERVALS);
         episode.dispatch(new LeaderSilent(leader));
     }
 

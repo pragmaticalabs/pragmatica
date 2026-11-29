@@ -55,7 +55,7 @@ class RabiaNodeTransportViewWiringTest {
     private static final NodeId SELF = new NodeId("node-1");
     private static final NodeId PEER = new NodeId("node-2");
     private static final long PROBE_PERIOD_MS = 250;
-    // The re-assertion is armed LeaderElectionContext.DEFAULT_REASSERT_PERIOD (5s) after the removal; the margin
+    // The re-assertion is armed LeaderElectionDefaults.DEFAULT_REASSERT_PERIOD (5s) after the removal; the margin
     // absorbs scheduler lateness without admitting a second read.
     private static final long WINDOW_MS = 9_000;
 

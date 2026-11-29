@@ -68,9 +68,9 @@ class AwaitingKvSyncTest {
                                                         BASE_ELECTION_DELAY,
                                                         PER_RANK_DELAY,
                                                         PROPOSAL_TIMEOUT,
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                         () -> true,
                                                         () -> kvLeader.map(leader -> leaderCommitted(leader, 1L)),
                                                         kvSyncGraceDelay);

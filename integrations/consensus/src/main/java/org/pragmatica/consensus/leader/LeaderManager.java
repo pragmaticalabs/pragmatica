@@ -15,6 +15,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmRouter;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionContext;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
@@ -183,12 +184,12 @@ public interface LeaderManager {
                      router,
                      Option.none(),
                      List.of(),
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     static LeaderManager leaderManager(NodeId self, MessageRouter router, LeaderProposalHandler proposalHandler) {
@@ -196,12 +197,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      List.of(),
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     static LeaderManager leaderManager(NodeId self,
@@ -212,12 +213,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     static LeaderManager leaderManager(NodeId self,
@@ -234,9 +235,9 @@ public interface LeaderManager {
                      proposalRetryDelay,
                      baseElectionDelay,
                      perRankDelay,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Factory accepting the `rabiaTermSupplier` consumed by [`#currentLeaderEpoch`]. The
@@ -252,12 +253,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                      rabiaTermSupplier,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Factory accepting rabia-term + consensus-readiness suppliers; defaults the KV-leader
@@ -273,12 +274,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                      rabiaTermSupplier,
                      consensusReadySupplier,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Full-arity factory accepting all injectable suppliers including the cluster KV-Store
@@ -300,9 +301,9 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                      rabiaTermSupplier,
                      consensusReadySupplier,
                      currentLeaderFromKvSupplier);
@@ -326,9 +327,9 @@ public interface LeaderManager {
                               router,
                               Option.some(proposalHandler),
                               expectedCluster,
-                              LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                              LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                              LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                              LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                              LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                              LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                               rabiaTermSupplier,
                               consensusReadySupplier,
                               currentLeaderFromKvSupplier,
@@ -355,7 +356,7 @@ public interface LeaderManager {
                               rabiaTermSupplier,
                               consensusReadySupplier,
                               currentLeaderFromKvSupplier,
-                              LeaderElectionContext.DEFAULT_LEADER_PING_FRESH_FN);
+                              LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
     }
 
     private static LeaderManager buildWithLease(NodeId self,
@@ -477,7 +478,7 @@ public interface LeaderManager {
 
         @Override
         public Unit installTransportView(Supplier<Option<TransportView>> view) {
-            context.installTransportView(view, LeaderElectionContext.DEFAULT_REASSERT_PERIOD);
+            context.installTransportView(view, LeaderElectionDefaults.DEFAULT_REASSERT_PERIOD);
 
             return Unit.unit();
         }

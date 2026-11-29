@@ -41,7 +41,7 @@ class LeaderElectionHandledObservabilityTest {
                                                         TimeSpan.timeSpan(2).seconds(),
                                                         TimeSpan.timeSpan(1).seconds(),
                                                         TimeSpan.timeSpan(5).seconds(),
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD);
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD);
                     return ctx.dormant();
                 });
     }

@@ -39,7 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// cluster crossed pointers (1/4/5 believe node-2, node-2 believes node-1) with NOBODY believing
 /// self. No `NodeGone` fired (both believed leaders stayed SWIM-alive), and `Led` had no timer —
 /// so re-election never fired. The lease arms a per-interval freshness check; after
-/// [`LeaderElectionContext#LEADER_SILENCE_THRESHOLD_INTERVALS`] silent checks the believed leader
+/// [`LeaderElectionDefaults#LEADER_SILENCE_THRESHOLD_INTERVALS`] silent checks the believed leader
 /// is declared silent and the node re-elects. Every node's believed leader is silent in the wedge,
 /// so all nodes re-elect and a fresh commit converges them.
 class LeaderLeaseTest {
@@ -90,9 +90,9 @@ class LeaderLeaseTest {
                                                         BASE_ELECTION_DELAY,
                                                         PER_RANK_DELAY,
                                                         PROPOSAL_TIMEOUT,
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                         () -> true,
                                                         Option::none,
                                                         KV_SYNC_GRACE_DELAY,

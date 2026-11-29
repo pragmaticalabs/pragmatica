@@ -169,9 +169,9 @@ class PassiveAdmissionInterleaveTest {
         LeaderProposalHandler neverSettling = (_, _) -> Promise.promise();
 
         return new LeaderElectionContext(fsm, SELF, Option.some(neverSettling), CORES, router, LONG, LONG, LONG, LONG,
-                                         LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          () -> true, kvLeader::get, LONG, LONG);
     }
 }

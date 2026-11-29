@@ -120,9 +120,9 @@ class LeaderChangeReplayBitTest {
         return new LeaderElectionContext(fsm, SELF, Option.some(neverSettling), List.of(SELF, new NodeId("node-2"),
                                                                                           new NodeId("node-3")),
                                          router, LONG, LONG, LONG, LONG,
-                                         LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          () -> true, Option::none, LONG, LONG);
     }
 }

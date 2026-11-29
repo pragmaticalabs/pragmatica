@@ -27,7 +27,7 @@ import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine;
 import org.pragmatica.consensus.leader.LeaderManager;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionContext;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.JoinGenerationGuard;
@@ -468,7 +468,7 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                          rabiaTermSupplier,
                          isDecommissioned,
                          currentLeaderFromKvSupplier,
-                         LeaderElectionContext.DEFAULT_LEADER_PING_FRESH_FN,
+                         LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN,
                          snapshotSource,
                          hlcSupplier,
                          syncHoldRegistry,

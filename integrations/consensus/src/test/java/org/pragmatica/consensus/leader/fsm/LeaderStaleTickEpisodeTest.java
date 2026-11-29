@@ -307,9 +307,9 @@ class LeaderStaleTickEpisodeTest {
                                               timings.firstTick(),
                                               ms(0),
                                               timings.proposalTimeout(),
-                                              LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                              LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
                                               () -> 0.0,
-                                              LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                              LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                               consensusReady::get,
                                               kv::get,
                                               timings.grace(),
@@ -416,7 +416,7 @@ class LeaderStaleTickEpisodeTest {
         var held = LeaderEntryPointAtomicityTest.holdDrainer(ctx);
 
         if (tenureOne != null) {
-            tenureOne.consecutiveSilentChecks().set(LeaderElectionContext.LEADER_SILENCE_THRESHOLD_INTERVALS - 1);
+            tenureOne.consecutiveSilentChecks().set(LeaderElectionDefaults.LEADER_SILENCE_THRESHOLD_INTERVALS - 1);
         }
 
         inbound(ctx).serially(exitAndReenter);

@@ -37,7 +37,12 @@ class LeaderSinkScanTest {
     private static final String CTX = "fsm/LeaderElectionContext.java";
     private static final String CTX_KEY = "LeaderElectionContext.java:LeaderElectionContext.";
     private static final String STATE_KEY = "LeaderElectionState.java:LeaderElectionState.";
+    private static final String INBOUND_KEY = "LeaderInbound.java:LeaderInbound.";
 
+    /// #3846 L4a: the seven `LeaderInbound` rows are the top-level twin of the nested `Inbound` (`serially` and `stop` carry the
+    /// two `Inbound` rows; the five event entries each hand their event to `serial.execute` through `submit`'s shape). They
+    /// go together with the nested receiver at L4b.
+    ///
     /// Head set at #3846 L2. `serial.execute`: EpisodeHandle.enqueue (the handle's one entry for a
     /// timer or promise result, reached through `schedule` and `onResult`), Inbound.serially, Inbound.stop, submitInOrder.
     /// `dispatch`: `dispatchConfined` (the one `Fsm.dispatch`), `EpisodeHandle.enqueue` and the node lifetime's
@@ -51,6 +56,13 @@ class LeaderSinkScanTest {
                                                                        Map.entry(CTX_KEY + "Inbound.serially > execute", 1),
                                                                        Map.entry(CTX_KEY + "Inbound.stop > execute", 1),
                                                                        Map.entry(CTX_KEY + "submitInOrder > execute", 1),
+                                                                       Map.entry(INBOUND_KEY + "serially > execute", 1),
+                                                                       Map.entry(INBOUND_KEY + "stop > execute", 1),
+                                                                       Map.entry(INBOUND_KEY + "votersChanged > execute", 1),
+                                                                       Map.entry(INBOUND_KEY + "viewChanged > execute", 1),
+                                                                       Map.entry(INBOUND_KEY + "peerRemoved > execute", 1),
+                                                                       Map.entry(INBOUND_KEY + "preVoteRequest > execute", 1),
+                                                                       Map.entry(INBOUND_KEY + "preVoteResponse > execute", 1),
                                                                        Map.entry(CTX_KEY + "dispatchConfined > dispatch", 1),
                                                                        Map.entry(CTX_KEY + "dispatchTransportView > dispatch", 1),
                                                                        Map.entry("LeaderPreVote.java:LeaderPreVote.verdict > dispatch", 1),

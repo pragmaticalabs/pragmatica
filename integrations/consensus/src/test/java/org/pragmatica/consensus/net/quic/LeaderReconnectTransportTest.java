@@ -17,7 +17,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionContext;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionState;
@@ -80,14 +80,14 @@ class LeaderReconnectTransportTest {
                                                           Option.some(handler),
                                                           ALL,
                                                           router,
-                                                          LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                                                          LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                                                          LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                                                          LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                                                          LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                                                          LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                                                           FsmObserver.noop(),
-                                                          LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                                                          LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                                                          LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
-                                                          LeaderElectionContext.DEFAULT_LEADER_PING_FRESH_FN);
+                                                          LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                          LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                                                          LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
+                                                          LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
         var built = FsmBackedLeaderManager.fsmBackedLeaderManager(machine.context(), machine.inbound(), false);
 
         router.addRoute(PeerJoined.class, built::peerJoined);

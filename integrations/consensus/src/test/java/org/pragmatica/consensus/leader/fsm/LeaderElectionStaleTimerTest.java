@@ -59,11 +59,11 @@ class LeaderElectionStaleTimerTest {
                                                         BASE_ELECTION_DELAY,
                                                         PER_RANK_DELAY,
                                                         PROPOSAL_TIMEOUT,
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                                                        LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                                                        LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
                                                         KV_SYNC_GRACE_DELAY);
                     return ctx.dormant();
                 });

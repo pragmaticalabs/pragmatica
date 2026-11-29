@@ -106,9 +106,9 @@ class PeerObservationOrderTest {
                                                         LONG,
                                                         LONG,
                                                         LONG,
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                         () -> true,
                                                         Option::none,
                                                         LONG,
@@ -617,7 +617,7 @@ class PeerObservationOrderTest {
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N1, ALL, 6L));
 
         OnDrainer.dispatch(node.harness, new PeerRemovedFromView(N3));
-        var deadline = System.nanoTime() + LeaderElectionContext.DEFAULT_REASSERT_PERIOD.nanos() * 3;
+        var deadline = System.nanoTime() + LeaderElectionDefaults.DEFAULT_REASSERT_PERIOD.nanos() * 3;
         while (!node.ctx.currentTopology().contains(N3) && System.nanoTime() < deadline) {
             Thread.sleep(50);
         }

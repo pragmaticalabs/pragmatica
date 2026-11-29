@@ -85,6 +85,11 @@ class LeaderAuthorityCensusTest {
                                                       "LeaderElectionFsm.Machine.context()",
                                                       "LeaderElectionFsm.Machine.fsm()",
                                                       "LeaderElectionFsm.Machine.inbound()",
+                                                      // #3846 L4a: the package-private holder of a builder's Fsm before the one Inbound is claimed (LeaderElectionFsm.java:46):
+                                                      // The field is exempt; its readers are not checked (a new reader of it stays green); deleted at L4b (#3846).
+                                                      // Its context component is not an authority (the context's serial slot does not propagate, see NO_PROPAGATE).
+                                                      "LeaderElectionFsm.Unclaimed.fsm",
+                                                      "LeaderElectionFsm.Unclaimed.fsm()",
                                                       // builders of a NEW machine and a NEW executor
                                                       "LeaderElectionFsm.leaderElectionFsm()",
                                                       "LeaderElectionFsm.machine()",
@@ -93,7 +98,10 @@ class LeaderAuthorityCensusTest {
                                                       "LeaderElectionContext.claimInbound()");
 
     /// Members that are allowed AND do not propagate: holding `ctx` is not holding the grant.
-    private static final Set<String> NO_PROPAGATE = Set.of("LeaderElectionContext.claimInbound()");
+    /// `claimInbound()` hands the one receiver out; `serial` is package-private since #3846 L4a so that the top-level
+    /// `LeaderInbound` (same package) can reach it. Neither makes the context an authority carrier: the context's members are
+    /// not reachable from outside the package. Both rows go with the nested `Inbound` at L4b.
+    private static final Set<String> NO_PROPAGATE = Set.of("LeaderElectionContext.claimInbound()", "LeaderElectionContext.serial");
 
     /// The end state of the ratchet (#3846 lane F): no authority violation remains, so any new one is red.
     @Test
