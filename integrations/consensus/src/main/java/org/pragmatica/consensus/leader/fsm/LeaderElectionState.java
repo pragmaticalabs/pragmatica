@@ -128,7 +128,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// Dormant: no election, no observation; a view is still stored (#3092 I1).
     ///
     /// ```tla LeaderAdmission:D_Push
-    /// \* Dormant has no LeaderCommitted arm (default -> ignore): a push that reaches a worker before PassiveDirectory is
+    /// \* Dormant has no LeaderCommitted arm in handleInState (default -> ignore): a push that reaches a worker before PassiveDirectory is
     /// \* dropped, the case #3414's entry pull covers.
     /// D_Push(r) == /\ st = "dormant"
     ///              /\ PushStep(r)
@@ -1105,7 +1105,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         /// The worker's arms: a committed leader through the one admission, sequenced views re-pull, a removal does not.
         ///
         /// ```tla LeaderAdmission:P_Remove
-        /// \* Passive's view-free removal arm: storeRemoval (the held leader is lost if absent or named failed), and with the
+        /// \* Passive's view-free removal arm of handleInState: storeRemoval (the held leader is lost if absent or named failed), and with the
         /// \* fix "removalnopull" no re-pull (5f412d7cdb); without it the pull ran after the removal.
         /// P_Remove(n) == /\ st = "passive"
         ///                /\ "remove" \in Env
@@ -1125,7 +1125,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         /// ```
         ///
         /// ```tla LeaderAdmission:P_Readmit
-        /// \* VoterReadmitted (LeaderManager.applyVoterConfiguration: the voter configuration holds this node again):
+        /// \* VoterReadmitted arm of handleInState (LeaderManager.applyVoterConfiguration: the voter configuration holds this node again):
         /// \* Passive -> QuorumWaiting. The context's leader, adopted sequence and last adopted leader carry over; the
         /// \* passive pull may have adopted a sequence above the observed one, so the waiting state's next adoption is
         /// \* where #3588 finding A lived.
