@@ -12,7 +12,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -23,10 +22,9 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.open;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 
-/// #3413 P11a lane A wrote the issuer-path reds as tripwire pairs; lane B (B3+B6) wired the writer, turned the tripwires red, and enabled
-/// the assertions the writer makes true (their tripwires are deleted). Two pairs remain, each owned by a later item: the "already accepted"
-/// answer (B4, the sink) and the refusal of an ACCEPT that leaves a started head unchanged (B4/B5, a marked guess); their enabled test
-/// asserts what the writer answers today, and the `@Disabled` one beside it asserts the target. The one seam is [LedgerIssuerHarness#port()] and [LedgerIssuerHarness#topologyDrains()].
+/// #3413 P11a lane A wrote the issuer-path reds as tripwire pairs; lane B turned them green and deleted the tripwires (B3+B6 the writer,
+/// B4 the "already accepted" answer and G28's refusal of an ACCEPT that leaves a started head unchanged). The one seam is
+/// [LedgerIssuerHarness#port()] and [LedgerIssuerHarness#topologyDrains()].
 ///
 /// Scope, a marked guess: "end to end" here is issuer port -> writer -> committed `KVStore`, with the leader's reads (token, `Budget`)
 /// supplied by the harness. The HTTP route (readiness, slice floor) is not driven: `NodeLifecycleRoutes*Test` own it, and the route's ACCEPT
@@ -40,20 +38,7 @@ class LedgerIssuerRedsTest {
 
     // ---- R7: an ACCEPT with a stale token against a started head (memo r5 section 5 R7) ----
 
-    @Test
-    void r7_today_staleTokenAcceptAgainstStartedHead_isAnsweredSuccess_andTheHeadStays() {
-        var h = new LedgerIssuerHarness();
-        var committed = ledgerOf(open(A, T_COMMITTED, true), open(B, 8L, false));
-
-        h.admitted(A, T_LEADER_VIEW);
-        h.commit(Option.none(), committed);
-
-        assertThat(h.port().request(A).await().isSuccess()).as("TRIPWIRE (#3413 P11a B3+B6): the writer answers an ACCEPT that changes nothing as done. Lane B4/B5 made the issuer see the refusal: ENABLE r7_staleTokenAcceptAgainstStartedHead_isRefused_andTheHeadStays and delete this test").isTrue();
-        assertThat(h.ledger().unwrap()).as("the head is still A*(T1) and B is not started").isEqualTo(committed);
-    }
-
     /// `[A*(T1), B]`, the leader's registry knows T0: KNOWN_DIFFERENT and A started -> Unchanged, the issuer sees the refusal, the head stays.
-    @Disabled("#3413 P11a B4/B5: enable when the issuer sees an ACCEPT that left a started head unchanged as refused; delete r7_today_*")
     @Test
     void r7_staleTokenAcceptAgainstStartedHead_isRefused_andTheHeadStays() {
         var h = new LedgerIssuerHarness();
@@ -135,23 +120,8 @@ class LedgerIssuerRedsTest {
 
     // ---- "already accepted" (D1 section 1.3 step 3) ----
 
-    @Test
-    void alreadyAccepted_today_aRepeatRequest_isRefusedWithTheTransitionsDuplicate_andTheEntryStays() {
-        var h = new LedgerIssuerHarness();
-
-        h.admitted(A, T_LEADER_VIEW);
-        assertThat(h.port().request(A).await().isSuccess()).isTrue();
-
-        var first = h.ledger().unwrap().queue().getFirst();
-
-        assertThat(h.port().request(A).await().isFailure()).as("TRIPWIRE (#3413 P11a B3+B6): the writer passes the duplicate refusal through. Lane B4 answered it as already accepted: ENABLE alreadyAccepted_aRepeatRequest_isAnswered_withoutASecondEntry and delete this test").isTrue();
-        assertThat(queueTargets(h.ledger())).as("A is named once").containsExactly(A);
-        assertThat(h.ledger().unwrap().queue().getFirst().acceptId()).as("the first accept's id stays").isEqualTo(first.acceptId());
-    }
-
     /// An open row for the same target with the same (or an UNKNOWN) process: the repeat is answered "already accepted" (success) and the queue
     /// names the target once, with the FIRST accept's id: the second is refused EXPECTED or `Unchanged`, never appended.
-    @Disabled("#3413 P11a B4: enable when the sink answers a duplicate open entry as already accepted (D1 section 1.3 step 3); delete alreadyAccepted_today_*")
     @Test
     void alreadyAccepted_aRepeatRequest_isAnswered_withoutASecondEntry() {
         var h = new LedgerIssuerHarness();

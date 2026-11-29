@@ -190,13 +190,14 @@ class DrainLedgerWriterTest {
     }
 
     @Test
-    void end_withNoEntryForTheTarget_succeedsWithoutACommit() {
+    void end_withNoEntryForTheTarget_isRefusedWithoutACommit() {
         var fixture = new Fixture();
 
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
         var result = fixture.writer().end(A, EndKind.CLEARED).await();
 
-        assertThat(result.isSuccess()).isTrue();
+        assertThat(result.isFailure()).as("G28: Unchanged is a refusal for END as for ACCEPT").isTrue();
+        result.onFailure(cause -> assertThat(cause).isInstanceOf(DrainLedgerWriter.Failure.NotHeld.class));
         assertThat(fixture.commands).as("a step that changes nothing commits nothing").isEmpty();
     }
 

@@ -89,13 +89,29 @@ public interface DrainLedgerTransitions {
 
     /// Why an END ends an unstarted entry. The end is recorded as CANCELLED whatever the kind; the kind tells the writer whether to raise
     /// the operator-attention `DRAIN_DROPPED`.
+    ///
+    /// A fact kind (DEPARTED, DEAD, IDENTITY_REMOVED, INCARNATION_CHANGED) is a fact about the node and ends an unstarted entry of any origin.
+    /// A withdrawal kind is an issuer taking back its own request, so [#withdrawnBy] names that issuer and the END ends only an entry of that
+    /// origin (G27: the manager's clear never ends an operator's drain of the same node, #2315). REPLACEMENT_ENDED's issuer is set when the
+    /// REPLACEMENT caller exists (B5), until then it ends like a fact kind.
     enum EndKind {
-        CLEARED,
-        REPLACEMENT_ENDED,
-        DEPARTED,
-        DEAD,
-        IDENTITY_REMOVED,
-        INCARNATION_CHANGED
+        CLEARED(some(Origin.MANAGER)),
+        REPLACEMENT_ENDED(none()),
+        DEPARTED(none()),
+        DEAD(none()),
+        IDENTITY_REMOVED(none()),
+        INCARNATION_CHANGED(none());
+
+        private final Option<Origin> withdrawnBy;
+
+        EndKind(Option<Origin> withdrawnBy) {
+            this.withdrawnBy = withdrawnBy;
+        }
+
+        /// The only origin whose entry this kind may end; empty for a fact kind.
+        public Option<Origin> withdrawnBy() {
+            return withdrawnBy;
+        }
     }
 
     /// The inputs of [#apply] (r5 section 2.1).
@@ -401,10 +417,17 @@ public interface DrainLedgerTransitions {
                     .isPresent();
     }
 
-    /// END: only an unstarted entry; a started one leaves only through E1, E4 or E5.
+    /// END: only an unstarted entry; a started one leaves only through E1, E4 or E5. A withdrawal kind ends only its issuer's entry (G27).
     private static Transition endUnstarted(DrainLedger ledger, Input.End end) {
-        return unstartedEntryOf(ledger, end.target()).fold(DrainLedgerTransitions::stay,
+        return unstartedEntryOf(ledger, end.target()).filter(entry -> endableBy(end.kind(), entry))
+                                                     .fold(DrainLedgerTransitions::stay,
                                                            entry -> cancelled(ledger, entry));
+    }
+
+    private static boolean endableBy(EndKind kind, OpenDrain entry) {
+        return kind.withdrawnBy()
+                   .map(entry.origin()::equals)
+                   .or(true);
     }
 
     private static Option<OpenDrain> unstartedEntryOf(DrainLedger ledger, NodeId target) {
