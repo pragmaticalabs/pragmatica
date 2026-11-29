@@ -617,22 +617,32 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                        .equals(Option.option(storage.get(mutation.key())));
     }
 
-    /// The unit fence of a [RetiredWithUnit] key (#3860): a mutation of it is admitted only as a removal, in a transaction that covers each of
-    /// its unit mates (see [#coversMate]). Any other mutation is admitted without a look.
+    /// The unit fence of a [RetiredWithUnit] key (#3860, #3828): ONE table over every mutation of such a key, read from the command and committed
+    /// storage only (see [RetiredWithUnit]). A removal is admitted when the transaction covers each unit mate (see [#coversMate]); a put is admitted
+    /// only as the issue, expected absent and beside a present put of the key's issue mate; a replacement never. Any other key is admitted without a look.
     private boolean unitAdmits(KVCommand.LeaderTransaction<K, V> transaction, KVCommand.Mutation<K, V> mutation) {
         return switch (mutation.key()) {
-            case RetiredWithUnit member -> removesWithItsUnit(transaction, mutation, member);
+            case RetiredWithUnit member -> mutation.replacement().fold(() -> retiresWithItsUnit(transaction, member),
+                                                                       _ -> issuesWithItsMate(transaction,
+                                                                                              mutation,
+                                                                                              member));
             default -> true;
         };
     }
 
-    private boolean removesWithItsUnit(KVCommand.LeaderTransaction<K, V> transaction,
-                                       KVCommand.Mutation<K, V> mutation,
-                                       RetiredWithUnit member) {
-        return mutation.replacement()
-                       .isEmpty() && member.unitMates()
-                                           .stream()
-                                           .allMatch(mate -> coversMate(transaction, mate));
+    private boolean retiresWithItsUnit(KVCommand.LeaderTransaction<K, V> transaction, RetiredWithUnit member) {
+        return member.unitMates()
+                     .stream()
+                     .allMatch(mate -> coversMate(transaction, mate));
+    }
+
+    private boolean issuesWithItsMate(KVCommand.LeaderTransaction<K, V> transaction,
+                                      KVCommand.Mutation<K, V> mutation,
+                                      RetiredWithUnit member) {
+        return mutation.expected()
+                       .isEmpty() && member.issueMate()
+                                           .fold(() -> false,
+                                                 mate -> putsPresent(transaction, mate));
     }
 
     /// A mate is covered when the transaction removes it, or witnesses it absent (a witness the applier already compared to committed storage).
@@ -646,6 +656,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                           .anyMatch(mutation -> mutation.key()
                                                         .equals(key) && mutation.replacement()
                                                                                 .isEmpty());
+    }
+
+    private boolean putsPresent(KVCommand.LeaderTransaction<K, V> transaction, StructuredKey key) {
+        return transaction.mutations()
+                          .stream()
+                          .anyMatch(mutation -> mutation.key()
+                                                        .equals(key) && mutation.replacement()
+                                                                                .isPresent());
     }
 
     private boolean witnessesAbsent(KVCommand.LeaderTransaction<K, V> transaction, StructuredKey key) {

@@ -1669,15 +1669,20 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     }
 
     /// The directive receipt of one node id (#3828): the committed fact that the cluster FSM issued an activation directive to that node id, kept
-    /// after the directive itself is gone. A [RuntimeKey], read only by the cluster FSM and not replicated to workers. Inert at this lane: nothing
-    /// writes it, and the applier admits only its removal together with its unit mates, the departure record and the directive of the same node
-    /// ([RetiredWithUnit]; the one production owner is `RetirementUnit`).
+    /// after the directive itself is gone. A [RuntimeKey], read only by the cluster FSM and not replicated to workers. The applier admits a put of
+    /// it only beside a present put of the directive of the same node (its [RetiredWithUnit#issueMate], the issue), and its removal only together
+    /// with its unit mates, the departure record and the directive of the same node ([RetiredWithUnit]; the retirement's owner is `RetirementUnit`).
     record DirectiveReceiptKey(NodeId nodeId) implements RuntimeKey, RetiredWithUnit {
         private static final String PREFIX = "directive-receipt/";
 
         @Override
         public List<AetherKey> unitMates() {
             return List.of(new NodeDepartureKey(nodeId), new ActivationDirectiveKey(nodeId));
+        }
+
+        @Override
+        public Option<AetherKey> issueMate() {
+            return Option.some(new ActivationDirectiveKey(nodeId));
         }
 
         @Override

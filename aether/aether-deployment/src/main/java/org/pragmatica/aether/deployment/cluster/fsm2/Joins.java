@@ -73,14 +73,12 @@ public sealed interface Joins {
     /// is not an admission (CTO ruling, f-mq4 round 1, item 5; C15/C16 "add n to joined" applies to admitting rows only).
     /// Record it, recompute `departed`, and reconcile when the node is counted from now on (its DEPARTED record was superseded).
     static ClusterModel markJoined(ClusterModel m, Ctx ctx, NodeId node) {
-        var wasDeparted = m.departed.contains(node);
+        var before = m.departed;
 
         m.joined = m.joined.add(node);
         Indexer.refreshDeparted(m, node);
 
-        return wasDeparted && !m.departed.contains(node)
-               ? Reconcile.request(m, ctx)
-               : m;
+        return Edge.left(before, m.departed, node).fold(() -> m, edge -> edge.request(m, ctx));
     }
 
     /// W3' (CTO ruling 2026-10-14): a core's liveness window resolved positively while its DEPARTED record names a different known process than
@@ -336,8 +334,10 @@ public sealed interface Joins {
         return m;
     }
 
+    /// #3828: a directive in flight keeps the join pending, and so does a withheld issue (a receipt binds the node id, so `Directory.issue`
+    /// queued nothing): the join is retried each reconcile pass and is issued once the receipt is retired, instead of being dropped.
     private static ClusterModel trackIfQueued(ClusterModel m, NodeId node, PendingJoin join) {
-        return Directory.directiveInFlight(m, node)
+        return Directory.directiveInFlight(m, node) || !Directory.mayIssue(m.receipts, node)
                ? track(m, node, join)
                : m;
     }
@@ -429,7 +429,9 @@ public sealed interface Joins {
         return reevaluate(m, ctx, node);
     }
 
-    /// Every reconcile pass evaluates the deferred joins again until a row matches or the node departs. The pass the 30 s tick queued
+    /// Every reconcile pass evaluates the deferred joins again until a row matches or the node departs, except a join held back behind a bound
+    /// receipt (#3884): its blocking fact is the receipt's removal (Handlers: the removal requests a pass, and once the receipt is gone the join is no longer held back), so a pass over an unchanged receipt has nothing to add for it.
+    /// The pass the 30 s tick queued
     /// first re-arms the joins that are still unmatched, so their next evaluation raises `join-unmatched` again; that raise is evidence
     /// only, since the key is still held: the WARN is announced once per episode (#3274) and stays readable at GET /api/v1/warnings.
     static ClusterModel retryPending(ClusterModel m, Ctx ctx) {
@@ -437,9 +439,20 @@ public sealed interface Joins {
             rearmWarnings(m);
         }
 
-        m.pendingJoins.keys().stream().sorted().forEach(node -> reevaluate(m, ctx, node));
+        m.pendingJoins.keys()
+                      .stream()
+                      .sorted()
+                      .filter(node -> !heldBack(m, node))
+                      .forEach(node -> reevaluate(m, ctx, node));
 
         return m;
+    }
+
+    /// #3828/#3884: the withheld arm of `trackIfQueued`: no directive stands or is in flight, and a receipt binds the id.
+    private static boolean heldBack(ClusterModel m, NodeId node) {
+        return ! m.directives.containsKey(node)
+               && !Directory.directiveInFlight(m, node)
+               && !Directory.mayIssue(m.receipts, node);
     }
 
     private static ClusterModel rearmWarnings(ClusterModel m) {

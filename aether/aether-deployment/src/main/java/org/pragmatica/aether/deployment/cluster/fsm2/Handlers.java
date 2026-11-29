@@ -50,7 +50,14 @@ public sealed interface Handlers {
             case ClusterInput.LeaderObserved leader -> Lifecycle.onLeader(m, ctx, leader.value());
             case ClusterInput.WitnessStale _ -> Lifecycle.onWitnessStale(m);
             case ClusterInput.SeamsRefreshed seams -> Lifecycle.onSeams(m, ctx, seams.seams());
-            case ClusterInput.NodeJoined join -> Joins.onJoin(m, ctx, join.node(), join.admission(), false);
+            // #3884: a core's join is an input edge (the joined set and the admission changed): the pass it requests is licensed here, not by the
+            // pass's own evaluation of the join (Directory#assignCore).
+            case ClusterInput.NodeJoined join -> Reconcile.request(Joins.onJoin(m,
+                                                                                ctx,
+                                                                                join.node(),
+                                                                                join.admission(),
+                                                                                false),
+                                                                   ctx);
             case ClusterInput.WorkerJoin join -> Joins.onWorkerJoin(m, ctx, join);
             case ClusterInput.NodeRemoved gone -> DepartureFlow.onDeparture(m,
                                                                             ctx,

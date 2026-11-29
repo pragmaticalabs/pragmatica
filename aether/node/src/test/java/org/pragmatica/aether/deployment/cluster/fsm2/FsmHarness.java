@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventAggregator;
@@ -243,8 +244,9 @@ final class FsmHarness {
         }
     }
 
-    /// Planted through applyEffects (the replica's plain-effect writer, which notifies like a commit): production has no receipt writer and the
-    /// applier refuses a receipt put and a lone receipt removal by design (#3860), so a fixture cannot reach the state any other way.
+    /// Planted through applyEffects (the replica's plain-effect writer, which notifies like a commit): the applier admits a receipt put only paired with
+    /// its directive's issue, and refuses a lone receipt removal by design (#3860), so a fixture that stands a receipt without the join that
+    /// issued it cannot reach the state any other way.
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void plantEffect(KVCommand effect) {
         var raw = (KVStore) store;
@@ -333,23 +335,43 @@ final class FsmHarness {
         }
     }
 
-    /// Receipt inertness (#3828, PR A: the receipt is a key type nothing writes yet): no transaction the FSM builds puts a `DirectiveReceiptKey`.
-    /// Every mutation on that key is a removal (an absent replacement). The ONE place every FSM test's transaction passes before it is applied
-    /// or lost, so a put beside a directive, in any transaction shape, fails here by name. The same rule guards the retirements and the
-    /// placement reconciler in aether-deployment's tests (`ReceiptInertness`: that module's test classes are not visible here). Fixture
-    /// receipts are written through `seed`, never through a `Submit`.
-    private static void assertReceiptInert(ClusterEffect.Submit submit) {
-        submit.transaction()
-              .mutations()
-              .stream()
-              .filter(mutation -> mutation.key() instanceof AetherKey.DirectiveReceiptKey)
-              .forEach(mutation -> assertThat(mutation.replacement().isEmpty())
-                                       .as("receipt inertness: a %s transaction puts the receipt key %s", submit.kind(), mutation.key())
-                                       .isTrue());
+    /// Issue pairing (#3828, design 4.2): in every transaction the FSM builds, the node ids whose `ActivationDirectiveKey` is put are exactly the
+    /// node ids whose `DirectiveReceiptKey` is put, and each receipt put expects the receipt absent. The ONE place every FSM test's transaction
+    /// passes before it is applied or lost, so a directive put without its receipt (or a receipt put alone) fails here by name, whichever
+    /// builder shape produced it. Receipt removals are not constrained here (the retirement unit's). Fixture receipts are written through
+    /// `seed`, never through a `Submit`.
+    private static void assertIssuePaired(ClusterEffect.Submit submit) {
+        var mutations = submit.transaction().mutations();
+
+        assertThat(putNodes(mutations, AetherKey.DirectiveReceiptKey.class)).as("issue pairing: a %s transaction puts receipts for exactly the nodes whose directive it puts",
+                                                                                submit.kind())
+                  .isEqualTo(putNodes(mutations, AetherKey.ActivationDirectiveKey.class));
+        mutations.stream()
+                 .filter(mutation -> mutation.key() instanceof AetherKey.DirectiveReceiptKey && mutation.replacement()
+                                                                                                        .isPresent())
+                 .forEach(mutation -> assertThat(mutation.expected().isEmpty()).as("issue pairing: the receipt put %s of a %s transaction expects the receipt absent",
+                                                                                   mutation.key(),
+                                                                                   submit.kind())
+                                                .isTrue());
+    }
+
+    private static Set<NodeId> putNodes(List<KVCommand.Mutation<AetherKey, AetherValue>> mutations,
+                                        Class<? extends AetherKey> keyType) {
+        return mutations.stream()
+                        .filter(mutation -> keyType.isInstance(mutation.key()) && mutation.replacement()
+                                                                                          .isPresent())
+                        .map(mutation -> nodeOf(mutation.key()))
+                        .collect(Collectors.toSet());
+    }
+
+    private static NodeId nodeOf(AetherKey key) {
+        return key instanceof AetherKey.ActivationDirectiveKey directive
+               ? directive.nodeId()
+               : ((AetherKey.DirectiveReceiptKey) key).nodeId();
     }
 
     private void submitted(ClusterEffect.Submit submit) {
-        assertReceiptInert(submit);
+        assertIssuePaired(submit);
 
         var effective = loseKinds.contains(submit.kind())
                         ? SettlePolicy.LOSE

@@ -47,6 +47,11 @@ class DirectiveDeletersTripwireTest {
                                                                              Map.entry("Fsm2Routes.java", "the FSM2 KV routes, a reader"),
                                                                              Map.entry("AetherKey.java", "the key type's declaration, no removal of its own"),
                                                                              Map.entry("AetherValue.java", "the value type's declaration, no removal of its own"));
+    /// #3884 F3: the file-granular listing of Directory.java hid any new receipt removal in it. Directory names the receipt key only in
+    /// its import and `receiptMutation`, the issuer's expected-absent Put (#3828); the one removal it carries (`unit.removals()`, Directory:168) goes through
+    /// `RetirementUnit#removals` and names no key. The scan drops the sanctioned region and flags what is left.
+    private static final Map<String, Pattern> RECEIPT_SITES = Map.of("Directory.java",
+                                                                      Pattern.compile("import [^;]*DirectiveReceiptKey;|private static KVCommand\\.Mutation<AetherKey, AetherValue> receiptMutation\\([^}]*\\}"));
     private static final Map<String, String> FROZEN = Map.ofEntries(Map.entry("ClusterDeploymentState.java", "LEGACY: deletes the directive at NodeRemoved (B9), unbound under FSM2"),
                                                                      Map.entry("ClusterDeploymentManager.java", "LEGACY: the onActivationDirectiveRemove route target (B1), a reader"),
                                                                      Map.entry("ClusterDeploymentEvents.java", "LEGACY: the remove event type, a reader"),
@@ -64,6 +69,41 @@ class DirectiveDeletersTripwireTest {
                                                                      Map.entry("WorkerHierarchyAssembly.java", "the worker's own onRemove reaction, a reader"),
                                                                      Map.entry("Fsm2Routes.java", "the FSM2 KV routes, a reader"),
                                                                      Map.entry("GovernorAuthority.java", "a read witness, a reader"));
+
+    private static final Path DIRECTORY = Path.of("..",
+                                                  "aether-deployment",
+                                                  "src",
+                                                  "main",
+                                                  "java",
+                                                  "org",
+                                                  "pragmatica",
+                                                  "aether",
+                                                  "deployment",
+                                                  "cluster",
+                                                  "fsm2",
+                                                  "Directory.java");
+    /// Mutant a3 of #3884 (v3884a): a receipt removal added to Directory, outside the sanctioned site `RetirementUnit#removals`.
+    private static final String NEW_RECEIPT_REMOVAL = "    Object a3 = new KVCommand.Remove<>(new DirectiveReceiptKey(node));\n";
+
+    /// The files the receipt scan flags today: those that name the receipt key next to a removal and are not in [#RECEIPT_FROZEN].
+    private static TreeSet<String> unlistedReceiptDeleters(Path root) {
+        var flagged = receiptDeleters(root);
+
+        flagged.removeAll(RECEIPT_FROZEN.keySet());
+
+        return flagged;
+    }
+
+    /// The real `Directory.java`, with `extra` inserted before its last brace, planted as a main source under `root`.
+    private static Path plantDirectory(Path root, String extra) throws IOException {
+        var main = Files.createDirectories(root.resolve("src").resolve("main").resolve("java"));
+        var text = Files.readString(DIRECTORY, StandardCharsets.UTF_8);
+        var end = text.lastIndexOf('}');
+
+        Files.writeString(main.resolve("Directory.java"), text.substring(0, end) + extra + text.substring(end));
+
+        return root;
+    }
 
     private static TreeSet<String> deleters(List<Path> roots) {
         var found = new TreeSet<String>();
@@ -99,13 +139,20 @@ class DirectiveDeletersTripwireTest {
         return found;
     }
 
+    /// The receipt scan only: the text of `file` without the region its [#RECEIPT_SITES] entry sanctions.
+    private static String withoutSanctionedSites(Path file, String text, String key) {
+        return "DirectiveReceiptKey".equals(key) && RECEIPT_SITES.containsKey(file.getFileName().toString())
+               ? RECEIPT_SITES.get(file.getFileName().toString()).matcher(text).replaceAll("")
+               : text;
+    }
+
     private static boolean namesAndRemoves(Path file) {
         return namesAndRemoves(file, "ActivationDirectiveKey");
     }
 
     private static boolean namesAndRemoves(Path file, String key) {
         try {
-            var text = Files.readString(file, StandardCharsets.UTF_8);
+            var text = withoutSanctionedSites(file, Files.readString(file, StandardCharsets.UTF_8), key);
 
             return text.contains(key) && REMOVAL.matcher(text).find();
         } catch (IOException e) {
@@ -153,5 +200,15 @@ class DirectiveDeletersTripwireTest {
 
         assertThat(receiptDeleters(temp)).containsExactly("Lifecycle.java");
         assertThat(RECEIPT_FROZEN).doesNotContainKey("Lifecycle.java");
+    }
+
+    // Red when: RECEIPT_FROZEN lists Directory.java again, or the scan stops dropping only the sanctioned region.
+    @Test
+    void aNewReceiptRemovalInDirectory_isFlagged(@TempDir Path temp) throws IOException {
+        var unchanged = plantDirectory(temp.resolve("unchanged"), "");
+        var mutant = plantDirectory(temp.resolve("a3"), NEW_RECEIPT_REMOVAL);
+
+        assertThat(unlistedReceiptDeleters(unchanged)).as("the sanctioned site is not flagged").isEmpty();
+        assertThat(unlistedReceiptDeleters(mutant)).as("a receipt removal outside RetirementUnit#removals is flagged").containsExactly("Directory.java");
     }
 }

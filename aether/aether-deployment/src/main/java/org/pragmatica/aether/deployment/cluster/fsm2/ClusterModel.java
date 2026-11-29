@@ -66,6 +66,8 @@ public final class ClusterModel {
     long incarnationStart;
     Option<LeaderValue> leader = Option.none();
     boolean reconcileQueued;
+    /// #3884: true for the dynamic extent of `Reconcile#run`. Not copied: a model that left a pass (or a step that threw inside one) starts the next step outside it.
+    boolean inPass;
     boolean flushQueued;
     boolean auditDue;
     boolean joinWarningsDue;
