@@ -150,7 +150,7 @@ class BackupRestoreCoordinatorRejectedTest {
     @EnumSource(RefusalKind.class)
     void onFailure_refusedByKind_stopsOnlyForDeterministicKinds(RefusalKind kind) {
         var expected = switch (kind) {
-            case DISTINCT, ARM, UNIT -> FailureAction.WARN_STOP;
+            case DISTINCT, ARM, UNIT, GUARD, EPOCH, SCOPE, SPECIAL -> FailureAction.WARN_STOP;
             case LEADER, WITNESS, EXPECTED, UNKNOWN -> FailureAction.RETRY;
         };
 

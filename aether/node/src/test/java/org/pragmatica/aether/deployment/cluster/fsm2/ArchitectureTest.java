@@ -185,11 +185,19 @@ class ArchitectureTest {
 
     /// Every `KVCommand` that can be handed to the cluster: the permitted subclasses of the sealed interface, read by reflection,
     /// so a command type added later is covered without editing this test.
+    /// The constructible command types: the permitted subclasses of `KVCommand`, with a sealed intermediate (`IdBearing`, #3885 M1) replaced
+    /// by its own permitted subclasses, so a command that moved under it (`LeaderTransaction`) and a new one (`FencedWrite`) stay in the scan.
     private static List<String> commandTypes() {
-        return Stream.of(KVCommand.class.getPermittedSubclasses())
-                     .map(Class::getSimpleName)
-                     .sorted()
-                     .toList();
+        return leafTypes(KVCommand.class).map(Class::getSimpleName)
+                                         .sorted()
+                                         .toList();
+    }
+
+    private static Stream<Class<?>> leafTypes(Class<?> sealedType) {
+        return Stream.of(sealedType.getPermittedSubclasses())
+                     .flatMap(type -> type.isInterface() && type.isSealed()
+                                      ? leafTypes(type)
+                                      : Stream.<Class<?>>of(type));
     }
 
     /// Each construction of a `KVCommand` (`new X(..)`, `new X<..>(..)`, `X::new`, qualified or imported) and of a
@@ -289,7 +297,7 @@ class ArchitectureTest {
 
         assertThat(real).as("the scan sees the package and the leader wiring")
                         .containsKeys("Outbox.java", "Blueprints.java", "wiring/ClusterFsmInterpreter.java", "wiring/Submitter.java");
-        assertThat(commandTypes()).as("the reflection sees the command types").contains("LeaderTransaction", "Put", "Remove");
+        assertThat(commandTypes()).as("the reflection sees the command types").contains("FencedWrite", "LeaderTransaction", "Put", "Remove");
         assertThat(commandConstructions(real)).containsExactlyInAnyOrder("Outbox.java: LeaderTransaction", "Outbox.java: Submit");
     }
 
@@ -321,6 +329,7 @@ class ArchitectureTest {
         planted.put("Reference.java", strip("class R { Fn f = KVCommand.Put::new; Object s = new ClusterEffect.Submit(a, b, c); }"));
         planted.put("Comment.java",
                     strip("class C { // new KVCommand.Put<>(k, v)\n /* new ClusterEffect.Submit( */ String s = \"new KVCommand.Remove<>(\"; }"));
+        planted.put("Fenced.java", strip("class F { Object w = new KVCommand.FencedWrite<>(id, puts); }"));
         planted.put("Unimported.java", strip("class U { Object p = new Put(k, v); }"));
         planted.put("FullyQualified.java",
                     strip("class F { Object p = new org.pragmatica.cluster.state.kvstore.KVCommand.Put<>(k, v); }"));
@@ -328,6 +337,7 @@ class ArchitectureTest {
         assertThat(commandConstructions(planted)).containsExactlyInAnyOrder("Qualified.java: Put",
                                                                             "Qualified.java: Remove",
                                                                             "Imported.java: LeaderTransaction",
+                                                                            "Fenced.java: FencedWrite",
                                                                             "Reference.java: Put",
                                                                             "Reference.java: Submit",
                                                                             "FullyQualified.java: Put");

@@ -233,6 +233,11 @@ public final class BackupRestoreCoordinator {
 
             /// DISTINCT, ARM and UNIT refuse the same mutations on every attempt: warn and stop. LEADER, WITNESS and EXPECTED may
             /// pass after a re-read, and UNKNOWN (a newer peer's kind) is retried; no kind at all is retried too.
+            /// GUARD, EPOCH, SCOPE and SPECIAL are a `FencedWrite`'s kinds (#3885): a restore transaction is a `LeaderTransaction`, and
+            /// `KVStore.refusalOf` reports its rows 2 to 5 as ARM ("one rule, two reporting grains", #3885), so these
+            /// four arms are unreachable from here. They stay in the stop group for exhaustiveness: GUARD, EPOCH and SPECIAL are
+            /// deterministic for the same write; SCOPE is the one that may pass at the same scope, so a restore path that ever
+            /// received it would have to widen the rule (#3885 W5), not inherit this arm.
             @Override
             public FailureAction onFailure() {
                 return refusal.map(KVCommand.Refusal::kind)
@@ -242,7 +247,7 @@ public final class BackupRestoreCoordinator {
 
             private static FailureAction actionOf(KVCommand.RefusalKind kind) {
                 return switch (kind) {
-                    case DISTINCT, ARM, UNIT -> FailureAction.WARN_STOP;
+                    case DISTINCT, ARM, UNIT, GUARD, EPOCH, SCOPE, SPECIAL -> FailureAction.WARN_STOP;
                     case LEADER, WITNESS, EXPECTED, UNKNOWN -> FailureAction.RETRY;
                 };
             }

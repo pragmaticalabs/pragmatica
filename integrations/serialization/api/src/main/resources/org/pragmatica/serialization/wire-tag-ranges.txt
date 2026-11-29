@@ -69,3 +69,4 @@
 3070..3109 s4b 2026-11-21 #3303 stream split row step: partition state, epoch floor, life outcome (S4b lanes)
 3110..3119 j3389 2026-11-26 #3389 declared-route table: DeclaredRouteKey 3110, DeclaredRouteValue 3111, RouteState variants 3112..3114, DeclaredRoute 3115 (3116..3119 spare)
 3120..3123 k3828 2026-11-27 #3828 directive receipt: DirectiveReceiptKey 3120 (lane 1), DirectiveReceiptValue 3121 (lane 2), 3122..3123 spare; 3110..3119 is j3389
+3124..3125 i3885 2026-11-29 #3885 M1c: FencedWrite 3124 (a leader-less all-or-nothing put list under its own id), 3125 spare

@@ -21,7 +21,7 @@
 # no skip metadata, so an old reader desynchronises rather than ignoring the change).
 # Rename only, same type and position = byte-neutral, pinned so a same-typed name swap is
 # visible in this diff. See WireAssignmentTripwireTest for the derivation from the generator.
-GENERATION 17
+GENERATION 18
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.process TerminationRetirement compares epoch and process of the record -> compares the epoch only (same epoch, other process: ends -> removes)
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.state TerminationRetirement removes an ADMITTED or UNKNOWN record at the epoch first read (retry: ends) -> waits on ADMITTED, ends on UNKNOWN
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.epoch TerminationRetirement goes on when the record is gone and the directive is unchanged -> ends, an absent record counting as epoch 0
@@ -83,7 +83,7 @@ ENUM org.pragmatica.cluster.metrics.HealthHintWire HEALTHY=0,SUSPECTED=1,FAULTY=
 ENUM org.pragmatica.cluster.metrics.HeldEnd NONE=0,DELIVERED=1,LOSS_ACCEPTED=2,UNKNOWN=3
 ENUM org.pragmatica.cluster.replica.ReplicaFeedMessage$SubscribeMode LIVE_ONLY=0,FROM_ANCHOR=1,UNKNOWN=2
 ENUM org.pragmatica.cluster.state.kvstore.CommitRing$RefusalReason EVICTED=0,INCARNATION_MISMATCH=1,AHEAD=2,BUSY=3,NOT_SERVING=4,UNKNOWN=5
-ENUM org.pragmatica.cluster.state.kvstore.KVCommand$RefusalKind LEADER=0,WITNESS=1,EXPECTED=2,DISTINCT=3,ARM=4,UNIT=5,UNKNOWN=6
+ENUM org.pragmatica.cluster.state.kvstore.KVCommand$RefusalKind LEADER=0,WITNESS=1,EXPECTED=2,DISTINCT=3,ARM=4,UNIT=5,GUARD=6,EPOCH=7,SCOPE=8,SPECIAL=9,UNKNOWN=10
 ENUM org.pragmatica.consensus.rabia.ResponderState LIVE=0,COLD=1,UNKNOWN=2
 ENUM org.pragmatica.consensus.rabia.StateValue V0=0,V1=1,VQUESTION=2,UNKNOWN=3
 ENUM org.pragmatica.dht.DHTMessage$Readiness SERVING=0,CATCHING_UP=1,UNKNOWN=2
@@ -445,6 +445,7 @@ SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaSnapshotRequest (
 SHAPE org.pragmatica.cluster.replica.ReplicaFeedMessage$ReplicaSubscribe (sender:org.pragmatica.consensus.NodeId,requestId:long,tag:org.pragmatica.cluster.state.kvstore.IncarnationTag,applied:long,anchor:java.util.List<org.pragmatica.cluster.state.kvstore.AnchorPair>,mode:org.pragmatica.cluster.replica.ReplicaFeedMessage$SubscribeMode)
 SHAPE org.pragmatica.cluster.state.kvstore.AnchorPair (slot:long,batchId:java.lang.String)
 SHAPE org.pragmatica.cluster.state.kvstore.IncarnationTag (incarnation:long,incarnationId:java.lang.String,lineageId:java.lang.String)
+SHAPE org.pragmatica.cluster.state.kvstore.KVCommand$FencedWrite (transactionId:java.lang.String,puts:java.util.List<org.pragmatica.cluster.state.kvstore.KVCommand$Put<K, V>>)
 SHAPE org.pragmatica.cluster.state.kvstore.KVCommand$Get (key:K)
 SHAPE org.pragmatica.cluster.state.kvstore.KVCommand$LeaderTransaction (key:K,transactionId:java.lang.String,leader:org.pragmatica.cluster.state.kvstore.LeaderValue,guards:java.util.List<org.pragmatica.cluster.state.kvstore.KVCommand$ReadWitness<K>>,mutations:java.util.List<org.pragmatica.cluster.state.kvstore.KVCommand$Mutation<K, V>>)
 SHAPE org.pragmatica.cluster.state.kvstore.KVCommand$Mutation (key:K,expected:org.pragmatica.lang.Option<V>,replacement:org.pragmatica.lang.Option<V>)
@@ -956,6 +957,7 @@ TAG  org.pragmatica.cluster.replica.ReplicaFeedMessage$SubscribeMode 2184
 TAG  org.pragmatica.cluster.state.kvstore.AnchorPair 2181
 TAG  org.pragmatica.cluster.state.kvstore.CommitRing$RefusalReason 2183
 TAG  org.pragmatica.cluster.state.kvstore.IncarnationTag 2180
+TAG  org.pragmatica.cluster.state.kvstore.KVCommand$FencedWrite 3124
 TAG  org.pragmatica.cluster.state.kvstore.KVCommand$Get 69
 TAG  org.pragmatica.cluster.state.kvstore.KVCommand$LeaderTransaction 125
 TAG  org.pragmatica.cluster.state.kvstore.KVCommand$Mutation 126

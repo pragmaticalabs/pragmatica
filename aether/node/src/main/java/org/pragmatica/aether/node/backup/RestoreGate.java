@@ -92,8 +92,19 @@ public sealed interface RestoreGate {
             case KVCommand.Put<AetherKey, ?> put -> backedUp(keyOf(put));
             case KVCommand.Remove<AetherKey> remove -> backedUp(keyOf(remove));
             case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transactionKeys(transaction);
+            case KVCommand.FencedWrite<AetherKey, ?> write -> fencedWriteKeys(write);
             case KVCommand.Get<AetherKey>_, KVCommand.Noop<AetherKey>_ -> Stream.empty();
         };
+    }
+
+    /// A `FencedWrite` is gated on EVERY put's key, as `transactionKeys` gates every mutation, not only `key()` (its first put's):
+    /// the entity pointer (`EntityCheckpointKey`) is backed up (`BackupEntryCodec`), so a write whose first put is a cursor key and
+    /// whose second is the pointer would otherwise bypass the gate. No restore-id exemption: the restore coordinator writes
+    /// `LeaderTransaction`s only (#3885).
+    private static Stream<AetherKey> fencedWriteKeys(KVCommand.FencedWrite<AetherKey, ?> write) {
+        return write.puts()
+                    .stream()
+                    .flatMap(put -> backedUp(keyOf(put)));
     }
 
     private static Stream<AetherKey> transactionKeys(KVCommand.LeaderTransaction<AetherKey, ?> transaction) {
