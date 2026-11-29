@@ -252,7 +252,7 @@ class StateLifetimeOvertakeTest {
     }
 
     private static void decideAgainThenStop(Fsm<St, Ev> fsm) {
-        fsm.followUp(Ev.AGAIN);
-        fsm.followUp(Ev.STOP);
+        fsm.dispatch(Ev.AGAIN);
+        fsm.dispatch(Ev.STOP);
     }
 }

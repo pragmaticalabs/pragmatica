@@ -121,14 +121,14 @@ class FsmFollowUpDrainTest {
         @Override
         public void onExit() {
             if (name.equals("S0") && ctx.fsm.current() == ctx.s1) {
-                ctx.fsm.followUp(Ev.A);
+                ctx.fsm.dispatch(Ev.A);
             }
         }
 
         @Override
         public void onEntry() {
             switch (name) {
-                case "S1" -> ctx.fsm.followUp(Ev.B);
+                case "S1" -> ctx.fsm.dispatch(Ev.B);
                 case "THROWER" -> followUpThenThrow();
                 case "FANNED" -> followUpAll(Ev.SPLIT, Ev.X);
                 case "SPLIT" -> followUpAll(Ev.KABOOM, Ev.Y);
@@ -145,13 +145,13 @@ class FsmFollowUpDrainTest {
         }
 
         private void followUpThenThrow() {
-            ctx.fsm.followUp(Ev.A);
+            ctx.fsm.dispatch(Ev.A);
             throw new IllegalStateException("hook throws after following up");
         }
 
         private void followUpAll(Ev... events) {
             for (var event : events) {
-                ctx.fsm.followUp(event);
+                ctx.fsm.dispatch(event);
             }
         }
 
@@ -266,7 +266,7 @@ class FsmFollowUpDrainTest {
         var ctx = fresh();
 
         assertThat(catchThrowable(() -> ctx.fsm.dispatch(Ev.BOOM))).isInstanceOf(IllegalStateException.class);
-        ctx.fsm.followUp(Ev.A);
+        ctx.fsm.dispatch(Ev.A);
         assertThat(ctx.fsm.current()).as("the frame was restored on the throw, so A ran at once")
                                      .isSameAs(ctx.sa);
     }
@@ -304,7 +304,7 @@ class FsmFollowUpDrainTest {
                                .containsExactly("S0->S1");
         assertThat(ctx.fsm.current()).isSameAs(ctx.s1);
 
-        ctx.fsm.followUp(Ev.A);
+        ctx.fsm.dispatch(Ev.A);
         assertThat(ctx.fsm.current()).as("the frame was restored, so a followUp outside a dispatch ran at once")
                                      .isSameAs(ctx.sa);
 
@@ -330,7 +330,7 @@ class FsmFollowUpDrainTest {
         assertThat(transitions).as("nothing after the VM error ran").containsExactly("S0->V", "V->DEEP");
         assertThat(ctx.fsm.current()).isSameAs(ctx.deep);
 
-        ctx.fsm.followUp(Ev.LATE);
+        ctx.fsm.dispatch(Ev.LATE);
         assertThat(ctx.fsm.current()).as("the frames were restored, so a followUp outside a dispatch ran at once")
                                      .isSameAs(ctx.late);
     }

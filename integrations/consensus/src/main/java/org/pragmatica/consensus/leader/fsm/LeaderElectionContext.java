@@ -9,6 +9,7 @@ package org.pragmatica.consensus.leader.fsm;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,7 +28,10 @@ import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -89,7 +93,7 @@ public final class LeaderElectionContext {
     /// [`LeaderElectionState.Electing`] / [`LeaderElectionState.ReElecting`]. Names a real
     /// architectural smell: `Electing.handle` previously conflated "drive my own proposal" with
     /// "observe peers" — once `proposalInFlight=true` the FSM rescheduled neither
-    /// `ElectionTick` (the only carrier of `adoptLeaderFromKvIfPresent`) nor any other pull-side
+    /// `ElectionTick` (the only carrier of `adoptOrPropose`) nor any other pull-side
     /// check until the in-flight `proposalTimeout` fired. During that window the FSM was blind
     /// to peer-committed leaders if the push notification was buffered (Rabia decisions held
     /// during the Syncing window) or the listener was wired late. Result: a node that fell
@@ -97,7 +101,7 @@ public final class LeaderElectionContext {
     /// (10s default) without observing a leader its peers had already committed.
     ///
     /// Decoupling peer-observation from proposal lifecycle: the new periodic timer calls
-    /// `adoptLeaderFromKvIfPresent` regardless of `proposalInFlight`. If KV records a leader
+    /// `adoptElectionCommitFromKv` regardless of `proposalInFlight`. If KV records a leader
     /// in topology, the helper synthesises a `LeaderCommitted`, the existing handler
     /// transitions to `Led(thatLeader)`, and the in-flight proposal is preempted — its timeout
     /// is cancelled in `Electing.onExit` / `ReElecting.onExit`.
@@ -251,14 +255,13 @@ public final class LeaderElectionContext {
     /// #3846 round 2: whether the one [Inbound] was handed out ([#claimInbound]).
     private final AtomicBoolean inboundClaimed = new AtomicBoolean(false);
     /// #3846 round 2: refusals of the run-time fence that no episode check counts: a missing (`null`) identity or entry
-    /// lifetime ([#handleOver]), an [Inbound] that was never granted, a follow-up refused by [#followUpIfLive].
+    /// lifetime ([#handleOver]), an [Inbound] that was never granted.
     private final AtomicLong refusedNullIdentities = new AtomicLong(0);
     private final AtomicLong refusedInbound = new AtomicLong(0);
-    private final AtomicLong refusedFollowUps = new AtomicLong(0);
     /// #3846 INV-E: dispatches refused by [#dispatchIfLive] because their episode is no longer current.
     private final AtomicLong refusedDispatches = new AtomicLong(0);
     /// The handle of the node's own lifetime, for the sources no state owns (the view re-assertion).
-    private final EpisodeHandle nodeLifetime = new EpisodeHandle(NODE_LIFETIME);
+    private final EpisodeHandle nodeLifetime = new EpisodeHandle(NODE_LIFETIME, Option.none());
     private final AtomicReference<Option<NodeId>> currentLeader = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<NodeId>> lastAdoptedLeader = new AtomicReference<>(Option.none());
 
@@ -910,6 +913,13 @@ public final class LeaderElectionContext {
         view.get().onPresent(this::dispatchTransportView);
     }
 
+    /// A11: the body of the view re-assertion as a free step (`ViewReassertDue`, A10/A12 in L3, switched at the timer in
+    /// L4a): today's [#reassert], not yet called.
+    void reassertView(Supplier<Option<TransportView>> view) {
+        reassertionArmed.set(false);
+        view.get().onPresent(this::dispatchTransportView);
+    }
+
     private void dispatchTransportView(TransportView view) {
         nodeLifetime.dispatch(new ClusterFsmEvent.NodeAdded(self, view.topology(), view.sequence()));
     }
@@ -1203,6 +1213,16 @@ public final class LeaderElectionContext {
 
     private static final EpisodeIdentity NODE_LIFETIME = new NodeLifetime();
     private static final EpisodeIdentity NEVER = new Never();
+    /// The one lifetime a missing identity is bound to ([#handleOver]): built and ended at class load, so every step
+    /// bound to it is refused at the [Fsm] start check (`!ENDED.isEnded()` is false) and `isCurrent()` is false.
+    private static final OwnerLifetime ENDED = endedLifetime();
+
+    private static OwnerLifetime endedLifetime() {
+        var lifetime = OwnerLifetime.ownerLifetime();
+
+        lifetime.end();
+        return lifetime;
+    }
 
     /// The identity of one ENTRY: the lifetime the Fsm handed that entry's hook. It is live only while that very lifetime
     /// is the Fsm's current entry and has not ended ([#isCurrentEntry]): the check compares the entry's identity, never a
@@ -1227,43 +1247,47 @@ public final class LeaderElectionContext {
                      .isPresent();
     }
 
-    /// #3846 round 2, INV-E: the ONE way for FSM code to reach the serial executor, [Fsm#dispatch] or [Fsm#followUp] from
+    /// #3846 round 2, INV-E: the ONE way for FSM code to reach the serial executor, [Fsm#dispatch] from
     /// outside the current dispatch frame, and the only value a state sends an event through. GUARANTEE: a call through
     /// the handle takes effect only if its episode is still the current one when it runs; otherwise it is a no-op that the
     /// debug log and the refusal counters show. MECHANISM: the handle is the
     /// RECEIVER, never an argument, so a `null` cannot stand in for it; its constructor is private to this class, so code
     /// of `leader.fsm` cannot build one; a state receives its own at entry ([LeaderElectionState#onEntered]) and keeps no
-    /// path to the executor or the Fsm besides it. The run-time check is [#runIfLive] ([EpisodeIdentity#isLive]).
+    /// path to the executor or the Fsm besides it. Every event goes to the Fsm bound to the handle's origin
+    /// ([Fsm#dispatch(Option, Object)]): the Fsm's start check refuses a step whose entry is no longer current. The
+    /// run-time check of [#serialized(Runnable)] is [#runIfLive] ([EpisodeIdentity#isLive]).
     public final class EpisodeHandle {
         private final EpisodeIdentity identity;
+        private final Option<OwnerLifetime> origin;
 
-        private EpisodeHandle(EpisodeIdentity identity) {
+        private EpisodeHandle(EpisodeIdentity identity, Option<OwnerLifetime> origin) {
             this.identity = identity;
+            this.origin = origin;
         }
 
         /// `task` as a callback (a timer's, a listener's) that runs in the node's one total order, and only while this
-        /// episode is still current. The ONE path by which a callback that runs off the drainer enters that order
-        /// (#3605 round-3 ruling); a callback that dispatches without it is refused by [#dispatchConfined] (round 4).
+        /// episode is still current. For a body that is not one event: it stays until its timers become step events
+        /// (A10, #3846 L3); a body that is one event goes through [#schedule] or [#onResult] instead.
         public Runnable serialized(Runnable task) {
             return () -> serial.execute(() -> runIfLive(identity, task));
         }
 
-        /// As [#serialized(Runnable)] for a callback that receives a value (a promise completion's result or cause): the
-        /// value is captured on the completing thread and `callback` runs with it in the node's one total order, if this
-        /// episode is still current.
-        public <T> Consumer<T> serialized(Consumer<T> callback) {
-            return value -> serial.execute(() -> runIfLive(identity, () -> callback.accept(value)));
+        /// `event` after `delay`, as a step bound to this handle's origin, in the node's one total order: the [Fsm]
+        /// start check refuses it if the origin is no longer current when it runs.
+        /// @return the timer's future, for the owner to cancel on exit
+        public ScheduledFuture<?> schedule(ClusterFsmEvent event, TimeSpan delay) {
+            return SharedScheduler.schedule(() -> enqueue(event), delay);
         }
 
-        /// #3587: the follow-up of the transition whose hook is running ([Fsm#followUp]): a hook never dispatches
-        /// (`FsmState`). The event is dispatched when the dispatch that ran the hook returns, after the transition's
-        /// observer callback, so it runs before the rest of that task and before any other event of the node. Every hook
-        /// runs inside a dispatch, and every dispatch inside a task, so the follow-up stays in the node's one order.
-        /// #3846 round 2: a call from a thread that is not the drainer, or from an episode that is no longer current, is
-        /// refused ([#followUpIfLive]): a foreign thread can no longer move the FSM through a handle it kept.
+        /// The event `toEvent` makes of `promise`'s result, as a step bound to this handle's origin, in the node's one
+        /// total order. The event is made on the completing thread; the step runs on the drainer.
         @Contract
-        public void followUp(ClusterFsmEvent event) {
-            followUpIfLive(identity, event);
+        public <T> void onResult(Promise<T> promise, Fn1<ClusterFsmEvent, Result<T>> toEvent) {
+            promise.onResult(result -> enqueue(toEvent.apply(result)));
+        }
+
+        private void enqueue(ClusterFsmEvent event) {
+            serial.execute(() -> fsm.dispatch(origin, event));
         }
 
         /// #3846 INV-E: `event` into the FSM, in the node's one order, only while this episode is current ([#dispatchIfLive]).
@@ -1272,7 +1296,7 @@ public final class LeaderElectionContext {
         /// the state that replaced it. A call from a thread that is not the drainer throws, as [#dispatchConfined] does.
         @Contract
         public void dispatch(ClusterFsmEvent event) {
-            dispatchIfLive(identity, event);
+            dispatchIfLive(identity, origin, event);
         }
 
         /// Whether this handle's episode is current now: the check for an effect OUTSIDE the order (a proposal to the
@@ -1282,29 +1306,40 @@ public final class LeaderElectionContext {
         }
     }
 
-    /// The handle of the entry whose lifetime the Fsm handed the entry hook. A missing (`null`) lifetime is refused by
-    /// [#handleOver]: the handle it yields is never live.
+    /// The handle of the entry whose lifetime the Fsm handed the entry hook; its origin is that lifetime. A missing
+    /// (`null`) lifetime is refused by [#handleOver]: the handle it yields is never live.
     EpisodeHandle entryEpisode(OwnerLifetime lifetime) {
-        return handleOver(Option.option(lifetime).<EpisodeIdentity> map(Entry::new));
+        return handleOver(Option.option(lifetime).map(this::entryHandle));
     }
 
-    /// #3846 INV-E: the handle of the entry that `tx` was built for, for a handler to send its events through. A missing
-    /// (`null`) request is refused by [#handleOver]. A request used outside its dispatch frame throws at `tx.lifetime()`
-    /// ([TransitionRequest#lifetime]) and yields nothing. The handle is dead once its own transition leaves the entry, so a
-    /// handler that keeps running after its transition dispatches nothing.
+    /// #3846 INV-E: the handle of the entry that `tx` was built for, for a handler to send its events through; its origin
+    /// is that entry's lifetime. A missing (`null`) request is refused by [#handleOver]. A request used outside its
+    /// dispatch frame throws at `tx.lifetime()` ([TransitionRequest#lifetime]) and yields nothing. The handle is dead once
+    /// its own transition leaves the entry, so a handler that keeps running after its transition dispatches nothing.
     EpisodeHandle handlerEpisode(TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
-        return handleOver(Option.option(tx).<EpisodeIdentity> map(request -> new Entry(request.lifetime())));
+        return handleOver(Option.option(tx).map(request -> entryHandle(request.lifetime())));
     }
 
     /// The handle of the pre-vote's suspicion episode: `suspicion` is that source's own identity, which only
-    /// [LeaderPreVote] builds. A missing (`null`) suspicion is refused by [#handleOver] (C4): a named check, not a
-    /// `NullPointerException` that the executor happens to absorb.
+    /// [LeaderPreVote] builds. Its steps are free (no origin): the identity check at dispatch is its fence until the
+    /// pre-vote timers become steps (A13, #3846 L3). A missing (`null`) suspicion is refused by [#handleOver] (C4): a
+    /// named check, not a `NullPointerException` that the executor happens to absorb.
     EpisodeHandle suspicionEpisode(LeaderPreVote.Suspicion suspicion) {
-        return handleOver(Option.<EpisodeIdentity> option(suspicion));
+        return handleOver(Option.option(suspicion).map(identity -> new EpisodeHandle(identity, Option.none())));
     }
 
-    private EpisodeHandle handleOver(Option<EpisodeIdentity> identity) {
-        return new EpisodeHandle(identity.onEmpty(this::refuseNullIdentity).or(NEVER));
+    private EpisodeHandle entryHandle(OwnerLifetime lifetime) {
+        return new EpisodeHandle(new Entry(lifetime), Option.some(lifetime));
+    }
+
+    /// A missing identity yields the handle that is never live and whose origin is the one ENDED lifetime.
+    private EpisodeHandle handleOver(Option<EpisodeHandle> built) {
+        return built.onEmpty(this::refuseNullIdentity)
+                    .or(this::neverHandle);
+    }
+
+    private EpisodeHandle neverHandle() {
+        return new EpisodeHandle(NEVER, Option.some(ENDED));
     }
 
     @Contract
@@ -1323,29 +1358,18 @@ public final class LeaderElectionContext {
     }
 
     @Contract
-    private void dispatchIfLive(EpisodeIdentity episode, ClusterFsmEvent event) {
+    private void dispatchIfLive(EpisodeIdentity episode, Option<OwnerLifetime> origin, ClusterFsmEvent event) {
         if (!serial.isConfined()) {
             throw confinementBreach(event);
         }
 
         if (episode.isLive()) {
-            dispatchConfined(event);
+            dispatchConfined(origin, event);
         } else {
             refusedDispatches.incrementAndGet();
             log.debug("Refused a dispatch {} of an exited episode: the FSM is in {}",
                       event.getClass().getSimpleName(),
                       fsm.current().getClass().getSimpleName());
-        }
-    }
-
-    private void followUpIfLive(EpisodeIdentity episode, ClusterFsmEvent event) {
-        if (serial.isConfined() && episode.isLive()) {
-            fsm.followUp(event);
-        } else {
-            refusedFollowUps.incrementAndGet();
-            log.warn("Refused a follow-up {} from thread {}: the caller is not on the drainer or its episode is not current",
-                     event.getClass().getSimpleName(),
-                     callingThread());
         }
     }
 
@@ -1428,9 +1452,9 @@ public final class LeaderElectionContext {
 
     private void submitInOrder(ClusterFsmEvent event) {
         if (serial.isConfined()) {
-            dispatchConfined(event);
+            dispatchConfined(Option.none(), event);
         } else {
-            serial.execute(() -> dispatchConfined(event));
+            serial.execute(() -> dispatchConfined(Option.none(), event));
         }
     }
 
@@ -1442,11 +1466,6 @@ public final class LeaderElectionContext {
     /// Test seam (#3846 round 2): the calls of an [Inbound] that was not granted.
     long refusedInboundForTest() {
         return refusedInbound.get();
-    }
-
-    /// Test seam (#3846 round 2): the follow-ups [#followUpIfLive] refused.
-    long refusedFollowUpsForTest() {
-        return refusedFollowUps.get();
     }
 
     /// Test seam (#3846 INV-E): the dispatches [#dispatchIfLive] refused because their episode was no longer current.
@@ -1465,12 +1484,12 @@ public final class LeaderElectionContext {
     /// refusal on a scheduler thread is logged by the scheduler and by Promise at WARN/ERROR without the rule context,
     /// so this ERROR line and the count are what carry the rule.
     @Contract
-    private void dispatchConfined(ClusterFsmEvent event) {
+    private void dispatchConfined(Option<OwnerLifetime> origin, ClusterFsmEvent event) {
         if (!serial.isConfined()) {
             throw confinementBreach(event);
         }
 
-        fsm.dispatch(event);
+        fsm.dispatch(origin, event);
     }
 
     private IllegalStateException confinementBreach(ClusterFsmEvent event) {
@@ -1499,7 +1518,7 @@ public final class LeaderElectionContext {
     /// the executor would stay open and keep running events after the stop.
     private void shutdownInOrder() {
         try {
-            dispatchConfined(new ClusterFsmEvent.Shutdown());
+            dispatchConfined(Option.none(), new ClusterFsmEvent.Shutdown());
         } finally {
             serial.close();
         }

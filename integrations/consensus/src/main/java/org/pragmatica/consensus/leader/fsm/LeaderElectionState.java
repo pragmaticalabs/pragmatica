@@ -27,6 +27,7 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PeerRemovedFromV
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ProposalSettled;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.utils.SharedScheduler;
@@ -88,7 +89,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
 
     /// #3846 round 2: the entry hook the Fsm calls with the lifetime of THIS entry. It builds the entry's
     /// [EpisodeHandle] ([LeaderElectionContext#entryEpisode]) and passes it to [#onEntered]: the handle is received at
-    /// entry, by the hook, and is the only way for a state to reach the serial executor or [Fsm#followUp] from outside
+    /// entry, by the hook, and is the only way for a state to reach the serial executor or [Fsm#dispatch] from outside
     /// the current dispatch frame.
     @Contract
     @Override
@@ -165,7 +166,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             // contract. The hook decides ONE follow-up from its inputs (#3587, `FsmState`): a
             // `LeaderCommitted` for a KV leader to adopt (this state's handler arm always moves to
             // `Led(thatLeader)`, which owns its own timers), else consensus readiness or the poll.
-            kvCommitToAdopt(ctx).onPresent(episode::followUp).onEmpty(() -> advanceOrPoll(episode));
+            kvCommitToAdopt(ctx).onPresent(episode::dispatch).onEmpty(() -> advanceOrPoll(episode));
         }
 
         private void advanceOrPoll(EpisodeHandle episode) {
@@ -174,7 +175,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             // below advances the FSM, as the follow-up of this entry (#3587).
             if (ctx.consensusReadySupplier().get()) {
                 log.debug("Consensus engine reports ready on entry to QuorumWaiting — advancing");
-                episode.followUp(new ConsensusReady());
+                episode.dispatch(new ConsensusReady());
 
                 return;
             }
@@ -271,15 +272,14 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             // `LeaderCommitted` arm always moves to `Led(leader)`, so a second adoption never runs.
             kvCommitToAdopt(ctx).orElse(() -> ctx.currentLeader()
                                                  .map(LeaderCommitted::new))
-                           .onPresent(episode::followUp)
+                           .onPresent(episode::dispatch)
                            .onEmpty(() -> armGraceTimer(episode));
         }
 
         private void armGraceTimer(EpisodeHandle episode) {
             log.info("Entering AwaitingKvSync: deferring leader-proposal for {}ms to absorb KV-sync from peers",
                      ctx.kvSyncGraceDelay().millis());
-            var future = SharedScheduler.schedule(episode.serialized(() -> episode.dispatch(new KvSyncGraceTimeout())),
-                                                  ctx.kvSyncGraceDelay());
+            var future = episode.schedule(new KvSyncGraceTimeout(), ctx.kvSyncGraceDelay());
 
             graceTimeoutFuture.set(future);
         }
@@ -394,8 +394,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         log.info("AwaitingKvSync: KV state still catching up and no committed leader visible yet — waiting another {}ms",
                  ctx.kvSyncGraceDelay().millis());
         waiting.graceTimeoutFuture()
-               .set(SharedScheduler.schedule(episode.serialized(() -> episode.dispatch(new KvSyncGraceTimeout())),
-                                             ctx.kvSyncGraceDelay()));
+               .set(episode.schedule(new KvSyncGraceTimeout(), ctx.kvSyncGraceDelay()));
     }
 
     /// Periodic re-check of (a) consensus readiness AND (b) KV-committed leader. R6: pulls
@@ -559,7 +558,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         /// view written by an earlier event may have dropped that node between the commit's admission and this
         /// transition. The I2 predicate is read here, BEFORE the leader is published, so such a tenure announces
         /// nothing; the hook does not dispatch (`FsmState`, #3587): the loss is this entry's follow-up
-        /// `LeaderOutOfView` ([EpisodeHandle#followUp]), which this tenure handles before any other event, as
+        /// `LeaderOutOfView` ([EpisodeHandle#dispatch]), which this tenure handles before any other event, as
         /// the I2 site's own event ([#holdLeaderToView]).
         /// Cluster mode is exempt: a consensus commit is adopted when absent from the view (FIX 1), and the next view
         /// checks it.
@@ -568,7 +567,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 return false;
             }
 
-            episode.followUp(new LeaderOutOfView(leader));
+            episode.dispatch(new LeaderOutOfView(leader));
 
             return true;
         }
@@ -1475,7 +1474,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// The hook form of [#adoptLeaderFromKvIfPresent] (#3587, `FsmState`): the KV leader to adopt is this entry's
     /// follow-up, delivered after the transition completes.
     private static void followUpKvLeader(LeaderElectionContext ctx, EpisodeHandle episode, long entryBaseline) {
-        electionCommitToAdopt(ctx, entryBaseline).onPresent(episode::followUp);
+        electionCommitToAdopt(ctx, entryBaseline).onPresent(episode::dispatch);
     }
 
     /// The peer-observation timer's pull of an electing node (#3846 C2): [#adoptLeaderFromKvIfPresent] through
@@ -1668,8 +1667,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                  ctx.perRankDelay().millis(),
                  ctx.peerObservationInterval().millis());
 
-        return SharedScheduler.schedule(episode.serialized(() -> episode.dispatch(new ElectionTick())),
-                                        TimeSpan.timeSpan(delayMs).millis());
+        return episode.schedule(new ElectionTick(), TimeSpan.timeSpan(delayMs).millis());
     }
 
     /// Schedules a fresh election tick and stores its `ScheduledFuture` into the supplied holder,
@@ -1684,8 +1682,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         var jitterMs = (long)(ctx.proposalRetryDelay().millis() * (1.0 + ctx.jitterSource().getAsDouble()));
 
         log.debug("Scheduling election tick #{} in {}ms", retry, jitterMs);
-        var future = SharedScheduler.schedule(episode.serialized(() -> episode.dispatch(new ElectionTick())),
-                                              TimeSpan.timeSpan(jitterMs).millis());
+        var future = episode.schedule(new ElectionTick(), TimeSpan.timeSpan(jitterMs).millis());
 
         Option.option(holder.getAndSet(future)).onPresent(prior -> prior.cancel(false));
     }
@@ -1828,20 +1825,16 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         var viewSeq = ctx.nextViewSequence();
 
         log.info("Submitting leader proposal: candidate={}, viewSequence={}, epoch={}", candidate, viewSeq, epoch);
-        var timeoutFuture = SharedScheduler.schedule(episode.serialized(() -> episode.dispatch(new ProposalSettled(candidate,
-                                                                                                                   false,
-                                                                                                                   "timeout@epoch=" + epoch))),
-                                                     ctx.proposalTimeout());
+        var timeoutFuture = episode.schedule(new ProposalSettled(candidate, false, "timeout@epoch=" + epoch),
+                                             ctx.proposalTimeout());
 
         storeProposalTimeoutFuture(owner, timeoutFuture);
-        handler.propose(candidate, viewSeq)
-               .onSuccess(episode.serialized(_ -> episode.dispatch(new ProposalSettled(candidate,
-                                                                                       true,
-                                                                                       "submitted@epoch=" + epoch))))
-               .onFailure(episode.serialized(cause -> episode.dispatch(new ProposalSettled(candidate,
-                                                                                           false,
-                                                                                           cause.message()
-                                                                                          + "@epoch=" + epoch))));
+        episode.onResult(handler.propose(candidate, viewSeq), result -> proposalSettled(candidate, epoch, result));
+    }
+
+    private static ProposalSettled proposalSettled(NodeId candidate, long epoch, Result<?> result) {
+        return result.fold(cause -> new ProposalSettled(candidate, false, cause.message() + "@epoch=" + epoch),
+                           _ -> new ProposalSettled(candidate, true, "submitted@epoch=" + epoch));
     }
 
     /// Stores the proposal-timeout future onto the owning Electing/ReElecting record so that

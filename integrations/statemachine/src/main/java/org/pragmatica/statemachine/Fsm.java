@@ -222,12 +222,6 @@ public final class Fsm<S extends FsmState<S, E>, E> {
         openFrame.get().onPresent(frame -> frame.add(step)).onEmpty(() -> runAndDrain(step));
     }
 
-    /// The same operation as [`#dispatch(Object)`], kept until its callers move to it.
-    @Contract
-    public void followUp(E event) {
-        dispatch(event);
-    }
-
     private void runAndDrain(Step<E> step) {
         Queue<Step<E>> pending = new ArrayDeque<>();
 

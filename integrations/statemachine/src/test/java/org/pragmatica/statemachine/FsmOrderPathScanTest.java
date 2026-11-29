@@ -38,7 +38,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-/// #3846 scan S2 (memo r3 §2.4): the internal order paths of the statemachine. Every call of `dispatch`, `followUp`,
+/// #3846 scan S2 (memo r3 §2.4): the internal order paths of the statemachine. Every call of `dispatch`,
 /// `runAndDrain`, `startStep` and `handleInFrame` in Fsm.java and TransitionRequest.java, keyed by its ENCLOSING
 /// METHOD (never by a line), is an EXACT committed set. A new path into the dispatch frame (a new caller of
 /// `handleInFrame`, which only `startStep` may be; a new caller of `startStep`, which only `runAndDrain` may be; a
@@ -49,21 +49,20 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /// same entry point, must be reported. A scan without its control is not evidence.
 class FsmOrderPathScanTest {
     private static final Path MAIN = Path.of("src/main/java/org/pragmatica/statemachine");
-    private static final Set<String> NAMES = Set.of("dispatch", "followUp", "runAndDrain", "startStep", "handleInFrame");
+    private static final Set<String> NAMES = Set.of("dispatch", "runAndDrain", "startStep", "handleInFrame");
 
     /// Head set at lane L1 (#3846 A1/A4): a step runs only through `runAndDrain` (a top-level dispatch, or one drained
     /// step), which reaches the handler only through `startStep`, the one start check. Entries move only with a change
     /// of the order paths.
     private static final Map<String, Integer> HEAD_SET = Map.of("Fsm:Fsm.dispatch > dispatch", 1,
                                                                 "Fsm:Fsm.dispatch > runAndDrain", 1,
-                                                                "Fsm:Fsm.followUp > dispatch", 1,
                                                                 "Fsm:Fsm.runAndDrain > startStep", 1,
                                                                 "Fsm:Fsm.runRecordingFailure > runAndDrain", 1,
                                                                 "Fsm:Fsm.startStep > handleInFrame", 1,
                                                                 "TransitionRequest:TransitionRequest.transitionTo > dispatch", 1);
 
     @Test
-    void orderPaths_internalCallsOfDispatchFollowUpAndHandleInFrame_equalTheCommittedSet() throws IOException {
+    void orderPaths_internalCallsOfDispatchAndHandleInFrame_equalTheCommittedSet() throws IOException {
         var sources = Map.of("Fsm", Files.readString(MAIN.resolve("Fsm.java")),
                              "TransitionRequest", Files.readString(MAIN.resolve("TransitionRequest.java")));
 

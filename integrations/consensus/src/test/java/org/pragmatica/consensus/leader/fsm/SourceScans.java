@@ -43,28 +43,34 @@ import java.util.TreeSet;
 /// #3846 source scans (memo r3 §2.4 as restated by ruling R1): every scan parses sources with the javac Tree API,
 /// keys each hit by its ENCLOSING METHOD (never by a line) and returns a sorted set the caller asserts EXACTLY.
 ///
-/// - [#sinkHits]: S1. ONE scan over the three sinks of the order (`SerialExecutor.execute`, `Fsm.dispatch`,
-///   `Fsm.followUp`), matched by name over every call and every member reference, whatever the receiver, so an alias
-///   (`var s = serial; s.execute(r)`) and a handler-side `episode::followUp` are hits too. It over-reports on purpose:
-///   it fails closed.
+/// - [#sinkHits]: S1. ONE scan over the two sinks of the order (`SerialExecutor.execute`, `Fsm.dispatch`), matched by
+///   name over every call and every member reference, whatever the receiver, so an alias
+///   (`var s = serial; s.execute(r)`) and a handler-side `episode::dispatch` are hits too. It over-reports on purpose:
+///   it fails closed. (`Fsm.followUp` was the third sink until L2 deleted it: a hook's follow-up is now `dispatch`.)
 /// - [#lifetimeEffects]: S3. `end()`, `schedule(..)`, `scheduleAtFixedRate(..)` whose receiver is not `SharedScheduler`.
-/// - [#hookDispatchers] and [#hookFollowUps]: S4a and S4b, over one file (the leader states).
+/// - [#hookDispatchers] and [#hookHandleDispatches]: S4a and S4b, over one file (the leader states).
 ///
 /// - [#drainerExits]: R1's "not claimed" rows, the calls out of the drainer into code no scan can read.
 ///
 /// The standing assertions are [LeaderSinkScanTest] and [LeaderOrderPathScanTest]; the greps are `scripts/inventory-3846.py`.
 final class SourceScans {
-    /// The three sinks of the order, plus the two in-leader wrappers that reach `Fsm.dispatch` (#3846, lanes C/St/F
+    /// The two sinks of the order, plus the two in-leader wrappers that reach `Fsm.dispatch` (#3846, lanes C/St/F
     /// delete them one by one; their entries leave the committed sets then).
-    static final Set<String> SINKS = Set.of("execute", "dispatch", "followUp", "dispatchConfined", "dispatchSelf");
+    static final Set<String> SINKS = Set.of("execute", "dispatch", "dispatchConfined", "dispatchSelf");
     static final Set<String> LIFETIME_EFFECTS = Set.of("end", "schedule", "scheduleAtFixedRate");
     static final Set<String> HOOKS = Set.of("onEntry", "onEntered", "onExit", "onCasLost");
-    static final Set<String> DISPATCHES = Set.of("dispatch", "dispatchSelf", "dispatchConfined");
+    /// A BARE dispatch: one that does not go through an episode handle (`dispatchSelf`, `dispatchConfined`, or `dispatch`
+    /// on any receiver but the handle, `fsm.dispatch(e)` included). A handle's `dispatch` is bound to its origin, so a hook
+    /// may follow up through it (L2, #3846 A9); a bare one is a free step and no hook may reach it.
+    static final Set<String> BARE_DISPATCHES = Set.of("dispatchSelf", "dispatchConfined");
+    static final Set<String> HANDLE_RECEIVERS = Set.of("episode");
     /// Calls out of the drainer into code the scan cannot read (ruling R1): the message router and the react executor.
     /// Every one is a row of the paths table marked "not claimed". The observer lives inside `Fsm` (statemachine, S2's
     /// scope; production's is `FsmObserver.noop()`), and listeners are reached through `route`.
     static final Set<String> EXITS = Set.of("route", "react");
-    static final String CUT = "serialized";
+    /// The calls whose lambda arguments are tasks of their own (a separate admission): the old `serialized` and the
+    /// handle's `schedule` and `onResult`, which run their event on the drainer later (#3846 A9).
+    static final Set<String> CUTS = Set.of("serialized", "schedule", "onResult");
 
     private SourceScans() {}
 
@@ -125,9 +131,9 @@ final class SourceScans {
         return file.replaceAll(".*/", "") + ":" + call.enclosing() + " > " + shown;
     }
 
-    /// S4a. The hook methods that reach a dispatch (`dispatch`, `dispatchSelf`, `dispatchConfined`), directly or
+    /// S4a. The hook methods that reach a bare dispatch ([#BARE_DISPATCHES], or `dispatch` off the handle), directly or
     /// through a member of D. D is resolved by simple name within the file, conservatively. A lambda passed to
-    /// `serialized(` is a cut: it is a task, a separate admission.
+    /// `serialized(`, `schedule(` or `onResult(` is a cut: it is a task, a separate admission.
     static TreeSet<String> hookDispatchers(String source) {
         var bodies = bodies(source);
         var byName = byName(bodies);
@@ -152,15 +158,21 @@ final class SourceScans {
     private static boolean reachesDispatch(Body body, Set<String> dispatching, Map<String, List<Body>> byName) {
         return body.calls().stream()
                    .filter(call -> !call.cut())
-                   .anyMatch(call -> DISPATCHES.contains(call.name()) || anyDispatching(byName.get(call.name()), dispatching));
+                   .anyMatch(call -> isBareDispatch(call) || anyDispatching(byName.get(call.name()), dispatching));
+    }
+
+    private static boolean isBareDispatch(Call call) {
+        return BARE_DISPATCHES.contains(call.name())
+               || call.name().equals("dispatch") && !HANDLE_RECEIVERS.contains(call.receiver());
     }
 
     private static boolean anyDispatching(List<Body> callees, Set<String> dispatching) {
         return callees != null && callees.stream().anyMatch(b -> dispatching.contains(b.key()));
     }
 
-    /// S4b. The `followUp` sites reachable from a hook body through the same walk. Key: `Enclosing > followUp`.
-    static TreeMap<String, Integer> hookFollowUps(String source) {
+    /// S4b. The handle-dispatch sites (`episode.dispatch`, `episode::dispatch`) reachable from a hook body through the
+    /// same walk: a hook's follow-up. Key: `Enclosing > dispatch`.
+    static TreeMap<String, Integer> hookHandleDispatches(String source) {
         var bodies = bodies(source);
         var byName = byName(bodies);
         var visited = new HashSet<String>();
@@ -177,8 +189,8 @@ final class SourceScans {
                 if (call.cut()) {
                     continue;
                 }
-                if (call.name().equals("followUp")) {
-                    hits.merge(body.key() + " > followUp", 1, Integer::sum);
+                if (call.name().equals("dispatch") && HANDLE_RECEIVERS.contains(call.receiver())) {
+                    hits.merge(body.key() + " > dispatch", 1, Integer::sum);
                 }
                 queue.addAll(byName.getOrDefault(call.name(), List.of()));
             }
@@ -288,7 +300,7 @@ final class SourceScans {
             }
             current.calls().add(new Call(current.key(), name, receiverOf(select), cut > 0));
             scan(select, unused);
-            return scanArguments(node, name.equals(CUT), unused);
+            return scanArguments(node, CUTS.contains(name), unused);
         }
 
         private Void scanArguments(MethodInvocationTree node, boolean isCut, Void unused) {

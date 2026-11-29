@@ -22,27 +22,31 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// - S3 lifetime effects: `end()`, `schedule(..)` and `scheduleAtFixedRate(..)` in leader main whose receiver is not
 ///   `SharedScheduler`. Head set: empty.
-/// - S4a: no hook body (`onEntry`, `onEntered`, `onExit`, `onCasLost`) reaches a dispatch. Head set: empty (computed by
-///   lane A: the memo's [unverified] is now a measured empty set).
-/// - S4b: the `followUp` sites reachable from hook bodies. Head set: FIVE, not the memo's three (r3846p F1): the memo
-///   missed the `episode::followUp` member references in `AwaitingKvSync.onEntered` and `followUpKvLeader`.
+/// - S4a: no hook body (`onEntry`, `onEntered`, `onExit`, `onCasLost`) reaches a BARE dispatch: `dispatchSelf`,
+///   `dispatchConfined`, or `dispatch` on anything but the episode handle (`fsm.dispatch(e)`). Head set: empty (computed
+///   by lane A: the memo's [unverified] is now a measured empty set). L2 (#3846 A9): a hook's follow-up is its handle's
+///   `dispatch`, bound to the entry's origin, so the handle's own `dispatch` is not a bare one; the `schedule` and
+///   `onResult` lambdas are cuts, like `serialized`, because their event runs later as a task of its own.
+/// - S4b: the handle-`dispatch` sites reachable from hook bodies (the hook follow-ups, `Fsm.followUp` before L2). Head
+///   set: FIVE, not the memo's three (r3846p F1): the memo missed the `episode::dispatch` member references in
+///   `AwaitingKvSync.onEntered` and `followUpKvLeader`.
 class LeaderOrderPathScanTest {
     private static final Path LEADER_MAIN = Path.of("src/main/java/org/pragmatica/consensus/leader");
     private static final Path STATE = LEADER_MAIN.resolve("fsm/LeaderElectionState.java");
 
-    private static final Map<String, Integer> HOOK_FOLLOW_UPS = Map.of("LeaderElectionState.AwaitingKvSync.onEntered > followUp", 1,
-                                                                       "LeaderElectionState.Led.leftTheViewOnLocalEntry > followUp", 1,
-                                                                       "LeaderElectionState.QuorumWaiting.advanceOrPoll > followUp", 1,
-                                                                       "LeaderElectionState.QuorumWaiting.onEntered > followUp", 1,
-                                                                       "LeaderElectionState.followUpKvLeader > followUp", 1);
+    private static final Map<String, Integer> HOOK_HANDLE_DISPATCHES = Map.of("LeaderElectionState.AwaitingKvSync.onEntered > dispatch", 1,
+                                                                       "LeaderElectionState.Led.leftTheViewOnLocalEntry > dispatch", 1,
+                                                                       "LeaderElectionState.QuorumWaiting.advanceOrPoll > dispatch", 1,
+                                                                       "LeaderElectionState.QuorumWaiting.onEntered > dispatch", 1,
+                                                                       "LeaderElectionState.followUpKvLeader > dispatch", 1);
 
     private static final String FIXTURE = """
         class S {
             void onEntry() { helper(); }
             void helper() { dispatchSelf(e); }
             void onEntered() { serialized(() -> dispatchSelf(e)); }
-            void onExit() { episode.followUp(e); }
-            void onCasLost() { opt.onPresent(episode::followUp); }
+            void onExit() { episode.dispatch(e); }
+            void onCasLost() { opt.onPresent(episode::dispatch); }
         }
         """;
 
@@ -70,8 +74,8 @@ class LeaderOrderPathScanTest {
     }
 
     @Test
-    void hookFollowUps_theSitesReachableFromHookBodies_equalTheCommittedFive() throws IOException {
-        assertThat(SourceScans.hookFollowUps(Files.readString(STATE))).containsExactlyInAnyOrderEntriesOf(HOOK_FOLLOW_UPS);
+    void hookHandleDispatches_theSitesReachableFromHookBodies_equalTheCommittedFive() throws IOException {
+        assertThat(SourceScans.hookHandleDispatches(Files.readString(STATE))).containsExactlyInAnyOrderEntriesOf(HOOK_HANDLE_DISPATCHES);
     }
 
     @Test
@@ -85,8 +89,25 @@ class LeaderOrderPathScanTest {
     }
 
     @Test
-    void control_aFollowUpInAnOnExitAndInAnOnCasLostMemberReference_areReported() {
-        assertThat(new TreeMap<>(SourceScans.hookFollowUps(FIXTURE))).containsOnlyKeys("S.onExit > followUp", "S.onCasLost > followUp");
+    void control_aHookWhoseScheduleOrOnResultLambdaDispatches_isNotReported() {
+        var cut = "class S { void onEntered() { episode.onResult(p, r -> dispatchSelf(e)); } void onExit() { episode.schedule(dispatchSelf(e), d); } }";
+        var uncut = "class S { void onEntered() { episode.map(r -> dispatchSelf(e)); } }";
+
+        assertThat(SourceScans.hookDispatchers(cut)).doesNotContain("S.onEntered", "S.onExit");
+        assertThat(SourceScans.hookDispatchers(uncut)).contains("S.onEntered");
+    }
+
+    @Test
+    void control_aHandleDispatchInAnOnExitAndInAnOnCasLostMemberReference_areReportedAsFollowUps_notAsBareDispatches() {
+        assertThat(new TreeMap<>(SourceScans.hookHandleDispatches(FIXTURE))).containsOnlyKeys("S.onExit > dispatch", "S.onCasLost > dispatch");
+        assertThat(SourceScans.hookDispatchers(FIXTURE)).doesNotContain("S.onExit", "S.onCasLost");
+    }
+
+    @Test
+    void control_aBareFsmDispatchInAHook_isReported() {
+        var fixture = "class S { void onExit() { fsm.dispatch(e); } void onCasLost() { helper(); } void helper() { fsm.dispatch(e); } }";
+
+        assertThat(SourceScans.hookDispatchers(fixture)).contains("S.onExit", "S.onCasLost");
     }
 
     @Test
@@ -94,6 +115,15 @@ class LeaderOrderPathScanTest {
         var source = Files.readString(STATE);
         var planted = source.substring(0, source.lastIndexOf('}'))
                       + "\n    void onExit(Object e) { dispatchSelf(e); }\n}\n";
+
+        assertThat(SourceScans.hookDispatchers(planted)).contains("LeaderElectionState.onExit");
+    }
+
+    @Test
+    void control_aPlantedBareFsmDispatchFromAHookInTheRealStateSource_turnsS4aRed() throws IOException {
+        var source = Files.readString(STATE);
+        var planted = source.substring(0, source.lastIndexOf('}'))
+                      + "\n    void onExit(Object e) { fsm.dispatch(e); }\n}\n";
 
         assertThat(SourceScans.hookDispatchers(planted)).contains("LeaderElectionState.onExit");
     }

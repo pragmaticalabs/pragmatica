@@ -590,8 +590,8 @@ class FsmTest {
         @Override
         public void onEntry() {
             switch (name) {
-                case "OPEN" -> ctx.fsm.followUp(new DoorEvent.Close());
-                case "CLOSED" -> ctx.fsm.followUp(new DoorEvent.Lock());
+                case "OPEN" -> ctx.fsm.dispatch(new DoorEvent.Close());
+                case "CLOSED" -> ctx.fsm.dispatch(new DoorEvent.Lock());
                 default -> {}
             }
         }
@@ -653,7 +653,7 @@ class FsmTest {
         var harness = followUpHarness(holder);
         var ctx = holder[0];
 
-        harness.fsm().followUp(new DoorEvent.Lock());
+        harness.fsm().dispatch(new DoorEvent.Lock());
         assertThat(harness.transitions()).containsExactly(new FsmTestHarness.Transition<>(ctx.closed, ctx.locked));
     }
 }
