@@ -59,6 +59,13 @@ class LeaderAuthorityCensusTest {
                                                       "LeaderElectionContext.NODE_LIFETIME",
                                                       "LeaderElectionContext.NEVER",
                                                       "LeaderElectionContext.EpisodeHandle.identity",
+                                                      // #3846 L2: the handle's origin, a private final field set once by the private constructor
+                                                      // (the node lifetime or the entry's lifetime, or none): a handle never changes it, and it is
+                                                      // not a grant: `dispatchIfLive` only compares it with the current lifetime.
+                                                      "LeaderElectionContext.EpisodeHandle.origin",
+                                                      // #3846 L2: the one already-ended lifetime a missing identity's handle carries: a private
+                                                      // static final built once by `endedLifetime()`; it is an ended lifetime, so it runs nothing.
+                                                      "LeaderElectionContext.ENDED",
                                                       "LeaderElectionContext.Entry.lifetime",
                                                       // holds source 4, the one grant
                                                       "LeaderManager.FsmBackedLeaderManager.inbound",

@@ -16,12 +16,14 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #3846 scan S1, restated over the SINKS (ruling R1): the three ways to move the leader order, found by NAME in every
-/// call and every member reference of leader main (`episode::followUp` included, whatever the receiver, so an alias is a
+/// #3846 scan S1, restated over the SINKS (ruling R1): the two ways to move the leader order, found by NAME in every
+/// call and every member reference of leader main (`episode::dispatch` included, whatever the receiver, so an alias is a
 /// hit too), keyed by the ENCLOSING METHOD, never by a line:
 /// - `SerialExecutor.execute` (Ctx's `serial`),
-/// - `Fsm.dispatch`,
-/// - `Fsm.followUp`.
+/// - `dispatch` (`Fsm.dispatch`, and `EpisodeHandle.dispatch`, which reaches the FSM only through `dispatchIfLive`).
+///
+/// `Fsm.followUp` and `EpisodeHandle.followUp` are deleted (#3846 L2): a hook's follow-up is `EpisodeHandle.dispatch`,
+/// which queues as the running step's follow-up on the drainer and throws off it.
 ///
 /// The scan over-reports on purpose (fails closed): a new method that reaches a sink is a new key, and a new key needs a
 /// row of the memo's paths table before this set changes. Each sink clause has its own control, planted through the same
@@ -36,41 +38,35 @@ class LeaderSinkScanTest {
     private static final String CTX_KEY = "LeaderElectionContext.java:LeaderElectionContext.";
     private static final String STATE_KEY = "LeaderElectionState.java:LeaderElectionState.";
 
-    /// Head set. `serial.execute`: EpisodeHandle.serialized x2, Inbound.serially, Inbound.stop, submitInOrder (r3846p F3).
-    /// `fsm.dispatch`: dispatchConfined only. `followUp`: the five hook sites of r3846p F1 plus `fsm.followUp` in
-    /// followUpIfLive. Entries left with lanes C, St and F. Lane F: `dispatchTransportView > dispatch` is the node lifetime's
-    /// own handle (`nodeLifetime.dispatch`, the same `EpisodeHandle.dispatch` shape as the State rows), no longer a wrapper row.
-    /// Lane C2 adds `LeaderPreVote.verdict > dispatch`: the scan reads call names, and that call is `EpisodeHandle.dispatch` (the
-    /// suspicion handle's own route, which reaches the FSM only through `dispatchIfLive`, a WRAPPER_SET row), not `Fsm.dispatch`.
-    /// L0 (#3846 C2/C3) adds `adoptElectionCommitFromKv > dispatch` and `adoptOrPropose > dispatch`: the electing pulls,
-    /// both `EpisodeHandle.dispatch` through `electionCommitToAdopt`; `adoptLeaderFromKvIfPresent` stays for the waiting poll.
-    /// Lane St's calls through the episode in scope (`handlerEpisode(tx)`, `entryEpisode`) are the same shape and joined this set the
-    /// same way: the ten `LeaderElectionState` rows are `EpisodeHandle.dispatch`, which reaches the FSM only through `dispatchIfLive`.
-    private static final Map<String, Integer> SINK_SET = Map.ofEntries(Map.entry(CTX_KEY + "EpisodeHandle.serialized > execute", 2),
+    /// Head set at #3846 L2. `serial.execute`: EpisodeHandle.serialized, EpisodeHandle.enqueue (the handle's one entry for a
+    /// timer or promise result, reached through `schedule` and `onResult`), Inbound.serially, Inbound.stop, submitInOrder.
+    /// `dispatch`: `dispatchConfined` (the one `Fsm.dispatch`), `EpisodeHandle.enqueue` and the node lifetime's
+    /// `dispatchTransportView` (both `EpisodeHandle.dispatch` shape), and the `LeaderElectionState` / `LeaderPreVote` rows,
+    /// all `EpisodeHandle.dispatch`: the five hook sites that were `followUp` before L2 (`AwaitingKvSync.onEntered`,
+    /// `Led.leftTheViewOnLocalEntry`, `QuorumWaiting.advanceOrPoll` and `.onEntered`, `followUpKvLeader`) and the
+    /// electing and polling pulls. The grace, election-tick, staircase and proposal-result rows of the pre-L2 set are gone:
+    /// their timers and results enter through `EpisodeHandle.schedule`/`onResult`, whose only sink is `enqueue`.
+    private static final Map<String, Integer> SINK_SET = Map.ofEntries(Map.entry(CTX_KEY + "EpisodeHandle.enqueue > dispatch", 1),
+                                                                       Map.entry(CTX_KEY + "EpisodeHandle.enqueue > execute", 1),
+                                                                       Map.entry(CTX_KEY + "EpisodeHandle.serialized > execute", 1),
                                                                        Map.entry(CTX_KEY + "Inbound.serially > execute", 1),
                                                                        Map.entry(CTX_KEY + "Inbound.stop > execute", 1),
                                                                        Map.entry(CTX_KEY + "submitInOrder > execute", 1),
                                                                        Map.entry(CTX_KEY + "dispatchConfined > dispatch", 1),
                                                                        Map.entry(CTX_KEY + "dispatchTransportView > dispatch", 1),
-                                                                       Map.entry(CTX_KEY + "followUpIfLive > followUp", 1),
-                                                                       Map.entry(STATE_KEY + "AwaitingKvSync.onEntered > followUp", 1),
-                                                                       Map.entry(STATE_KEY + "Led.leftTheViewOnLocalEntry > followUp", 1),
-                                                                       Map.entry(STATE_KEY + "QuorumWaiting.advanceOrPoll > followUp", 1),
-                                                                       Map.entry(STATE_KEY + "QuorumWaiting.onEntered > followUp", 1),
-                                                                       Map.entry(STATE_KEY + "followUpKvLeader > followUp", 1),
                                                                        Map.entry("LeaderPreVote.java:LeaderPreVote.verdict > dispatch", 1),
-                                                                       Map.entry(STATE_KEY + "AwaitingKvSync.armGraceTimer > dispatch", 1),
+                                                                       Map.entry(STATE_KEY + "AwaitingKvSync.onEntered > dispatch", 1),
+                                                                       Map.entry(STATE_KEY + "Led.leftTheViewOnLocalEntry > dispatch", 1),
+                                                                       Map.entry(STATE_KEY + "QuorumWaiting.advanceOrPoll > dispatch", 1),
+                                                                       Map.entry(STATE_KEY + "QuorumWaiting.onEntered > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "adoptElectionCommitFromKv > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "adoptLeaderFromKvIfPresent > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "adoptOrPropose > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "checkLeaderLease > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "electLocallyOnTick > dispatch", 1),
+                                                                       Map.entry(STATE_KEY + "followUpKvLeader > dispatch", 1),
                                                                        Map.entry(STATE_KEY + "holdLeaderToView > dispatch", 1),
-                                                                       Map.entry(STATE_KEY + "pollConsensusAndKv > dispatch", 1),
-                                                                       Map.entry(STATE_KEY + "rearmGrace > dispatch", 1),
-                                                                       Map.entry(STATE_KEY + "scheduleElectionTickInto > dispatch", 1),
-                                                                       Map.entry(STATE_KEY + "scheduleStaircaseFirstTick > dispatch", 1),
-                                                                       Map.entry(STATE_KEY + "sendProposal > dispatch", 3));
+                                                                       Map.entry(STATE_KEY + "pollConsensusAndKv > dispatch", 1));
 
     /// The in-leader wrappers that reach `Fsm.dispatch` (memo S1(b)); lanes C, St and F delete them one by one (lane C1 adds `dispatchIfLive`, the handle's own route, INV-E P3).
     private static final Map<String, Integer> WRAPPER_SET = Map.ofEntries(Map.entry(CTX_KEY + "shutdownInOrder > dispatchConfined", 1),
@@ -123,18 +119,18 @@ class LeaderSinkScanTest {
     }
 
     @Test
-    void control_aPlantedFollowUpOnTheFsm_isReported() throws IOException {
-        var planted = planted("void rawFollowUp(ClusterFsmEvent e) { fsm.followUp(e); }");
+    void control_aPlantedBareDispatchOnAHandle_isReported() throws IOException {
+        var planted = planted("void bareDispatch(EpisodeHandle h, ClusterFsmEvent e) { h.dispatch(e); }");
 
-        assertThat(sinks(planted)).containsEntry(CTX_KEY + "rawFollowUp > followUp", 1)
+        assertThat(sinks(planted)).containsEntry(CTX_KEY + "bareDispatch > dispatch", 1)
                                   .hasSize(SINK_SET.size() + 1);
     }
 
     @Test
-    void control_aPlantedFollowUpMemberReference_isReported() throws IOException {
-        var planted = planted("void viaRef(java.util.Optional<ClusterFsmEvent> o, EpisodeHandle h) { o.ifPresent(h::followUp); }");
+    void control_aPlantedBareDispatchMemberReference_isReported() throws IOException {
+        var planted = planted("void viaRef(java.util.Optional<ClusterFsmEvent> o, EpisodeHandle h) { o.ifPresent(h::dispatch); }");
 
-        assertThat(sinks(planted)).containsEntry(CTX_KEY + "viaRef > followUp", 1);
+        assertThat(sinks(planted)).containsEntry(CTX_KEY + "viaRef > dispatch", 1);
     }
 
     @Test
@@ -146,7 +142,7 @@ class LeaderSinkScanTest {
     }
 
     private static Map<String, Integer> sinks(Map<String, String> sources) {
-        return only(SourceScans.sinkHits(sources), "execute", "dispatch", "followUp");
+        return only(SourceScans.sinkHits(sources), "execute", "dispatch");
     }
 
     private static Map<String, Integer> wrappers(Map<String, String> sources) {

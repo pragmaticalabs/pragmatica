@@ -89,13 +89,13 @@ class LeaderTripwireRowsTest {
                         "static void arm(LeaderManager.FsmBackedLeaderManager manager) { manager.fsm().current().onEntry(OwnerLifetime.ownerLifetime()); }",
                         CONTROL_MANAGER_CONTEXT, "method fsm()"),
         TripwireRow.row("K15a", "F", HEAD,
-                        "static void arm(LeaderElectionContext ctx, " + EVENT + " event) { ctx.dispatchConfined(event); }",
+                        "static void arm(LeaderElectionContext ctx, " + EVENT + " event) { ctx.dispatchConfined(org.pragmatica.lang.Option.none(), event); }",
                         CONTROL_CURRENT, "dispatchConfined", "has private access in"),
         TripwireRow.row("K21", "F", HEAD,
                         "static LeaderElectionContext.EpisodeHandle arm(LeaderElectionContext ctx) { return ctx.unentered(); }",
                         CONTROL_CURRENT, "method unentered()"),
         TripwireRow.row("K23a", "F", HEAD,
-                        "static Runnable arm(LeaderElectionContext ctx, " + EVENT + " event) { return () -> ctx.dispatchConfined(event); }",
+                        "static Runnable arm(LeaderElectionContext ctx, " + EVENT + " event) { return () -> ctx.dispatchConfined(org.pragmatica.lang.Option.none(), event); }",
                         CONTROL_CURRENT, "dispatchConfined", "has private access in"));
 
     private static Stream<Named<TripwireRow>> laneRows(String lane) {
