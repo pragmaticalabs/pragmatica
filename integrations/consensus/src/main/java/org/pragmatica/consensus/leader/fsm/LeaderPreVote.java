@@ -14,8 +14,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionContext.EpisodeIdentity;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionContext.EpisodeHandle;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderDoubtConfirmed;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PreVoteRetryDue;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PreVoteRoundDue;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteRequest;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteResponse;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
@@ -23,7 +25,6 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.lang.utils.SharedScheduler;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -93,25 +94,29 @@ public final class LeaderPreVote {
     }
 
     /// One suspicion of one leader: either a round is open (`asking`) or the follower is backing off before
-    /// the next round. Guarded by the enclosing [`LeaderPreVote`].
+    /// the next round. Guarded by the enclosing [`LeaderPreVote`]. `led` is the handle of the `Led` entry that suspects
+    /// (#3846 A13): the two timers and the verdict go through it, so each takes effect only while that entry is current.
     private static final class Episode {
         final NodeId leader;
+        final EpisodeHandle led;
         long round;
         boolean asking;
         Set<NodeId> vouching = new HashSet<>();
         Set<NodeId> doubting = new HashSet<>();
         Option<ScheduledFuture<?>> timer = none();
 
-        Episode(NodeId leader) {
+        Episode(NodeId leader, EpisodeHandle led) {
             this.leader = leader;
+            this.led = led;
         }
     }
 
-    /// The follower suspects `leader`. Idempotent per leader: a second suspicion while an episode for the
+    /// The follower suspects `leader`; `led` is the handle of the `Led` entry that suspects, which the episode keeps
+    /// for its timers and its verdict. Idempotent per leader: a second suspicion while an episode for the
     /// same leader is live (a repeated `LeaderSilent`, a `NodeGone` after one) changes nothing.
     @Contract
-    public void suspect(NodeId leader) {
-        beginEpisode(leader).run();
+    public void suspect(NodeId leader, EpisodeHandle led) {
+        beginEpisode(leader, led).run();
     }
 
     /// Ends the live episode about `leader` (the follower left that `Led` tenure). Scoped to the leader: a
@@ -158,13 +163,13 @@ public final class LeaderPreVote {
                                                      healthy)));
     }
 
-    private synchronized Runnable beginEpisode(NodeId leader) {
+    private synchronized Runnable beginEpisode(NodeId leader, EpisodeHandle led) {
         if (episode.filter(e -> e.leader.equals(leader)).isPresent()) {
             return NO_EFFECT;
         }
 
         cancelLocked();
-        var started = new Episode(leader);
+        var started = new Episode(leader, led);
 
         episode = some(started);
 
@@ -199,9 +204,7 @@ public final class LeaderPreVote {
         current.vouching = new HashSet<>();
         current.doubting = new HashSet<>(Set.of(ctx.self()));
         stopTimer(current);
-        current.timer = some(SharedScheduler.schedule(ctx.suspicionEpisode(new Suspicion(current))
-                                                         .serialized(() -> onRoundTimeout(current, round)),
-                                                      timeout));
+        current.timer = some(current.led.schedule(new PreVoteRoundDue(current.leader, round), timeout));
         log.info("Leader pre-vote round {}: {} lost its view of leader {}, asking {} voter(s) whether they still see it",
                  round,
                  ctx.self(),
@@ -281,15 +284,19 @@ public final class LeaderPreVote {
         return () -> verdict(current, leader);
     }
 
-    /// #3846 INV-E: the verdict goes through the suspicion handle, so it is admitted only while `current` is still this
-    /// pre-vote's live episode, and it is dispatched BEFORE the episode ends: `proceed` leaves the episode in place. The
-    /// episode ends in the `finally`, so a throwing dispatch still returns the pre-vote to idle for that leader (the next
-    /// `suspect(leader)` opens a new episode) and the throw propagates unchanged, as it does today.
+    /// #3846 INV-E, D2: the verdict goes through the `Led` entry's handle (`current.led`), so it is admitted only while that
+    /// entry is current, and only while `current` is still this pre-vote's live episode; it is dispatched BEFORE the
+    /// episode ends: `proceed` leaves the episode in place. The episode ends in the `finally`, so a throwing dispatch still
+    /// returns the pre-vote to idle for that leader (the next `suspect(leader)` opens a new episode) and the throw
+    /// propagates unchanged. A verdict from inside a step (the retry's, when the electorate shrank to the asker) is
+    /// deferred by the Fsm until the step returns ([org.pragmatica.statemachine.Fsm]), so the episode has ended by then.
     private Unit verdict(Episode current, NodeId leader) {
-        try {
-            ctx.suspicionEpisode(new Suspicion(current)).dispatch(new LeaderDoubtConfirmed(leader));
-        } finally {
-            endEpisode(current);
+        if (isLive(current)) {
+            try {
+                current.led.dispatch(new LeaderDoubtConfirmed(leader));
+            } finally {
+                endEpisode(current);
+            }
         }
 
         return Unit.unit();
@@ -315,9 +322,7 @@ public final class LeaderPreVote {
                  current.doubting.size(),
                  current.vouching.size(),
                  ctx.electorate().size());
-        current.timer = some(SharedScheduler.schedule(ctx.suspicionEpisode(new Suspicion(current))
-                                                         .serialized(() -> onRetry(current)),
-                                                      retryDelay()));
+        current.timer = some(current.led.schedule(new PreVoteRetryDue(current.leader, round), retryDelay()));
 
         return NO_EFFECT;
     }
@@ -326,25 +331,35 @@ public final class LeaderPreVote {
         return TimeSpan.timeSpan((long)(ctx.proposalRetryDelay().millis() * (1.0 + ctx.jitterSource().getAsDouble()))).millis();
     }
 
-    private void onRoundTimeout(Episode current, long round) {
-        timeoutEffect(current, round).run();
+    /// The round timer's step ([PreVoteRoundDue]): refrain, if the round it was armed for is still the one asking.
+    @Contract
+    public void onRoundTimeout(NodeId leader, long round) {
+        timeoutEffect(leader, round).run();
     }
 
-    private synchronized Runnable timeoutEffect(Episode current, long round) {
-        return isLive(current) && current.asking && current.round == round
-               ? refrain(current)
-               : NO_EFFECT;
+    private synchronized Runnable timeoutEffect(NodeId leader, long round) {
+        return episode.filter(e -> e.leader.equals(leader)
+                                   && e.asking
+                                   && e.round == round)
+                      .map(this::refrain)
+                      .or(NO_EFFECT);
     }
 
-    private void onRetry(Episode current) {
-        retryEffect(current).run();
+    /// The retry timer's step ([PreVoteRetryDue]): open the next round if the follower still suspects the leader.
+    @Contract
+    public void onRetry(NodeId leader, long round) {
+        retryEffect(leader, round).run();
     }
 
-    private synchronized Runnable retryEffect(Episode current) {
-        if (!isLive(current) || current.asking) {
-            return NO_EFFECT;
-        }
+    private synchronized Runnable retryEffect(NodeId leader, long round) {
+        return episode.filter(e -> e.leader.equals(leader)
+                                   && !e.asking
+                                   && e.round == round)
+                      .map(this::retry)
+                      .or(NO_EFFECT);
+    }
 
+    private Runnable retry(Episode current) {
         if (stillSuspected(current.leader)) {
             return openRound(current);
         }
@@ -352,26 +367,6 @@ public final class LeaderPreVote {
         cancelLocked();
 
         return NO_EFFECT;
-    }
-
-    /// #3846: the suspicion episode as the identity its timers carry into the serial executor. Read there, so it takes the
-    /// lock like every other read of `episode`. A permitted implementation of the sealed [EpisodeIdentity]; only this class
-    /// builds one. The anchor: it is live only for the pre-vote the context installed ([LeaderElectionContext#preVote]), so
-    /// a pre-vote built over the node's context by other in-package code mints Suspicions that are never live: its timers
-    /// and its verdict are refused (K24).
-    final class Suspicion implements EpisodeIdentity {
-        private final Episode current;
-
-        private Suspicion(Episode current) {
-            this.current = current;
-        }
-
-        @Override
-        public boolean isLive() {
-            return ctx.preVote()
-                      .filter(installed -> installed == LeaderPreVote.this)
-                      .isPresent() && LeaderPreVote.this.isLive(current);
-        }
     }
 
     private synchronized boolean isLive(Episode current) {

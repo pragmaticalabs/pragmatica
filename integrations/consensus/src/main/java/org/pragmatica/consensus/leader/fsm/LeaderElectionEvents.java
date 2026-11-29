@@ -110,6 +110,14 @@ public final class LeaderElectionEvents {
     /// swapped, follower left `Led`) is discarded rather than deposing the new leader.
     public record LeaderDoubtConfirmed(NodeId leader) implements ClusterFsmEvent {}
 
+    /// The round timer of the pre-vote (A13, #3846): the step the timer of a round makes. The arm refrains only while the
+    /// `Led` entry that armed the timer is current (the Fsm start check) and the round it names is still the one asking.
+    record PreVoteRoundDue(NodeId leader, long round) implements ClusterFsmEvent {}
+
+    /// The retry timer of the pre-vote (A13, #3846): the step the back-off timer makes. The arm opens the next round only
+    /// while the `Led` entry that armed the timer is current and the episode it names is still backing off.
+    record PreVoteRetryDue(NodeId leader, long round) implements ClusterFsmEvent {}
+
     /// A view-free removal of one peer from the stored topology (#3044): the observer saw `node` fail but carries no
     /// sequenced view, so it removes exactly that node and never adds one. It is not fenced and never stale; the
     /// storage keeps the view when the node is absent, is this node itself, or is the last node left (see

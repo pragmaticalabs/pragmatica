@@ -547,7 +547,9 @@ public interface LeaderManager {
             if (!context.isEligible(leader)) {
                 return;
             }
-
+            // S9 (#3846 L3b2): every FSM state with a LeaderCommitted arm observes the carried sequence itself; this call stays
+            // for the two states that have no arm (Dormant, whose model row D_Push drops the commit, and Stopped), whose
+            // baseline the push boundary has always advanced. Delete it only with an observation arm in both (ruling).
             context.observeViewSequence(viewSequence);
             // Carry the committed sequence on the event so the `Led` swap fence (FIX 2) can reject
             // a later-arriving lower-sequence commit. The sequence-less `onLeaderCommitted(leader)`

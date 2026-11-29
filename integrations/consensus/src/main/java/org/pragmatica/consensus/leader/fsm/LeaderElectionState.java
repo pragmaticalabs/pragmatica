@@ -27,6 +27,8 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaseCheckDue;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ObservationDue;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PeerRemovedFromView;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PollDue;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PreVoteRetryDue;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PreVoteRoundDue;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ProposalSettled;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ViewReassertDue;
 import org.pragmatica.lang.Contract;
@@ -237,7 +239,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case ClusterFsmEvent.NodeAdded na -> storeView(ctx, episode, na);
                 case ClusterFsmEvent.NodeGone ng -> storeView(ctx, episode, ng);
                 case PeerRemovedFromView removed -> storeRemoval(ctx, episode, removed);
-                case LeaderCommitted lc -> adoptLeaderUnconditionally(ctx, lc, "QuorumWaiting", tx);
+                case LeaderCommitted lc -> adoptPushedLeader(ctx, lc, "QuorumWaiting", tx);
                 default -> tx.ignore();
             }
         }
@@ -321,7 +323,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             switch (event) {
                 case LeaderElectionEvents.PassiveDirectory directory -> tx.transitionTo(new Passive(ctx,
                                                                                                     directory.members()));
-                case LeaderCommitted lc -> adoptLeaderUnconditionally(ctx, lc, "AwaitingKvSync", tx);
+                case LeaderCommitted lc -> adoptPushedLeader(ctx, lc, "AwaitingKvSync", tx);
                 case KvSyncGraceTimeout _ -> graceTimeoutFallthrough(ctx, episode, tx, this);
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.quorumLost());
                 case ClusterFsmEvent.Shutdown _ -> tx.transitionTo(ctx.stopped());
@@ -622,6 +624,8 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case LeaderSilent ls -> handleLeaderSilentInLed(ctx, this, ls, tx);
                 case LeaseCheckDue _ -> tx.handle(() -> checkLeaderLease(this, episode));
                 case LeaderDoubtConfirmed dc -> handleLeaderDoubtConfirmedInLed(ctx, this, dc, tx);
+                case PreVoteRoundDue due -> handlePreVoteRoundDue(ctx, due, tx);
+                case PreVoteRetryDue due -> handlePreVoteRetryDue(ctx, due, tx);
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.quorumLost());
                 case ClusterFsmEvent.Shutdown _ -> tx.transitionTo(ctx.stopped());
                 // External LeaderChange is informational — canonical leader lives in our Led
@@ -824,8 +828,38 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                         && ctx.isEligible(led.leader())
                         && ctx.electorate()
                               .size() > 1)
-           .onPresent(preVote -> tx.handle(() -> preVote.suspect(led.leader())))
+           .onPresent(preVote -> suspectThrough(ctx, led, preVote, tx))
            .onEmpty(() -> tx.transitionTo(ctx.reElecting(suspect)));
+    }
+
+    /// The suspicion goes to the pre-vote with this `Led` entry's handle (#3846 A13): the pre-vote's timers and verdict go
+    /// through it, so they take effect only while this entry is current. The handle is taken here, inside the dispatch
+    /// frame of `tx`.
+    private static void suspectThrough(LeaderElectionContext ctx,
+                                       Led led,
+                                       LeaderPreVote preVote,
+                                       TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        var episode = ctx.handlerEpisode(tx);
+
+        tx.handle(() -> preVote.suspect(led.leader(), episode));
+    }
+
+    /// The pre-vote's round timer fired (A13, #3846): the step runs only while the `Led` entry that suspected is current.
+    private static void handlePreVoteRoundDue(LeaderElectionContext ctx,
+                                              PreVoteRoundDue event,
+                                              TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        tx.handle(() -> ctx.preVote()
+                           .onPresent(preVote -> preVote.onRoundTimeout(event.leader(),
+                                                                        event.round())));
+    }
+
+    /// The pre-vote's retry timer fired (A13, #3846): the step runs only while the `Led` entry that suspected is current.
+    private static void handlePreVoteRetryDue(LeaderElectionContext ctx,
+                                              PreVoteRetryDue event,
+                                              TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        tx.handle(() -> ctx.preVote()
+                           .onPresent(preVote -> preVote.onRetry(event.leader(),
+                                                                 event.round())));
     }
 
     /// A majority of the electorate doubts the leader. Honoured only for the tenure it was asked about and
@@ -852,7 +886,9 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// ```tla LeaderAdmission:V_PushLed
     /// \* Led: a commit of another leader is a swap iff its sequence advances past the adopted one (FIX 2, so an older
     /// \* one is fenced); adopted when absent from the view (FIX 1), so no view checked it yet. The swap records its
-    /// \* sequence through recordAdoptedSequence with "adseq" (#3588 finding A); rc6 set the commit's own sequence.
+    /// \* sequence through recordAdoptedSequence with "adseq" (#3588 finding A); rc6 set the commit's own sequence. The arm
+    /// \* observes the carried sequence first (#3846 S9: max-merge, so PushStep's obsSeq' already covers it) and the idempotent
+    /// \* replay return comes after that observation.
     /// V_PushLed(r) == /\ st = "led"
     ///                 /\ PushStep(r)
     ///                 /\ IF r[1] # leader /\ r[2] > adSeq
@@ -865,6 +901,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                                                    NodeId currentLeader,
                                                    LeaderCommitted event,
                                                    TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        observeCarriedSequence(ctx, event);
         if (event.leader().equals(currentLeader)) {
             // Idempotent replay — no transition.
             return;
@@ -903,6 +940,41 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         // (#3588 finding A): a sequence-less swap keeps the fence where it was instead of resetting it to NO_SEQUENCE.
         recordAdoptedSequence(ctx, event);
         tx.transitionTo(Led.fresh(ctx, event.leader()));
+    }
+
+    /// S9 (#3846 L3b2): the view sequence a PUSHED [LeaderCommitted] carries is observed by the arm that handles it, as the
+    /// first thing the arm does (a KV pull's record is not observed: model `E_Pull`), so every decision of the arm (the election's `committedViewSequence() > entryBaseline`, the
+    /// adoption record) reads the baseline that includes this commit. Max-merge ([LeaderElectionContext#observeViewSequence]),
+    /// so a replay or an older sequence changes nothing; a leader that is not eligible is not observed, as the push
+    /// boundary has always done. A sequence-less commit ([LeaderCommitted#NO_SEQUENCE]) observes nothing.
+    private static void observeCarriedSequence(LeaderElectionContext ctx, LeaderCommitted event) {
+        if (ctx.isEligible(event.leader())) {
+            ctx.observeViewSequence(event.viewSequence());
+        }
+    }
+
+    /// The push arm of `QuorumWaiting` / `AwaitingKvSync`: the pushed commit is observed, then adopted. The KV pull of the same
+    /// states adopts through [#adoptLeaderUnconditionally] alone and observes nothing (model: `E_Pull` leaves `obsSeq`).
+    private static void adoptPushedLeader(LeaderElectionContext ctx,
+                                          LeaderCommitted event,
+                                          String stateLabel,
+                                          TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        observeCarriedSequence(ctx, event);
+        adoptLeaderUnconditionally(ctx, event, stateLabel, tx);
+    }
+
+    /// The push arm of `Passive`: the pushed commit is observed, then admitted. The passive KV pull admits through
+    /// [#observeCommittedLeader] alone and observes nothing (model: `E_Pull` leaves `obsSeq`).
+    private static void observePushedLeader(LeaderElectionContext ctx, LeaderCommitted committed) {
+        observeCarriedSequence(ctx, committed);
+        observeCommittedLeader(ctx, committed);
+    }
+
+    /// `QuorumLost` adopts nothing, but a commit still advances the observed baseline (S9): the push boundary observed it
+    /// in every state, and `Passive` / the electing states read the baseline after quorum returns.
+    private static void rejectStaleCommit(LeaderElectionContext ctx, LeaderCommitted event) {
+        observeCarriedSequence(ctx, event);
+        log.warn("Rejecting stale LeaderCommitted({}) in QuorumLost", event.leader());
     }
 
     /// Sequence fence for a leader SWAP in [`Led`] (FIX 2). A commit ADVANCES iff it carries a
@@ -1036,7 +1108,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case ClusterFsmEvent.NodeAdded na -> storeView(ctx, episode, na);
                 case ClusterFsmEvent.NodeGone ng -> storeView(ctx, episode, ng);
                 case PeerRemovedFromView removed -> storeRemoval(ctx, episode, removed);
-                case LeaderCommitted lc -> log.warn("Rejecting stale LeaderCommitted({}) in QuorumLost", lc.leader());
+                case LeaderCommitted lc -> rejectStaleCommit(ctx, lc);
                 default -> tx.ignore();
             }
         }
@@ -1144,7 +1216,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case LeaderElectionEvents.PassiveDirectory directory -> tx.transitionTo(new Passive(ctx,
                                                                                                     directory.members()));
                 case LeaderElectionEvents.VoterReadmitted _ -> tx.transitionTo(ctx.quorumWaiting());
-                case LeaderCommitted committed -> tx.handle(() -> observeCommittedLeader(ctx, committed));
+                case LeaderCommitted committed -> tx.handle(() -> observePushedLeader(ctx, committed));
                 case LeaderOutOfView out -> tx.handle(() -> dropObservedLeader(ctx, out));
                 case ClusterFsmEvent.Shutdown _ -> tx.transitionTo(ctx.stopped());
                 // #3092 I1: a readmitted worker elects from the view the transport last applied, not a replaced one.
@@ -1318,7 +1390,8 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// \* Electing / ReElecting in cluster mode: adopted (FIX 1, no view test) iff adoptsInElection holds (#3846 C1): the
     /// \* observed committed sequence postdates the entry baseline and, with "adseq", the commit is not older than the
     /// \* adopted leader (isOlderThanAdopted); a pre-election or older commit is skipped. recordAdoptedSequence records the
-    /// \* sequence. The one predicate is also the filter of the KV pull (electionCommitToAdopt, E_Pull).
+    /// \* sequence. The one predicate is also the filter of the KV pull (electionCommitToAdopt, E_Pull). The arm observes the
+    /// \* carried sequence BEFORE adoptsInElection decides (#3846 S9: PushStep's obsSeq' in the same step); the pull observes nothing.
     /// V_PushElecting(r) == /\ st = "electing"
     ///                      /\ PushStep(r)
     ///                      /\ IF obsSeq' > base /\ ~VotingSkips(r)
@@ -1332,6 +1405,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                                                         long entryBaseline,
                                                         String stateLabel,
                                                         TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        observeCarriedSequence(ctx, event);
         if (!adoptsInElection(ctx, event, entryBaseline)) {
             logElectionSkip(ctx, event, entryBaseline, stateLabel);
 

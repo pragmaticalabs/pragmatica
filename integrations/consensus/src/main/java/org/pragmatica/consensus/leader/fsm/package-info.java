@@ -163,7 +163,8 @@
 ///                          \/ path = "push" /\ ~Fix("pushinview")
 ///                          \/ path = "pull" /\ ~Fix("pullinview")
 ///
-/// \* LeaderManager.onLeaderCommitted: observeViewSequence, then the dispatch; the record leaves the in-flight set.
+/// \* LeaderManager.onLeaderCommitted: observeViewSequence, then the dispatch (a push arm observes the carried sequence again,
+/// \* #3846 S9: max-merge); the record leaves the in-flight set.
 /// PushStep(r) == /\ r \in pend
 ///                /\ pend' = pend \ {r}
 ///                /\ obsSeq' = Max(obsSeq, r[2])

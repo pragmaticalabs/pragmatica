@@ -1179,10 +1179,10 @@ public final class LeaderElectionContext {
     /// carries, which end when a successor's CAS wins), never the state record: an entry is new on every entry, a record
     /// may be entered again.
     ///
-    /// GUARANTEE: an identity is built only from an entry, a pre-vote suspicion or the node's lifetime, never from a
+    /// GUARANTEE: an identity is built only from an entry or the node's lifetime, never from a
     /// caller's own predicate. MECHANISM: the interface is sealed, so a lambda is not a target for it and a new
     /// implementation must be named in `permits`; every permitted type has a private constructor.
-    public sealed interface EpisodeIdentity permits NodeLifetime, Never, Entry, LeaderPreVote.Suspicion {
+    public sealed interface EpisodeIdentity permits NodeLifetime, Never, Entry {
         boolean isLive();
     }
 
@@ -1253,7 +1253,7 @@ public final class LeaderElectionContext {
     /// of `leader.fsm` cannot build one; a state receives its own at entry ([LeaderElectionState#onEntered]) and keeps no
     /// path to the executor or the Fsm besides it. Every event goes to the Fsm bound to the handle's origin
     /// ([Fsm#dispatch(Option, Object)]): the Fsm's start check refuses a step whose entry is no longer current. The
-    /// run-time check of [#serialized(Runnable)] is [#runIfLive] ([EpisodeIdentity#isLive]).
+    /// run-time check of [#dispatch] is [#dispatchIfLive] ([EpisodeIdentity#isLive]).
     public final class EpisodeHandle {
         private final EpisodeIdentity identity;
         private final Option<OwnerLifetime> origin;
@@ -1261,14 +1261,6 @@ public final class LeaderElectionContext {
         private EpisodeHandle(EpisodeIdentity identity, Option<OwnerLifetime> origin) {
             this.identity = identity;
             this.origin = origin;
-        }
-
-        /// `task` as a callback (a timer's, a listener's) that runs in the node's one total order, and only while this
-        /// episode is still current. For a body that is not one event: its only callers are the pre-vote timers, which
-        /// become step events with A13 (#3846 L3b); a body that is one event goes through [#schedule],
-        /// [#scheduleAtFixedRate(ClusterFsmEvent, TimeSpan)] or [#onResult] instead.
-        public Runnable serialized(Runnable task) {
-            return () -> serial.execute(() -> runIfLive(identity, task));
         }
 
         /// `event` after `delay`, as a step bound to this handle's origin, in the node's one total order: the [Fsm]
@@ -1332,14 +1324,6 @@ public final class LeaderElectionContext {
         return handleOver(Option.option(tx).map(request -> entryHandle(request.lifetime())));
     }
 
-    /// The handle of the pre-vote's suspicion episode: `suspicion` is that source's own identity, which only
-    /// [LeaderPreVote] builds. Its steps are free (no origin): the identity check at dispatch is its fence until the
-    /// pre-vote timers become steps (A13, #3846 L3). A missing (`null`) suspicion is refused by [#handleOver] (C4): a
-    /// named check, not a `NullPointerException` that the executor happens to absorb.
-    EpisodeHandle suspicionEpisode(LeaderPreVote.Suspicion suspicion) {
-        return handleOver(Option.option(suspicion).map(identity -> new EpisodeHandle(identity, Option.none())));
-    }
-
     private EpisodeHandle entryHandle(OwnerLifetime lifetime) {
         return new EpisodeHandle(new Entry(lifetime), Option.some(lifetime));
     }
@@ -1358,15 +1342,6 @@ public final class LeaderElectionContext {
     private void refuseNullIdentity() {
         refusedNullIdentities.incrementAndGet();
         log.error("Refused a missing episode identity: the handle built over it is never live");
-    }
-
-    private void runIfLive(EpisodeIdentity episode, Runnable task) {
-        if (episode.isLive()) {
-            task.run();
-        } else {
-            log.debug("Dropping a completion of an exited episode: the FSM is in {}",
-                      fsm.current().getClass().getSimpleName());
-        }
     }
 
     @Contract
@@ -1497,7 +1472,7 @@ public final class LeaderElectionContext {
     /// ([SerialExecutor#isConfined]); otherwise this logs the breach, counts it ([#confinementBreachesForTest]) and
     /// throws [IllegalStateException] naming the rule and the calling thread (its id, and its name when it has one:
     /// a virtual thread's name is empty). Confinement is enforced here, not counted in the source: an off-drainer
-    /// callback that dispatches without [EpisodeHandle#serialized(Runnable)] fails the first time it fires instead of racing the drainer. A
+    /// callback that dispatches off the drainer (not through a step or an inbound task) fails the first time it fires instead of racing the drainer. A
     /// refusal on a scheduler thread is logged by the scheduler and by Promise at WARN/ERROR without the rule context,
     /// so this ERROR line and the count are what carry the rule.
     @Contract
