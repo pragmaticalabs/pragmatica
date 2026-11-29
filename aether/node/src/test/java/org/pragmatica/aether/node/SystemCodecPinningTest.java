@@ -134,6 +134,17 @@ class SystemCodecPinningTest {
     private static final Set<String> D45_HELD_REPORT = Set.of("org.pragmatica.cluster.metrics.HeldReport",
                                                               "org.pragmatica.cluster.metrics.HeldEnd");
 
+    /// The drain ledger's wire types (#3413, `consensus.drain`) sit in the 2963..2969 block ruled for them (G9), so each costs two wire bytes: no
+    /// one-byte slot is free (every slot 0..127 is pinned). Their cost, stated: they ride a KV transaction only when the ledger changes (a drain is
+    /// accepted, started or ended), never in steady state, and cost one extra byte per type occurrence there.
+    private static final Set<String> DRAIN_LEDGER_TYPES = Set.of("org.pragmatica.consensus.drain.OpenDrain",
+                                                                 "org.pragmatica.consensus.drain.DrainEnd",
+                                                                 "org.pragmatica.consensus.drain.EndCause",
+                                                                 "org.pragmatica.consensus.drain.Origin",
+                                                                 "org.pragmatica.consensus.drain.DrainView",
+                                                                 "org.pragmatica.consensus.drain.ReportedInstance",
+                                                                 "org.pragmatica.consensus.drain.AcceptId");
+
     /// The transaction-refusal exemption is exactly the two types ruled cold in #3303 RA-2; a third name cannot join it
     /// without this assertion being edited in the same diff.
     @Test
@@ -158,6 +169,7 @@ class SystemCodecPinningTest {
                                                   && !CONTROL_LOG_FORWARD.contains(entry.getKey())
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
                                                   && !D45_HELD_REPORT.contains(entry.getKey())
+                                                  && !DRAIN_LEDGER_TYPES.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
                                                   && !KV_FENCED_WRITE.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")
