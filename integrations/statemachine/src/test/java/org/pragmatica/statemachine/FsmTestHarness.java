@@ -9,6 +9,7 @@ package org.pragmatica.statemachine;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.ServiceLoader;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +21,11 @@ import java.util.function.Function;
 /// Published as a `test-jar` from `integrations/statemachine`: downstream modules add
 /// `<classifier>tests</classifier>` on the dependency to consume it.
 public final class FsmTestHarness<S extends FsmState<S, E>, E> {
+    private static final List<Entry> ENTRIES = ServiceLoader.load(Entry.class)
+                                                            .stream()
+                                                            .map(ServiceLoader.Provider::get)
+                                                            .toList();
+
     private final Fsm<S, E> fsm;
     private final RecordingObserver<S, E> observer;
 
@@ -49,8 +55,23 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
         return fsm.current();
     }
 
+    /// Delivers `event` the way production enters this FSM. A module whose FSM production runs on a serial drainer
+    /// registers an [Entry] (a `META-INF/services` provider) that runs the dispatch there and waits for the step and the
+    /// follow-ups it queued; a hook follow-up (`onEntered` dispatching) is then queued as it is in production, not
+    /// refused as a dispatch from a foreign thread (#3846). Without a provider that owns the state, the event is
+    /// dispatched on the calling thread.
     public void dispatch(E event) {
-        fsm.dispatch(event);
+        if (ENTRIES.stream()
+                   .noneMatch(entry -> entry.dispatch(fsm.current(), event))) {
+            fsm.dispatch(event);
+        }
+    }
+
+    /// A module's production entry into its FSM, for [#dispatch(Object)].
+    public interface Entry {
+        /// Dispatches `event` to the FSM whose current state is `state` as production does and returns after the step and
+        /// its queued follow-ups ran; false, with nothing dispatched, when this entry does not own that state.
+        boolean dispatch(Object state, Object event);
     }
 
     /// Leaves `saved` and enters it again as one transition: the shape a handler takes when it requests a transition to
