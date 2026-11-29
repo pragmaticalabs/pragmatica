@@ -3465,8 +3465,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                         // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two handlers are
                         // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
                         // the activation replay read the state they leave.
+                        .onResult(_ -> e4AfterReap(nodeId))
                         .onSuccess(_ -> reapConfirmed(nodeId))
                         .onFailure(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause));
+    }
+
+    /// E4 caller (iii) (#3413): the one hook at the end of `reapOf`'s chain, ahead of its two terminal handlers, so it fires for a confirmed reap, a
+    /// still-listed instance and a failed reap alike (the reap's own outcome is not an input to E4). It is the same step as the tick (caller (iv)):
+    /// [#e4Recheck] for the node, which reads only for a started head with a derived key. The step's own end is a detached terminal effect: a failed
+    /// submit is logged and the tick asks again.
+    @Contract
+    private void e4AfterReap(NodeId nodeId) {
+        e4Recheck(nodeId).onFailure(cause -> log.debug("E4: the read after the reap of {} failed: {}",
+                                                       nodeId.id(),
+                                                       cause.message()));
     }
 
     /// The node's reap is confirmed, but a later instance may carry its id without ever having joined (a replacement that booted under it,

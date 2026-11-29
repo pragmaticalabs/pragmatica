@@ -13,7 +13,6 @@ import org.pragmatica.lang.Promise;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,12 +30,8 @@ import static org.pragmatica.aether.deployment.cluster.DrainE4World.info;
 /// Caller (iii) is driven by the production trigger, `onMembershipDecision(nodeRemoved(A))`, with A not shown live (L1-L3 false) and the lifecycle
 /// double's `instancesForNode` answering the scripted listing. [unverified: that drive reaches `reapOf`'s end for a node the observer never saw; the
 /// first enable of R3 proves it, and a red there that reads zero is the drive, not the hook.]
-///
-/// Pairs as in [DrainE4DeriveTest]: the real assertion `@Disabled`, a `_today` tripwire beside it.
 class DrainE4CallersTest {
-    private static final String ENABLE = "E4 core landed: enable DrainE4CallersTest's real tests, delete the _today tripwires";
     private static final Duration REAP = Duration.ofSeconds(10);
-    private static final Duration SETTLE = Duration.ofMillis(800);
 
     private DrainE4World world;
 
@@ -55,7 +50,6 @@ class DrainE4CallersTest {
 
     // ---- R3: a termination requested and not confirmed ----
 
-    @Disabled("lane B: enable with caller (iii); mutation: build a TERMINATED input in reapConfirmed or on the EXTERNAL arm")
     @Test
     void r3_reapUnconfirmedWhileTheByIdReadShowsRunning_noTerminatedInput() {
         world.listing(List.of(info(InstanceStatus.RUNNING, false)));
@@ -67,20 +61,8 @@ class DrainE4CallersTest {
         assertThat(world.terminatedSubmits()).as("R3: the reap's end triggers a read that answers Found(running): no TERMINATED input").isEmpty();
     }
 
-    @Test
-    void r3_today_theReapEndMakesNoRead() {
-        world.listing(List.of(info(InstanceStatus.RUNNING, false)));
-        world.answerFound(InstanceStatus.RUNNING, false);
-
-        world.nodeRemoved(A);
-
-        await().during(SETTLE).atMost(REAP).until(() -> world.reads().isEmpty());
-        assertThat(world.terminatedSubmits()).as("E4 is unwired: no hook after reapOf. It reads now: " + ENABLE + " (R3)").isEmpty();
-    }
-
     // ---- R8, R12: AWS shutting-down, then the by-id read answers terminated ----
 
-    @Disabled("lane B: enable with caller (iii) and (iv); mutation: read allTerminated instead of poweredOff at the submit")
     @Test
     void r8_shuttingDownIsNotAGrant_thenTerminatedOnTheNextTickCommits() {
         world.listing(List.of(info(InstanceStatus.TERMINATED, false)));
@@ -96,7 +78,6 @@ class DrainE4CallersTest {
         assertThat(world.terminatedSubmits()).as("R8: the next tick reads poweredOff=true and E4 commits").hasSize(1);
     }
 
-    @Disabled("lane B: enable with caller (iii) and (iv); mutation: route the tick through reapMayProceed")
     @Test
     void r12_shuttingDownReReadWithAutoHealDisabled_commitsOnTheTick() {
         world.disableAutoHeal();
