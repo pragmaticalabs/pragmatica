@@ -84,7 +84,7 @@ class NodeLifecycleRoutesSliceFloorTest {
 
     private final Set<NodeId> pendingDrains = new LinkedHashSet<>();
     private final Set<NodeId> reportedDraining = new LinkedHashSet<>();
-    private final Set<NodeId> reportedHeld = new LinkedHashSet<>();
+    private final Set<NodeId> reportedSettled = new LinkedHashSet<>();
     private final List<String> routedEvents = new CopyOnWriteArrayList<>();
 
     private KVStore<AetherKey, AetherValue> kvStore;
@@ -185,8 +185,8 @@ class NodeLifecycleRoutesSliceFloorTest {
     }
 
     private NodeReportedState reportedState(NodeId peer) {
-        return reportedHeld.contains(peer)
-               ? NodeReportedState.HELD
+        return reportedSettled.contains(peer)
+               ? NodeReportedState.SETTLED
                : reportedDraining.contains(peer)
                  ? NodeReportedState.DRAINING
                  : NodeReportedState.READY;
@@ -287,15 +287,15 @@ class NodeLifecycleRoutesSliceFloorTest {
     }
 
     @Test
-    void replacementDrain_ofANodeThatReportsItselfHeld_isNotAdmittedAgain() {
+    void replacementDrain_ofANodeThatReportsItselfSettled_isNotAdmittedAgain() {
         var a = slice("a", 3, 2);
         host(a, node(1), node(2), node(3));
         pendingDrains.add(node(1));
 
         assertThat(breach(routes().admitReplacementDrain(node(2)).await()).message()).as("control: reports READY, the floor refuses it").contains(SLICE_A);
 
-        reportedHeld.add(node(2));
-        assertThat(routes().admitReplacementDrain(node(2)).await().isSuccess()).as("reported HELD is a drain under way: not asked for again").isTrue();
+        reportedSettled.add(node(2));
+        assertThat(routes().admitReplacementDrain(node(2)).await().isSuccess()).as("reported SETTLED is a drain under way: not asked for again").isTrue();
         assertThat(routes().drainUnderWay(node(2))).isTrue();
         assertThat(routes().drainUnderWay(node(3))).as("a READY node is not draining").isFalse();
     }

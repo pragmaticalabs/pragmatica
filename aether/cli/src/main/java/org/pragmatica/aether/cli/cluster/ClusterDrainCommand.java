@@ -88,10 +88,11 @@ class ClusterDrainCommand implements Callable<Integer> {
         return ExitCode.SUCCESS;
     }
 
-    /// The wire names of the draining node-reported states: `DRAINING`, and `HELD` (a draining node whose
-    /// departure push has not resolved). This module does not depend on the metrics module that owns the enum.
+    /// The wire names of the draining node-reported states: `DRAINING`, and `SETTLED` (a draining node whose
+    /// departure push has settled). This module does not depend on the metrics module that owns the enum
+    /// (`NodeReportedState`, `isDraining()`); `NodeReportedStateTest` pins the same literal set against the enum.
     static boolean isDrainingState(String state) {
-        return state.contains("DRAINING") || state.equals("HELD");
+        return state.contains("DRAINING") || state.equals("SETTLED");
     }
 
     private static int handleDrainRejection(String state, String message) {

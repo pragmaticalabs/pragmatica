@@ -64,6 +64,10 @@ class ReadyViewTest {
             @Override
             @Contract
             public void onDrainStarted() {}
+
+            @Override
+            @Contract
+            public void onPushSettled() {}
         };
     }
 }

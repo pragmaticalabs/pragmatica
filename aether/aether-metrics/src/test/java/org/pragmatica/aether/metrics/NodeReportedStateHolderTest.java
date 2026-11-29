@@ -113,4 +113,46 @@ class NodeReportedStateHolderTest {
             assertThat(holder.current()).isEqualTo(NodeReportedState.DRAINING);
         }
     }
+
+    @Nested
+    class Settled {
+        /// Mutation: `onPushSettled` a no-op, or `toState` leaving the settled latch out.
+        @Test
+        void current_pushSettledAfterDrainStarted_isSettled() {
+            var holder = NodeReportedStateHolder.nodeReportedStateHolder(() -> false);
+            holder.onDrainStarted();
+
+            holder.onPushSettled();
+
+            assertThat(holder.current()).isEqualTo(NodeReportedState.SETTLED);
+        }
+
+        /// SETTLED comes from the push-settled latch and from no other path: a drain that has started but not settled reports DRAINING.
+        /// Mutation: `onDrainStarted` also latching settled.
+        @Test
+        void current_drainStartedWithoutPushSettled_isDrainingNotSettled() {
+            var holder = NodeReportedStateHolder.nodeReportedStateHolder(() -> true);
+            holder.onSubsystemsReady();
+            holder.onDrainStarted();
+
+            assertThat(holder.current()).isEqualTo(NodeReportedState.DRAINING);
+        }
+
+        /// Settled is sticky and idempotent, like the drain latch: neither the live consensus level nor a repeat call moves it.
+        @Test
+        void current_settledIsSticky() {
+            var active = new AtomicBoolean(true);
+            var holder = NodeReportedStateHolder.nodeReportedStateHolder(active::get);
+            holder.onSubsystemsReady();
+            holder.onDrainStarted();
+            holder.onPushSettled();
+            holder.onPushSettled();
+
+            active.set(false);
+            assertThat(holder.current()).isEqualTo(NodeReportedState.SETTLED);
+
+            active.set(true);
+            assertThat(holder.current()).isEqualTo(NodeReportedState.SETTLED);
+        }
+    }
 }
