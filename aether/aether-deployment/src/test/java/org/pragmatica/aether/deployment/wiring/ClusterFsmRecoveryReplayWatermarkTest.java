@@ -6,7 +6,6 @@ package org.pragmatica.aether.deployment.wiring;
 
 import java.time.Duration;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
@@ -23,9 +22,8 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 
 /// #3886 round 2, the cluster side of the recovery (CTO rulings 2 and 4), through the production path (`ClusterRig`).
 ///
-/// R5 (invariant S) and R3's cluster analogue each have a TRIPWIRE (enabled, asserts what the code does TODAY, its message names the real test to
-/// enable) and the real assertions beside it as a `@Disabled` test over the same scenario. The rest are PINS of behaviour that is correct today and
-/// that planted bugs (a02, a03, b03, b08, b10 of the v3886b matrix) survived.
+/// R5 (invariant S) and R3's cluster analogue are the first two groups; the rest are PINS of behaviour that planted bugs (a02, a03, b03, b08, b10 of
+/// the v3886b matrix) survived.
 class ClusterFsmRecoveryReplayWatermarkTest {
     private static final long TICK_MS = 30_000L;
     private static final String RECOVERED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code();
@@ -90,15 +88,6 @@ class ClusterFsmRecoveryReplayWatermarkTest {
     }
 
     @Test
-    void aTargetHeldWhileRebuilding_tripwire_isStillReplayedOverTheRecoverysNewerSnapshot() throws Exception {
-        assertThat(targetAfterTheRecoverysRebuild())
-            .as("TRIPWIRE #3886 R5: the held r1 put is still replayed over the recovery's newer snapshot (ClusterFsm.java:128-130), so the model reads 1 "
-                + "where the store holds 3. When fixed this fails with 3: delete this test and enable aTargetHeldWhileRebuilding_isNotReplayedOverTheRecoverysNewerSnapshot")
-            .isEqualTo(1);
-    }
-
-    @Disabled("#3886 R5 (CTO ruling 4, invariant S): enable when a recovery's model is the snapshot plus only the inputs newer than that snapshot's watermark; delete the tripwire")
-    @Test
     void aTargetHeldWhileRebuilding_isNotReplayedOverTheRecoverysNewerSnapshot() throws Exception {
         assertThat(targetAfterTheRecoverysRebuild())
             .as("the model's target right after the recovery's Rebuild step (the store holds 3)")
@@ -137,15 +126,6 @@ class ClusterFsmRecoveryReplayWatermarkTest {
         assertThat(counts[1]).as("and no Rebuild reached the FSM to be dropped as dormant").isZero();
     }
 
-    @Test
-    void aRecoveryOverADormantFsm_tripwire_stillReportsRecovered() {
-        assertThat(aRecoveryOverADormantFsm()[2])
-            .as("TRIPWIRE #3886 R3 (cluster): a recovery that finds the FSM Dormant re-derives nothing and still publishes RECOVERED. "
-                + "When fixed this fails with 0: delete this test and enable aRecoveryOverADormantFsm_reportsNoRecovered")
-            .isEqualTo(1);
-    }
-
-    @Disabled("#3886 R3 (CTO ruling 2, invariant E): enable when RECOVERED is never published while Dormant or inactive; delete the tripwire")
     @Test
     void aRecoveryOverADormantFsm_reportsNoRecovered() {
         assertThat(aRecoveryOverADormantFsm()[2]).as("nothing was re-derived, so nothing recovered").isZero();

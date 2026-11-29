@@ -55,6 +55,9 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock) {
             case NodeFsmInput.QuorumDisappeared _ -> model.active()
                                                      ? Lifecycle.disappeared(this, model)
                                                      : Transition.transition(model).ignoring();
+            case NodeFsmInput.Rederive rederive -> model.active()
+                                                   ? Lifecycle.rederived(this, model, rederive.snapshot())
+                                                   : Transition.transition(model).ignoring();
             default -> model.active()
                        ? route(Transition.transition(model), input)
                        : Transition.transition(model).ignoring();
@@ -84,7 +87,7 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock) {
             case NodeFsmInput.LocalOpSettled settled -> Probes.owns(t, settled)
                                                         ? Probes.localSettled(this, t, settled)
                                                         : Chains.localSettled(this, t, settled);
-            case NodeFsmInput.QuorumEstablished _, NodeFsmInput.QuorumDisappeared _, NodeFsmInput.ReconcileActivation _ -> Transition.transition(t.model()).ignoring();
+            case NodeFsmInput.QuorumEstablished _, NodeFsmInput.QuorumDisappeared _, NodeFsmInput.ReconcileActivation _, NodeFsmInput.Rederive _ -> Transition.transition(t.model()).ignoring();
         };
     }
 

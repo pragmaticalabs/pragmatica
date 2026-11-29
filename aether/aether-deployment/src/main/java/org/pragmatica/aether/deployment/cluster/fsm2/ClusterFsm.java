@@ -17,6 +17,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Timer;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.WriteSettled;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState.Active;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState.Dormant;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState.Held;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState.Rebuilding;
 
 
@@ -33,6 +34,9 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState.Rebuilding;
 /// coalesces its own `Reconcile` (R-3.1.5), and treats `Rebuild` as the first item after `Activate` (R-3.1.6): inputs
 /// that arrive in between are held and replayed in order.
 public final class ClusterFsm {
+    /// An input with no revision of the store: a fact of the world (membership, a timer), or a step taken where no revision is known.
+    public static final long NO_REVISION = -1L;
+
     private final Settings settings;
     private final LongSupplier wallMs;
     private final LongSupplier monoNs;
@@ -59,10 +63,16 @@ public final class ClusterFsm {
     }
 
     public Stepped step(ClusterState state, ClusterInput input) {
+        return step(state, input, NO_REVISION);
+    }
+
+    /// One step of an input read at `revision` of the store: a KV input at its notification's revision, a `Rebuild` at its snapshot's. The FSM
+    /// stays pure; the revision is what lets a replay of held inputs be judged against the snapshot that follows them (invariant S, #3886).
+    public Stepped step(ClusterState state, ClusterInput input, long revision) {
         var ctx = new Ctx(settings, wallMs.getAsLong(), monoNs.getAsLong());
         var next = switch (state) {
             case Dormant dormant -> whileDormant(dormant, input, ctx);
-            case Rebuilding rebuilding -> whileRebuilding(rebuilding, input, ctx);
+            case Rebuilding rebuilding -> whileRebuilding(rebuilding, input, revision, ctx);
             case Active active -> whileActive(active, input, ctx);
         };
 
@@ -86,9 +96,9 @@ public final class ClusterFsm {
     }
 
     // -- Rebuilding: Rebuild is the first mailbox item (R-3.1.6, NT-01) ----------------------------------------------
-    private ClusterState whileRebuilding(Rebuilding rebuilding, ClusterInput input, Ctx ctx) {
+    private ClusterState whileRebuilding(Rebuilding rebuilding, ClusterInput input, long revision, Ctx ctx) {
         return switch (input) {
-            case Rebuild rebuild -> rebuilt(rebuilding, rebuild, ctx);
+            case Rebuild rebuild -> rebuilt(rebuilding, rebuild, revision, ctx);
             case Deactivate _ -> {
                 counted(ctx, input, "applied");
                 yield new Dormant(rebuilding.incarnation());
@@ -103,22 +113,23 @@ public final class ClusterFsm {
             }
             default -> {
                 counted(ctx, input, "held");
-                yield hold(rebuilding, input);
+                yield hold(rebuilding, input, revision);
             }
         };
     }
 
-    private static Rebuilding hold(Rebuilding rebuilding, ClusterInput input) {
+    private static Rebuilding hold(Rebuilding rebuilding, ClusterInput input, long revision) {
         var held = new ArrayList<>(rebuilding.held());
 
-        held.add(input);
+        held.add(new Held(input, revision));
 
         return new Rebuilding(rebuilding.incarnation(), held);
     }
 
     /// C1: build the indexes from the snapshot, apply the removals C17r synthesises from the DEAD set, then replay what arrived
-    /// while rebuilding, in order.
-    private ClusterState rebuilt(Rebuilding rebuilding, Rebuild rebuild, Ctx ctx) {
+    /// while rebuilding, in order, and only what is newer than the snapshot read at `revision`: a held input the snapshot already contains is not
+    /// applied over it (R5, invariant S, #3886: after a recovery the model is the snapshot plus the inputs newer than THAT snapshot).
+    private ClusterState rebuilt(Rebuilding rebuilding, Rebuild rebuild, long revision, Ctx ctx) {
         counted(ctx, rebuild, "applied");
         var model = withDeadRemoved(freshlyBuilt(Lifecycle.rebuild(ctx, rebuilding.incarnation(), rebuild.snapshot()),
                                                  ctx),
@@ -126,10 +137,20 @@ public final class ClusterFsm {
                                     ctx);
 
         for (var held : rebuilding.held()) {
-            model = apply(model, held, ctx);
+            model = replayed(model, held, revision, ctx);
         }
 
         return new Active(model);
+    }
+
+    private ClusterModel replayed(ClusterModel model, Held held, long snapshotRevision, Ctx ctx) {
+        if (held.newerThan(snapshotRevision)) {
+            return apply(model, held.input(), ctx);
+        }
+
+        counted(ctx, held.input(), "dropped_in_snapshot");
+
+        return model;
     }
 
     // -- Active ----------------------------------------------------------------------------------------------------
@@ -167,7 +188,7 @@ public final class ClusterFsm {
     /// `Deactivate`: cancel the incarnation's timers and discard the model (3.2, NT-02).
     ///
     /// ```tla Fsm2Leader:Deactivate
-    /// \* CI-1 Deactivate after consensus elected another node: ClusterFsm.java:177.
+    /// \* CI-1 Deactivate after consensus elected another node: ClusterFsm.java:198.
     /// Deactivate(n) ==
     ///   /\ fsm[n] = "Active" /\ elected # n
     ///   /\ Discard(n)

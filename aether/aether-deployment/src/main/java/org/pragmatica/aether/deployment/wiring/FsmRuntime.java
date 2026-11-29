@@ -220,19 +220,20 @@ abstract class FsmRuntime<I, K, A> {
         stepFailed(itemName(item), cause);
     }
 
+    /// The latch is set only once the schedule has returned: a schedule that throws leaves nothing latched, so the next failure arms the recovery (R2, #3886).
     private void recoveryDue() {
         if (!recoveryPending) {
-            recoveryPending = true;
             cancelRecovery = clock.schedule(() -> mailbox.offer(new FsmItem.Recover<>()), recoveryDelayMs());
+            recoveryPending = true;
         }
     }
 
-    /// The recovery item: re-derive, then tell the operator. A re-derivation that throws is a failed item like any other, and schedules the next.
+    /// The recovery item: re-derive. The operator is told ([#rederived]) by the re-derivation itself, and only when it re-derived something (R3, #3886).
+    /// A re-derivation that throws is a failed item like any other, and schedules the next.
     private Unit recovered() {
         recoveryPending = false;
-        rederive();
 
-        return rederived();
+        return rederive();
     }
 
     private static String itemName(FsmItem<?, ?> item) {
@@ -262,11 +263,11 @@ abstract class FsmRuntime<I, K, A> {
         if (kv.replay() && replayRule == ReplayRule.CORE) {
             count(inputName(kv.input()), "dropped_replay");
         } else if (kv.replay() && burstOpen) {
-            step(kv.input());
+            stepAt(kv.input(), kv.revision());
         } else if (kv.revision() <= watermark) {
             count(inputName(kv.input()), "dropped_revision");
         } else {
-            step(kv.input());
+            stepAt(kv.input(), kv.revision());
         }
     }
 
@@ -355,6 +356,13 @@ abstract class FsmRuntime<I, K, A> {
 
     /// Steps `input` and dispatches its effects.
     abstract Unit step(I input);
+
+    /// Steps a KV-sourced `input` notified at `revision` of the store. The node FSM has no use for it; the cluster FSM judges what it holds
+    /// against the snapshot that follows (R5, #3886).
+    Unit stepAt(I input, long revision) {
+        return step(input);
+    }
+
     /// The consumer was asked to enter.
     abstract Unit entry(boolean reconcile);
     /// A timer the FSM armed fired and is still the live one.
@@ -373,9 +381,10 @@ abstract class FsmRuntime<I, K, A> {
     /// An item failed (#3886): the operator-visible event, through the interpreter's own sink. `input` names the item, `cause` what it threw.
     abstract Unit stepFailed(String input, Cause cause);
     /// The model is re-derived from the committed store (#3886), the way the FSM's own entry derives it, and nothing latched by the failed step
-    /// survives. Throws like any step; a throw schedules the next attempt.
+    /// survives. Throws like any step; a throw schedules the next attempt. It calls [#rederived] once it HAS re-derived, and never when it found nothing
+    /// to re-derive (a Dormant FSM): a recovery is not a success.
     abstract Unit rederive();
-    /// The re-derivation finished: closes the event of [#stepFailed].
+    /// The re-derivation finished: closes the event of [#stepFailed]. Called by [#rederive] only.
     abstract Unit rederived();
 
     /// One recovery period: the pacing between a failed item and the re-derivation (and between two re-derivations of a poison input). `[guess: the

@@ -14,8 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.BILLING;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 
-/// #3886, the node FSM: a failed step is repaired at `FsmRuntime.handle`, and the node's re-derivation is the quorum cycle it already has
-/// (`QuorumDisappeared`, then an entry from a fresh snapshot of the committed store). The step that fails here is an M2: its dispatch throws on the
+/// #3886, the node FSM: a failed step is repaired at `FsmRuntime.handle`, and the node's re-derivation is its own `Rederive` transition
+/// (a fresh snapshot of the committed store replaces the Active model in place; no quorum event, R1). The step that fails here is an M2: its dispatch throws on the
 /// first effect after the state was committed, so the effects that would have driven the goal are lost and nothing but the recovery can drive it.
 class NodeFsmFailedStepRecoveryTest {
     private static final String FAILED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code();
@@ -42,7 +42,7 @@ class NodeFsmFailedStepRecoveryTest {
     }
 
     @Test
-    void aStepFails_thenTheRecovery_theNodeCyclesAndItsNextPassRuns() {
+    void aStepFails_thenTheRecovery_theNodeRederivesAndItsNextPassRuns() {
         try (var rig = new NodeRig()) {
             rig.enter();
             rig.permit(ORDERS).settle();
@@ -52,13 +52,14 @@ class NodeFsmFailedStepRecoveryTest {
             rig.settle();
 
             assertThat(rig.stateOf(ORDERS).isPresent()).as("control: the failed step drove nothing").isFalse();
-            assertThat(rig.countOf("QuorumDisappeared")).as("control: no recovery before its period").isZero();
+            assertThat(rig.countOf("Rederive")).as("control: no recovery before its period").isZero();
 
             rig.clock.advance(FsmRuntime.RECOVERY_DELAY_MS);
             rig.settle();
             rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
 
-            assertThat(rig.countOf("QuorumDisappeared")).as("the recovery is the quorum cycle").isEqualTo(1);
+            assertThat(rig.countOf("Rederive")).as("the recovery is the Rederive transition").isEqualTo(1);
+            assertThat(rig.countOf("QuorumDisappeared")).as("the recovery is no quorum event").isZero();
             assertThat(resolved(rig, RECOVERED)).as("the event is closed once the model was re-derived").isEqualTo(1);
 
             rig.permit(BILLING).goal(BILLING, SliceGoal.ACTIVE);

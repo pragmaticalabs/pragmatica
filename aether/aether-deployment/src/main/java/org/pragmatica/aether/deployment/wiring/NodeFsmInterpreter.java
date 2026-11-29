@@ -18,6 +18,7 @@ import org.pragmatica.aether.deployment.node.machine.NodeFsm;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmModel;
+import org.pragmatica.aether.deployment.node.machine.RebuildSnapshot;
 import org.pragmatica.aether.deployment.node.machine.TimerId;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
@@ -111,11 +112,15 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
                : enter(reconcile);
     }
 
+    private KvSnapshotter.Cut<RebuildSnapshot> snapshotCut() {
+        return parts.snapshotter()
+                    .nodeSnapshot(parts.fsm().config().self(),
+                                  parts.tokenOf()::applyAsLong,
+                                  parts.loaded().get());
+    }
+
     private Unit enter(boolean reconcile) {
-        var cut = parts.snapshotter()
-                       .nodeSnapshot(parts.fsm().config().self(),
-                                     parts.tokenOf()::applyAsLong,
-                                     parts.loaded().get());
+        var cut = snapshotCut();
 
         snapshotTakenAt(cut.revision());
 
@@ -165,21 +170,24 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
         return Unit.unit();
     }
 
-    /// #3886: the node FSM has no in-place rebuild (an entry while Active is ignored), so its re-derivation is the quorum cycle it already has: the
-    /// `QuorumDisappeared` step suspends what serves and drops every chain and write, the entry then takes a fresh snapshot and re-enters (a new
-    /// incarnation, every own pair reconciled, the suspended reactivated). Dormant holds nothing latched, and its entry is the level-heal driver's.
-    /// `[guess: that the suspend and reactivate of a serving instance is an acceptable price for a model a failed step left untrustworthy]`.
+    /// #3886: the node FSM's re-derivation is a transition of its own, `Rederive`: a fresh snapshot of the committed store replaces the Active model
+    /// in place (a new incarnation, chains and writes dropped, every own pair reconciled) with no quorum event, so no serving slice is suspended or
+    /// unpublished and no quorum metric is counted (R1, invariant N). Dormant holds nothing latched, and its entry is the level-heal driver's: it
+    /// re-derives nothing, so it reports nothing (R3).
     @Override
     Unit rederive() {
         return model.active()
-               ? cycled()
+               ? rederivedAndReported()
                : Unit.unit();
     }
 
-    private Unit cycled() {
-        step(new NodeFsmInput.QuorumDisappeared());
+    private Unit rederivedAndReported() {
+        var cut = snapshotCut();
 
-        return enter(false);
+        snapshotTakenAt(cut.revision());
+        step(new NodeFsmInput.Rederive(cut.snapshot()));
+
+        return rederived();
     }
 
     @Override

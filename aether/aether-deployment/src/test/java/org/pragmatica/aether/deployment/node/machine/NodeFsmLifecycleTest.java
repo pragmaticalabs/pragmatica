@@ -253,6 +253,33 @@ class NodeFsmLifecycleTest {
     }
 
     @Nested
+    class Rederivation {
+        /// Red when: a `Rederive` of an Active node is a quorum cycle (a SUSPEND, an unpublish, a re-publish, a KV write, a self-ready, or a
+        /// `QuorumDisappeared` / `QuorumEstablished` count), or it changes the serving flag of an instance the snapshot shows serving (#3886 R1,
+        /// invariant N).
+        @Test
+        @DisplayName("#3886 R1: a Rederive over a serving instance suspends and publishes nothing, and is no quorum event")
+        void rederive_leavesAServingInstanceUntouched() {
+            var h = activeWithServingSlice();
+            var incarnation = h.model.incarnation();
+
+            h.clearEffects();
+            h.feed(new NodeFsmInput.Rederive(h.snapshot()));
+
+            assertThat(h.localSteps()).as("no SUSPEND, no unpublish, no re-publish").isEmpty();
+            assertThat(h.effectsOf(NodeFsmEffect.Submit.class)).as("no KV write").isEmpty();
+            assertThat(h.effectsOf(NodeFsmEffect.SelfReady.class)).as("self-ready is not signalled again").isEmpty();
+            assertThat(h.model.instance(ARTIFACT).serving()).as("the instance still serves").isTrue();
+            assertThat(h.model.instance(ARTIFACT).suspended()).as("and is not suspended").isFalse();
+            assertThat(h.model.incarnation()).as("the re-derived model is a new incarnation").isEqualTo(incarnation + 1L);
+            assertThat(h.effects).filteredOn(NodeFsmEffect.Metric.class::isInstance)
+                                 .map(effect -> ((NodeFsmEffect.Metric) effect).labels().get("input"))
+                                 .as("only the Rederive itself is counted")
+                                 .containsExactly("Rederive");
+        }
+    }
+
+    @Nested
     class Reconcile {
         /// Red when: in Dormant the level-heal does not act as the quorum (no self-ready), or in Active it signals self-ready a
         /// second time or does anything else. The 5 s driver that delivers it is wiring (phase 3).

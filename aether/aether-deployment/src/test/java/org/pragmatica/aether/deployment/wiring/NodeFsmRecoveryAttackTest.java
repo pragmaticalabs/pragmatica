@@ -6,7 +6,6 @@ package org.pragmatica.aether.deployment.wiring;
 
 import java.util.Set;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.node.machine.LocalStep;
@@ -20,12 +19,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.BILLING;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 
-/// #3886 round 2, the node side of the recovery (CTO rulings 1 and 2). Each defect has a TRIPWIRE (enabled, asserts what the code does TODAY, its
-/// message names the real test to enable) and the real assertions beside it as a `@Disabled` test over the same scenario.
+/// #3886 round 2, the node side of the recovery (CTO rulings 1 and 2).
 ///
-/// R1: the recovery is a synthetic quorum cycle, so a failed step on ORDERS also suspends and re-publishes BILLING, a serving slice the failed
-/// step never touched, and is counted as a real quorum loss. R3: the recovery of a Dormant node re-derives nothing and still reports RECOVERED.
-/// The pins at the end are enabled behaviour (the recovery's pacing: planted bugs a05, a06).
+/// R1 (invariant N): the recovery is one transition of its own, no quorum cycle, so a failed step on ORDERS suspends and unpublishes nothing of BILLING, a
+/// serving slice the failed step never touched, and counts no quorum event. R3 (invariant E): a recovery that re-derived nothing (the node is Dormant, or
+/// its snapshot read fails) reports no RECOVERED. The pins at the end are behaviour (the recovery's pacing: planted bugs a05, a06).
 class NodeFsmRecoveryAttackTest {
     private static final String FAILED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code();
     private static final String RECOVERED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code();
@@ -104,20 +102,6 @@ class NodeFsmRecoveryAttackTest {
     }
 
     @Test
-    void anUnrelatedStepFails_tripwire_theRecoveryStillSuspendsAndRepublishesAServingSlice() {
-        var disturbance = aRecoveryOverAServingSlice();
-
-        assertThat(disturbance.suspendsOfBilling())
-            .as("TRIPWIRE #3886 R1: the recovery still suspends a serving slice the failed step never touched (the route Remove commits cluster-wide). "
-                + "When the recovery is its own transition this fails with 0: delete this test and enable anUnrelatedStepFails_theRecovery_leavesAServingSliceUndisturbed")
-            .isEqualTo(1);
-        assertThat(disturbance.publishesAfter()).as("TRIPWIRE #3886 R1: and re-publishes its routes").isEqualTo(disturbance.publishesBefore() + 1);
-        assertThat(disturbance.quorumDisappeared()).as("TRIPWIRE #3886 R1: and the recovery is still counted as a quorum loss").isEqualTo(1);
-        assertThat(disturbance.quorumEstablished()).as("TRIPWIRE #3886 R1: and as a quorum re-entry").isEqualTo(1);
-    }
-
-    @Disabled("#3886 R1 (CTO ruling 1, invariant N): enable when the recovery is one transition that re-derives from the store and is no quorum event; delete the tripwire")
-    @Test
     void anUnrelatedStepFails_theRecovery_leavesAServingSliceUndisturbed() {
         var disturbance = aRecoveryOverAServingSlice();
 
@@ -151,22 +135,13 @@ class NodeFsmRecoveryAttackTest {
     }
 
     @Test
-    void theRecoveryFindsTheNodeDormant_tripwire_stillReportsRecovered() {
-        assertThat(recoveredWhileDormant())
-            .as("TRIPWIRE #3886 R3: a recovery that finds the node Dormant re-derives nothing and still publishes RECOVERED. "
-                + "When that is fixed this fails with 0: delete this test and enable theRecoveryFindsTheNodeDormant_reportsNoRecovered")
-            .isEqualTo(1);
-    }
-
-    @Disabled("#3886 R3 (CTO ruling 2, invariant E): enable when RECOVERED is never published while Dormant or inactive; delete the tripwire")
-    @Test
     void theRecoveryFindsTheNodeDormant_reportsNoRecovered() {
         assertThat(recoveredWhileDormant()).as("nothing was re-derived, so nothing recovered").isZero();
     }
 
-    /// The same defect through the attack's own route: the recovery cycle's entry fails and leaves the node Dormant; the next recovery must not
-    /// report the model re-derived. (This route disappears with R1's cycle: delete the pair then, the Dormant pair above stays.)
-    private static long recoveredAfterTheCyclesEntryFailed() {
+    /// The recovery's own snapshot read keeps failing: the recovery re-derives nothing, so it reports nothing, and a failed recovery changes nothing
+    /// (the node stays Active and BILLING keeps serving). Returns the RECOVERED events after two failed recoveries.
+    private static long recoveredWhileTheRecoverysSnapshotReadKeepsFailing() {
         try (var rig = new NodeRig()) {
             servingBillingThenOrdersFails(rig);
             rig.snapshotFault = new IllegalStateException("injected: the snapshot read fails (v3886a)");
@@ -176,32 +151,23 @@ class NodeFsmRecoveryAttackTest {
             rig.awaitThat(() -> warned(rig, FAILED) == 2);
             rig.settle();
 
-            assertThat(rig.interpreter.model().active()).as("control: the recovery's cycle left the node Dormant").isFalse();
-            assertThat(runs(rig, LocalStep.SUSPEND, BILLING)).as("control: the cycle suspended BILLING").isEqualTo(1);
+            assertThat(rig.interpreter.model().active()).as("control: a failed recovery leaves the node Active").isTrue();
+            assertThat(runs(rig, LocalStep.SUSPEND, BILLING)).as("control: a failed recovery suspends nothing").isZero();
             assertThat(resolved(rig, RECOVERED)).as("control: a failed re-derivation reports no recovery").isZero();
 
             rig.clock.advance(FsmRuntime.RECOVERY_DELAY_MS);
             rig.settle();
-
-            assertThat(rig.interpreter.model().active()).as("control: nothing re-entered the node").isFalse();
+            rig.awaitThat(() -> warned(rig, FAILED) == 3);
+            rig.settle();
 
             return resolved(rig, RECOVERED);
         }
     }
 
     @Test
-    void theRecoverysEntryKeepsFailing_tripwire_theNextRecoveryStillReportsRecovered() {
-        assertThat(recoveredAfterTheCyclesEntryFailed())
-            .as("TRIPWIRE #3886 R3 (cycle route): the next recovery still reports RECOVERED over a Dormant node. "
-                + "When that is fixed this fails with 0: enable theRecoverysEntryKeepsFailing_noRecoveryIsReportedWhileTheNodeIsDormant")
-            .isEqualTo(1);
-    }
-
-    @Disabled("#3886 R3 (CTO ruling 2): enable with the Dormant pair; delete the tripwire")
-    @Test
-    void theRecoverysEntryKeepsFailing_noRecoveryIsReportedWhileTheNodeIsDormant() {
-        assertThat(recoveredAfterTheCyclesEntryFailed())
-            .as("the next recovery finds the node Dormant, re-derives nothing, and must not report the model re-derived")
+    void theRecoverysSnapshotReadKeepsFailing_noRecoveryIsReported() {
+        assertThat(recoveredWhileTheRecoverysSnapshotReadKeepsFailing())
+            .as("every recovery failed before it re-derived anything, so none may report the model re-derived")
             .isZero();
     }
 

@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Unit;
@@ -23,10 +22,9 @@ import static org.awaitility.Awaitility.await;
 
 /// #3886 round 2, the recovery of `FsmRuntime` itself (the one place both FSMs share), driven through a stub FSM and a manual clock.
 ///
-/// Two kinds of test sit here. A TRIPWIRE asserts what the code does TODAY for a defect the CTO ruled on (R2: the `recoveryPending` latch; R4, the episode of a
-/// persistent failure, is pinned at the event stream in `ClusterFsmFailureEpisodeEventStreamTest` of the node module); the real assertion sits beside it as a `@Disabled` test with the same scenario, and the tripwire's message
-/// says which one to enable. A PIN is an enabled test of behaviour that is correct today and that a planted bug (a02, a03, a05, a06, a08, a13,
-/// a16, a17 of the v3886b matrix) used to survive.
+/// R2 (ruling 3: no latch outlives a throw) has its real assertion here. R4, the episode of a persistent failure, is pinned at the event stream in
+/// `ClusterFsmFailureEpisodeEventStreamTest` of the node module. A PIN is an enabled test of behaviour that is correct and that a planted bug (a02, a03,
+/// a05, a06, a08, a13, a16, a17 of the v3886b matrix) used to survive.
 class FsmRuntimeRecoveryLatchTest {
     private static final long PERIOD = FsmRuntime.RECOVERY_DELAY_MS;
 
@@ -146,15 +144,6 @@ class FsmRuntimeRecoveryLatchTest {
         }
     }
 
-    @Test
-    void aRecoveryScheduleThatThrows_tripwire_recoveryPendingStillLatches() {
-        assertThat(recoveriesArmedAfterASecondFailure())
-            .as("TRIPWIRE #3886 R2: recoveryPending is still set before clock.schedule, so a throwing schedule latches it and no recovery is armed. "
-                + "When the latch is fixed this fails with 1: delete this test and enable aRecoveryScheduleThatThrows_aLaterFailure_stillSchedulesARecovery")
-            .isZero();
-    }
-
-    @Disabled("#3886 R2 (CTO ruling 3): enable when recoveryPending cannot outlive a throwing schedule; delete aRecoveryScheduleThatThrows_tripwire_recoveryPendingStillLatches")
     @Test
     void aRecoveryScheduleThatThrows_aLaterFailure_stillSchedulesARecovery() {
         assertThat(recoveriesArmedAfterASecondFailure())

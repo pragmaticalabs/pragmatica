@@ -79,8 +79,13 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     // -- the consumer ------------------------------------------------------------------------------------------------
     @Override
     Unit step(ClusterInput input) {
+        return stepAt(input, ClusterFsm.NO_REVISION);
+    }
+
+    @Override
+    Unit stepAt(ClusterInput input, long revision) {
         var started = System.nanoTime();
-        var stepped = parts.fsm().step(state, input);
+        var stepped = parts.fsm().step(state, input, revision);
 
         state = stepped.state();
         dispatch(stepped.effects());
@@ -154,7 +159,14 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     Unit rederive() {
         return state instanceof ClusterState.Dormant
                ? Unit.unit()
-               : rebuild();
+               : rebuiltAndReported();
+    }
+
+    /// R3 (#3886): reported only after the `Rebuild` has been stepped; a snapshot read that throws never gets here.
+    private Unit rebuiltAndReported() {
+        rebuild();
+
+        return rederived();
     }
 
     @Override
@@ -203,7 +215,8 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
 
         snapshotTakenAt(cut.revision());
 
-        return step(new ClusterInput.Rebuild(cut.snapshot()));
+        return stepAt(new ClusterInput.Rebuild(cut.snapshot()),
+                      cut.revision());
     }
 
     /// One `apply` for the whole step, after the self-check.
