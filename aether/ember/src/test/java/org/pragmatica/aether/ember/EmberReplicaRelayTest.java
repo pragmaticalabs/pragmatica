@@ -196,7 +196,8 @@ class EmberReplicaRelayTest {
                                    pong.peerConnectivity(),
                                    pong.readyCandidate(),
                                    pong.observedDirectoryGeneration(),
-                                   Option.none());
+                                   Option.none(),
+                                   pong.reported());
     }
 
     // ---- phase 3: kill a governor under load ----
