@@ -70,7 +70,11 @@ class DrainLedgerWriterTest {
         Option<LeaderValue> authority = some(LEADER);
 
         DrainLedgerWriter writer() {
-            return DrainLedgerWriter.drainLedgerWriter(ledger::get, () -> authority, this::submit, tokens, DrainCommandRegistry.drainCommandRegistry());
+            return DrainLedgerWriter.drainLedgerWriter(ledger::get,
+                                                       () -> authority,
+                                                       this::submit,
+                                                       tokens,
+                                                       DrainCommandRegistry.drainCommandRegistry());
         }
 
         @SuppressWarnings("unchecked")
@@ -230,7 +234,6 @@ class DrainLedgerWriterTest {
     }
 
     // ---- G28 r2/r3: the answer is decided by what the ledger holds, so a replay is a success
-
     @Test
     void g28_endCleared_twiceOnTheManagersEntry_theSecondSucceedsWithoutACommit() {
         var fixture = new Fixture();
@@ -242,7 +245,8 @@ class DrainLedgerWriterTest {
         var second = fixture.writer().end(A, EndKind.CLEARED).await();
 
         assertThat(first.isSuccess()).isTrue();
-        assertThat(second.isSuccess()).as("the retried clear reads no entry of the manager's: its request is not in the ledger").isTrue();
+        assertThat(second.isSuccess()).as("the retried clear reads no entry of the manager's: its request is not in the ledger")
+                  .isTrue();
         assertThat(fixture.commands).as("only the first clear commits").hasSize(1);
     }
 
@@ -254,8 +258,8 @@ class DrainLedgerWriterTest {
         var cleared = failureOf(fixture.writer().end(A, EndKind.CLEARED).await());
         var departed = failureOf(fixture.writer().end(A, EndKind.DEPARTED).await());
 
-        assertThat(cleared).as("a started entry of the issuer's origin is still open").isPresent();
-        assertThat(departed).as("a started entry is open").isPresent();
+        assertThat(cleared.isPresent()).as("a started entry of the issuer's origin is still open").isTrue();
+        assertThat(departed.isPresent()).as("a started entry is open").isTrue();
         assertThat(cleared.unwrap()).isInstanceOf(Failure.NotHeld.class);
         assertThat(cleared.unwrap().message()).contains("End").contains(A.id());
         assertThat(fixture.commands).isEmpty();
@@ -269,7 +273,8 @@ class DrainLedgerWriterTest {
         fixture.ledger.set(some(committed));
         var result = fixture.writer().end(A, EndKind.CLEARED).await();
 
-        assertThat(result.isSuccess()).as("the manager's request is not in the ledger: nothing of it is held open").isTrue();
+        assertThat(result.isSuccess()).as("the manager's request is not in the ledger: nothing of it is held open")
+                  .isTrue();
         assertThat(fixture.commands).isEmpty();
         assertThat(fixture.ledger.get().unwrap()).as("G27: the operator's drain stays").isEqualTo(committed);
     }
@@ -307,7 +312,7 @@ class DrainLedgerWriterTest {
         fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false))));
         var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
 
-        assertThat(failure).isPresent();
+        assertThat(failure.isPresent()).isTrue();
         assertThat(failure.unwrap()).isInstanceOf(Failure.OpenEntryOfAnotherOrigin.class);
         assertThat(fixture.commands).isEmpty();
     }
@@ -320,7 +325,7 @@ class DrainLedgerWriterTest {
         fixture.ledger.set(some(ledgerOf(openBy(A, 0L, Origin.OPERATOR, false))));
         var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
 
-        assertThat(failure).isPresent();
+        assertThat(failure.isPresent()).isTrue();
         assertThat(failure.unwrap()).isInstanceOf(Failure.NotHeld.class);
         assertThat(fixture.commands).isEmpty();
     }
@@ -333,7 +338,7 @@ class DrainLedgerWriterTest {
         fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, true))));
         var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
 
-        assertThat(failure).isPresent();
+        assertThat(failure.isPresent()).isTrue();
         assertThat(failure.unwrap()).isInstanceOf(Failure.NotHeld.class);
         assertThat(failure.unwrap().message()).contains("Accept").contains(A.id());
         assertThat(fixture.commands).isEmpty();
