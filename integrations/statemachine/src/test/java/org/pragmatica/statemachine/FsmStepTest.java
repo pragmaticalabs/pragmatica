@@ -362,6 +362,29 @@ class FsmStepTest {
         tx.transitionTo(b, () -> toy.fsm.dispatch(Option.some(life), Ev.E));
     }
 
+    /// A.1 row for the CAS-loss forward (`TransitionRequest#transitionTo`): thread 2 moves A to B, thread 1's bound step
+    /// loses its CAS to a DIFFERENT state, and the forward carries the step's origin: it is refused at start because the
+    /// entry it was bound to ended, so B never handles it. (R4 above is the free half: the forward reaches B.) Mutant: the
+    /// forward drops the origin (`fsm.dispatch(step.event())`), and B handles `GO`.
+    @Test
+    void casLossForward_boundStepLosingToAnotherState_carriesItsOriginAndIsRefused() {
+        var toy = new Toy();
+        var a = toy.node("A");
+        var b = toy.node("B");
+        var t = toy.node("T");
+        var competed = new AtomicBoolean(false);
+
+        a.handler = (event, tx) -> competeThenGoToT(toy, b, t, competed, event, tx);
+        toy.start(a);
+        toy.fsm.dispatch(Option.some(toy.fsm.entered().lifetime()), Ev.GO);
+
+        assertThat(toy.probe.casLosses).as("thread 1's CAS was lost to B").hasSize(1);
+        assertThat(toy.probe.stale).as("the forward bound to A's ended entry was refused").containsExactly(Ev.GO);
+        assertThat(toy.log).as("B never handled the forward").containsExactly("A:GO", "A:MOVE", "after-transition");
+        assertThat(toy.probe.transitions).containsExactly("A->B");
+        assertThat(toy.fsm.current()).isSameAs(b);
+    }
+
     // --- Q3: the entry CAS ---
 
     /// T1b: thread 2 does S to X to S while thread 1's bound step is in S. The state is the same singleton, the entry is

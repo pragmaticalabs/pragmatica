@@ -8,6 +8,7 @@ package org.pragmatica.consensus.leader.fsm;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -134,6 +135,114 @@ class LeaderInboundTaskOnlyTest {
         }
     }
 
+    /// The grant (`LeaderInbound#leaderInbound`): a receiver claimed after the context's one grant is refused. Each
+    /// member below pairs with the granted control of the same call, so a refusal is read against an instrument that moves.
+    @ParameterizedTest(name = "ungranted {0}")
+    @MethodSource("taskOnlyMembers")
+    void taskOnlyMember_ofAnUngrantedReceiver_calledInsideATask_isRefusedAndTheContextIsUnchanged(String name,
+                                                                                                    Consumer<LeaderInbound> call,
+                                                                                                    boolean writes) {
+        var ctx = dormantContext();
+
+        try {
+            seedView(ctx);
+
+            var refused = ungranted(ctx);
+            var before = Snapshot.snapshot(ctx);
+            var refusedBefore = ctx.refusedInboundForTest();
+
+            inbound(ctx).serially(() -> call.accept(refused));
+
+            assertThat(ctx.refusedInboundForTest() - refusedBefore).as("an ungranted receiver is refused even inside a task, counted once")
+                                                                   .isEqualTo(1L);
+            assertThat(Snapshot.snapshot(ctx)).as("Ctx is unchanged by the ungranted call")
+                                              .isEqualTo(before);
+        } finally {
+            inbound(ctx).stop();
+        }
+    }
+
+    @Test
+    void submit_ofAnUngrantedReceiver_isRefusedAndTheEventDoesNotReachTheFsm() {
+        var ctx = dormantContext();
+
+        try {
+            var refused = ungranted(ctx);
+            var before = Snapshot.snapshot(ctx);
+            var refusedBefore = ctx.refusedInboundForTest();
+
+            refused.submit(new ClusterFsmEvent.QuorumEstablished());
+
+            assertThat(ctx.refusedInboundForTest() - refusedBefore).as("the refusal is counted once")
+                                                                   .isEqualTo(1L);
+            assertThat(Snapshot.snapshot(ctx)).as("the refused event did not reach the FSM")
+                                              .isEqualTo(before);
+        } finally {
+            inbound(ctx).stop();
+        }
+    }
+
+    @Test
+    void submit_ofTheGrantedReceiver_movesTheFsm_instrumentForTheUngrantedRefusal() {
+        var ctx = dormantContext();
+
+        try {
+            var before = Snapshot.snapshot(ctx);
+            var refusedBefore = ctx.refusedInboundForTest();
+
+            inbound(ctx).submit(new ClusterFsmEvent.QuorumEstablished());
+
+            assertThat(ctx.refusedInboundForTest() - refusedBefore).as("the granted receiver is not refused")
+                                                                   .isZero();
+            assertThat(Snapshot.snapshot(ctx)).as("instrument: the event the ungranted row refuses does move the FSM")
+                                              .isNotEqualTo(before);
+        } finally {
+            inbound(ctx).stop();
+        }
+    }
+
+    @Test
+    void stop_ofAnUngrantedReceiver_isRefusedAndTheNodeKeepsRunning() {
+        var ctx = dormantContext();
+
+        try {
+            var refused = ungranted(ctx);
+            var before = Snapshot.snapshot(ctx);
+            var refusedBefore = ctx.refusedInboundForTest();
+
+            refused.stop();
+
+            assertThat(ctx.refusedInboundForTest() - refusedBefore).as("the refusal is counted once")
+                                                                   .isEqualTo(1L);
+            assertThat(Snapshot.snapshot(ctx)).as("the refused stop did not shut the FSM down")
+                                              .isEqualTo(before);
+            assertThat(runsATask(ctx)).as("the refused stop did not close the node's executor")
+                                      .isTrue();
+        } finally {
+            inbound(ctx).stop();
+        }
+    }
+
+    @Test
+    void stop_ofTheGrantedReceiver_shutsTheNodeDown_instrumentForTheUngrantedRefusal() {
+        var ctx = dormantContext();
+
+        try {
+            var refusedBefore = ctx.refusedInboundForTest();
+
+            inbound(ctx).stop();
+
+            assertThat(ctx.refusedInboundForTest() - refusedBefore).as("the granted receiver is not refused")
+                                                                   .isZero();
+            assertThat(ctx.current()).as("instrument: the stop the ungranted row refuses does shut the FSM down")
+                                     .isInstanceOf(LeaderElectionState.Stopped.class);
+            assertThat(runsATask(ctx)).as("instrument: the stop the ungranted row refuses does close the executor")
+                                      .isFalse();
+        } finally {
+            inbound(ctx).stop();
+        }
+    }
+
     @Test
     void leaderCommitted_whileDormant_stillAdvancesTheViewSequence() {
         var ctx = dormantContext();
@@ -150,6 +259,26 @@ class LeaderInboundTaskOnlyTest {
         } finally {
             inbound(ctx).stop();
         }
+    }
+
+    /// A receiver claimed after the context's one grant ([LeaderInboundForTest#inbound] made it): refused by construction.
+    private static LeaderInbound ungranted(LeaderElectionContext ctx) {
+        var granted = inbound(ctx);
+        var refused = LeaderInbound.leaderInbound(ctx);
+
+        assertThat(refused).as("instrument: a second claim is a different receiver")
+                           .isNotSameAs(granted);
+
+        return refused;
+    }
+
+    /// Whether the node's executor still runs a task: an idle drainer runs the task inline, a closed one drops it.
+    private static boolean runsATask(LeaderElectionContext ctx) {
+        var ran = new AtomicBoolean();
+
+        inbound(ctx).serially(() -> ran.set(true));
+
+        return ran.get();
     }
 
     private static void seedView(LeaderElectionContext ctx) {

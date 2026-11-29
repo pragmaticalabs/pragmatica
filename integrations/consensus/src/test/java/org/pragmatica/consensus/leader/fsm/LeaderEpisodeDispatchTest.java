@@ -204,6 +204,29 @@ class LeaderEpisodeDispatchTest {
         assertThat(ctx.entryEpisode(ended).isCurrent()).as("a handle over an ended lifetime is current").isFalse();
     }
 
+    /// The two conjuncts of `isCurrentEntry`, each alone: the lifetime has not ended AND it is the Fsm's current entry. The
+    /// Fsm ends a lifetime only in a CAS winner, which replaces the entry in the same step, so through production alone the
+    /// two never disagree; the row builds the disagreement (the lifetime of the Fsm's CURRENT entry, ended) and reads the
+    /// handle's own check, which the dispatch-based rows of `LeaderEpisodeHandleFenceTest` do not (the Fsm start check
+    /// refuses an ended origin on its own).
+    @Test
+    void isCurrent_isFalseForAHandleOverTheFsmsCurrentEntryWhoseLifetimeEnded() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        var lifetime = harness.fsm()
+                              .entered()
+                              .lifetime();
+        var handle = ctx.entryEpisode(lifetime);
+
+        assertThat(handle.isCurrent()).as("instrument: before it ends, the Fsm's current entry is current")
+                                      .isTrue();
+
+        lifetime.end();
+
+        assertThat(handle.isCurrent()).as("a handle over the Fsm's current entry is current after its lifetime ended")
+                                      .isFalse();
+    }
+
     // ---- handlerEpisode ----
     @Test
     void handlerEpisode_ofARequestOfTheCurrentEntry_isCurrent_andDiesWithThatEntry() {

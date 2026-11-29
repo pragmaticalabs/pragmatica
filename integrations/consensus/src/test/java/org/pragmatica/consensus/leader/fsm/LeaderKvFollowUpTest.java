@@ -33,7 +33,9 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.FsmObserver;
 import org.pragmatica.statemachine.FsmTags;
+import org.pragmatica.testlogging.LogCapture;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeader;
@@ -238,6 +240,32 @@ class LeaderKvFollowUpTest {
                                  .isInstanceOf(LeaderElectionState.ReElecting.class);
         assertThat(ctx.adoptedViewSequence()).as("adoptedViewSequence did not take the stale record's sequence")
                                              .isEqualTo(0L);
+        inbound(ctx).submit(new ClusterFsmEvent.Shutdown());
+    }
+
+    /// #3846 C1, the local-mode half of the arm's skip log: a pushed commit of a leader the applied view does not hold is
+    /// refused by `adoptsInElection` (I2's admission half) and the log names the view, not a sequence (local mode has none).
+    @Test
+    void reElectingPush_localModeCommitOfALeaderAbsentFromTheView_isSkippedAndTheLogNamesTheView() {
+        var fsm = fsm(Option.none(), ctx -> LeaderElectionState.Led.fresh(ctx, PEER));
+        var ctx = fsm.current()
+                     .ctx();
+
+        inbound(ctx).submit(new ClusterFsmEvent.NodeAdded(PEER, List.of(SELF, PEER), 1));
+        inbound(ctx).submit(new LeaderSilent(PEER));
+        assertThat(fsm.current()).as("instrument: the lease expiry re-elected")
+                                 .isInstanceOf(LeaderElectionState.ReElecting.class);
+
+        try (var log = LogCapture.capture(LeaderElectionState.class, Level.INFO, false)) {
+            inbound(ctx).submit(new LeaderCommitted(OTHER, LeaderCommitted.NO_SEQUENCE));
+
+            assertThat(fsm.current()).as("a leader absent from the applied view is not adopted")
+                                     .isInstanceOf(LeaderElectionState.ReElecting.class);
+            assertThat(log.messages()).as("the skip names the half that refused: absent from the applied view")
+                                      .anyMatch(m -> m.startsWith("ReElecting: skipping LeaderCommitted(")
+                                                     && m.contains("absent from the applied view"))
+                                      .noneMatch(m -> m.contains("adopting"));
+        }
         inbound(ctx).submit(new ClusterFsmEvent.Shutdown());
     }
 
