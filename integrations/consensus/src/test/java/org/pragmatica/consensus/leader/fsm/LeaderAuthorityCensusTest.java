@@ -51,6 +51,10 @@ class LeaderAuthorityCensusTest {
                                                       LeaderElectionContext.Inbound.class,
                                                       SerialExecutor.class);
 
+    /// The types and members #3846 A14 deletes, by declared name.
+    private static final Set<String> IDENTITY_TYPES = Set.of("EpisodeIdentity", "NodeLifetime", "Never", "Entry");
+    private static final Set<String> IDENTITY_MEMBERS = Set.of("dispatchIfLive", "refusedDispatches", "refusedDispatchesForTest", "NODE_LIFETIME", "NEVER", "identity");
+
     /// The ONE allow-list, shared by CEN-1 and CEN-2. A field or method key here is not reported.
     private static final Set<String> ALLOWED = Set.of(// private slots of the implementation
                                                       "LeaderElectionContext.fsm",
@@ -117,6 +121,42 @@ class LeaderAuthorityCensusTest {
                                        "LeaderElectionContext.Inbound");
         assertThat(authority).as("through the public `lifetime` component of another package")
                              .contains("Fsm.Entered");
+    }
+
+    /// #3846 A14: the episode identity layer is deleted. The Fsm's start check (`Fsm#isCurrent`: the step's origin is the
+    /// current entry's lifetime and has not ended) is the one liveness check of a handle's dispatch, so a second check
+    /// beside it (`EpisodeIdentity` and its permits, `dispatchIfLive`, the refusal counter) is a second authority. The row
+    /// counts, by declared name, every symbol the change deletes; it read 10 before the change and reads 0 after it.
+    @Test
+    void episodeIdentityLayer_isGone() {
+        var symbols = new TreeSet<String>();
+
+        for (var type : LeaderElectionContext.class.getDeclaredClasses()) {
+            if (IDENTITY_TYPES.contains(type.getSimpleName())) {
+                symbols.add("type " + type.getSimpleName());
+            }
+        }
+
+        for (var field : LeaderElectionContext.class.getDeclaredFields()) {
+            if (IDENTITY_MEMBERS.contains(field.getName())) {
+                symbols.add("field " + field.getName());
+            }
+        }
+
+        for (var method : LeaderElectionContext.class.getDeclaredMethods()) {
+            if (IDENTITY_MEMBERS.contains(method.getName())) {
+                symbols.add("method " + method.getName());
+            }
+        }
+
+        for (var field : LeaderElectionContext.EpisodeHandle.class.getDeclaredFields()) {
+            if (IDENTITY_MEMBERS.contains(field.getName())) {
+                symbols.add("handle field " + field.getName());
+            }
+        }
+
+        assertThat(symbols).as("A14: identity-layer symbols remaining in LeaderElectionContext")
+                           .isEmpty();
     }
 
     /// Instrument validation: the fixture package is compiled into the test classes and scanned through the same entry
