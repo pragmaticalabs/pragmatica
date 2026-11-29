@@ -19,6 +19,7 @@ import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.messaging.MessageRouter;
@@ -107,6 +108,61 @@ class LeaderEpisodeDispatchTest {
                                         .isInstanceOf(IllegalStateException.class);
         assertThat(ctx.confinementBreachesForTest()).as("the breach is counted").isEqualTo(1);
         assertThat(ctx.refusedDispatchesForTest()).as("confinement is checked before liveness").isZero();
+    }
+
+    // ---- EpisodeHandle.onResult / schedule (A9): steps bound to the handle's origin, refused by the Fsm start check ----
+    @Test
+    void onResult_ofTheLiveEntry_reachesTheFsmInOrder() {
+        start();
+        var live = handleOfTheCurrentEntry();
+        var before = harness.state();
+
+        live.onResult(Promise.success("done"), _ -> new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.drained(ctx);
+
+        assertThat(harness.state()).as("a live episode's promise result did not reach the FSM").isNotSameAs(before);
+    }
+
+    @Test
+    void onResult_ofAnExitedEntry_isRefusedByTheOriginStartCheck() {
+        var stale = exitQuorumWaiting();
+        var exited = harness.state();
+
+        stale.onResult(Promise.success("late"), _ -> new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.drained(ctx);
+
+        assertThat(harness.state()).as("a promise result of a left episode reached the state that replaced it")
+                                   .isSameAs(exited);
+    }
+
+    @Test
+    void onResult_ofAMissingLifetime_bindsToTheEndedLifetime_andDispatchesNothing() {
+        start();
+        var before = harness.state();
+
+        ctx.entryEpisode(null).onResult(Promise.success("none"), _ -> new ClusterFsmEvent.QuorumEstablished());
+        OnDrainer.drained(ctx);
+
+        assertThat(harness.state()).as("a handle over a missing lifetime moved the FSM").isSameAs(before);
+    }
+
+    @Test
+    void schedule_ofTheLiveEntry_reachesTheFsm_andOfAnExitedEntry_doesNot() throws Exception {
+        start();
+        var live = handleOfTheCurrentEntry();
+        var before = harness.state();
+
+        live.schedule(new ClusterFsmEvent.QuorumEstablished(), TimeSpan.timeSpan(1).millis()).get(FOREIGN_WITHIN_SECONDS, TimeUnit.SECONDS);
+        OnDrainer.drained(ctx);
+        assertThat(harness.state()).as("a live episode's timed event did not reach the FSM").isNotSameAs(before);
+
+        var stale = live;
+        var exited = harness.state();
+
+        stale.schedule(new ClusterFsmEvent.QuorumDisappeared(), TimeSpan.timeSpan(1).millis()).get(FOREIGN_WITHIN_SECONDS, TimeUnit.SECONDS);
+        OnDrainer.drained(ctx);
+        assertThat(harness.state()).as("a timed event of a left episode reached the state that replaced it")
+                                   .isSameAs(exited);
     }
 
     // ---- EpisodeHandle.isCurrent ----

@@ -33,7 +33,7 @@ import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 import static org.pragmatica.lang.utils.OwnerLifetime.ownerLifetime;
 
 /// #3846 round 2: the findings of v3855c (C1-C4) and the stale handle, as deterministic behaviour rows (latches, no
-/// sleeps). INVARIANT under test: FSM code reaches the serial executor, `Fsm.dispatch` or `followUp` from outside the
+/// sleeps). INVARIANT under test: FSM code reaches the serial executor, `Fsm.dispatch` from outside the
 /// current dispatch frame only through a handle of the episode it was given at entry, and that call takes effect only if
 /// the episode is still current when it runs; a refusal is a no-op a test observes.
 ///
@@ -68,13 +68,13 @@ class LeaderEpisodeHandleFenceTest {
         }
     }
 
-    // ---- C1: a foreign thread changes the FSM state through followUp ----
+    // ---- C1: a foreign thread changes the FSM state through dispatch ----
     @Test
-    void c1_foreignFollowUp_isRefused() {
-        assertThat(foreignFollowUpMovedTheFsm()).as("a foreign thread changed the FSM state through followUp (C1)")
+    void c1_foreignDispatch_isRefused() {
+        assertThat(foreignDispatchMovedTheFsm()).as("a foreign thread changed the FSM state through dispatch (C1)")
                                                 .isFalse();
-        assertThat(ctx.refusedFollowUpsForTest()).as("the refusal is a counted, named check, not an event the state ignored")
-                                                 .isPositive();
+        assertThat(ctx.confinementBreachesForTest()).as("the refusal is a counted, named check, not an event the state ignored")
+                                                    .isPositive();
     }
 
     /// Instrument for C1: the event the foreign thread sends does move the exited FSM when it arrives the production way,
@@ -87,11 +87,11 @@ class LeaderEpisodeHandleFenceTest {
         assertThat(harness.state()).as("instrument: QuorumEstablished moves the exited state").isNotSameAs(exited);
     }
 
-    private boolean foreignFollowUpMovedTheFsm() {
+    private boolean foreignDispatchMovedTheFsm() {
         var exited = exitQuorum();
         var exitedEpisode = exitedHandle;
 
-        onForeignThread(() -> exitedEpisode.followUp(new ClusterFsmEvent.QuorumEstablished()));
+        onForeignThread(() -> exitedEpisode.dispatch(new ClusterFsmEvent.QuorumEstablished()));
         OnDrainer.drained(ctx);
 
         return harness.state() != exited;
@@ -254,28 +254,28 @@ class LeaderEpisodeHandleFenceTest {
         assertThat(ctx.refusedNullIdentitiesForTest()).as("the refusal is the named, counted check").isEqualTo(1);
     }
 
-    // ---- followUp: both conjuncts of its guard ----
+    // ---- dispatch: both conjuncts of its guard ----
     @Test
-    void followUp_ofTheLiveCurrentEntry_fromAForeignThread_isRefused() {
+    void dispatch_ofTheLiveCurrentEntry_fromAForeignThread_isRefused() {
         start();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
         var before = harness.state();
         var live = handleOfTheCurrentEntry();
 
-        onForeignThread(() -> live.followUp(new ClusterFsmEvent.QuorumDisappeared()));
+        onForeignThread(() -> live.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
         OnDrainer.drained(ctx);
         assertThat(harness.state()).as("a foreign thread moved the FSM through a LIVE handle").isSameAs(before);
-        assertThat(ctx.refusedFollowUpsForTest()).as("refused by the confinement check").isPositive();
+        assertThat(ctx.confinementBreachesForTest()).as("refused by the confinement check").isPositive();
     }
 
     @Test
-    void followUp_ofAnExitedEntry_onTheDrainer_isRefused() {
+    void dispatch_ofAnExitedEntry_onTheDrainer_isRefused() {
         var exited = exitQuorum();
         var staleHandle = exitedHandle;
 
-        OnDrainer.run(ctx, () -> staleHandle.followUp(new ClusterFsmEvent.QuorumEstablished()));
+        OnDrainer.run(ctx, () -> staleHandle.dispatch(new ClusterFsmEvent.QuorumEstablished()));
         assertThat(harness.state()).as("a stale handle moved the FSM on the drainer").isSameAs(exited);
-        assertThat(ctx.refusedFollowUpsForTest()).as("refused by the liveness check").isPositive();
+        assertThat(ctx.refusedDispatchesForTest()).as("refused by the liveness check").isPositive();
     }
 
     // ---- the inbound boundary's stop reaches the FSM in order ----

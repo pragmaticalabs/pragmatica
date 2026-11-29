@@ -66,11 +66,24 @@ class LeaderEpisodeEntryPathTest {
     @Test
     void controlProbe_armingACallbackThroughAnEpisode_compiles() throws Exception {
         var errors = compile(HEAD
-                             + "  static Consumer<String> callback(LeaderElectionContext.EpisodeHandle episode) {\n"
-                             + "    return episode.serialized((String value) -> {});\n"
+                             + "  static void callback(LeaderElectionContext.EpisodeHandle episode, org.pragmatica.lang.Promise<String> promise,\n"
+                             + "                       org.pragmatica.consensus.fsm.ClusterFsmEvent event) {\n"
+                             + "    episode.onResult(promise, _ -> event);\n"
                              + "  }\n}\n");
 
         assertThat(errors).as("instrument: the probe class path compiles a callback arm site through the fenced path")
+                  .isEmpty();
+    }
+
+    @Test
+    void controlProbe_schedulingAnEventThroughAnEpisode_compiles() throws Exception {
+        var errors = compile(HEAD
+                             + "  static java.util.concurrent.ScheduledFuture<?> arm(LeaderElectionContext.EpisodeHandle episode,\n"
+                             + "                                                     org.pragmatica.consensus.fsm.ClusterFsmEvent event) {\n"
+                             + "    return episode.schedule(event, org.pragmatica.lang.io.TimeSpan.timeSpan(1).millis());\n"
+                             + "  }\n}\n");
+
+        assertThat(errors).as("instrument: the probe class path compiles a timed event arm site through the fenced path")
                   .isEmpty();
     }
 
@@ -94,7 +107,7 @@ class LeaderEpisodeEntryPathTest {
     private static final String SUBMIT_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.submit(event); }";
     private static final String STOP_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.stop(); }";
     private static final String FORGED_INBOUND_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.new Inbound(true).serially(task); }";
-    private static final String FORGED_HANDLE_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return ctx.new EpisodeHandle(null).serialized(task); }";
+    private static final String FORGED_HANDLE_SITE = "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return ctx.new EpisodeHandle(null, null).serialized(task); }";
     private static final String FSM_DISPATCH_ARM_SITE = "static Runnable arm(LeaderElectionContext ctx, org.pragmatica.consensus.fsm.ClusterFsmEvent event) { return () -> ctx.fsm().dispatch(event); }";
     private static final String FSM_ACCESSOR_SITE = "static Runnable arm(LeaderElectionContext ctx) { return () -> ctx.fsm(); }";
     private static final String FORGED_IDENTITY_SITE = "static final class Forged implements LeaderElectionContext.EpisodeIdentity { public boolean isLive() { return true; } }";
@@ -140,7 +153,7 @@ class LeaderEpisodeEntryPathTest {
     private static final List<Round2Row> ROUND_2_ROWS = List.of(
         new Round2Row("followUp from an off-frame lambda",
                       "static Runnable arm(LeaderElectionContext ctx, " + EVENT + " event) { return () -> ctx.followUp(event); }",
-                      "static void onFrame(LeaderElectionContext.EpisodeHandle episode, " + EVENT + " event) { episode.followUp(event); }",
+                      "static void onFrame(LeaderElectionContext.EpisodeHandle episode, " + EVENT + " event) { episode.dispatch(event); }",
                       "followUp"),
         new Round2Row("serially(null, task)",
                       "static Runnable arm(LeaderElectionContext ctx, Runnable task) { return () -> ctx.serially(null, task); }",
