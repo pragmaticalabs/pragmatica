@@ -6,6 +6,7 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.statemachine.FsmTestHarness;
 
 /// The leader FSM's production entry for [FsmTestHarness#dispatch] (#3846 L2): a `harness.dispatch(event)` runs as one

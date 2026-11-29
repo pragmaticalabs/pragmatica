@@ -67,7 +67,7 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
         }
     }
 
-    /// A module's production entry into its FSM, for [#dispatch(Object)].
+    /// A module's production entry into its FSM, for [FsmTestHarness#dispatch].
     public interface Entry {
         /// Dispatches `event` to the FSM whose current state is `state` as production does and returns after the step and
         /// its queued follow-ups ran; false, with nothing dispatched, when this entry does not own that state.
