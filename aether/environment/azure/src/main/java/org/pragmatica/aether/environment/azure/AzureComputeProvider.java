@@ -23,6 +23,7 @@ import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.environment.ReadinessPolicy;
 import org.pragmatica.cloud.azure.AzureClient;
+import org.pragmatica.cloud.azure.AzureError;
 import org.pragmatica.cloud.azure.api.CreateVmRequest;
 import org.pragmatica.cloud.azure.api.CreateVmRequest.HardwareProfile;
 import org.pragmatica.cloud.azure.api.CreateVmRequest.ImageReference;
@@ -140,7 +141,7 @@ public record AzureComputeProvider(AzureClient client, AzureEnvironmentConfig co
     public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
         return client.getVm(instanceId.value())
                      .map(AzureComputeProvider::toInstanceInfo)
-                     .mapError(AzureComputeProvider::toProvisionError);
+                     .mapError(cause -> toStatusError(instanceId, cause));
     }
 
     @Override
@@ -412,9 +413,17 @@ public record AzureComputeProvider(AzureClient client, AzureEnvironmentConfig co
         };
     }
 
-    /// No requested spec is available on this arity — it serves [#instanceStatus], a lookup on an
-    /// EXISTING VM. The `createFrom` path uses the three-argument form below.
-    private static EnvironmentError toProvisionError(Cause cause) {
+    /// #3413 P8b hop 1: a `404` on the by-id status lookup means the VM is GONE, which is an answer
+    /// to "what is this instance's state", not a failure — so it maps to [EnvironmentError.InstanceNotFound]
+    /// and the caller can tell "absent" from "the provider could not be asked". Azure answers a missing
+    /// VM with more than one code string (`ResourceNotFound`, `NotFound`), so the mapping keys on the
+    /// status, never on the code. Every other failure keeps the [#toProvisionError] mapping; no requested
+    /// spec is available on this path, so the blank type and zone are the lookup form.
+    private static EnvironmentError toStatusError(InstanceId instanceId, Cause cause) {
+        if (cause instanceof AzureError.ApiError apiError && apiError.statusCode() == 404) {
+            return EnvironmentError.instanceNotFound(instanceId);
+        }
+
         return toProvisionError("", "", cause);
     }
 

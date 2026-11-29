@@ -21,6 +21,7 @@ import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.environment.ReadinessPolicy;
 import org.pragmatica.cloud.gcp.GcpClient;
+import org.pragmatica.cloud.gcp.GcpError;
 import org.pragmatica.cloud.gcp.api.InsertInstanceRequest;
 import org.pragmatica.cloud.gcp.api.InsertInstanceRequest.AccessConfig;
 import org.pragmatica.cloud.gcp.api.InsertInstanceRequest.Disk;
@@ -175,7 +176,7 @@ public record GcpComputeProvider(GcpClient client, GcpEnvironmentConfig config) 
     public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
         return client.getInstance(instanceId.value())
                      .map(GcpComputeProvider::toInstanceInfo)
-                     .mapError(GcpComputeProvider::toProvisionError);
+                     .mapError(cause -> toStatusError(instanceId, cause));
     }
 
     @Override
@@ -363,9 +364,16 @@ public record GcpComputeProvider(GcpClient client, GcpEnvironmentConfig config) 
         return translated;
     }
 
-    /// No requested spec is available on this arity — it serves [#instanceStatus], a lookup on an
-    /// EXISTING instance. The `createFrom` path uses the three-argument form below.
-    private static EnvironmentError toProvisionError(Cause cause) {
+    /// #3413 P8b hop 1: a `404` on the by-id status lookup means the instance is GONE, which is an answer
+    /// to "what is this instance's state", not a failure — so it maps to [EnvironmentError.InstanceNotFound]
+    /// and the caller can tell "absent" from "the provider could not be asked". Keyed on the status, never
+    /// on the code string. Every other failure keeps the [#toProvisionError] mapping; no requested spec is
+    /// available on this path, so the blank type and zone are the lookup form.
+    private static EnvironmentError toStatusError(InstanceId instanceId, Cause cause) {
+        if (cause instanceof GcpError.ApiError apiError && apiError.statusCode() == 404) {
+            return EnvironmentError.instanceNotFound(instanceId);
+        }
+
         return toProvisionError("", "", cause);
     }
 
