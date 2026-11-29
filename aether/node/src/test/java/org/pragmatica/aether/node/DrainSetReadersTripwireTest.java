@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The scan covers the five modules that hold every reader; a module that is not found fails loudly, because a scan of
 /// nothing passes every "none" pin.
 class DrainSetReadersTripwireTest {
+    private static final Pattern OFFER_TO_HOLDER = Pattern.compile( "drainViewHolder\\.(?:get\\(\\)\\.)?offer\\(");
     private static final String[] MODULES = {"aether/node", "aether/aether-metrics", "aether/aether-deployment", "integrations/dht", "integrations/cluster"};
 
     /// Readers and holders of the ping's drain set on the receiving side: the getter the departure push reads, its
@@ -83,6 +84,23 @@ class DrainSetReadersTripwireTest {
                                                                      Map.entry("TopologyDrains.java", 5));
     }
 
+    /// P10b, today: nothing offers a view to a holder, and the leader's own observer tick is still wired (DA:293-304, definition DA:453).
+    /// The pair beside it (`@Disabled`) asserts the package's end state: exactly the ping handler and the leader's stamp offer
+    /// (r3:201-206, a pinned limit: the records are public), and the tick is gone (r3:197-199).
+    @Test
+    void today_noViewIsOffered_andTheLeaderOwnDrainRecordTickIsStillWired() {
+        assertThat(scan(OFFER_TO_HOLDER)).isEmpty();
+        assertThat(occurrences("leaderOnlyDrainRecordTick")).containsOnly(Map.entry("DrainAssembly.java", 2));
+    }
+
+    @Disabled("P10b: enable with the code step; delete today_noViewIsOffered_andTheLeaderOwnDrainRecordTickIsStillWired")
+    @Test
+    void afterP10b_exactlyTheCollectorAndTheStampOffer_andTheTickIsGone() {
+        assertThat(scan(OFFER_TO_HOLDER)).containsOnly(Map.entry("ClusterSyncCollector.java", 1),
+                                                              Map.entry("ClusterSyncContext.java", 1));
+        assertThat(occurrences("leaderOnlyDrainRecordTick")).isEmpty();
+    }
+
     /// The control: the scan reads real files and a name no file holds comes back empty, so the "none" pin below can fail.
     @Test
     void theScan_findsTheKnownFile_andNothingForAnAbsentName() {
@@ -102,7 +120,10 @@ class DrainSetReadersTripwireTest {
     }
 
     private static Map<String, Integer> occurrences(String token) {
-        var pattern = Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(token) + "(?![A-Za-z0-9_])");
+        return scan(Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(token) + "(?![A-Za-z0-9_])"));
+    }
+
+    private static Map<String, Integer> scan(Pattern pattern) {
         var counts = new TreeMap<String, Integer>();
 
         for (var module : MODULES) {
