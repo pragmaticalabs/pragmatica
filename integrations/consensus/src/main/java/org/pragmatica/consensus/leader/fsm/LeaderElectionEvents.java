@@ -60,6 +60,18 @@ public final class LeaderElectionEvents {
     /// Periodic tick driving leader-proposal submission while in an election state.
     public record ElectionTick() implements ClusterFsmEvent {}
 
+    /// The waiting poll of `QuorumWaiting` (A10, #3846): the step its periodic timer makes. The arm runs the poll's
+    /// body (KV pull and consensus-readiness check) only while the entry that armed the timer is current.
+    record PollDue() implements ClusterFsmEvent {}
+
+    /// The peer-observation timer of `Electing` / `ReElecting` (A10, #3846): the step its periodic timer makes. The arm
+    /// pulls the committed record the election admits only while the entry that armed the timer is current.
+    record ObservationDue() implements ClusterFsmEvent {}
+
+    /// The leader-acting lease check of a follower `Led` tenure (A10, #3846): the step its periodic timer makes. The arm
+    /// runs the lease check only while the tenure that armed the timer is current.
+    record LeaseCheckDue() implements ClusterFsmEvent {}
+
     /// Outcome of a submitted proposal. `success=true` means the proposal Promise resolved
     /// (submitted to consensus, not yet necessarily committed); `success=false` means it failed
     /// or timed out.

@@ -1268,8 +1268,9 @@ public final class LeaderElectionContext {
         }
 
         /// `task` as a callback (a timer's, a listener's) that runs in the node's one total order, and only while this
-        /// episode is still current. For a body that is not one event: it stays until its timers become step events
-        /// (A10, #3846 L3); a body that is one event goes through [#schedule] or [#onResult] instead.
+        /// episode is still current. For a body that is not one event: its only callers are the pre-vote timers, which
+        /// become step events with A13 (#3846 L3b); a body that is one event goes through [#schedule],
+        /// [#scheduleAtFixedRate(ClusterFsmEvent, TimeSpan)] or [#onResult] instead.
         public Runnable serialized(Runnable task) {
             return () -> serial.execute(() -> runIfLive(identity, task));
         }
@@ -1279,6 +1280,19 @@ public final class LeaderElectionContext {
         /// @return the timer's future, for the owner to cancel on exit
         public ScheduledFuture<?> schedule(ClusterFsmEvent event, TimeSpan delay) {
             return SharedScheduler.schedule(() -> enqueue(event), delay);
+        }
+
+        /// `event` every `period`, as a step bound to this handle's origin, in the node's one total order: each firing is
+        /// one [#schedule]-shaped step, refused by the [Fsm] start check once the origin is no longer current.
+        /// @return the timer's future, for the owner to cancel on exit
+        public ScheduledFuture<?> scheduleAtFixedRate(ClusterFsmEvent event, TimeSpan period) {
+            return SharedScheduler.scheduleAtFixedRate(() -> enqueue(event), period);
+        }
+
+        /// As [#scheduleAtFixedRate(ClusterFsmEvent, TimeSpan)], with the first firing after `initialDelay`.
+        /// @return the timer's future, for the owner to cancel on exit
+        public ScheduledFuture<?> scheduleAtFixedRate(ClusterFsmEvent event, TimeSpan initialDelay, TimeSpan period) {
+            return SharedScheduler.scheduleAtFixedRate(() -> enqueue(event), initialDelay, period);
         }
 
         /// The event `toEvent` makes of `promise`'s result, as a step bound to this handle's origin, in the node's one

@@ -23,14 +23,16 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderDoubtConfirmed;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderOutOfView;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderSilent;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaseCheckDue;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ObservationDue;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PeerRemovedFromView;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PollDue;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ProposalSettled;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
-import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.statemachine.FsmState;
 import org.pragmatica.statemachine.TransitionRequest;
 
@@ -188,8 +190,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             // to flip.
             log.debug("Consensus engine not ready on entry — scheduling periodic re-check at {}ms",
                       POLL_INTERVAL.millis());
-            var future = SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> pollConsensusAndKv(ctx, episode)),
-                                                             POLL_INTERVAL);
+            var future = episode.scheduleAtFixedRate(new PollDue(), POLL_INTERVAL);
 
             pollFuture.set(future);
         }
@@ -212,6 +213,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case LeaderElectionEvents.PassiveDirectory directory -> tx.transitionTo(new Passive(ctx,
                                                                                                     directory.members()));
                 case ConsensusReady _ -> tx.transitionTo(ctx.awaitingKvSync());
+                case PollDue _ -> tx.handle(() -> pollConsensusAndKv(ctx, episode));
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.dormant());
                 case ClusterFsmEvent.Shutdown _ -> tx.transitionTo(ctx.stopped());
                 case ClusterFsmEvent.NodeAdded na -> storeView(ctx, episode, na);
@@ -400,11 +402,11 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// both signals on every tick so a peer-committed leader observed during the QuorumWaiting
     /// window short-circuits to `Led` without waiting for the consensus-readiness flip.
     /// On a true consensus-readiness flag this dispatches `ConsensusReady` into the FSM so the
-    /// handler can advance to `AwaitingKvSync`. Both dispatches go through this tick's `episode`
-    /// (#3846 INV-E): the KV pull's `LeaderCommitted` is the first, and when it moves QuorumWaiting
-    /// to `Led` the entry has ended, so the second (`ConsensusReady`) is REFUSED by the handle, not
-    /// consumed by whatever state owns the FSM at dispatch time. A tick that races the FSM's own
-    /// transition therefore reaches no state of another entry.
+    /// handler can advance to `AwaitingKvSync`. The body is the `PollDue` step (A10, #3846): it runs only while
+    /// the entry that armed the timer is current, and both dispatches are queued in that step's frame with the
+    /// entry's origin. The KV pull's `LeaderCommitted` is the first, and when it moves QuorumWaiting to `Led`
+    /// the entry has ended, so the second (`ConsensusReady`) is REFUSED by the start check, not consumed by
+    /// whatever state owns the FSM when it starts.
     private static void pollConsensusAndKv(LeaderElectionContext ctx, EpisodeHandle episode) {
         adoptLeaderFromKvIfPresent(ctx, episode);
         if (ctx.consensusReadySupplier().get()) {
@@ -449,10 +451,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         @Override
         public void onEntered(EpisodeHandle episode) {
             tickFuture.set(scheduleStaircaseFirstTick(ctx, episode, "Electing", Option.none()));
-            observationFuture.set(SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> adoptElectionCommitFromKv(ctx,
-                                                                                                                         episode,
-                                                                                                                         entryBaseline)),
-                                                                      ctx.peerObservationInterval()));
+            observationFuture.set(episode.scheduleAtFixedRate(new ObservationDue(), ctx.peerObservationInterval()));
             ctx.clearProposalInFlight();
             ctx.resetElectionRetryCount();
             ctx.resetStuckElectionCount();
@@ -483,6 +482,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case LeaderElectionEvents.PassiveDirectory directory -> tx.transitionTo(new Passive(ctx,
                                                                                                     directory.members()));
                 case ElectionTick _ -> tx.handle(() -> adoptOrPropose(ctx, episode, this, entryBaseline));
+                case ObservationDue _ -> tx.handle(() -> adoptElectionCommitFromKv(ctx, episode, entryBaseline));
                 case ProposalSettled ps -> tx.handle(() -> handleProposalSettled(ctx, episode, this, ps));
                 case LeaderCommitted lc -> adoptLeaderIfPostElectionCommit(ctx, lc, entryBaseline, "Electing", tx);
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.quorumLost());
@@ -546,9 +546,9 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
             // follower's freshness cache before the lease can observe it. Without the warm-up the
             // lease trips on every new leader before its first freshness signal can arrive — the
             // perpetual re-election churn seen on loaded hosts.
-            var future = SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> checkLeaderLease(this, episode)),
-                                                             ctx.leaderLeaseWarmup(),
-                                                             ctx.leaderLeaseCheckInterval());
+            var future = episode.scheduleAtFixedRate(new LeaseCheckDue(),
+                                                     ctx.leaderLeaseWarmup(),
+                                                     ctx.leaderLeaseCheckInterval());
 
             leaseFuture.set(future);
         }
@@ -602,6 +602,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case LeaderOutOfView out -> handleLeaderOutOfViewInLed(ctx, this, out, tx);
                 case LeaderCommitted lc -> handleLeaderCommittedInLed(ctx, leader, lc, tx);
                 case LeaderSilent ls -> handleLeaderSilentInLed(ctx, this, ls, tx);
+                case LeaseCheckDue _ -> tx.handle(() -> checkLeaderLease(this, episode));
                 case LeaderDoubtConfirmed dc -> handleLeaderDoubtConfirmedInLed(ctx, this, dc, tx);
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.quorumLost());
                 case ClusterFsmEvent.Shutdown _ -> tx.transitionTo(ctx.stopped());
@@ -941,10 +942,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         @Override
         public void onEntered(EpisodeHandle episode) {
             tickFuture.set(scheduleStaircaseFirstTick(ctx, episode, "ReElecting", suspect));
-            observationFuture.set(SharedScheduler.scheduleAtFixedRate(episode.serialized(() -> adoptElectionCommitFromKv(ctx,
-                                                                                                                         episode,
-                                                                                                                         entryBaseline)),
-                                                                      ctx.peerObservationInterval()));
+            observationFuture.set(episode.scheduleAtFixedRate(new ObservationDue(), ctx.peerObservationInterval()));
             ctx.clearProposalInFlight();
             ctx.resetStuckElectionCount();
             clearLeaderAndNotify(ctx);
@@ -975,6 +973,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
                 case LeaderElectionEvents.PassiveDirectory directory -> tx.transitionTo(new Passive(ctx,
                                                                                                     directory.members()));
                 case ElectionTick _ -> tx.handle(() -> adoptOrPropose(ctx, episode, this, entryBaseline));
+                case ObservationDue _ -> tx.handle(() -> adoptElectionCommitFromKv(ctx, episode, entryBaseline));
                 case ProposalSettled ps -> tx.handle(() -> handleProposalSettled(ctx, episode, this, ps));
                 case LeaderCommitted lc -> adoptLeaderIfPostElectionCommit(ctx, lc, entryBaseline, "ReElecting", tx);
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(ctx.quorumLost());
@@ -1476,7 +1475,7 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
         electionCommitToAdopt(ctx, entryBaseline).onPresent(episode::dispatch);
     }
 
-    /// The peer-observation timer's pull of an electing node (#3846 C2): [#adoptLeaderFromKvIfPresent] through
+    /// The `ObservationDue` step's pull of an electing node (#3846 C2, A10): [#adoptLeaderFromKvIfPresent] through
     /// [#electionCommitToAdopt], so it dispatches only a commit the election admits.
     private static void adoptElectionCommitFromKv(LeaderElectionContext ctx,
                                                   EpisodeHandle episode,
