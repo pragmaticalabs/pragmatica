@@ -10,7 +10,6 @@ import java.nio.file.Path;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,9 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// `activationEpoch`, and so no read of the activation outside `tenure.current()` / `tenure.holds(..)`: the activation can only be read through
 /// the tenure, because there is nothing else to read.
 ///
-/// A tripwire pair. [#today_theTwoFieldsExistAndTheReadsAreTheEnumeratedOnes] pins the base (the counts of facts-i3413-t1a.md, taken at
-/// 884dd5af60); [#theActivationIsReadOnlyThroughTheTenure] is the real assertion, enabled by lane 1 part B. When the migration lands, the first
-/// goes red (the fields are gone): delete it and enable the second.
+/// The base's tripwire (the counts of facts-i3413-t1a.md, taken at 884dd5af60) was deleted when lane 1 part B migrated CTMR.
 ///
 /// The scan reads source text, so what it counts is what a reader of the file sees: `//` comment lines are not code, and the real assertion
 /// reads them too (a doc that names `active.get()` is a stale doc after the migration).
@@ -32,9 +29,7 @@ class CtmTenureSingleReadScanTest {
     private static final Pattern EPOCH_READ = Pattern.compile("\\bactivationEpoch\\.get\\(\\)");
     private static final Pattern ACTIVE_METHOD_REF = Pattern.compile("\\bactive::get\\b");
     private static final Pattern ACTIVE_WRITE = Pattern.compile("\\bactive\\.compareAndSet\\(");
-    private static final Pattern EPOCH_WRITE = Pattern.compile("\\bactivationEpoch\\.incrementAndGet\\(");
     private static final Pattern ACTIVE_FIELD = Pattern.compile("AtomicBoolean active\\b");
-    private static final Pattern EPOCH_FIELD = Pattern.compile("AtomicLong activationEpoch\\b");
     private static final Pattern ANY_EPOCH = Pattern.compile("\\bactivationEpoch\\b");
     /// Anything that reads or writes the activation through a representation other than the tenure.
     private static final Pattern OTHER_REPRESENTATION = Pattern.compile(ACTIVE_READ.pattern() + "|"
@@ -50,20 +45,6 @@ class CtmTenureSingleReadScanTest {
         source = Files.readString(CTMR);
     }
 
-    @Test
-    void today_theTwoFieldsExistAndTheReadsAreTheEnumeratedOnes() {
-        assertThat(count(source, ACTIVE_FIELD, true)).as("component `AtomicBoolean active`").isEqualTo(1);
-        assertThat(count(source, EPOCH_FIELD, true)).as("component `AtomicLong activationEpoch`").isEqualTo(1);
-        assertThat(count(source, ACTIVE_READ, true)).as("code lines reading `active.get()` (facts-i3413-t1a.md)").isEqualTo(34);
-        assertThat(count(source, EPOCH_READ, true)).as("code lines reading `activationEpoch.get()`").isEqualTo(31);
-        assertThat(countBoth(source, ACTIVE_READ, EPOCH_READ)).as("two-field reads on one line (the 15th fence spans 4281-4282)")
-                                                              .isEqualTo(14);
-        assertThat(count(source, ACTIVE_METHOD_REF, true)).as("`writer.whileActive(active::get)`").isEqualTo(1);
-        assertThat(count(source, ACTIVE_WRITE, true)).as("`active.compareAndSet` in activate and deactivate").isEqualTo(2);
-        assertThat(count(source, EPOCH_WRITE, true)).as("`activationEpoch.incrementAndGet` in activate").isEqualTo(1);
-    }
-
-    @Disabled("enable in lane 1 part B: CTMR migration")
     @Test
     void theActivationIsReadOnlyThroughTheTenure() {
         assertThat(count(source, OTHER_REPRESENTATION, false))

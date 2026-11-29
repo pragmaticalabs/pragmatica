@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.cluster;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.Fence;
+import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_D;
+import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_E;
+import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_F;
+import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_G;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// G21 (#3413): one tenure read per decision, from guard to act. Each test drives a tenure change between the guard and the act of one
+/// chain (a [HookedCell] fires it right after the guard's read) and asserts the act did not run on the new tenure.
+///
+/// Chain A: the grace expiry of a drain. `reapOwned` fences on `holds(entry.epoch())`; `reapForReason` hands the epoch down; the act is
+/// `reapDrainedNode`.
+///
+/// Chains B1, B2, C1 and C2 take the same shape, and the act is a lifecycle call for the node (a listing for its reap, a termination), recorded by
+/// the world's lifecycle double: B1 `recheckDeferredReap` -> `reapUnlessLive` -> `terminateDeparted`; B2 `terminateOrphans` -> `terminateOrphan` ->
+/// `terminateDeparted`; C1 `confirmedReap` -> `gatedReap` -> `reapOf` -> `reapRetiredIn`; C2 `recheckUnconfirmed` -> `recheckMarked` -> `reapRetiredIn`.
+/// Each test runs an undisturbed chain of the same shape first (its control), then the disturbed one.
+///
+/// Chains D1, D2, D3 and E act on the worker topology and the formation, and the act is a reconciliation pass (the placement reconciler is reached) or the
+/// end of a formation: D1 `pollWorkerTopology` -> `reconcileWorkerTopologyIn`; D2 `completeWorkerReconcilePass` -> `reconcileWorkerTopologyIn`; D3 `activate`
+/// -> `reconcileWorkerTopologyIn` and `startWorkerTopologyPolling`; E `activate` -> `activateWithFormation` -> timer -> `checkFormationComplete`.
+///
+/// The F3 pairs are a fence on the first line of a method and the act it then performs on the epoch it read: `reapDrainedNode`, `surplusTrimGraceExpired` and
+/// `terminateDeparted`. The code before the fix already captured the epoch once there, so these tests pass on it and on the fix alike: what they pin is the
+/// epoch staying fenced, a later edit that reads the tenure again for the act turns them red.
+class CtmTenureInterleavingTest {
+    private CtmTenureWorld world;
+
+    @BeforeEach
+    void setUp() {
+        world = CtmTenureWorld.ctmTenureWorld();
+        world.activateForDrains();
+    }
+
+    @AfterEach
+    void tearDown() {
+        world.close();
+    }
+
+    @Test
+    void chainA_tenureReplacedBetweenReapOwnedFenceAndReapDrainedNodeAct_noReapInTheNewTenure() {
+        world.drainAndAwaitReap(PEER_E);
+        var reaps = world.reapsAfterReplacementAtTheFence(PEER_D);
+
+        assertThat(reaps).as("the act ran on the tenure the fence checked (e) and found gone; it must not reap under e+1. "
+                            + "Control: an undisturbed drain of the same shape reaped once")
+                  .isZero();
+    }
+
+    @Test
+    void chainB1_tenureReplacedBetweenDeferredRecheckFenceAndTerminateDepartedAct_noActInTheNewTenure() {
+        world.deferredReapRunsToTheAct(PEER_E);
+        var acts = world.actsAfterReplacementAtDeferredRecheck(PEER_D);
+
+        assertThat(acts).as("the act ran on the tenure the fence checked (e) and found gone; it must not terminate under e+1. "
+                           + "Control: an undisturbed deferred reap of the same shape acted once SWIM cleared")
+                  .isZero();
+    }
+
+    @Test
+    void chainB2_tenureReplacedBetweenTerminateOrphansGuardAndTerminateOrphanAct_noActInTheNewTenure() {
+        world.orphanReplayRunsToTheAct(PEER_E);
+        var acts = world.actsAfterReplacementAtOrphanGuard(PEER_D);
+
+        assertThat(acts).as("the act ran on the tenure the guard checked (e) and found gone; it must not terminate under e+1. "
+                           + "Control: an undisturbed replay of the same shape terminated the orphan")
+                  .isZero();
+    }
+
+    @Test
+    void chainC1_tenureReplacedBetweenConfirmedReapFenceAndReapRetiredAct_noActInTheNewTenure() {
+        world.confirmedReapRunsToTheAct(PEER_E);
+        var acts = world.actsAfterReplacementAtConfirmedReap(PEER_D);
+
+        assertThat(acts).as("the act ran on the tenure the fence checked (e) and found gone; it must not list or terminate under e+1. "
+                           + "Control: an undisturbed confirmed reap of the same shape acted")
+                  .isZero();
+    }
+
+    @Test
+    void chainC2_tenureReplacedBetweenRecheckUnconfirmedFenceAndRecheckMarkedAct_noActInTheNewTenure() {
+        world.markedNodeIsRechecked(PEER_E);
+        var acts = world.actsAfterReplacementAtMarkRecheck(PEER_D);
+
+        assertThat(acts).as("the act ran on the tenure the fence checked (e) and found gone; it must not list or terminate under e+1. "
+                           + "Control: an undisturbed re-check of a marked node acted")
+                  .isZero();
+    }
+
+    @Test
+    void chainD1_tenureReplacedBetweenPollFenceAndReconcileAct_noPassInTheNewTenure() {
+        world.workerPollRunsAPass();
+        var passes = world.workerPassesAfterReplacementAtPoll();
+
+        assertThat(passes).as("the act ran on the tenure the poll's fence checked (e) and found gone; it must not run a pass under e+1. "
+                             + "Control: an undisturbed poll of the same shape ran a pass")
+                  .isZero();
+    }
+
+    @Test
+    void chainD2_tenureReplacedBetweenPassCompletionFenceAndReplayAct_noPassInTheNewTenure() {
+        world.missedTriggerIsReplayed();
+        var passes = world.workerPassesAfterReplacementAtPassCompletion();
+
+        assertThat(passes).as("the replay ran on the tenure the completion's fence checked (e) and found gone; it must not run a pass under e+1. "
+                             + "Control: an undisturbed completion of the same shape replayed the missed trigger")
+                  .isZero();
+    }
+
+    @Test
+    void chainD3_tenureReplacedBetweenActivationAndItsFirstTenureRead_noPassInTheNewTenure() {
+        world.activationRunsAWorkerPass();
+        var passes = world.workerPassesAfterReplacementAtActivation();
+
+        assertThat(passes).as("the activation acted on the tenure it began (e) and found it gone; it must not run a pass under e+1. "
+                             + "Control: an undisturbed activation of the same shape ran a pass")
+                  .isZero();
+    }
+
+    @Test
+    void chainE_tenureReplacedBetweenFormationTimerFireAndItsFence_noFormationEndInTheNewTenure() {
+        world.formationCompletesUndisturbed();
+        var ends = world.formationActsAfterReplacementAtTimer();
+
+        assertThat(ends).as("the timer of the first activation (e) ended the formation of the tenure that replaced it (e+1), before that tenure's own timer. "
+                           + "Control: an undisturbed formation of the same shape ended at its timer")
+                  .isZero();
+    }
+
+    @Test
+    void pairReapDrainedNode_tenureReplacedBetweenFenceAndTerminateDrainedAct_noActInTheNewTenure() {
+        world.reapRunsToTheAct(Fence.DRAINED_NODE, PEER_E, false);
+        var acts = world.actsAfterReplacementAt(Fence.DRAINED_NODE, PEER_D, false);
+
+        assertThat(acts).as("terminateDrained read the tenure again instead of the epoch the fence checked (e); it must not act under e+1. "
+                           + "Control: an undisturbed drain of the same shape acted")
+                  .isZero();
+    }
+
+    @Test
+    void pairReapDrainedNode_tenureReplacedBetweenFenceAndParkRefusedReapAct_noActInTheNewTenure() {
+        world.reapRunsToTheAct(Fence.DRAINED_NODE, PEER_F, true);
+        var acts = world.actsAfterReplacementAt(Fence.DRAINED_NODE, PEER_G, true);
+
+        assertThat(acts).as("parkRefusedReap read the tenure again instead of the epoch the fence checked (e); its retry must not act under e+1. "
+                           + "Control: an undisturbed refused reap of the same shape was retried and acted")
+                  .isZero();
+    }
+
+    @Test
+    void pairSurplusTrimGraceExpired_tenureReplacedBetweenFenceAndReapUnlessLiveAct_noActInTheNewTenure() {
+        world.reapRunsToTheAct(Fence.SURPLUS_TRIM, PEER_E, false);
+        var acts = world.actsAfterReplacementAt(Fence.SURPLUS_TRIM, PEER_D, false);
+
+        assertThat(acts).as("reapUnlessLive read the tenure again instead of the epoch the fence checked (e); it must not act under e+1. "
+                           + "Control: an undisturbed surplus trim of the same shape acted")
+                  .isZero();
+    }
+
+    @Test
+    void pairTerminateDeparted_tenureReplacedBetweenFenceAndTerminateRetiredAct_noActInTheNewTenure() {
+        world.reapRunsToTheAct(Fence.DEPARTED, PEER_E, false);
+        var acts = world.actsAfterReplacementAt(Fence.DEPARTED, PEER_D, false);
+
+        assertThat(acts).as("terminateRetired read the tenure again instead of the epoch the fence checked (e); it must not act under e+1. "
+                           + "Control: an undisturbed departed reap of the same shape acted")
+                  .isZero();
+    }
+
+    @Test
+    void pairTerminateDeparted_tenureReplacedBetweenFenceAndParkRefusedReapAct_noActInTheNewTenure() {
+        world.reapRunsToTheAct(Fence.DEPARTED, PEER_F, true);
+        var acts = world.actsAfterReplacementAt(Fence.DEPARTED, PEER_G, true);
+
+        assertThat(acts).as("parkRefusedReap read the tenure again instead of the epoch the fence checked (e); its retry must not act under e+1. "
+                           + "Control: an undisturbed refused departed reap of the same shape was retried and acted")
+                  .isZero();
+    }
+}

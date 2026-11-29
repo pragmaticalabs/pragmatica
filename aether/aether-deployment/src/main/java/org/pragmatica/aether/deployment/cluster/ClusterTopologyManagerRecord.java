@@ -109,7 +109,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> commandApplier,
                                     Supplier<ClusterPhase> phaseSupplier,
                                     AtomicReference<NodeReconcilerState> stateRef,
-                                    AtomicBoolean active,
+                                    ActivationTenure tenure,
                                     ConcurrentHashMap<NodeId, Promise<?>> inFlightProvisions,
                                     ProvisioningBreakers breakers,
                                     AtomicLong lastProvisioningFailureMs,
@@ -123,7 +123,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicBoolean workerReconcileInFlight,
                                     AtomicBoolean workerReconcilePending,
                                     MembershipLiveness liveness,
-                                    AtomicLong activationEpoch,
                                     Set<NodeId> abandonedReaps,
                                     Set<NodeId> heldReaps,
                                     Set<NodeId> directedReaps,
@@ -263,6 +262,40 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                      Supplier<Option<TomlDocument>> resolvedLocalConfig,
                                                                      Supplier<Option<AutoHealStateValue>> autoHealStateReader,
                                                                      MembershipLiveness liveness) {
+        return clusterTopologyManagerRecord(observer,
+                                            lifecycleManager,
+                                            config,
+                                            deploymentMap,
+                                            snapshotSource,
+                                            clusterConfigReader,
+                                            commandApplier,
+                                            phaseSupplier,
+                                            clock,
+                                            drainSink,
+                                            drainCommandClear,
+                                            resolvedLocalConfig,
+                                            autoHealStateReader,
+                                            liveness,
+                                            ActivationTenure.activationTenure());
+    }
+
+    /// The canonical factory with the tenure supplied: the seam a test reaches the tenure's read point through (its [ActivationTenure.TenureCell]),
+    /// so that a tenure change can be driven between two reads of one decision (#3413). Production passes [ActivationTenure#activationTenure()].
+    static ClusterTopologyManagerRecord clusterTopologyManagerRecord(TopologyObserver observer,
+                                                                     NodeLifecycleManager lifecycleManager,
+                                                                     AutoHealConfig config,
+                                                                     DeploymentMap deploymentMap,
+                                                                     GenerationSnapshotSource snapshotSource,
+                                                                     Supplier<Option<ClusterConfigValue>> clusterConfigReader,
+                                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> commandApplier,
+                                                                     Supplier<ClusterPhase> phaseSupplier,
+                                                                     LongSupplier clock,
+                                                                     DrainSink drainSink,
+                                                                     Consumer<NodeId> drainCommandClear,
+                                                                     Supplier<Option<TomlDocument>> resolvedLocalConfig,
+                                                                     Supplier<Option<AutoHealStateValue>> autoHealStateReader,
+                                                                     MembershipLiveness liveness,
+                                                                     ActivationTenure tenure) {
         return new ClusterTopologyManagerRecord(observer,
                                                 lifecycleManager,
                                                 config,
@@ -272,7 +305,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 commandApplier,
                                                 phaseSupplier,
                                                 new AtomicReference<>(new NodeReconcilerState.Inactive("not yet activated")),
-                                                new AtomicBoolean(false),
+                                                tenure,
                                                 new ConcurrentHashMap<>(),
                                                 new ProvisioningBreakers(),
                                                 new AtomicLong(0L),
@@ -287,7 +320,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicBoolean(false),
                                                 new AtomicBoolean(false),
                                                 liveness,
-                                                new AtomicLong(0L),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
                                                 ConcurrentHashMap.newKeySet(),
@@ -363,7 +395,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Override
     public Unit setHierarchyStateWriter(HierarchyStateWriter writer) {
-        hierarchyWriter.set(writer.whileActive(active::get));
+        hierarchyWriter.set(writer.whileActive(() -> tenure.current() != 0));
 
         return unit();
     }
@@ -518,7 +550,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public void onClusterConfigChanged() {
-        if (!active.get()) {
+        if (tenure.current() == 0) {
             return;
         }
 
@@ -528,14 +560,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public void onMembershipDecision(MembershipDecision decision) {
-        if (!active.get()) {
+        var e = tenure.current();
+
+        if (e == 0) {
             return;
         }
 
         switch (decision) {
             case NodeJoined joined -> handleNodeJoined(joined);
-            case NodeRemoved removed -> handleNodeRemoved(removed);
-            case NodeDecommissioned decommissioned -> handleNodeDecommissioned(decommissioned);
+            case NodeRemoved removed -> handleNodeRemoved(removed, e);
+            case NodeDecommissioned decommissioned -> handleNodeDecommissioned(decommissioned, e);
             case MembershipDecision.NodeJoining _, MembershipDecision.NodeDraining _, MembershipDecision.NodeFailedDrain _, MembershipDecision.NodeShuttingDown _ -> {}
         }
     }
@@ -543,7 +577,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-        if (!active.get()) {
+        if (tenure.current() == 0) {
             return;
         }
 
@@ -561,12 +595,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public void onSwimFaulty(NodeId nodeId) {
-        if (!active.get() || !abandonedReaps.remove(nodeId)) {
+        var e = tenure.current();
+
+        if (e == 0 || !abandonedReaps.remove(nodeId)) {
             return;
         }
 
         log.info("CTM: SWIM reported {} FAULTY — re-arming the abandoned reap", nodeId);
-        reapUnlessLive(nodeId, activationEpoch.get(), REAP_LIVENESS_RECHECKS);
+        reapUnlessLive(nodeId, e, REAP_LIVENESS_RECHECKS);
     }
 
     @Contract
@@ -593,8 +629,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// a genuine replacement reaching live membership clears the consecutive-failure count and the
     /// backoff window, un-stalling auto-heal after a rapid multi-node loss (which the
     /// single-node-heal case never trips). Repeated resets on repeated real joins are harmless —
-    /// [#onNodeReady]/[#resetProvisioningCircuit] are idempotent. Leader-owned: the `active.get()`
-    /// guard in [#onMembershipDecision] already gates this to the active (leader) CTM.
+    /// [#onNodeReady]/[#resetProvisioningCircuit] are idempotent. Leader-owned: the tenure capture
+    /// in [#onMembershipDecision] already gates this to the active (leader) CTM.
     @Contract
     private void handleNodeJoined(NodeJoined joined) {
         log.info("CTM: Node {} joined", joined.nodeId());
@@ -618,7 +654,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public void onWorkerJoin(WorkerJoinDecision decision) {
-        if (!active.get()) {
+        if (tenure.current() == 0) {
             return;
         }
 
@@ -718,7 +754,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                  classifiedAs);
     }
 
-    /// #689 (verify-1120 SF-2) — a deposed CTM drops every decision at its `active` gate, so a node that
+    /// #689 (verify-1120 SF-2) — a deposed CTM drops every decision at its tenure gate, so a node that
     /// restarted with the right label (or without it) while this node was not leading was never
     /// re-compared. Re-derive on activation from what membership holds NOW for every retained intent
     /// whose node the FSM still tracks: a still-mismatched node is re-reported (the WARN re-fires on this
@@ -744,20 +780,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// address (e.g. `localhost:6000`) and would otherwise re-appear HEALTHY in SWIM. Without this
     /// reap the phantom self-evicts only by SWIM's `suspectTimeout × 3` residency clock — and not at
     /// all if its container keeps re-registering — leaving `coreCount > coreMax`. Pruning is
-    /// leader-owned: the `active.get()` guard in `onMembershipDecision` already gates this to the
+    /// leader-owned: the tenure capture in `onMembershipDecision` already gates this to the
     /// active (leader) CTM, satisfying the single-writer rule.
     @Contract
-    private void handleNodeRemoved(NodeRemoved removed) {
+    private void handleNodeRemoved(NodeRemoved removed, long e) {
         log.info("CTM: Node {} removed — reaping container to prevent phantom resurrection", removed.nodeId());
         // #689: intent and ledger entry deliberately survive removal — a restart in place rejoins under the
         // SAME id and is re-compared by `handleNodeJoined`; only decommissioning forgets the id.
-        reapDepartedNode(removed.nodeId());
+        reapDepartedNode(removed.nodeId(), e);
     }
 
     /// #166 — a decommissioned node is permanently leaving; reap its container for the same
     /// phantom-prevention reason as [#handleNodeRemoved].
     @Contract
-    private void handleNodeDecommissioned(NodeDecommissioned decommissioned) {
+    private void handleNodeDecommissioned(NodeDecommissioned decommissioned, long e) {
         log.warn("CTM: Node {} decommissioned — reaping container", decommissioned.nodeId());
         // #689: decommissioning is the CTM's own forget point for a provisioned id — the node is retired for
         // good, so its provisioning intent and any mismatch entry go with it.
@@ -766,7 +802,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         incarnations.remove(decommissioned.nodeId());
         forgetAdmission(decommissioned.nodeId());
         roleMismatchLedger.remove(decommissioned.nodeId());
-        reapDepartedNode(decommissioned.nodeId());
+        reapDepartedNode(decommissioned.nodeId(), e);
     }
 
     /// Idempotent best-effort container reap for a departed node, re-checked against independent evidence of
@@ -776,8 +812,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// unsupported-operation failure that is logged and swallowed — the failure channel is owned here, never
     /// propagated, so this stays a pure notification side effect of the membership-decision handler.
     @Contract
-    private void reapDepartedNode(NodeId departedNodeId) {
-        reapUnlessLive(departedNodeId, activationEpoch.get(), REAP_LIVENESS_RECHECKS);
+    private void reapDepartedNode(NodeId departedNodeId, long e) {
+        reapUnlessLive(departedNodeId, e, REAP_LIVENESS_RECHECKS);
     }
 
     /// Close every source's breaker (a change of circumstance that is not tied to one source: new activation, phase NORMAL, an operator
@@ -1736,7 +1772,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// not SWIM membership: for create/destroy decisions, "the VM exists" is the honest ground
     /// truth — a created-but-not-yet-joined worker must not be double-provisioned.
     ///
-    /// Leader-gated by `active` (the same guard the membership actuator path uses) and serialized
+    /// Leader-gated by the tenure (the same guard the membership actuator path uses) and serialized
     /// by `workerReconcileInFlight` — config commits can arrive faster than a pass completes, and
     /// two concurrent passes would both see the same deficit and double-provision. A trigger that
     /// arrives mid-pass is NOT dropped: it is recorded in `workerReconcilePending` and replayed as
@@ -1747,7 +1783,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public synchronized void reconcileWorkerTopology() {
-        if (!active.get()) {
+        reconcileWorkerTopologyIn(tenure.current());
+    }
+
+    /// [#reconcileWorkerTopology] on the tenure `epoch` its decision captured: the poll, the replay of a missed trigger and the activation, each
+    /// of which has checked a tenure already, carry it here instead of reading again.
+    @Contract
+    private synchronized void reconcileWorkerTopologyIn(long epoch) {
+        if (!tenure.holds(epoch)) {
             return;
         }
 
@@ -1759,8 +1802,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
             return;
         }
-
-        var epoch = activationEpoch.get();
 
         runWorkerReconcilePass(epoch).onFailure(cause -> log.warn("CTM: worker topology reconciliation failed: {}",
                                                                   cause.message()))
@@ -1774,14 +1815,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// trigger.
     @Contract
     private synchronized void completeWorkerReconcilePass(long epoch) {
-        if (activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             return;
         }
 
         workerReconcileInFlight.set(false);
         if (workerReconcilePending.compareAndSet(true, false)) {
             log.debug("CTM: replaying worker reconcile trigger deferred during the previous pass");
-            reconcileWorkerTopology();
+            reconcileWorkerTopologyIn(epoch);
         }
     }
 
@@ -1799,9 +1840,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     Unit startWorkerTopologyPolling(TimeSpan interval) {
-        if (active.get() && communityPlacement.get().isPresent()) {
-            var epoch = activationEpoch.get();
+        return startWorkerTopologyPolling(tenure.current(), interval);
+    }
 
+    /// [#startWorkerTopologyPolling] on the tenure `epoch` its decision captured ([#activate] carries the one it began).
+    private Unit startWorkerTopologyPolling(long epoch, TimeSpan interval) {
+        if (tenure.holds(epoch) && communityPlacement.get().isPresent()) {
             workerTopologyPolling.set(SharedScheduler.scheduleAtFixedRate(() -> pollWorkerTopology(epoch), interval));
         }
 
@@ -1809,12 +1853,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private synchronized Unit pollWorkerTopology(long epoch) {
-        if (active.get() && activationEpoch.get() == epoch) {
-            reconcileWorkerTopology();
+        if (tenure.holds(epoch)) {
+            reconcileWorkerTopologyIn(epoch);
             lifecycleManager.reconcileRefusals()
                             .onFailure(cause -> log.warn("Capacity refusal accounting deferred: {}",
                                                          cause.message()));
-            runLifecycleSweepIfDue();
+            runLifecycleSweepIfDue(epoch);
         }
 
         return unit();
@@ -1828,7 +1872,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// has; the first periodic sweep, with its source inventory reconciliation, is one interval later. A sweep started here lists once per
     /// source and twice for orphans, whatever the number of orphans.
     @Contract
-    private void runLifecycleSweepIfDue() {
+    private void runLifecycleSweepIfDue(long epoch) {
         var now = nowMs();
 
         if (now - lastSweepMs.get() < lifecycleSweepInterval().millis()) {
@@ -1839,7 +1883,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         lifecycleManager.reconcileInventory()
                         .onFailure(cause -> log.warn("Capacity reconciliation deferred: {}",
                                                      cause.message()));
-        scheduleOrphanSweep(true);
+        scheduleOrphanSweep(true, epoch);
     }
 
     /// The re-check rate shared by everything that revisits the provider on its own initiative: marked unconfirmed terminations
@@ -1851,11 +1895,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Override
     public Promise<Unit> provisionPlacementNode(AetherValue.CommunityPlacementOperationValue operation) {
-        if (!active.get()) {
+        var epoch = tenure.current();
+
+        if (epoch == 0) {
             return CapacityControlledLifecycle.AdmissionFailure.INACTIVE_AUTHORITY.promise();
         }
 
-        var epoch = activationEpoch.get();
         var source = SourceName.sourceNameOrDefault(operation.targetSource());
         var context = buildProvisionContext(operation.targetNode(), NodeRole.WORKER, source);
 
@@ -1889,7 +1934,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private Promise<Unit> recordPlacementProvision(InstanceInfo instance, NodeId node, SourceName source, long epoch) {
-        if (!active.get() || activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             return HierarchyStateWriter.Refusal.INACTIVE.promise();
         }
 
@@ -1938,7 +1983,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Promise<Unit> reconcileWorkerEntry(Option<ClusterName> clusterName,
                                                AetherValue.TopologyEntry entry,
                                                long epoch) {
-        if (!active.get() || activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             return Promise.unitPromise();
         }
         // Renders an unresolvable persisted name as the EMPTY selector value, byte-identical to the
@@ -1953,7 +1998,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                             entry.role());
 
         return lifecycleManager.listInstances(filter)
-                               .flatMap(actual -> active.get() && activationEpoch.get() == epoch
+                               .flatMap(actual -> tenure.holds(epoch)
                                                   ? recordWorkerPlacement(entry, actual).flatMap(_ -> applyWorkerDelta(entry,
                                                                                                                        actual,
                                                                                                                        epoch))
@@ -2015,7 +2060,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Promise<Unit> applyWorkerDelta(AetherValue.TopologyEntry entry, List<InstanceInfo> actual, long epoch) {
         // A stale or inactive pass never asks: it must not write into a newer activation's answers (the leader change cleared them, and the
         // evaluated pass of the new activation answers for itself).
-        if (!active.get() || activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             return Promise.unitPromise();
         }
 
@@ -2067,7 +2112,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         for (int i = 0; i < deficit; i++) {
             var minted = mintWorkerNodeId(entry, i);
 
-            pass = pass.flatMap(_ -> active.get() && activationEpoch.get() == epoch
+            pass = pass.flatMap(_ -> tenure.holds(epoch)
                                      ? provisionReplacement(minted,
                                                             Option.none(),
                                                             members,
@@ -2121,7 +2166,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var pass = Promise.unitPromise();
 
         for (var victim : victims) {
-            pass = pass.flatMap(_ -> !active.get() || activationEpoch.get() != epoch
+            pass = pass.flatMap(_ -> !tenure.holds(epoch)
                                      ? Promise.unitPromise()
                                      : communityPlacement.get()
                                                          .fold(() -> org.pragmatica.lang.utils.Causes.cause("Worker retirement workflow is unavailable")
@@ -2439,8 +2484,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// are read, a self-drain is refused before any round, an existing DRAIN entry is joined (the first call's reason stands),
     /// an EVICTION entry is raised to DRAIN with this call's reason and joined, and otherwise a new DRAIN attempt is put.
     private synchronized DrainDecision decideDrain(NodeId targetNodeId, DrainReason reason) {
-        return drainRefusal(targetNodeId, reason).<DrainDecision> map(Refused::refused)
-                           .or(() -> joinOrPutDrain(targetNodeId, reason));
+        var e = tenure.current();
+
+        return drainRefusalIn(e, targetNodeId, reason).<DrainDecision> map(Refused::refused)
+                             .or(() -> joinOrPutDrain(targetNodeId, reason, e));
     }
 
     /// #3439: the ONE answer to "may this node be drained now", the table [#drainNode] refuses by and the surplus selection asks before it picks
@@ -2448,7 +2495,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// active, the voter handoff the node's retirement awaits, the replacement pairing a surplus trim must not break, the leader's own id.
     @Override
     public Option<Cause> drainRefusal(NodeId targetNodeId, DrainReason reason) {
-        if (!active.get() || retirementRefusal.get().apply(targetNodeId).isPresent()) {
+        return drainRefusalIn(tenure.current(), targetNodeId, reason);
+    }
+
+    /// [#drainRefusal] on the tenure `e` its decision captured: `e == 0` is the manager not being active.
+    private Option<Cause> drainRefusalIn(long e, NodeId targetNodeId, DrainReason reason) {
+        if (e == 0 || retirementRefusal.get().apply(targetNodeId).isPresent()) {
             return Option.some(RETIREMENT_AWAITS_VOTER_HANDOFF);
         }
 
@@ -2461,12 +2513,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                : Option.none();
     }
 
-    private DrainDecision joinOrPutDrain(NodeId targetNodeId, DrainReason reason) {
+    private DrainDecision joinOrPutDrain(NodeId targetNodeId, DrainReason reason, long e) {
         return Option.option(pendingDrains.get(targetNodeId))
                      .<DrainDecision> map(existing -> joinDrain(targetNodeId, existing, reason))
                      .or(() -> putAttempt(targetNodeId,
                                           DrainAttempt.Kind.DRAIN,
-                                          Option.some(reason)));
+                                          Option.some(reason),
+                                          e));
     }
 
     private DrainDecision joinDrain(NodeId targetNodeId, DrainAttempt existing, DrainReason reason) {
@@ -2486,12 +2539,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// Puts a new attempt: the map is the only place a pending drain or eviction exists. Called under the monitor.
-    private DrainDecision putAttempt(NodeId targetNodeId, DrainAttempt.Kind kind, Option<DrainReason> reason) {
-        var entry = DrainAttempt.drainAttempt(kind,
-                                              reason,
-                                              activationEpoch.get(),
-                                              drainSeq.incrementAndGet(),
-                                              Promise.promise());
+    private DrainDecision putAttempt(NodeId targetNodeId, DrainAttempt.Kind kind, Option<DrainReason> reason, long e) {
+        var entry = DrainAttempt.drainAttempt(kind, reason, e, drainSeq.incrementAndGet(), Promise.promise());
 
         pendingDrains.put(targetNodeId, entry);
 
@@ -2617,7 +2666,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Override
     public Promise<Unit> reapRetired(NodeId node, SourceName source, boolean seenBefore) {
-        if (!active.get()) {
+        return reapRetiredIn(tenure.current(), node, source, seenBefore);
+    }
+
+    /// [#reapRetired] on the tenure `e` its decision captured: a chain that already checked a tenure ([#reapOf], [#recheckMarked]) carries it
+    /// here instead of reading again. `e == 0` is the manager not being active.
+    private Promise<Unit> reapRetiredIn(long e, NodeId node, SourceName source, boolean seenBefore) {
+        if (!tenure.holds(e)) {
             return Causes.cause("reap of " + node.id() + " needs the active topology manager").promise();
         }
 
@@ -2678,7 +2733,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// The incarnation of `node` the manager is on: bumped by every join ([#forgetIncarnation]). A chain, an attempt or a retry that began under an
-    /// earlier one does nothing to a later one, exactly as a chain of an earlier activation ([#activationEpoch]) does nothing to a later activation:
+    /// earlier one does nothing to a later one, exactly as a chain of an earlier activation ([#tenure]) does nothing to a later activation:
     /// not terminate it, not confirm it, not re-arm against it, not mark it. The map is bounded by a leader tenure: it is emptied on activation,
     /// when every chain of the earlier activation is dropped anyway, and a decommissioned id is removed.
     private long incarnation(NodeId node) {
@@ -2697,7 +2752,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// never read as "absent".
     @Override
     public Unit reapDroppedReplacement(NodeId node, String reason, DroppedInstance knowledge) {
-        if (!active.get()) {
+        var epoch = tenure.current();
+
+        if (epoch == 0) {
             log.warn("CTM: in-flight replacement {} dropped ({}) but this is not the active topology manager; nothing is terminated here, the next activation's orphan replay owns the instance",
                      node,
                      reason);
@@ -2709,7 +2766,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             seenInstances.add(node);
         }
 
-        var epoch = activationEpoch.get();
         var generation = incarnation(node);
         var start = (Runnable)() -> reapUnlessLive(node, epoch, REAP_LIVENESS_RECHECKS);
 
@@ -2891,7 +2947,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 int absentListings,
                                 int failedLookups,
                                 Runnable start) {
-        if (!active.get() || activationEpoch.get() != epoch || !sameIncarnation(node, generation)) {
+        if (!tenure.holds(epoch) || !sameIncarnation(node, generation)) {
             log.debug("CTM: absence check of dropped replacement {} stopped — deactivated, re-activated or joined since",
                       node);
 
@@ -2980,25 +3036,26 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private void reapOwned(NodeId targetNodeId, DrainAttempt entry) {
         pendingDrains.remove(targetNodeId);
-        if (active.get() && activationEpoch.get() == entry.epoch()) {
-            entry.reason().onPresent(reason -> reapForReason(targetNodeId, reason));
+        if (tenure.holds(entry.epoch())) {
+            entry.reason().onPresent(reason -> reapForReason(targetNodeId, reason, entry.epoch()));
         }
 
         drainCommandClear.accept(targetNodeId);
     }
 
     @Contract
-    private void reapForReason(NodeId targetNodeId, DrainReason reason) {
+    private void reapForReason(NodeId targetNodeId, DrainReason reason, long e) {
         if (reason.isSurplusTrim()) {
-            surplusTrimGraceExpired(targetNodeId, reason);
+            surplusTrimGraceExpired(targetNodeId, reason, e);
         } else {
-            reapDrainedNode(targetNodeId, reason);
+            reapDrainedNode(targetNodeId, reason, e);
         }
     }
 
+    /// `e` is the tenure [#reapOwned] checked: the reap acts on it and on no other (one read per decision, #3413).
     @Contract
-    private void reapDrainedNode(NodeId targetNodeId, DrainReason drainReason) {
-        if (!active.get()) {
+    private void reapDrainedNode(NodeId targetNodeId, DrainReason drainReason, long e) {
+        if (!tenure.holds(e)) {
             return;
         }
 
@@ -3010,15 +3067,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         retirementRefusal.get()
                          .apply(targetNodeId)
-                         .onPresent(reason -> parkRefusedReap(targetNodeId, reason))
-                         .onEmpty(() -> terminateDrained(targetNodeId));
+                         .onPresent(reason -> parkRefusedReap(targetNodeId, reason, e))
+                         .onEmpty(() -> terminateDrained(targetNodeId, e));
     }
 
     @Contract
-    private void terminateDrained(NodeId targetNodeId) {
+    private void terminateDrained(NodeId targetNodeId, long e) {
         log.info("CTM v2: drain grace expired for {} — reaping container + clearing DRAIN command", targetNodeId);
         drainGraceChains.add(targetNodeId);
-        confirmedReap(targetNodeId, activationEpoch.get(), incarnation(targetNodeId), FAILED_REAP_RETRIES);
+        confirmedReap(targetNodeId, e, incarnation(targetNodeId), FAILED_REAP_RETRIES);
     }
 
     /// #1038: a retirement an operator or the replacement protocol asked for is a directed reap, not the cluster acting on its own, and is the
@@ -3038,19 +3095,25 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// the decision and its log line cannot disagree (the #578-review Issue 9 discipline). A permitted reap
     /// still goes through [#reapUnlessLive], so evidence of life appearing at the last moment defers it.
     @Contract
-    private void surplusTrimGraceExpired(NodeId targetNodeId, DrainReason reason) {
+    private void surplusTrimGraceExpired(NodeId targetNodeId, DrainReason reason, long e) {
+        var issuerActive = tenure.holds(e);
         var counted = liveness.coreCountedMembers().get();
         var configured = liveness.configuredCoreCount().getAsInt();
         var targetLive = liveness.live(targetNodeId);
-        var verdict = graceReapVerdict(active.get(), targetLive, counted, configured, targetNodeId);
+        var verdict = graceReapVerdict(issuerActive, targetLive, counted, configured, targetNodeId);
 
         if (verdict == GraceReapVerdict.REAP) {
             log.info("CTM v2: drain grace expired for {} (reason={}) — target not live, reaping container + clearing DRAIN command",
                      targetNodeId,
                      reason);
-            reapUnlessLive(targetNodeId, activationEpoch.get(), REAP_LIVENESS_RECHECKS);
+            reapUnlessLive(targetNodeId, e, REAP_LIVENESS_RECHECKS);
         } else {
-            logReapSkipped(targetNodeId, reason, verdict, remainingCoreMembers(counted, targetNodeId), configured);
+            logReapSkipped(targetNodeId,
+                           reason,
+                           verdict,
+                           remainingCoreMembers(counted, targetNodeId),
+                           configured,
+                           issuerActive);
         }
     }
 
@@ -3065,12 +3128,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 DrainReason reason,
                                 GraceReapVerdict verdict,
                                 int remaining,
-                                int configured) {
+                                int configured,
+                                boolean issuerActive) {
         log.warn("CTM v2: drain grace expired for {} (reason={}) — reap SKIPPED: {} (issuerActive={}, coreCountedOtherThanTarget={}, configuredCoreCount={}); clearing DRAIN command only",
                  targetNodeId,
                  reason,
                  verdict,
-                 active.get(),
+                 issuerActive,
                  remaining,
                  configured);
     }
@@ -3163,7 +3227,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void reapUnlessLive(NodeId nodeId, long epoch, int rechecksLeft) {
         abandonedReaps.remove(nodeId);
         if (!liveness.demonstrablyLive(nodeId)) {
-            terminateDeparted(nodeId);
+            terminateDeparted(nodeId, epoch);
 
             return;
         }
@@ -3190,7 +3254,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// A deposed view never reaps; the next activation's replay ([#scheduleActivationReplay]) owns the instance.
     @Contract
     private void recheckDeferredReap(NodeId nodeId, long epoch, int rechecksLeft) {
-        if (!active.get() || activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             log.debug("CTM: deferred reap of {} dropped — deactivated or re-activated since; the current activation's replay owns the instance",
                       nodeId);
 
@@ -3211,16 +3275,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// #1038: this is where AUTOMATIC deletion starts (the departed reap and the orphan sweep both pass through it), so a disabled
     /// auto-heal holds it at the sink ([#confirmedReap]). Operator-requested retirement does not come through here.
     @Contract
-    private void terminateDeparted(NodeId nodeId) {
-        if (!active.get()) {
+    private void terminateDeparted(NodeId nodeId, long e) {
+        if (!tenure.holds(e)) {
             return;
         }
         // The cluster's own reap begins here: any directed origin an earlier drain of this node left no longer describes it.
         directedReaps.remove(nodeId);
         retirementRefusal.get()
                          .apply(nodeId)
-                         .onPresent(reason -> parkRefusedReap(nodeId, reason))
-                         .onEmpty(() -> terminateRetired(nodeId));
+                         .onPresent(reason -> parkRefusedReap(nodeId, reason, e))
+                         .onEmpty(() -> terminateRetired(nodeId, e));
     }
 
     /// #1038: whether an AUTOMATIC deletion of `nodeId` may go ahead. Auto-heal enabled: it may, and a reap this leader held earlier is
@@ -3296,12 +3360,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// the operator event ([#markUnconfirmed]) rather than a log line. The activation replay stays the backstop for a leader that dies mid-chain.
     /// Guarantee earned: the failure is visible and the VM is terminated only once a listing shows it gone, not that every reap succeeds.
     @Contract
-    private void terminateRetired(NodeId nodeId) {
+    private void terminateRetired(NodeId nodeId, long e) {
         abandonedReaps.remove(nodeId);
         refusedReaps.remove(nodeId);
         failedReaps.remove(nodeId);
         drainGraceChains.remove(nodeId);
-        confirmedReap(nodeId, activationEpoch.get(), incarnation(nodeId), FAILED_REAP_RETRIES);
+        confirmedReap(nodeId, e, incarnation(nodeId), FAILED_REAP_RETRIES);
     }
 
     /// #2062: every retirement reap is a CONFIRMED reap ([#reapRetired]): list (which commits a bootstrap node's missing reservation),
@@ -3318,7 +3382,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// lifecycle on the interface default (a test double), which cannot name a source.
     @Contract
     private void confirmedReap(NodeId nodeId, long epoch, long generation, int retriesLeft) {
-        if (!active.get() || activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             log.debug("CTM: confirmed reap of {} dropped — deactivated or re-activated since; the current activation's replay owns the instance",
                       nodeId);
 
@@ -3359,7 +3423,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void reapOf(NodeId nodeId, long epoch, long generation, int retriesLeft) {
         lifecycleManager.sourceOf(nodeId)
                         .fold(() -> lifecycleManager.terminateNode(nodeId),
-                              source -> reapRetired(nodeId, source, false))
+                              source -> reapRetiredIn(epoch, nodeId, source, false))
                         // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two handlers are
                         // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
                         // the activation replay read the state they leave.
@@ -3388,7 +3452,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     private void afterConfirmedListing(NodeId nodeId, long epoch, long generation, int retriesLeft, boolean unreaped) {
-        if (!active.get() || activationEpoch.get() != epoch || !sameIncarnation(nodeId, generation)) {
+        if (!tenure.holds(epoch) || !sameIncarnation(nodeId, generation)) {
             return;
         }
 
@@ -3457,7 +3521,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Override
     public Promise<Unit> clearUnconfirmed(NodeId nodeId, String operator, String attestedInstance, boolean force) {
-        if (!active.get()) {
+        if (tenure.current() == 0) {
             return new UnconfirmedClearRefusal.NotActive().promise();
         }
 
@@ -3741,15 +3805,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// While active, every marked node whose instance the provider has listed is re-checked at a low bounded rate (one confirmed-reap attempt per node per
     /// interval, five provisioning windows, five minutes at the default): a confirmation raises the recovery. A node that shows life is left alone, and a
     /// mark whose instance was never listed is not re-checked at all ([#raiseUnconfirmedEvent]); an EXTERNAL node is re-checked by membership, not listing.
-    private void startUnconfirmedRecheck() {
-        var epoch = activationEpoch.get();
-
+    private void startUnconfirmedRecheck(long epoch) {
         unconfirmedRecheck.set(SharedScheduler.scheduleAtFixedRate(() -> recheckUnconfirmed(epoch),
                                                                    lifecycleSweepInterval()));
     }
 
     private void recheckUnconfirmed(long epoch) {
-        if (!active.get() || activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             return;
         }
 
@@ -3757,11 +3819,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var nodes = new java.util.HashSet<>(unconfirmedReaps);
 
         nodes.addAll(persisted.keySet());
-        nodes.forEach(nodeId -> recheckMarked(nodeId,
+        nodes.forEach(nodeId -> recheckMarked(epoch,
+                                              nodeId,
                                               Option.option(persisted.get(nodeId))));
     }
 
-    private void recheckMarked(NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
+    private void recheckMarked(long epoch, NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
         if (liveness.demonstrablyLive(nodeId)) {
             log.debug("CTM: unconfirmed mark of {} not re-checked — it shows life; a live node is never terminated",
                       nodeId);
@@ -3783,9 +3846,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         var generation = incarnation(nodeId);
 
-        reapRetired(nodeId,
-                    lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT),
-                    seen).onFailure(_ -> operatorOnlyOnceAbsent(nodeId, persisted, generation));
+        reapRetiredIn(epoch,
+                      nodeId,
+                      lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT),
+                      seen).onFailure(_ -> operatorOnlyOnceAbsent(nodeId, persisted, generation));
     }
 
     /// A mark that met only failed listings is re-checked; the first re-check whose listing SUCCEEDS and shows no instance turns it into the operator
@@ -3815,9 +3879,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// A manager that has just become leader inherits the replicated marks: each is adopted without announcing it again (the warning the previous
     /// leader raised is still open, and a confirmation by any leader closes it) and re-checked at once, so a mark whose instance is already gone is
     /// closed now.
-    private void adoptPersistedMarks() {
-        var epoch = activationEpoch.get();
-
+    private void adoptPersistedMarks(long epoch) {
         persistedMarks.get()
                       .get()
                       .forEach((nodeId, mark) -> {
@@ -3935,7 +3997,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// Rule M: the decision of an eviction, under the monitor. A manager that is not active records nothing, so that
     /// `deactivate`, which clears the map under the same monitor, reaches every entry.
     private synchronized DrainDecision decideEviction(NodeId nodeId) {
-        if (!active.get()) {
+        var e = tenure.current();
+
+        if (e == 0) {
             return Refused.refused(Causes.cause("Topology manager is not active"));
         }
 
@@ -3947,7 +4011,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                      .<DrainDecision> map(Join::join)
                      .or(() -> putAttempt(nodeId,
                                           DrainAttempt.Kind.EVICTION,
-                                          Option.none()));
+                                          Option.none(),
+                                          e));
     }
 
     /// A drain was issued to the previous incarnation: it does not apply to the one that has just joined. The pending entry is removed, so the grace expiry
@@ -4112,9 +4177,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// activation replay's own protection, [MembershipLiveness#replayProtected]), the activation ends, or
     /// [#REFUSED_REAP_RETRIES] ticks are spent. A refusal arriving while a chain is pending only logs.
     @Contract
-    private void parkRefusedReap(NodeId nodeId, String reason) {
-        var epoch = activationEpoch.get();
-
+    private void parkRefusedReap(NodeId nodeId, String reason, long epoch) {
         log.warn("CTM: reap of {} REFUSED — {}; retrying every {}ms", nodeId, reason, activationReplayGrace().millis());
         if (Option.option(refusedReaps.put(nodeId, epoch)).filter(pending -> pending == epoch).isEmpty()) {
             scheduleRefusedReapRetry(nodeId, epoch, REFUSED_REAP_RETRIES);
@@ -4135,7 +4198,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return;
         }
 
-        if (!active.get() || activationEpoch.get() != epoch) {
+        if (!tenure.holds(epoch)) {
             log.debug("CTM: refused reap of {} dropped — deactivated or re-activated since; the current activation's replay owns the instance",
                       nodeId);
 
@@ -4151,7 +4214,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         retirementRefusal.get()
                          .apply(nodeId)
                          .onPresent(reason -> continueRefusedReap(nodeId, epoch, retriesLeft, reason))
-                         .onEmpty(() -> terminateRetired(nodeId));
+                         .onEmpty(() -> terminateRetired(nodeId, epoch));
     }
 
     @Contract
@@ -4187,16 +4250,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// once the second read resolves, acts only while this activation is still current, active and quorum-safe;
     /// otherwise it yields nothing.
     @Contract
-    private void scheduleActivationReplay() {
-        scheduleOrphanSweep(false);
+    private void scheduleActivationReplay(long epoch) {
+        scheduleOrphanSweep(false, epoch);
     }
 
     /// `skipMarked`: a periodic sweep leaves a node already marked unconfirmed to the mark re-check; the activation replay does not, because a
     /// mark a previous leader left is closed by whichever leader confirms ([#adoptPersistedMarks]).
     @Contract
-    private void scheduleOrphanSweep(boolean skipMarked) {
-        var epoch = activationEpoch.get();
-
+    private void scheduleOrphanSweep(boolean skipMarked, long epoch) {
         if (replayRunning.getAndSet(epoch) == epoch) {
             return;
         }
@@ -4246,7 +4307,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         firstRead.stream()
                  .filter(secondRead::contains)
                  .filter(nodeId -> !skipMarked || isUnmarked(nodeId))
-                 .forEach(this::terminateOrphan);
+                 .forEach(nodeId -> terminateOrphan(nodeId, epoch));
     }
 
     /// A node already marked unconfirmed is revisited by [#recheckUnconfirmed], one attempt per interval: the sweep does not start
@@ -4257,7 +4318,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Contract
-    private void terminateOrphan(NodeId nodeId) {
+    private void terminateOrphan(NodeId nodeId, long epoch) {
         log.warn("CTM: activation replay — instance of {} was untracked, not live and not in flight at two reads {}ms apart; terminating",
                  nodeId,
                  activationReplayGrace().millis());
@@ -4265,7 +4326,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // leader left is inherited ([#adoptPersistedMarks]) and closed by whichever leader confirms.
         // The sweep listed an instance under the id at both reads: evidence for a confirmed node's reap to look again ([#reuseEvidence]).
         reuseEvidence.add(nodeId);
-        terminateDeparted(nodeId);
+        terminateDeparted(nodeId, epoch);
     }
 
     /// The unprotected core instances of THIS cluster, or none when the read must not act: a stale activation,
@@ -4278,10 +4339,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private boolean replayMayAct(long epoch) {
-        return active.get()
-               && activationEpoch.get() == epoch
-               && quorumSafe(liveness.coreCountedMembers().get().size(),
-                             liveness.configuredCoreCount().getAsInt());
+        return tenure.holds(epoch) && quorumSafe(liveness.coreCountedMembers().get().size(),
+                                                 liveness.configuredCoreCount().getAsInt());
     }
 
     private Promise<Set<NodeId>> unprotectedCoreInstances(ClusterName clusterName) {
@@ -4348,12 +4407,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public synchronized void activate() {
-        if (!active.compareAndSet(false, true)) {
+        if (tenure.current() != 0) {
             return;
         }
-        // The activation epoch is bumped FIRST: every deferred reap and replay read started under this
-        // activation carries it, and a re-check or resolution that finds another epoch drops out.
-        activationEpoch.incrementAndGet();
+        // The tenure is published by ONE write (begin), under this monitor: every deferred reap and replay read started under this
+        // activation carries its epoch, and a re-check or resolution that finds another tenure drops out.
+        var e = tenure.begin();
+
         incarnations.clear();
         workerReconcileInFlight.set(false);
         workerReconcilePending.set(false);
@@ -4364,23 +4424,24 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // state-derived reconciliation and actuates CTM via provisionReplacement/drainNode. CTM
         // only establishes its reconciler state for observability — it neither seeds slots nor
         // schedules a safety-net reconcile poll.
-        activateWithCurrentTopology();
+        activateWithCurrentTopology(e);
         // RFC-0017 stage 5 — leader gain is a worker-convergence point: a scale committed under the
         // previous leader may have died mid-provisioning, and only the active CTM acts on it.
-        reconcileWorkerTopology();
-        startWorkerTopologyPolling(TimeSpan.timeSpan(10).seconds());
-        startUnconfirmedRecheck();
-        adoptPersistedMarks();
+        reconcileWorkerTopologyIn(e);
+        startWorkerTopologyPolling(e,
+                                   TimeSpan.timeSpan(10).seconds());
+        startUnconfirmedRecheck(e);
+        adoptPersistedMarks(e);
         // #1050 R4 — activation replay: reap orphaned core instances that nothing else replays. The periodic poll then repeats the
         // sweep at the low bounded rate of [#lifecycleSweepInterval], counted from here.
         lastSweepMs.set(nowMs());
-        scheduleActivationReplay();
+        scheduleActivationReplay(e);
         // #689 — re-compare every retained provisioning intent against what membership holds now.
         rederiveRoleMismatches();
     }
 
     @Contract
-    private void activateWithCurrentTopology() {
+    private void activateWithCurrentTopology(long e) {
         var actual = observer.reportedActiveNodeCount();
         var desired = activationDesiredSize();
         var readyCount = observer.readyNodeCount();
@@ -4401,7 +4462,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         } else if (clusterWasFormed && effectiveActual >= desired - 1) {
             activateWithLeaderFailover(effectiveActual, desired);
         } else {
-            activateWithFormation();
+            activateWithFormation(e);
         }
     }
 
@@ -4424,15 +4485,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Contract
-    private void activateWithFormation() {
+    private void activateWithFormation(long e) {
         transitionTo(new NodeReconcilerState.Forming(nowInstant()));
-        SharedScheduler.schedule(this::checkFormationComplete, autoHealConfig.startupCooldown());
+        SharedScheduler.schedule(() -> checkFormationComplete(e), autoHealConfig.startupCooldown());
     }
 
     @Contract
     @Override
     public synchronized void deactivate() {
-        if (!active.compareAndSet(true, false)) {
+        if (!tenure.end()) {
             return;
         }
 
@@ -4453,15 +4514,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         log.info("CTM: Deactivated");
     }
 
-    /// The activation epoch while active, 0 otherwise, once `activate` has returned. Lock-free: never called under the
-    /// KVStore monitor, so it must not take this manager's monitor (`activate`/`deactivate` are synchronized). A bare-site
-    /// leftover reads visible between the `active` flip and the epoch bump in `activate`: the previous activation's epoch
-    /// is returned for that window.
+    /// The activation epoch while active, 0 otherwise. One read of the tenure, which is one published value: no window in which
+    /// "active" and the previous activation's epoch are seen together. Lock-free: never called under the KVStore monitor, so it must
+    /// not take this manager's monitor (`activate`/`deactivate` are synchronized).
     @Override
     public long drainTenure() {
-        return active.get()
-               ? activationEpoch.get()
-               : 0;
+        return tenure.current();
     }
 
     @Override
@@ -4536,8 +4594,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     @Contract
-    private void checkFormationComplete() {
-        if (!active.get()) {
+    private void checkFormationComplete(long e) {
+        if (!tenure.holds(e)) {
             return;
         }
 

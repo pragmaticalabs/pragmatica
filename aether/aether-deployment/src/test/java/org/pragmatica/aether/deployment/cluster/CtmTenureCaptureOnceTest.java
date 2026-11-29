@@ -6,7 +6,6 @@ package org.pragmatica.aether.deployment.cluster;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,9 +13,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// T7 (#3413): capture-once at F3's pair `onSwimFaulty` :564 -> :569. A tenure replaced (deactivate, activate: e to e+1) between the guard and
 /// the capture of the epoch must not leave a reap chain running in e+1 for a decision taken in e.
 ///
-/// A tripwire pair: [#swimFaulty_acrossReactivation_todayTheChainRunsInTheNewTenure] asserts the behaviour at the base (the pin's two reads: the
-/// chain is armed under e+1, the first pass plus the 12 re-checks, 13 logged passes); the disabled one is the real assertion. Lane 1
-/// part B enables the real one and deletes the tripwire when the migration makes the decision capture once.
+/// The real assertion of the pair whose tripwire (the base's two reads: the chain armed under e+1, 13 logged passes) was deleted when the
+/// migration made `onSwimFaulty` capture the tenure once.
 class CtmTenureCaptureOnceTest {
     private CtmTenureWorld world;
 
@@ -31,18 +29,6 @@ class CtmTenureCaptureOnceTest {
         world.close();
     }
 
-    @Test
-    void swimFaulty_acrossReactivation_todayTheChainRunsInTheNewTenure() {
-        var passes = world.faultyAcrossReactivation();
-
-        assertThat(passes).as("TRIPWIRE for #3413 lane 1: the base captures the epoch AFTER the guard, so a tenure replaced in between "
-                             + "arms the chain under e+1: 1 + REAP_LIVENESS_RECHECKS logged passes. When the migration makes "
-                             + "onSwimFaulty capture once, this goes red: enable swimFaulty_acrossReactivation_noChainInTheNewTenure "
-                             + "and delete this test")
-                         .isEqualTo(1L + ClusterTopologyManagerRecord.REAP_LIVENESS_RECHECKS);
-    }
-
-    @Disabled("enable in lane 1 part B: CTMR migration")
     @Test
     void swimFaulty_acrossReactivation_noChainInTheNewTenure() {
         var passes = world.faultyAcrossReactivation();
