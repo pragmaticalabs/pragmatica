@@ -12,6 +12,7 @@ import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.node.projection.PartitionBounds.Bounds;
+import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.ConsumerAssignmentWriter.CommittedAssignments;
 import org.pragmatica.aether.resource.projection.Projection.ReplayCursor;
 import org.pragmatica.aether.resource.projection.ProjectionStore.PartitionRange;
@@ -58,7 +59,10 @@ import org.slf4j.LoggerFactory;
 /// the group committed first, or a moved assignment) would otherwise leave the store REBUILDING with nothing
 /// saying why. Acceptance is witnessed, not inferred from a later read ([CommitWitness]): the record's own
 /// apply restarts the consumer, whose first checkpoint at the same epoch can commit before any read-back, so a
-/// read-back alone reported a committed rewind as refused. The consumer restart is level-triggered from the
+/// read-back alone reported a committed rewind as refused. The read-back is the node's authoritative committed-cursor read
+/// (#3285): on a worker, whose replica holds no checkpoint and gets no put notification for one, the notification is never
+/// seen and a local read would find nothing, so a rewind the core committed would be reported as not committed. An
+/// unreadable read fails the rewind with its own cause, never as "not committed". The consumer restart is level-triggered from the
 /// committed epoch (`StreamConsumerManager`), so the rewind is complete when the records are committed;
 /// the rewound consumer resumes at `fromOffset` under the token.
 public record NodeReplayCursor(String topicStream,
@@ -66,7 +70,7 @@ public record NodeReplayCursor(String topicStream,
                                Supplier<Option<Integer>> partitionCount,
                                PartitionBounds bounds,
                                Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> commandWriter,
-                               Fn1<Option<StreamCursorCheckpointValue>, StreamCursorCheckpointKey> committedReader,
+                               CommittedCursorRead committedCursorRead,
                                CommittedAssignments committedAssignments,
                                LongSupplier clusterIncarnation,
                                CommitWitness witness) implements ReplayCursor {
@@ -160,7 +164,7 @@ public record NodeReplayCursor(String topicStream,
         return groupId.get()
                       .async()
                       .flatMap(group -> partitionCount.get()
-                                                      .map(count -> mint(group, count, generation).async())
+                                                      .map(count -> mint(group, count, generation))
                                                       .or(() -> new RewindError.StreamUnknown(topicStream).promise()));
     }
 
@@ -169,14 +173,32 @@ public record NodeReplayCursor(String topicStream,
     /// life's incarnation. The facade probes this mint before it resets the store (`Projection.rebuild`), so the rebuild
     /// fails with that cause before the read model is cleared, and no rewind is recorded or run; a rebuild requested
     /// after the commit mints the new life's first rewind.
-    private Result<RewindToken> mint(String group, int count, long generation) {
-        var newest = IntStream.range(0, count)
-                              .mapToObj(partition -> committed(group, partition).map(StreamCursorCheckpointValue::rewindEpoch))
-                              .flatMap(Option::stream)
-                              .max(RewindEpoch::compareTo)
-                              .orElse(RewindEpoch.NONE);
+    ///
+    /// #3285: the committed epochs are the authoritative read of every partition; a partition whose read fails fails the mint with
+    /// that cause, so an unreadable checkpoint is never taken as "none committed" (which would mint an epoch the applier refuses
+    /// silently).
+    private Promise<RewindToken> mint(String group, int count, long generation) {
+        return committedIncarnation().async()
+                                   .flatMap(incarnation -> newestCommitted(group, count).map(newest -> nextToken(newest,
+                                                                                                                 incarnation,
+                                                                                                                 generation)));
+    }
 
-        return committedIncarnation().map(incarnation -> nextToken(newest, incarnation, generation));
+    private Promise<RewindEpoch> newestCommitted(String group, int count) {
+        var reads = IntStream.range(0, count)
+                             .mapToObj(partition -> read(group, partition).map(committed -> committed.map(StreamCursorCheckpointValue::rewindEpoch)))
+                             .toList();
+
+        return Promise.allOf(reads)
+                      .flatMap(results -> Result.allOf(results).async())
+                      .map(NodeReplayCursor::newest);
+    }
+
+    private static RewindEpoch newest(List<Option<RewindEpoch>> epochs) {
+        return epochs.stream()
+                     .flatMap(Option::stream)
+                     .max(RewindEpoch::compareTo)
+                     .orElse(RewindEpoch.NONE);
     }
 
     private Result<Long> committedIncarnation() {
@@ -299,30 +321,42 @@ public record NodeReplayCursor(String topicStream,
                                                           token))
                              .toList();
 
-        return Result.allOf(refused)
-                     .mapToUnit()
-                     .async();
+        return Promise.allOf(refused).flatMap(results -> Result.allOf(results)
+                                                               .mapToUnit()
+                                                               .async());
     }
 
-    private Result<Unit> checkCommitted(String group,
-                                        int partition,
-                                        StreamCursorCheckpointValue record,
-                                        CommitWitness.Watch watch,
-                                        RewindToken token) {
-        var committed = committed(group, partition);
+    private Promise<Unit> checkCommitted(String group,
+                                         int partition,
+                                         StreamCursorCheckpointValue record,
+                                         CommitWitness.Watch watch,
+                                         RewindToken token) {
+        return watch.seen()
+               ? Promise.unitPromise()
+               : read(group, partition).flatMap(committed -> committedOrRefused(group,
+                                                                                partition,
+                                                                                record,
+                                                                                token,
+                                                                                committed));
+    }
 
-        return watch.seen() || committed.filter(record::equals)
-                                        .isPresent()
-               ? Result.unitResult()
+    private Promise<Unit> committedOrRefused(String group,
+                                             int partition,
+                                             StreamCursorCheckpointValue record,
+                                             RewindToken token,
+                                             Option<StreamCursorCheckpointValue> committed) {
+        return committed.filter(record::equals)
+                        .isPresent()
+               ? Promise.unitPromise()
                : new RewindError.RewindNotCommitted(topicStream,
                                                     group,
                                                     partition,
                                                     token,
-                                                    committed.map(StreamCursorCheckpointValue::rewindEpoch)).result();
+                                                    committed.map(StreamCursorCheckpointValue::rewindEpoch)).promise();
     }
 
-    private Option<StreamCursorCheckpointValue> committed(String group, int partition) {
-        return committedReader.apply(checkpointKey(group, partition));
+    private Promise<Option<StreamCursorCheckpointValue>> read(String group, int partition) {
+        return committedCursorRead.read(checkpointKey(group, partition));
     }
 
     private StreamCursorCheckpointKey checkpointKey(String group, int partition) {

@@ -1264,6 +1264,32 @@ public sealed interface StreamAssembly {
                                 ProjectionNodeSupport projectionNodeSupport,
                                 ConsensusBatchCounters consensusBatchCounters) {}
 
+    /// #3285 (R4): schedules the projection's committed-cursor pull on every node, through `defer`, which cancels it on shutdown like
+    /// every other periodic task of the assembly. The pull runs exactly when the node is a worker AT THAT TICK ([#cursorFollow]): the
+    /// role is not fixed at assembly, because an `ActivationDirective` WORKER switches a node assembled as a core to the forwarding
+    /// cluster at runtime.
+    @Contract
+    static void cursorFollowTick(BooleanSupplier workerRole,
+                                 Runnable follow,
+                                 TimeSpan interval,
+                                 Consumer<Supplier<ScheduledFuture<?>>> defer) {
+        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(cursorFollow(workerRole, follow), interval));
+    }
+
+    /// One tick of the pull: `follow` runs when `workerRole` says the node is a worker now, and does nothing otherwise. A worker's
+    /// replica excludes `StreamCursorCheckpointKey` (ReplicaFilter), so it is sent no put notification for a checkpoint; a core receives
+    /// it, and a read there would be a second way to learn the same cursor.
+    static Runnable cursorFollow(BooleanSupplier workerRole, Runnable follow) {
+        return () -> followOnWorker(workerRole, follow);
+    }
+
+    @Contract
+    private static void followOnWorker(BooleanSupplier workerRole, Runnable follow) {
+        if (workerRole.getAsBoolean()) {
+            follow.run();
+        }
+    }
+
     /// The committed owner source, the linearizable owner serve pipeline, the forward handler and read router, the consumer and projection machinery and the streaming coordinator.
     static StreamServingOutputs streamServing(StreamServingInputs in) {
         var config = in.config();
@@ -1391,6 +1417,12 @@ public sealed interface StreamAssembly {
         BooleanSupplier forwardingCluster = () -> switchableCluster.current() instanceof ForwardingClusterNode;
         var committedCursorReads = CommittedCursorRead.consensusReads(commands -> switchableCluster.<Object> apply(commands));
         var committedCursorRead = CommittedCursorRead.consensusRead(commands -> switchableCluster.<Object> apply(commands));
+        // #3285: the ONE committed-cursor read for every reader that is not the commit path (the rewind witness and mint, the
+        // topic status route, the projection's cursor follow): the consensus read on a worker, the local read on a core. Never
+        // `committedCursorReader`, which reads this node's mirror and is empty for every checkpoint on a worker.
+        var committedCursorAuthority = CommittedCursorRead.byRole(forwardingCluster,
+                                                                  committedCursorReader,
+                                                                  committedCursorRead);
         var streamClusterCursorStore = ProjectionAwareCursorStore.projectionAwareCursorStore(ClusterCursorStore.clusterCursorStore(streamCursorStore,
                                                                                                                                    config.self(),
                                                                                                                                    committedCursorReader,
@@ -1481,6 +1513,14 @@ public sealed interface StreamAssembly {
         // so a node whose assignment moved away mid-rebuild leaves REBUILDING on the new assignee's committed cursor.
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class,
                                                  streamClusterCursorStore::onCheckpointPut));
+        // #3285: the pull counterpart of the route above. The tick is scheduled on every node and follows only while the node is a
+        // worker at that tick: the role is not fixed at assembly (an ActivationDirective WORKER switches a core to forwarding at
+        // runtime, WorkerHierarchyAssembly.activateWorkerMode). A worker's replica excludes StreamCursorCheckpointKey (ReplicaFilter),
+        // so it is sent no put notification for a checkpoint; a core receives it, and a read there would be a second way.
+        cursorFollowTick(forwardingCluster,
+                         () -> streamClusterCursorStore.followCommittedCursors(committedCursorAuthority),
+                         STREAM_CONSUMER_RECONCILE_INTERVAL,
+                         defer);
         // A rebuild's rewind record counts as committed once its accepted-put notification is seen here; a
         // read-back alone is overtaken by the restarted consumer's first checkpoint at the same epoch.
         var rewindWitness = CommitWitness.commitWitness();
@@ -1495,7 +1535,7 @@ public sealed interface StreamAssembly {
                                                                                 streamConsumerOwnership::partitionCount,
                                                                                 PartitionBounds.routed(streamReadRouter),
                                                                                 cursorCommandWriter,
-                                                                                committedCursorReader,
+                                                                                committedCursorAuthority,
                                                                                 committedConsumerAssignments,
                                                                                 epochSources.incarnation()::current,
                                                                                 rewindWitness);

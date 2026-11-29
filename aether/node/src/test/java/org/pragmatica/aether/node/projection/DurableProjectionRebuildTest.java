@@ -10,12 +10,15 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -24,6 +27,7 @@ import org.pragmatica.aether.endpoint.TopicSubscriptionRegistry;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.SliceInvoker;
 import org.pragmatica.aether.node.SlotPasses;
+import org.pragmatica.aether.node.assembly.StreamAssembly;
 import org.pragmatica.aether.node.stream.ClusterCursorStore;
 import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.ConsumerAssignmentWriter;
@@ -56,6 +60,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue.AssignmentToken;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopicSubscriptionValue;
+import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.topic.ContextualEvent;
 import org.pragmatica.aether.slice.topic.Topic;
@@ -80,6 +85,7 @@ import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
@@ -94,6 +100,7 @@ import org.pragmatica.testing.PollUntil;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -184,12 +191,33 @@ class DurableProjectionRebuildTest {
     /// #3283: the manager's rewind check reads through the production epoch source; while this is false the node is a
     /// core and reads its own committed state, when true it is a forwarding node whose reads are [#epochReads].
     private final AtomicBoolean forwardingEpochs = new AtomicBoolean(false);
+    /// #3285: while true the node is a WORKER: its reads of committed state and the notifications it receives are cut by the
+    /// production [ReplicaFilter] (a worker's replica holds no cursor checkpoint and gets no put notification for one), while
+    /// the commands still apply on the real core applier [#kv] through [#applyAll], as a forwarded batch does.
+    private final AtomicBoolean workerView = new AtomicBoolean(false);
+    /// #3285: the node's committed-cursor read as production builds it: the remote arm (a worker) answers from the core's applier,
+    /// as the forwarded Get does; the local arm (a core) is this node's own committed state.
+    private final CommittedCursorRead authority = CommittedCursorRead.byRole(workerView::get,
+                                                                             this::committed,
+                                                                             this::remoteAnswer);
+    /// #3285: faults of the remote arm for the tests that pin what a reader does with a read that fails or answers absent: while
+    /// set, the remote arm fails with the cause, or answers "absent" (a key the core holds, read as not found).
+    private final AtomicReference<Cause> remoteFault = new AtomicReference<>();
+    private final AtomicBoolean remoteAbsent = new AtomicBoolean(false);
     private final List<Promise<List<Object>>> epochReads = new CopyOnWriteArrayList<>();
     /// #3853: when above zero, [#reconcileAndReturnUnit] counts it down and makes the node a forwarding one once it reaches zero, so the
     /// first passes of [#passUntilEpochReadsSent] send no read.
     private final AtomicInteger passesBeforeForwarding = new AtomicInteger();
     /// The runtime as the manager sees it, so a test can count the manager's abandons (a rewind restart abandons).
     private StreamConsumerRuntime managedRuntime;
+    /// #3285 (R4): the follow tick as `StreamAssembly.cursorFollowTick` schedules it: what it hands to `defer` is held here and armed by
+    /// [#startFollowTick], as the node's periodic tasks arm it; [#tearDown] cancels the armed handles, as the node's stop does.
+    private final List<Supplier<ScheduledFuture<?>>> deferredTicks = new CopyOnWriteArrayList<>();
+    private final List<ScheduledFuture<?>> armedTicks = new CopyOnWriteArrayList<>();
+    /// #3285 (R4): every read the follow tick issued through the node's authoritative read.
+    private final AtomicInteger followReads = new AtomicInteger();
+    /// #3285 (R4): how many times the armed tick has asked for the node's role, that is, how many times it has fired.
+    private final AtomicInteger tickRoleChecks = new AtomicInteger();
     private ExecutorService consensus;
     private KVStore<AetherKey, AetherValue> kv;
     private StreamPartitionManager partitions;
@@ -234,7 +262,7 @@ class DurableProjectionRebuildTest {
                                                               _ -> Option.some(1),
                                                               PartitionBounds.routed(StreamReadRouter.localOnly(partitions)),
                                                               this::applyAll,
-                                                              this::committed,
+                                                              authority,
                                                               this::committedAssignment,
                                                               () -> INCARNATION,
                                                               witness);
@@ -249,16 +277,38 @@ class DurableProjectionRebuildTest {
                             .unwrap();
         runtime = StreamConsumerRuntime.streamConsumerRuntime(partitions, deadLetters, cursorStore);
         manager = wireManager(topics);
-        router.addRoute(ValuePut.class, (ValuePut<?, ?> put) -> manager.onCheckpointPut(put));
+        router.addRoute(ValuePut.class, (ValuePut<?, ?> put) -> ifReceivedHere(put, manager::onCheckpointPut));
         // #1400: the twin of StreamAssembly's route, pinned there by source: every accepted checkpoint reaches the
         // projection hosted here, whichever node committed it.
-        router.addRoute(ValuePut.class, (ValuePut<?, ?> put) -> hook.onCheckpointPut(put));
-        router.addRoute(ValuePut.class, witness::onPut);
+        router.addRoute(ValuePut.class, (ValuePut<?, ?> put) -> ifReceivedHere(put, hook::onCheckpointPut));
+        router.addRoute(ValuePut.class, (ValuePut<?, ?> put) -> ifReceivedHere(put, witness::onPut));
         // #1271: the first pass computes and PUTS the assignment (fire-and-forget through consensus) and
         // admits nothing; the consumer attaches on the pass after the record is committed.
         manager.reconcile();
         awaitAssignment(5_000);
         manager.reconcile();
+        // #3285 (R4): the tick is armed at assembly on a node that is still a core; a test that makes it a worker does so afterwards.
+        startFollowTick();
+    }
+
+    /// #3285 (R4): the production tick, through production's own scheduling decision, at a pace a test can wait on. It is armed on every
+    /// node and follows, for a REBUILDING partition only, while [#workerView] says the node is a worker at that tick.
+    private void startFollowTick() {
+        StreamAssembly.cursorFollowTick(this::countedWorkerRole,
+                                        () -> hook.followCommittedCursors(this::countedAuthorityRead),
+                                        TimeSpan.timeSpan(100).millis(),
+                                        deferredTicks::add);
+        deferredTicks.forEach(armer -> armedTicks.add(armer.get()));
+    }
+
+    private boolean countedWorkerRole() {
+        tickRoleChecks.incrementAndGet();
+        return workerView.get();
+    }
+
+    private Promise<Option<StreamCursorCheckpointValue>> countedAuthorityRead(StreamCursorCheckpointKey key) {
+        followReads.incrementAndGet();
+        return authority.read(key);
     }
 
     private void awaitAssignment(long maxMs) throws InterruptedException {
@@ -288,6 +338,7 @@ class DurableProjectionRebuildTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        armedTicks.forEach(tick -> tick.cancel(false));
         manager.stop();
         runtime.close();
         partitions.close();
@@ -826,6 +877,183 @@ class DurableProjectionRebuildTest {
         assertThat(resumed).isEqualTo(Option.some(ConsumerCursorStore.Cursor.cursor(0L, rewound)));
     }
 
+    // ---- #3285: a worker's view of the cursor -------------------------------------------------
+    //
+    // `workerView` cuts this node's reads and notifications by the production ReplicaFilter; the core applier is the real one. Each
+    // test below pins the invariant: no reader presents a local read or a local notification as the committed cursor. The fixture
+    // builds `support` and the hook's follow tick by hand and hands them [#authority], built by the production
+    // `CommittedCursorRead.byRole` the way `StreamAssembly` builds it (pinned in `WorkerProjectionCursorWiringTest`); its remote
+    // arm answers from the core's applier, as a forwarded Get does.
+
+    /// #3285 (1). A worker rebuild completes: the rewind that the core committed is witnessed by the authoritative read, not by a
+    /// notification the worker never receives. Mutation: restore the local read as the witness's source and this goes red.
+    @Test
+    void workerRebuild_rewindIsWitnessedByTheAuthoritativeRead_completes() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        awaitCommittedCursor(6L, 20_000);
+        becomeWorker();
+        var outcome = projection.rebuild().await();
+
+        assertThat(outcome.isSuccess()).as("#3285 (1): a worker-hosted rebuild whose rewind committed on the core completes; got %s", outcome).isTrue();
+        assertThat(coreCommitted(CHECKPOINT_KEY).filter(record -> record.rewindEpoch().isStrictlyAfter(RewindEpoch.NONE)).isPresent())
+                  .as("control: the core holds the rewind record")
+                  .isTrue();
+    }
+
+    /// #3285 (R2). The mint on a worker is strictly newer than the epoch the core committed.
+    @Test
+    void workerMint_afterACommittedRewind_isStrictlyNewerThanTheCommittedEpoch() throws InterruptedException {
+        var committedRewind = committedRewindOnTheCore();
+
+        becomeWorker();
+        var minted = NodeReplayCursor.epochOf(projection.replayCursor().mintRewindToken(1L).await().unwrap());
+
+        assertThat(minted.isStrictlyAfter(committedRewind)).as("#3285 (R2): minted %s must be strictly after the committed %s", minted, committedRewind).isTrue();
+    }
+
+    /// #3285 (R2, failure input): a mint whose committed-epoch read FAILS fails with that cause; it is never taken as "none committed",
+    /// which would mint an epoch the applier refuses silently. Mutation: recover the failed read to an absent answer; the mint succeeds.
+    @Test
+    void workerMint_whenTheCommittedReadIsUnreadable_failsWithThatCause_notAsNoneCommitted() throws InterruptedException {
+        committedRewindOnTheCore();
+        becomeWorker();
+        remoteFault.set(Causes.cause("committed read down"));
+        var minted = projection.replayCursor().mintRewindToken(1L).await();
+
+        assertThat(minted.isFailure()).as("an unreadable read fails the mint: %s", minted).isTrue();
+        assertThat(minted.fold(Cause::message, _ -> "")).contains("committed read down");
+    }
+
+    /// #3285 (R1, failure input): the rewind witness whose read answers ABSENT (no notification, no committed record found) reports the
+    /// rewind as not committed; absent is never committed. Mutation: treat an absent read as committed; the rebuild then reports Success.
+    @Test
+    void workerRebuild_whenTheAuthoritativeReadAnswersAbsent_reportsTheRewindNotCommitted() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        awaitCommittedCursor(6L, 20_000);
+        becomeWorker();
+        remoteAbsent.set(true);
+        var outcome = projection.rebuild().await();
+
+        assertThat(outcome.isFailure()).as("an absent read is not a committed rewind: %s", outcome).isTrue();
+        assertThat(outcome.fold(Cause::message, _ -> "")).contains("not committed");
+    }
+
+    /// #3883 TRIPWIRE for #3885 (the class: a plain Put returns no outcome for the write itself, so a worker has no evidence of its
+    /// own write). The same-epoch overtake on a WORKER: the rewind record commits, the restarted consumer's checkpoint at the same
+    /// epoch overtakes it before the worker's authoritative read is answered, and the worker, which is sent no put notification,
+    /// judges the write by the read's value. It asserts TODAY's behaviour (`RewindNotCommitted` for a rewind that committed). When
+    /// #3885 gives the write its own outcome, this goes red: delete it and enable [#workerRebuild_whenAConsumerCheckpointOvertakesTheRewindRecordBeforeTheRead_isStillCommitted].
+    @Test
+    void workerRebuild_whenAConsumerCheckpointOvertakesTheRewindRecordBeforeTheRead_tripwire_reportsNotCommittedToday() throws InterruptedException {
+        var outcome = workerRebuildOvertakenBeforeTheRead();
+
+        assertThat(outcome.isFailure()).as("#3885 tripwire: today a worker reports a committed rewind as not committed; if this is red, enable the twin and delete this: %s", outcome).isTrue();
+        assertThat(outcome.fold(Cause::message, _ -> "")).contains("not committed");
+    }
+
+    /// #3883 / #3885: the assertion the tripwire above stands in for. A rewind that committed is reported committed on a worker.
+    @Disabled("#3885: a worker has no evidence of its own write; enable when the write's own outcome is the evidence")
+    @Test
+    void workerRebuild_whenAConsumerCheckpointOvertakesTheRewindRecordBeforeTheRead_isStillCommitted() throws InterruptedException {
+        var outcome = workerRebuildOvertakenBeforeTheRead();
+
+        assertThat(outcome.isSuccess()).as("the rewind committed; an overtaking checkpoint at its epoch must not read as not committed: %s", outcome).isTrue();
+    }
+
+    /// The overtake is forced on the consensus thread (the fixture's `afterRewind` seam, a direct `kv.process`: awaiting an apply from
+    /// that thread would wait on its own queue), as the core twin `rewindCommitted_thenOvertakenByTheRestartedConsumersCheckpoint_...`
+    /// forces it. Its two controls hold in both callers: the rewind record committed, then the core held the overtaking checkpoint.
+    private Result<Unit> workerRebuildOvertakenBeforeTheRead() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        awaitCommittedCursor(6L, 20_000);
+        becomeWorker();
+        var rewindRecordCommitted = new AtomicReference<Boolean>();
+
+        afterRewind.set(() -> {
+            var record = coreCommitted(CHECKPOINT_KEY).unwrap();
+
+            rewindRecordCommitted.set(record.rewind());
+            kv.process(kv.createBatch(List.of(checkpoint(record.committedOffset(), record.rewindEpoch()))));
+        });
+        var outcome = projection.rebuild().await(TimeSpan.timeSpan(60).seconds());
+
+        assertThat(rewindRecordCommitted.get()).as("control: the rewind record itself committed, then was overtaken").isTrue();
+        assertThat(coreCommitted(CHECKPOINT_KEY).unwrap().rewind()).as("control: the core now holds the overtaking checkpoint").isFalse();
+
+        return outcome;
+    }
+
+    /// This node becomes a worker in the state production reaches: its reads and notifications are cut by the replica filter, and its
+    /// epoch source is the forwarding one (`forwardingEpochs`), as `StreamAssembly` builds it on a worker.
+    private void becomeWorker() {
+        workerView.set(true);
+        forwardingEpochs.set(true);
+    }
+
+    private RewindEpoch committedRewindOnTheCore() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        projection.rebuild().await().onFailure(cause -> fail("first rebuild refused: " + cause.message()));
+        var committedRewind = RewindEpoch.rewindEpoch(INCARNATION, 1L, 1L);
+
+        awaitCommittedEpoch(committedRewind, 20_000);
+
+        return committedRewind;
+    }
+
+    /// #3285 (R4). A worker-hosted store follows the group's committed cursor (the same shape as
+    /// `assignmentMovedAwayMidRebuild_oldStoreLeavesRebuilding_whenTheGroupsCommittedCursorPassesTheHead`).
+    @Test
+    void workerOldStore_assignmentMovedAwayMidRebuild_followsTheGroupsCommittedCursor() throws InterruptedException {
+        var rewound = movedAwayMidRebuildOnAWorker();
+
+        applyNow(checkpoint(3L, rewound));
+        awaitNextOffset(3L, 5_000);
+        assertThat(deferredTicks).as("one follow tick, armed at assembly").hasSize(1);
+        assertThat(followReads.get()).as("the follow came from the tick's authoritative read").isPositive();
+    }
+
+    /// #3285 (R4, failure input): a CORE with a REBUILDING projection whose assignment moved away learns the group's committed cursor from
+    /// the put notification, and issues zero follow reads although the armed tick fires meanwhile: a read there would be a second way.
+    /// Mutation: follow regardless of the role (`followOnWorker` without its guard); the tick then reads while the store is REBUILDING.
+    @Test
+    void coreOldStore_assignmentMovedAwayMidRebuild_learnsTheCursorFromTheNotification_andIssuesNoFollowRead() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        manager.stop();
+        runtime.close();
+        projection.rebuild().await().onFailure(cause -> fail("rebuild refused: " + cause.message()));
+        var rewound = NodeReplayCursor.epochOf(replayStatus().currentRewind().unwrap());
+
+        applyNow(assignmentTo(OTHER));
+        applyNow(checkpoint(3L, rewound));
+        awaitNextOffset(3L, 5_000);
+
+        assertThat(replayStatus().rebuilding()).as("control: still REBUILDING, so a tick would have read").containsOnlyKeys(PARTITION);
+        PollUntil.pollUntil(tickRoleChecks::get, count -> count >= 3, Duration.ofSeconds(10))
+                 .assertMet("control: the armed tick fired on the core, so a read would have happened");
+        assertThat(followReads.get()).as("a core issues no follow read").isZero();
+    }
+
+    /// The rebuild ran with the core's view (what a fixed worker rebuild leaves behind), then this node became a worker and the
+    /// partition moved to another assignee.
+    private RewindEpoch movedAwayMidRebuildOnAWorker() throws InterruptedException {
+        publishAll(1, 6);
+        awaitModel(123456L, 15_000);
+        manager.stop();
+        runtime.close();
+        projection.rebuild().await().onFailure(cause -> fail("rebuild refused: " + cause.message()));
+        var rewound = NodeReplayCursor.epochOf(replayStatus().currentRewind().unwrap());
+
+        becomeWorker();
+        applyNow(assignmentTo(OTHER));
+
+        return rewound;
+    }
+
     // ---- fixture -------------------------------------------------------------------------------
     private StreamConsumerManager wireManager(TopicSubscriptionRegistry topics) {
         var handler = InvocationHandler.invocationHandler(SELF, mock(ClusterNetwork.class));
@@ -1013,7 +1241,31 @@ class DurableProjectionRebuildTest {
     }
 
     private Option<StreamCursorCheckpointValue> committed(StreamCursorCheckpointKey key) {
+        return workerView.get() && ReplicaFilter.replicaFilter().excludes(key)
+               ? Option.none()
+               : coreCommitted(key);
+    }
+
+    /// What the core's applier holds, whatever this node's view is.
+    private Promise<Option<StreamCursorCheckpointValue>> remoteAnswer(StreamCursorCheckpointKey key) {
+        var fault = remoteFault.get();
+
+        return fault != null
+               ? fault.promise()
+               : Promise.success(remoteAbsent.get()
+                                 ? Option.<StreamCursorCheckpointValue> none()
+                                 : coreCommitted(key));
+    }
+
+    private Option<StreamCursorCheckpointValue> coreCommitted(StreamCursorCheckpointKey key) {
         return kv.getTyped(key, StreamCursorCheckpointValue.class);
+    }
+
+    /// A notification reaches this node's routes unless it is a worker's and the production filter excludes the key.
+    private void ifReceivedHere(ValuePut<?, ?> put, Consumer<ValuePut<?, ?>> route) {
+        if (!workerView.get() || !ReplicaFilter.replicaFilter().excludes(put.cause().key())) {
+            route.accept(put);
+        }
     }
 
     /// #1400: the assignment record moved to `assignee` at a strictly newer epoch, so every checkpoint under the old token

@@ -79,7 +79,7 @@ class NodeReplayCursorMintTest {
                                     () -> Option.some(1),
                                     mock(PartitionBounds.class),
                                     _ -> Promise.success(Unit.unit()),
-                                    _ -> Option.<StreamCursorCheckpointValue>none(),
+                                    _ -> Promise.success(Option.<StreamCursorCheckpointValue>none()),
                                     mock(CommittedAssignments.class),
                                     incarnation::get,
                                     mock(CommitWitness.class));

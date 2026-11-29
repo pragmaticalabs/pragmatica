@@ -19,6 +19,7 @@ import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.projection.ProjectionHandle;
 import org.pragmatica.aether.node.projection.ProjectionNodeSupport;
 import org.pragmatica.aether.node.projection.ProjectionRegistry.Registration;
+import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.StreamConsumerManager.ConsumerStatus;
 import org.pragmatica.aether.node.stream.StreamConsumerManager.PartitionAssignment;
 import org.pragmatica.aether.node.stream.StreamConsumerManager.PartitionCursor;
@@ -39,6 +40,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -48,8 +50,9 @@ import org.pragmatica.lang.utils.Causes;
 /// that node per partition (`consumerNode`), which is how an operator finds where to POST.
 ///
 /// **groups** — per group (`artifactBase#method`), per partition: the assignee and the owner as this node
-/// computes them (identical on every node), the CLUSTER-committed cursor and its rewind epoch from KV
-/// (cluster truth, readable everywhere), the LIVE cursor and last commit failure where this node holds
+/// computes them (identical on every node), the CLUSTER-committed cursor and its rewind epoch through the node's
+/// authoritative committed-cursor read (#3285: a worker's own KV mirror holds no checkpoint, so it is never the source;
+/// a row whose read failed says so in `committedCursorUnreadable` rather than reading as "none committed"), the LIVE cursor and last commit failure where this node holds
 /// the partition, and — when this node hosts the group's projection — its REBUILDING/LIVE state and, while
 /// rebuilding, the next replay offset and captured head. `replayState` is `UNKNOWN` on a node that hosts
 /// no projection for the group: the store's status lives in the slice, and this node cannot see it.
@@ -64,6 +67,10 @@ public final class TopicRoutes implements RouteSource {
     private static final String UNKNOWN = "UNKNOWN";
     private static final String LIVE = "LIVE";
     private static final String REBUILDING = "REBUILDING";
+    /// #3883 (R3): the bound on a row's committed-cursor read. A worker's read is forwarded to a core peer under the forwarding node's
+    /// 30 s apply timeout (`ForwardingClusterNode.FORWARD_APPLY_TIMEOUT`); a status route that waited that long on a black-holed
+    /// peer would stall the whole response for a column the other columns do not depend on, so the read gets its own, shorter bound.
+    private static final TimeSpan COMMITTED_CURSOR_READ_TIMEOUT = TimeSpan.timeSpan(5).seconds();
 
     private final Supplier<ManageableNode> nodeSupplier;
 
@@ -90,14 +97,16 @@ public final class TopicRoutes implements RouteSource {
                             List<Integer> unassignedPartitions,
                             String diagnostic) {}
 
-    /// `committedCursor`/`committedEpoch` are the KV checkpoint (absent → `committedCursor` empty, epoch
-    /// `""`); `liveCursor`/`liveEpoch`/`lastCursorCommitFailure` are this node's consumer, present only when
+    /// `committedCursor`/`committedEpoch` are the cluster's committed checkpoint as the authoritative read answered it (absent →
+    /// `committedCursor` empty, epoch `""`); when that read failed they are empty too and `committedCursorUnreadable` carries
+    /// why (`""` when the read answered), so an unreadable cursor is told apart from "none committed". `liveCursor`/`liveEpoch`/`lastCursorCommitFailure` are this node's consumer, present only when
     /// `heldHere`. `replayState` is LIVE, REBUILDING or UNKNOWN; the two offsets are present while REBUILDING.
     record TopicGroupPartition(int partition,
                                String consumerNode,
                                String ownerNode,
                                Option<Long> committedCursor,
                                String committedEpoch,
+                               String committedCursorUnreadable,
                                boolean heldHere,
                                Option<Long> liveCursor,
                                String liveEpoch,
@@ -167,57 +176,93 @@ public final class TopicRoutes implements RouteSource {
         return handle.map(hosted -> hosted.replayStatus()
                                           .map(Option::some))
                      .or(() -> Promise.success(Option.<ReplayStatus> none()))
-                     .map(replay -> groupDetail(node, topicStream, status, handle, replay));
+                     .flatMap(replay -> groupDetail(node, topicStream, status, handle, replay));
     }
 
-    private static TopicGroupDetail groupDetail(ManageableNode node,
-                                                String topicStream,
-                                                ConsumerStatus status,
-                                                Option<ProjectionHandle> handle,
-                                                Option<ReplayStatus> replay) {
+    private static Promise<TopicGroupDetail> groupDetail(ManageableNode node,
+                                                         String topicStream,
+                                                         ConsumerStatus status,
+                                                         Option<ProjectionHandle> handle,
+                                                         Option<ReplayStatus> replay) {
         var held = status.assignedPartitions()
                          .stream()
                          .collect(Collectors.toMap(PartitionCursor::partition, cursor -> cursor));
-        var partitions = status.partitionAssignments()
-                               .stream()
-                               .sorted(Comparator.comparingInt(PartitionAssignment::partition))
-                               .map(assignment -> partitionRow(node,
-                                                               topicStream,
-                                                               status.consumerGroup(),
-                                                               assignment,
-                                                               Option.option(held.get(assignment.partition())),
-                                                               replay))
-                               .toList();
+        var rows = status.partitionAssignments()
+                         .stream()
+                         .sorted(Comparator.comparingInt(PartitionAssignment::partition))
+                         .map(assignment -> partitionRow(node,
+                                                         topicStream,
+                                                         status.consumerGroup(),
+                                                         assignment,
+                                                         Option.option(held.get(assignment.partition())),
+                                                         replay))
+                         .toList();
 
-        return new TopicGroupDetail(status.consumerGroup(),
-                                    status.artifact(),
-                                    status.methodName(),
-                                    status.sliceDeployedLocally(),
-                                    handle.map(ProjectionHandle::projectionName).or(""),
-                                    partitions,
-                                    status.unassignedPartitions(),
-                                    status.diagnostic().or(""));
+        return Promise.allOf(rows)
+                      .flatMap(results -> Result.allOf(results).async())
+                      .map(partitions -> new TopicGroupDetail(status.consumerGroup(),
+                                                              status.artifact(),
+                                                              status.methodName(),
+                                                              status.sliceDeployedLocally(),
+                                                              handle.map(ProjectionHandle::projectionName).or(""),
+                                                              partitions,
+                                                              status.unassignedPartitions(),
+                                                              status.diagnostic().or("")));
     }
 
-    private static TopicGroupPartition partitionRow(ManageableNode node,
-                                                    String topicStream,
-                                                    String group,
-                                                    PartitionAssignment assignment,
+    /// The committed cursor of one partition as the node's authoritative read answers it (#3285), never from the node's own KV
+    /// mirror. FER (degrade forward): a read that fails does not fail the status route, whose other columns do not depend on it;
+    /// the row says it could not read (`committedCursorUnreadable`), and claims neither a cursor nor "none committed". Pinned by
+    /// `ManagementTopicWorkerCursorStatusTest.topicsGroups_whenTheCommittedCursorIsUnreadable_saysSoInsteadOfNoneCommitted`. A read that
+    /// does not answer within [#COMMITTED_CURSOR_READ_TIMEOUT] is the same degrade (the timeout is its cause), pinned by
+    /// `ManagementTopicWorkerCursorStatusTest.topicsGroups_whenTheCommittedCursorReadNeverAnswers_saysUnreadableWithinTheRouteBound`.
+    private static Promise<TopicGroupPartition> partitionRow(ManageableNode node,
+                                                             String topicStream,
+                                                             String group,
+                                                             PartitionAssignment assignment,
+                                                             Option<PartitionCursor> held,
+                                                             Option<ReplayStatus> replay) {
+        var key = StreamCursorCheckpointKey.streamCursorCheckpointKey(topicStream, assignment.partition(), group);
+
+        return committedCursorRead(node).read(key)
+                                  .timeout(COMMITTED_CURSOR_READ_TIMEOUT)
+                                  .map(Committed::read)
+                                  .recover(Committed::unreadable)
+                                  .map(committed -> partitionRow(assignment, held, replay, committed));
+    }
+
+    private static CommittedCursorRead committedCursorRead(ManageableNode node) {
+        return node.projectionNodeSupport()
+                   .map(ProjectionNodeSupport::committedCursorRead)
+                   .or(CommittedCursorRead.unwired());
+    }
+
+    /// What a row says about the committed cursor: the answer, or why there is none.
+    private record Committed(Option<Long> cursor, String epoch, String unreadable) {
+        static Committed read(Option<StreamCursorCheckpointValue> checkpoint) {
+            return new Committed(checkpoint.map(StreamCursorCheckpointValue::committedOffset),
+                                 checkpoint.map(value -> value.rewindEpoch()
+                                                              .toString()).or(""),
+                                 "");
+        }
+
+        static Committed unreadable(Cause cause) {
+            return new Committed(Option.none(), "", cause.message());
+        }
+    }
+
+    private static TopicGroupPartition partitionRow(PartitionAssignment assignment,
                                                     Option<PartitionCursor> held,
-                                                    Option<ReplayStatus> replay) {
-        var committed = node.kvStore()
-                            .getTyped(StreamCursorCheckpointKey.streamCursorCheckpointKey(topicStream,
-                                                                                          assignment.partition(),
-                                                                                          group),
-                                      StreamCursorCheckpointValue.class);
+                                                    Option<ReplayStatus> replay,
+                                                    Committed committed) {
         var partitionReplay = replay.flatMap(status -> Option.option(status.rebuilding().get(assignment.partition())));
 
         return new TopicGroupPartition(assignment.partition(),
                                        assignment.consumerNode().map(NodeId::id).or(""),
                                        assignment.ownerNode().map(NodeId::id).or(""),
-                                       committed.map(StreamCursorCheckpointValue::committedOffset),
-                                       committed.map(value -> value.rewindEpoch()
-                                                                   .toString()).or(""),
+                                       committed.cursor(),
+                                       committed.epoch(),
+                                       committed.unreadable(),
                                        held.isPresent(),
                                        held.map(PartitionCursor::cursor),
                                        held.map(cursor -> cursor.rewindEpoch()
