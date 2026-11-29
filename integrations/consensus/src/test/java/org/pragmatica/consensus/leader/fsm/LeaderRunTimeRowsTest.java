@@ -369,11 +369,12 @@ class LeaderRunTimeRowsTest {
             LeaderCommits.commitLeaderOnDrainer(h, PEER_B, 2L);
             assertThat(((LeaderElectionState.Led) h.state()).leader()).as("instrument: the Led(PEER_A) entry ended")
                       .isEqualTo(PEER_B);
-            assertThat(h.handled()).as("instrument: no verdict step ran so far")
-                      .noneMatch(handled -> handled.event() instanceof LeaderElectionEvents.LeaderDoubtConfirmed);
+            assertThat(h.staleSteps()).as("instrument: no verdict was refused so far")
+                      .noneMatch(LeaderElectionEvents.LeaderDoubtConfirmed.class::isInstance);
             roundWithDoubtingMajorityOnDrainer(ctx, preVote, stale);
-            assertThat(h.handled()).as("A13: the verdict of the ended entry was refused at the start check: no step handled it")
-                      .noneMatch(handled -> handled.event() instanceof LeaderElectionEvents.LeaderDoubtConfirmed);
+            OnDrainer.drained(ctx);
+            assertThat(h.staleSteps()).as("A13: the verdict of the ended entry was refused at the start check and reported as a stale step")
+                      .anyMatch(LeaderElectionEvents.LeaderDoubtConfirmed.class::isInstance);
             assertThat(h.state()).as("A13: the ended entry's verdict deposed nobody")
                       .isInstanceOf(LeaderElectionState.Led.class);
         } finally {
@@ -414,8 +415,8 @@ class LeaderRunTimeRowsTest {
                       .until(() -> h.state() instanceof LeaderElectionState.ReElecting);
             assertThat(h.handled()).as("instrument: the verdict came from the retry step")
                       .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.PreVoteRetryDue);
-            assertThat(h.handled()).as("D2: the deferred verdict was admitted by the live Led entry: a step handled it")
-                      .anyMatch(handled -> handled.event() instanceof LeaderElectionEvents.LeaderDoubtConfirmed);
+            assertThat(h.staleSteps()).as("D2: the deferred verdict was admitted by the live Led entry: the start check refused no step")
+                      .noneMatch(LeaderElectionEvents.LeaderDoubtConfirmed.class::isInstance);
             assertThat(requestRounds(sends)).as("instrument: no second round was asked: the shrunk electorate has no one to ask")
                       .containsExactlyInAnyOrder(1L, 1L);
         } finally {
