@@ -21,6 +21,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.AbsenceBounds;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterFsm;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.Settings;
@@ -72,6 +73,8 @@ final class ClusterRig implements AutoCloseable {
     volatile Seams supplied;
     /// The seams the model held at the end of its last `Rebuild` step.
     volatile Seams atRebuild;
+    /// The model at the end of the last `Rebuild` step that left the FSM Active (#3886: what a recovery's `Rebuild` derived, before anything later heals it).
+    volatile ClusterModel modelAtRebuild;
     /// The DEAD set the next `Rebuild` reads from local membership; the default is empty.
     volatile ClusterInput.DeadSet dead = ClusterInput.DeadSet.NONE;
     /// The next snapshot read fails once: the `Rebuild` of that activation is lost, and the FSM rests in `Rebuilding`.
@@ -184,6 +187,7 @@ final class ClusterRig implements AutoCloseable {
 
         if (input.equals("Rebuild") && interpreter.state() instanceof ClusterState.Active active) {
             atRebuild = active.model().seams();
+            modelAtRebuild = active.model();
         }
 
         if (input.equals(gatedInput)) {

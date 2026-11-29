@@ -62,6 +62,8 @@ final class NodeRig implements AutoCloseable {
     volatile long wall = 1_760_000_100_000L;
     /// What the slice store reports loaded at a snapshot; a test that re-enters the node over slices its first incarnation loaded sets it.
     volatile Set<Artifact> loaded = Set.of();
+    /// v3886a: while set, every snapshot read throws it (the entry's snapshot, the recovery cycle's included).
+    volatile RuntimeException snapshotFault;
     /// #3886 M2: the next effect handed to the sink throws, once: the step that produced it has already committed its state, the rest of its effects are dropped.
     private final AtomicBoolean failNextSink = new AtomicBoolean();
 
@@ -103,6 +105,9 @@ final class NodeRig implements AutoCloseable {
                                                                                          KvSnapshotter.kvSnapshotter(store),
                                                                                          () -> {
                                                                                              snapshots.incrementAndGet();
+                                                                                             if (snapshotFault != null) {
+                                                                                                 throw snapshotFault;
+                                                                                             }
                                                                                              return loaded;
                                                                                          },
                                                                                          tokens::tokenOf,
