@@ -308,9 +308,42 @@ class AzureComputeProviderTest {
             assertThat(testClient.lastGetVmName).isEqualTo("my-vm");
         }
 
+        /// #3413 P8b hop 1: a 404 on the status lookup is an ANSWER (the VM is gone), not a failure.
+        /// Azure answers a missing VM with two code strings, `ResourceNotFound` and `NotFound`, both 404:
+        /// the mapping keys on the status, so BOTH arms map.
         @Test
-        void instanceStatus_failure_mapsToEnvironmentError() {
+        void instanceStatus_resourceNotFound404_mapsToInstanceNotFound() {
+            testClient.getVmResponse = new AzureError.ApiError(404, "ResourceNotFound", "Not found").promise();
+
+            provider.instanceStatus(new InstanceId("missing"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "missing"));
+        }
+
+        @Test
+        void instanceStatus_notFound404_mapsToInstanceNotFound() {
             testClient.getVmResponse = new AzureError.ApiError(404, "NotFound", "Not found").promise();
+
+            provider.instanceStatus(new InstanceId("missing"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "missing"));
+        }
+
+        @Test
+        void instanceStatus_serverError500_staysProvisionFailed() {
+            testClient.getVmResponse = new AzureError.ApiError(500, "InternalServerError", "boom").promise();
+
+            provider.instanceStatus(new InstanceId("missing"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(AzureComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Test
+        void instanceStatus_forbidden403_staysProvisionFailed() {
+            testClient.getVmResponse = new AzureError.ApiError(403, "AuthorizationFailed", "no access").promise();
 
             provider.instanceStatus(new InstanceId("missing"))
                     .await()
@@ -529,6 +562,11 @@ class AzureComputeProviderTest {
     private static void assertRunningInstanceMyVm(org.pragmatica.aether.environment.InstanceInfo info) {
         assertThat(info.id().value()).isEqualTo("my-vm");
         assertThat(info.status()).isEqualTo(InstanceStatus.RUNNING);
+    }
+
+    private static void assertInstanceNotFound(Cause cause, String expectedId) {
+        assertThat(cause).isInstanceOf(EnvironmentError.InstanceNotFound.class);
+        assertThat(((EnvironmentError.InstanceNotFound) cause).instanceId().value()).isEqualTo(expectedId);
     }
 
     private static void assertProvisionFailedError(Cause cause) {

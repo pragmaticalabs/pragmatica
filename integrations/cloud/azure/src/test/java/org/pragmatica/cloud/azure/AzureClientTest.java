@@ -414,9 +414,16 @@ class AzureClientTest {
         }
         """;
 
+    /// #3413 P8b hop 2: the status Azure Resource Manager documents for a missing VM is HTTP 404; the code
+    /// string varies (`ResourceNotFound` here, `NotFound` elsewhere), so the compute provider maps the STATUS to
+    /// `InstanceNotFound` and the claim this body carries is "the client keeps 404 in `ApiError`" (AzureError.fromResponse).
+    /// [unverified: Azure Resource Manager documentation text (learn.microsoft.com, "common error codes"); that `ResourceNotFound` is the documented code, hold stays (G18)]
     private static final String ERROR_NOT_FOUND_RESPONSE = """
         {
-          "error": {"code": "ResourceNotFound", "message": "The Resource 'nonexistent' was not found."}
+          "error": {
+            "code": "ResourceNotFound",
+            "message": "The Resource 'Microsoft.Compute/virtualMachines/nonexistent' under resource group 'test-rg' was not found. For more details please go to https://aka.ms/ARMResourceNotFoundFix"
+          }
         }
         """;
 

@@ -305,9 +305,37 @@ class GcpComputeProviderTest {
             assertThat(testClient.lastGetInstanceName).isEqualTo("my-server");
         }
 
+        /// #3413 P8b hop 1: a 404 on the status lookup is an ANSWER (the instance is gone), not a failure.
         @Test
-        void instanceStatus_failure_mapsToEnvironmentError() {
+        void instanceStatus_notFound404_mapsToInstanceNotFound() {
             testClient.getInstanceResponse = new GcpError.ApiError(404, "NOT_FOUND", "Not found").promise();
+            provider.instanceStatus(new InstanceId("missing"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "missing"));
+        }
+
+        @Test
+        void instanceStatus_notFound404WithAnyCode_mapsToInstanceNotFound() {
+            testClient.getInstanceResponse = new GcpError.ApiError(404, "anything", "Not found").promise();
+            provider.instanceStatus(new InstanceId("missing"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "missing"));
+        }
+
+        @Test
+        void instanceStatus_serverError500_staysProvisionFailed() {
+            testClient.getInstanceResponse = new GcpError.ApiError(500, "INTERNAL", "boom").promise();
+            provider.instanceStatus(new InstanceId("missing"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(GcpComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Test
+        void instanceStatus_forbidden403_staysProvisionFailed() {
+            testClient.getInstanceResponse = new GcpError.ApiError(403, "PERMISSION_DENIED", "no access").promise();
             provider.instanceStatus(new InstanceId("missing"))
                     .await()
                     .onSuccess(info -> assertThat(info).isNull())
@@ -455,6 +483,11 @@ class GcpComputeProviderTest {
 
     private static void assertRunningInstance(InstanceInfo info) {
         assertThat(info.status()).isEqualTo(InstanceStatus.RUNNING);
+    }
+
+    private static void assertInstanceNotFound(Cause cause, String expectedId) {
+        assertThat(cause).isInstanceOf(EnvironmentError.InstanceNotFound.class);
+        assertThat(((EnvironmentError.InstanceNotFound) cause).instanceId().value()).isEqualTo(expectedId);
     }
 
     private static void assertProvisionFailedError(Cause cause) {
