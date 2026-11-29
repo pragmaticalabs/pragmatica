@@ -9,8 +9,10 @@ import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.TokenCompare;
 import org.pragmatica.lang.Option;
 
 
@@ -82,6 +84,13 @@ public record MembershipLiveness(Supplier<Set<NodeId>> coreCountedMembers,
                                                  .contains(nodeId);
     }
 
+    /// The process-scoped form of this evidence (#3413): the same liveness plus the token source the leader holds for a node
+    /// (`BootTokens.tokenOf`, `0` when none). [ProcessLiveness#processLive] is reachable only on what this returns, so an
+    /// evidence built without a token source cannot answer it.
+    public ProcessLiveness withTokenOf(ToLongFunction<NodeId> tokenOf) {
+        return ProcessLiveness.processLiveness(this, tokenOf);
+    }
+
     /// R4: an instance of such a node is never touched by the activation replay — it is tracked by the FSM,
     /// shows independent evidence of life, or is a replacement still booting.
     public boolean replayProtected(NodeId nodeId) {
@@ -116,5 +125,23 @@ public record MembershipLiveness(Supplier<Set<NodeId>> coreCountedMembers,
              + ", swimAlive=" + swimAlive.test(nodeId)
              + ", counted=" + coreCountedMembers.get()
                                                 .contains(nodeId);
+    }
+
+    /// [MembershipLiveness] bound to a token source: the one place `processLive` is defined (#3413). The refusal E4's grant
+    /// and E5's new route both call, so no other site reads `demonstrablyLive` for either.
+    ///
+    /// @param liveness the node-scoped evidence
+    /// @param tokenOf  the leader's recorded boot token for a node, `0` when none
+    public record ProcessLiveness(MembershipLiveness liveness, ToLongFunction<NodeId> tokenOf) {
+        public static ProcessLiveness processLiveness(MembershipLiveness liveness, ToLongFunction<NodeId> tokenOf) {
+            return new ProcessLiveness(liveness, tokenOf);
+        }
+
+        /// The process `token` runs on `nodeId` is shown live: the node is [MembershipLiveness#demonstrablyLive] and the leader
+        /// does not KNOW the node runs a different process. An unknown token on either side (`0`, a restarted leader that has
+        /// recorded none) is not "different": the node stays live, so the grant is withheld and only ever delayed.
+        public boolean processLive(NodeId nodeId, long token) {
+            return liveness.demonstrablyLive(nodeId) && TokenCompare.compare(tokenOf.applyAsLong(nodeId), token) != TokenCompare.KNOWN_DIFFERENT;
+        }
     }
 }

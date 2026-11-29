@@ -102,6 +102,13 @@ public interface NodeLifecycleManager {
         return Option.none();
     }
 
+    /// The provider kind of `source`, as its registry answers it: the one authority an instance a process reports is compared against.
+    /// A refusal means no kind can be answered (never a default), and a caller treats it as "cannot confirm", not as a mismatch. A
+    /// decorator answers it exactly as the manager it decorates does.
+    default Result<String> providerKindOf(SourceName source) {
+        return EnvironmentError.operationNotSupported("Source provider kind unavailable").result();
+    }
+
     /// True when `nodeId` was admitted by an EXTERNAL admission (#1543): an operator started it, so there is no provider instance of ours
     /// to list or terminate and its capacity reservation carries no provider binding.
     default boolean externalNode(NodeId nodeId) {
@@ -430,6 +437,11 @@ record SourceNodeLifecycleManager(SourceComputeRegistry registry,
     @Override
     public Result<String> sourceBinding(SourceName source) {
         return registry.binding(source);
+    }
+
+    @Override
+    public Result<String> providerKindOf(SourceName source) {
+        return registry.providerKind(source);
     }
 
     @Override
