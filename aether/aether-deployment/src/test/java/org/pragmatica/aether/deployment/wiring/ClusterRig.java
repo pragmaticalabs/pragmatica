@@ -25,6 +25,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.Settings;
+import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -100,7 +101,16 @@ final class ClusterRig implements AutoCloseable {
 
     /// `stopWaitMs` is the wait a `close()` gives a consumer that is inside an input (design 7).
     ClusterRig(long stopWaitMs) {
-        var settings = Settings.settings(SELF, DeploymentAtomicity.ALL_OR_NOTHING, Set.of(), bounds());
+        this(stopWaitMs, Timing.DEFAULT);
+    }
+
+    /// A rig whose FSM runs on `timing` (the tick is `timeouts.deployment.reconciliation_interval` in production, `Fsm2System`).
+    ClusterRig(Timing timing) {
+        this(FsmRuntime.STOP_WAIT_MS, timing);
+    }
+
+    private ClusterRig(long stopWaitMs, Timing timing) {
+        var settings = Settings.settings(SELF, DeploymentAtomicity.ALL_OR_NOTHING, Set.of(), bounds()).withTiming(timing);
         var fsm = ClusterFsm.clusterFsm(settings, this::wallMs, () -> START_MONO + clock.nowMs * 1_000_000L);
         var submitter = Submitter.submitter(() -> cluster, Submitter.CommittedReader.committedReader(store));
 

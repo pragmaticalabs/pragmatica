@@ -25,6 +25,7 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 ///
 /// R1: the recovery is a synthetic quorum cycle, so a failed step on ORDERS also suspends and re-publishes BILLING, a serving slice the failed
 /// step never touched, and is counted as a real quorum loss. R3: the recovery of a Dormant node re-derives nothing and still reports RECOVERED.
+/// The pins at the end are enabled behaviour (the recovery's pacing: planted bugs a05, a06).
 class NodeFsmRecoveryAttackTest {
     private static final String FAILED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code();
     private static final String RECOVERED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code();
@@ -202,5 +203,35 @@ class NodeFsmRecoveryAttackTest {
         assertThat(recoveredAfterTheCyclesEntryFailed())
             .as("the next recovery finds the node Dormant, re-derives nothing, and must not report the model re-derived")
             .isZero();
+    }
+
+    // -- R7 pins: the node's recovery pacing (a05: delay 0, a06: delay 1 ms) ---------------------------------------------------------------
+
+    @Test
+    void aFailedStep_armsTheNodesRecoveryOneRecoveryDelayOut_andNothingIsReadEarlier() {
+        try (var rig = new NodeRig()) {
+            rig.enter();
+            rig.permit(ORDERS).settle();
+
+            rig.failNextSink();
+            rig.goal(ORDERS, SliceGoal.ACTIVE);
+            rig.awaitThat(() -> warned(rig, FAILED) == 1);
+            rig.settle();
+
+            assertThat(rig.clock.entries.getLast().delayMs).as("the recovery, the last timer armed, is RECOVERY_DELAY_MS out").isEqualTo(FsmRuntime.RECOVERY_DELAY_MS);
+
+            var reads = rig.snapshots.get();
+
+            rig.clock.advance(FsmRuntime.RECOVERY_DELAY_MS - 1);
+            rig.settle();
+
+            assertThat(rig.snapshots.get()).as("nothing re-derives before the period has passed").isEqualTo(reads);
+
+            rig.clock.advance(1);
+            rig.settle();
+            rig.awaitThat(() -> rig.snapshots.get() > reads);
+
+            assertThat(rig.snapshots.get()).as("the recovery re-reads the committed store once the period has passed").isEqualTo(reads + 1);
+        }
     }
 }
