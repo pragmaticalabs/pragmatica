@@ -849,10 +849,18 @@ public interface SystemTags {
         pin(table, 2960, "org.pragmatica.cluster.metrics.HeldReport");
         pin(table, 2961, "org.pragmatica.cluster.metrics.HeldEnd");
         // #3413: the drain row. Inside the drain-3413 reservation 2962..2979 of wire-tag-ranges.txt (know d2ce3461aa);
-        // 2963..2979 stay for the rest of the drain row.
+        // 2963..2970 are P2's block (CTO ruling G9), 2971..2972 P4's, 2973..2976 P5a's; 2977..2979 are spare, given out by the CTO.
         // RETIRED 2026-11-29 (#3413 P4): `DrainCommandKey` (the per-target drain row key) was deleted, replaced by the one `DrainLedgerKey`
         // under a fresh tag. It had no production writer or reader. The pin STAYS so the tag is never reused.
         pin(table, 2962, "org.pragmatica.aether.slice.kvstore.AetherKey.DrainCommandKey");
+        // #3413 P2: the drain ledger's wire types (consensus.drain). 2970 stays unused in P2's block.
+        pin(table, 2963, "org.pragmatica.consensus.drain.OpenDrain");
+        pin(table, 2964, "org.pragmatica.consensus.drain.DrainEnd");
+        pin(table, 2965, "org.pragmatica.consensus.drain.EndCause");
+        pin(table, 2966, "org.pragmatica.consensus.drain.Origin");
+        pin(table, 2967, "org.pragmatica.consensus.drain.DrainView");
+        pin(table, 2968, "org.pragmatica.consensus.drain.ReportedInstance");
+        pin(table, 2969, "org.pragmatica.consensus.drain.AcceptId");
         // #3413 P4: the one drain ledger key. 2972 is spare inside P4's block 2971..2972 (G9).
         pin(table, 2971, "org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey");
         // #834: SchemaVersionValue with `reachedBy`, and the reach enum: block 2984..2985 of wire-tag-allocations.md (RQ-TAGS-3; 2980..2983
