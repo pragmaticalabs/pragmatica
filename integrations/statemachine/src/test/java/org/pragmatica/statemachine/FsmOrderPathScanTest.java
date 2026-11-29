@@ -53,9 +53,12 @@ class FsmOrderPathScanTest {
 
     /// Head set at lane L1 (#3846 A1/A4): a step runs only through `runAndDrain` (a top-level dispatch, or one drained
     /// step), which reaches the handler only through `startStep`, the one start check. Entries move only with a change
-    /// of the order paths.
+    /// of the order paths. `runAndDrain > runAndDrain` is the one-argument top-level entry delegating to the three-argument
+    /// overload that carries the drained queue (#3855 edit round: onStaleStep dispatch queued); it still reaches the
+    /// handler only through `startStep`.
     private static final Map<String, Integer> HEAD_SET = Map.of("Fsm:Fsm.dispatch > dispatch", 1,
                                                                 "Fsm:Fsm.dispatch > runAndDrain", 1,
+                                                                "Fsm:Fsm.runAndDrain > runAndDrain", 1,
                                                                 "Fsm:Fsm.runAndDrain > startStep", 1,
                                                                 "Fsm:Fsm.runRecordingFailure > runAndDrain", 1,
                                                                 "Fsm:Fsm.startStep > handleInFrame", 1,
