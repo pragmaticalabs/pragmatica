@@ -1702,8 +1702,8 @@ public sealed interface LeaderElectionState extends FsmState<LeaderElectionState
     /// \* adoptsInElection admits it (in view, no sequence gate; the mutant "seqgatelocal" puts it behind the cluster gate local mode never
     /// \* passes); Led's local entry (leftTheViewOnLocalEntry) keeps it (the view is read in the same step); the
     /// \* sequence-less commit records its sequence through recordAdoptedSequence. The conjunct st = "electing" is enforced
-    /// \* by the entry's episode handle (#3846): the tick runs only through it, and it refuses the tick unless that entry's
-    /// \* identity is still the Fsm's current entry; a stale tick is a no-op. The tick arm proposes only when its KV pull
+    /// \* by the start check of the entry's origin (#3846): the tick is a step bound to the entry that armed it, and the
+    /// \* Fsm refuses the step unless that origin is still the Fsm's current entry; a stale tick is a no-op. The tick arm proposes only when its KV pull
     /// \* dispatched nothing (adoptOrPropose), so the FSM has not moved within the arm and no in-arm guard re-checks the entry.
     /// L_Tick == /\ Local
     ///           /\ st = "electing"
