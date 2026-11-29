@@ -16,7 +16,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.buffer.ByteBuf;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventAggregator;
@@ -66,7 +65,7 @@ import static org.awaitility.Awaitility.await;
 /// Time is one manual clock: the FSM's timers and wall clock, and the aggregator's HLC (its 60 s throttle window and the warning order), move
 /// together, and a step reads the time the test jumped to.
 ///
-/// The TRIPWIRE asserts what the event stream carries TODAY; the real assertion sits beside it, `@Disabled`, over the same scenario.
+/// The assertion is invariant E: a persistent failure is ONE episode, closed only by a later successful step.
 class ClusterFsmFailureEpisodeEventStreamTest {
     private static final NodeId SELF = NodeId.nodeId("leader-1").unwrap();
     private static final NodeId CORE_2 = NodeId.nodeId("core-2").unwrap();
@@ -287,16 +286,6 @@ class ClusterFsmFailureEpisodeEventStreamTest {
         }
     }
 
-    @Test
-    void aPoisonInputOverFivePeriods_tripwire_theStreamCarriesAFailedAndARecoveredPerRecovery() {
-        var episode = aPoisonInputOverFivePeriodsThenAGoodStep();
-
-        assertThat(episode).as("TRIPWIRE #3886 R4: today's event stream. When one episode opens one FAILED and only a good step closes it this fails: "
-                               + "delete this test and enable aPoisonInputOverFivePeriods_isOneEpisode")
-                           .isEqualTo(new Episode(5, 4, 5, 5));
-    }
-
-    @Disabled("#3886 R4 (CTO ruling 2, invariant E): enable when FAILED opens an episode once and RECOVERED closes it only on a later successful step; delete the tripwire")
     @Test
     void aPoisonInputOverFivePeriods_isOneEpisode() {
         var episode = aPoisonInputOverFivePeriodsThenAGoodStep();

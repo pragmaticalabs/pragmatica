@@ -102,7 +102,7 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
         dispatch(transition.effects());
         parts.observer().stepped(FSM, inputName(input), System.nanoTime() - started);
 
-        return Unit.unit();
+        return stepCommitted(model.active());
     }
 
     @Override
@@ -173,29 +173,29 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
     /// #3886: the node FSM's re-derivation is a transition of its own, `Rederive`: a fresh snapshot of the committed store replaces the Active model
     /// in place (a new incarnation, chains and writes dropped, every own pair reconciled) with no quorum event, so no serving slice is suspended or
     /// unpublished and no quorum metric is counted (R1, invariant N). Dormant holds nothing latched, and its entry is the level-heal driver's: it
-    /// re-derives nothing, so it reports nothing (R3).
+    /// re-derives nothing. Reports nothing either way (R4): the episode closes on a later successful step.
     @Override
     Unit rederive() {
         return model.active()
-               ? rederivedAndReported()
+               ? rederivedSilently()
                : Unit.unit();
     }
 
-    private Unit rederivedAndReported() {
+    private Unit rederivedSilently() {
         var cut = snapshotCut();
 
         snapshotTakenAt(cut.revision());
-        step(new NodeFsmInput.Rederive(cut.snapshot()));
 
-        return rederived();
+        return step(new NodeFsmInput.Rederive(cut.snapshot()));
     }
 
+    /// R4 (#3886): the episode closed, a step succeeded after the model was re-derived.
     @Override
-    Unit rederived() {
+    Unit episodeClosed() {
         parts.sink()
              .accept(new NodeFsmEffect.WarnResolved(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code(),
                                                     FSM,
-                                                    "the model was re-derived from the committed store after a failed step"));
+                                                    "the model was re-derived from the committed store and a later step succeeded"));
 
         return Unit.unit();
     }

@@ -305,7 +305,8 @@ public enum OperatorWarningCode {
     /// interpreter re-derives the model from the committed store one tick period later. The subject is the FSM (`cluster` or `node`), the message names
     /// the input and the cause. Closed by [#DEPLOYMENT_FSM_STEP_RECOVERED].
     DEPLOYMENT_FSM_STEP_FAILED("deployment-fsm-step-failed", "deployment", WarningLevel.WARNING),
-    /// The recovery of [#DEPLOYMENT_FSM_STEP_FAILED], same subject: the model was re-derived from the committed store. Raised only when the warning was.
+    /// The recovery of [#DEPLOYMENT_FSM_STEP_FAILED], same subject: the model was re-derived from the committed store and a later step succeeded. One failure
+    /// episode raises one FAILED and, only once a successful step closes it, one RECOVERED: a recovery that ran, or a step while the FSM is Dormant, closes nothing.
     DEPLOYMENT_FSM_STEP_RECOVERED("deployment-fsm-step-recovered",
                                   "deployment",
                                   WarningLevel.INFO,

@@ -112,6 +112,10 @@ class ClusterFsmRecoveryReplayWatermarkTest {
             rig.clock.advance(TICK_MS);
             rig.settle();
             rig.settle();
+            rig.target(ORDERS, 2);
+            rig.settle();
+
+            assertThat(rig.isActive()).as("control: a step while Dormant re-activated nothing").isFalse();
 
             return new long[]{rig.countOf("Rebuild"), rig.metric("Rebuild", "dropped_dormant"), warnings(rig, RECOVERED)};
         }

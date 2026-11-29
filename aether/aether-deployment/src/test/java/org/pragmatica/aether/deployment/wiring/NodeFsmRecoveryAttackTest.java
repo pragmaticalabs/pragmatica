@@ -91,7 +91,7 @@ class NodeFsmRecoveryAttackTest {
             rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
             rig.settle();
 
-            assertThat(resolved(rig, RECOVERED)).as("control: the recovery ran").isEqualTo(1);
+            assertThat(rig.countOf("Rederive")).as("control: the recovery ran").isEqualTo(1);
 
             return new Disturbance(runs(rig, LocalStep.SUSPEND, BILLING),
                                    publishes,
@@ -130,13 +130,18 @@ class NodeFsmRecoveryAttackTest {
 
             assertThat(rig.interpreter.model().active()).as("control: nothing re-entered the node").isFalse();
 
+            rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE);
+            rig.settle();
+
+            assertThat(rig.interpreter.model().active()).as("control: a step while Dormant re-entered nothing").isFalse();
+
             return resolved(rig, RECOVERED);
         }
     }
 
     @Test
     void theRecoveryFindsTheNodeDormant_reportsNoRecovered() {
-        assertThat(recoveredWhileDormant()).as("nothing was re-derived, so nothing recovered").isZero();
+        assertThat(recoveredWhileDormant()).as("nothing was re-derived, and a step that ran while Dormant is no successful step: nothing recovered").isZero();
     }
 
     /// The recovery's own snapshot read keeps failing: the recovery re-derives nothing, so it reports nothing, and a failed recovery changes nothing
@@ -146,9 +151,11 @@ class NodeFsmRecoveryAttackTest {
             servingBillingThenOrdersFails(rig);
             rig.snapshotFault = new IllegalStateException("injected: the snapshot read fails (v3886a)");
 
+            var reads = rig.snapshots.get();
+
             rig.clock.advance(FsmRuntime.RECOVERY_DELAY_MS);
             rig.settle();
-            rig.awaitThat(() -> warned(rig, FAILED) == 2);
+            rig.awaitThat(() -> rig.snapshots.get() == reads + 1);
             rig.settle();
 
             assertThat(rig.interpreter.model().active()).as("control: a failed recovery leaves the node Active").isTrue();
@@ -157,8 +164,10 @@ class NodeFsmRecoveryAttackTest {
 
             rig.clock.advance(FsmRuntime.RECOVERY_DELAY_MS);
             rig.settle();
-            rig.awaitThat(() -> warned(rig, FAILED) == 3);
+            rig.awaitThat(() -> rig.snapshots.get() == reads + 2);
             rig.settle();
+
+            assertThat(warned(rig, FAILED)).as("control: the failed recoveries are inside the one episode: no new FAILED (R4)").isEqualTo(1);
 
             return resolved(rig, RECOVERED);
         }

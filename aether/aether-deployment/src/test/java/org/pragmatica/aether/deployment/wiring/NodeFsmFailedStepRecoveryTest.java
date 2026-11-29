@@ -60,10 +60,13 @@ class NodeFsmFailedStepRecoveryTest {
 
             assertThat(rig.countOf("Rederive")).as("the recovery is the Rederive transition").isEqualTo(1);
             assertThat(rig.countOf("QuorumDisappeared")).as("the recovery is no quorum event").isZero();
-            assertThat(resolved(rig, RECOVERED)).as("the event is closed once the model was re-derived").isEqualTo(1);
+            assertThat(resolved(rig, RECOVERED)).as("the recovery that ran closes nothing (R4)").isZero();
 
             rig.permit(BILLING).goal(BILLING, SliceGoal.ACTIVE);
             rig.awaitState(BILLING, SliceObservedState.ACTIVE);
+            rig.settle();
+
+            assertThat(resolved(rig, RECOVERED)).as("the event is closed by the next successful step").isEqualTo(1);
         }
     }
 }

@@ -111,7 +111,7 @@ class CloseAndOverrunProbeTest {
         }
 
         @Override
-        Unit rederived() {
+        Unit episodeClosed() {
             return Unit.unit();
         }
     }

@@ -276,8 +276,10 @@ class ClusterFsmFailedStepLatchTest {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
              var rig = new ClusterRig()) {
             assertThat(aFailedPass_warnings(rig, logs)).as("a failed pass emits an operator-visible event, not only a log line").isEqualTo(1);
-            assertThat(warnings(rig, RECOVERED)).as("the event stays open until the model was re-derived").isZero();
+            assertThat(warnings(rig, RECOVERED)).as("the event stays open until a successful step closes it").isZero();
 
+            rig.clock.advance(TICK_MS);
+            rig.settle();
             rig.clock.advance(TICK_MS);
             rig.settle();
             rig.awaitThat(() -> warnings(rig, RECOVERED) == 1);
@@ -288,8 +290,8 @@ class ClusterFsmFailedStepLatchTest {
 
     // -- a poison pass: it throws on every TICK ------------------------------------------------------------------------------------------------
 
-    /// Every pass throws in its dispatch (after its commit). The FSM keeps stepping each TICK and each recovery, one event per failed step, and when the
-    /// poison is gone the next TICK runs a pass: nothing wedged.
+    /// Every pass throws in its dispatch (after its commit). The FSM keeps stepping each TICK and each recovery, one event for the whole episode (R4), and
+    /// when the poison is gone the next TICK runs a pass: nothing wedged.
     @Test
     void aPoisonPassThrowsOnEveryTick_theFsmKeepsTrying_andRunsAPassOnceTheCauseIsGone() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
@@ -306,8 +308,8 @@ class ClusterFsmFailedStepLatchTest {
             rig.settle();
 
             assertThat(failedSteps(logs)).as("a pass failed at the POST_ACTIVATION, at each TICK and at the recovery's own pass").isGreaterThanOrEqualTo(4);
-            assertThat(warnings(rig, FAILED)).as("one event per failed step (the rate to rule on: one per TICK)").isEqualTo(failedSteps(logs));
-            assertThat(warnings(rig, RECOVERED)).as("the model was re-derived, again, after the poison failed it").isGreaterThanOrEqualTo(2);
+            assertThat(warnings(rig, FAILED)).as("one episode, one event, however many steps failed in it (R4)").isEqualTo(1);
+            assertThat(warnings(rig, RECOVERED)).as("a recovery that ran is not a recovered episode: the poison is still on (R4)").isZero();
             assertThat((long) rig.counter(PASSES)).as("control: no pass completed under the poison").isEqualTo(passesBefore);
 
             rig.unpoison();

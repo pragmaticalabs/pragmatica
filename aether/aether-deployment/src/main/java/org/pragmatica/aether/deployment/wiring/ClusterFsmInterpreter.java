@@ -91,7 +91,7 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
         dispatch(stepped.effects());
         parts.observer().stepped(FSM, inputName(input), System.nanoTime() - started);
 
-        return Unit.unit();
+        return stepCommitted(!(state instanceof ClusterState.Dormant));
     }
 
     @Override
@@ -159,22 +159,16 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     Unit rederive() {
         return state instanceof ClusterState.Dormant
                ? Unit.unit()
-               : rebuiltAndReported();
+               : rebuild();
     }
 
-    /// R3 (#3886): reported only after the `Rebuild` has been stepped; a snapshot read that throws never gets here.
-    private Unit rebuiltAndReported() {
-        rebuild();
-
-        return rederived();
-    }
-
+    /// R4 (#3886): the episode closed, a step succeeded after the model was re-derived.
     @Override
-    Unit rederived() {
+    Unit episodeClosed() {
         parts.sink()
              .accept(new ClusterEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code(),
                                             FSM,
-                                            "the model was re-derived from the committed store after a failed step"));
+                                            "the model was re-derived from the committed store and a later step succeeded"));
 
         return Unit.unit();
     }
