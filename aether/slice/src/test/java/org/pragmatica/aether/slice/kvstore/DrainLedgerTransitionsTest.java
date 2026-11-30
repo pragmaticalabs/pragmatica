@@ -19,6 +19,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
@@ -470,6 +471,20 @@ class DrainLedgerTransitionsTest {
         assertThat(refusedWith(run(ended, acceptOf(C, id)), Refusal.AttemptEnded.class)).as("the late ACCEPT(id)").isTrue();
         assertThat(nextOf(run(ended, acceptOf(C, AcceptId.acceptId(UUID.randomUUID())))).queue()).as("another attempt").extracting(OpenDrain::target)
                   .containsExactly(C);
+    }
+
+    /// G39.2b tripwire (ENABLED, asserts today's behaviour): a G39.2a marker END over a target's COMPLETED end (built through the production
+    /// SETTLED transition) loses the planned-gone fact: `DrainView.plannedGone` flips true -> false. No main caller reads it yet.
+    @Test
+    void g392b_markerOverACompletedEnd_leavesPlannedGoneFalse_untilTheCallerDecidesG392b() {
+        var settled = nextOf(run(startedAThenB(), Input.Settled.settled(A, TOKEN_A)));
+        var marked = nextOf(run(settled, Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID()))));
+
+        assertThat(DrainView.drainView(1L, settled.queue(), settled.ends()).plannedGone(A, TOKEN_A)).as("control: the COMPLETED end alone is planned-gone")
+                  .isTrue();
+        assertThat(DrainView.drainView(2L, marked.queue(), marked.ends()).plannedGone(A, TOKEN_A))
+                  .as("plannedGone now has a caller or the marker changed: decide G39.2b (keep the COMPLETED fact beside the marker) and replace this tripwire with the real assertion")
+                  .isFalse();
     }
 
     @Test
