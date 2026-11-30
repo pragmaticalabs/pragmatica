@@ -2781,13 +2781,11 @@ public interface AetherNode extends ManageableNode {
         var bootTokens = BootTokens.bootTokens(bootToken);
         var drainLedgerWriter = DrainLedgerWriter.drainLedgerWriter(() -> kvStore.getTyped(DrainLedgerKey.INSTANCE,
                                                                                            AetherValue.DrainLedger.class),
-                                                                    () -> kvStore.getTyped(LeaderKey.INSTANCE,
-                                                                                           LeaderValue.class)
-                                                                                 .filter(value -> value.leader()
-                                                                                                       .equals(config.self())
-                                                                                                  && clusterNode.leaderManager()
-                                                                                                                .isLeader()
-                                                                                                  && clusterNode.isActive()),
+                                                                    () -> DrainAssembly.committedCoreAuthority(kvStore.getTyped(LeaderKey.INSTANCE,
+                                                                                                                                LeaderValue.class),
+                                                                                                               config.self(),
+                                                                                                               clusterNode.leaderManager()::isLeader,
+                                                                                                               clusterNode::isActive),
                                                                     clusterCommandApplier,
                                                                     bootTokens,
                                                                     drainCommandRegistry);

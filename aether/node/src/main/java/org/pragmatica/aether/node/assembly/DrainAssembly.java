@@ -351,6 +351,16 @@ public sealed interface DrainAssembly {
                               roster::floorFor).onSuccess(_ -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target)));
     }
 
+    /// The drain ledger's committed core authority (#3413 P11a): the committed LeaderKey, only while it names `self` AND this node's leader
+    /// manager holds the leadership AND consensus is active here. Any one false is no authority, and the writer refuses NOT_ACTIVE with
+    /// nothing committed. `leader` and `active` are read lazily, in that order, only while the key names `self`.
+    static Option<LeaderValue> committedCoreAuthority(Option<LeaderValue> committed,
+                                                      NodeId self,
+                                                      BooleanSupplier leader,
+                                                      BooleanSupplier active) {
+        return committed.filter(value -> value.leader().equals(self) && leader.getAsBoolean() && active.getAsBoolean());
+    }
+
     /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
     /// through the [DrainSink] (the FSM is told once it is committed), and the pending read is the committed ledger's open entries. A
     /// seam of its own so a test can pin both halves without building the quorum-loss inputs.
