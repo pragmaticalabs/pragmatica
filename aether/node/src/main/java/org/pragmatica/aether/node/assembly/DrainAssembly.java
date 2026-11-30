@@ -7,7 +7,6 @@ package org.pragmatica.aether.node.assembly;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -99,7 +98,6 @@ public sealed interface DrainAssembly {
                           CommunityDrainCoordinator communityDrain) {}
 
     /// Everything the quorum-loss and core-absence drain triggers read from the assembly built so far.
-    /// `defer` is `PeriodicTasks::defer`, passed in because the arming list is package-private to the node package.
     record QuorumLossInputs(AetherNodeConfig config,
                             RabiaNode<KVCommand<AetherKey>> clusterNode,
                             LeaderReconciler leaderReconciler,
@@ -111,10 +109,8 @@ public sealed interface DrainAssembly {
                             NodeReportedStateHolder nodeReportedStateHolder,
                             DrainProcedure drainProcedure,
                             AlertManager alertManager,
-                            BooleanSupplier isLeaderSupplier,
                             DrainCommandRegistry drainCommandRegistry,
                             OperatorWarningSink operatorWarningSink,
-                            Consumer<Supplier<ScheduledFuture<?>>> defer,
                             KVStore<AetherKey, AetherValue> kvStore,
                             ClusterSyncPongSignalFan pongSignalFan) {}
 

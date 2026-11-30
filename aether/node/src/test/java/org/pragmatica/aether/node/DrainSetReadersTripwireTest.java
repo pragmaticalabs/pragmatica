@@ -42,12 +42,13 @@ class DrainSetReadersTripwireTest {
     }
 
     /// The alert chain's input: the collector's observer slot, its setter and the one wiring in `DrainAssembly`
-    /// (CSC:265, :405, :790, :1017; DA:292, :298, :465-472).
+    /// (CSC:265, :405, :790, :1017; DA:292, :298, :465-472). G34 m1 added one read of the slot, `offerOwnDrainSet`: the leader never
+    /// receives its own ping, so its broadcast feeds the observer there (the feed the deleted leader tick provided); 3 became 4.
     @Test
     void drainSetObserver_isFedByTheCollectorAndWiredByDrainAssemblyOnly() {
         assertThat(occurrences("setDrainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 2),
                                                                      Map.entry("DrainAssembly.java", 1));
-        assertThat(occurrences("drainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 3),
+        assertThat(occurrences("drainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 4),
                                                                  Map.entry("DrainAssembly.java", 2));
     }
 
@@ -60,12 +61,13 @@ class DrainSetReadersTripwireTest {
     }
 
     /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the drain port and the
-    /// observer tick (DA:297, :345), the sink's pending and in-flight reads (FDS). `DeparturePushRun.drainTargets` is a
+    /// observer tick (DA:297, :345), the sink's pending and in-flight reads (FDS). G34 m1/m2: the broadcast reads the supplier once
+    /// into `targets`, for the leader's own observer feed and for the per-recipient view filter (CSX 7 became 8). `DeparturePushRun.drainTargets` is a
     /// different, private method of the DHT that shares the name; it is counted here so the pin names it.
     @Test
     void drainTargets_isReadByTheStampTheSinkAndTheWiringOnly() {
         assertThat(occurrences("drainTargets")).containsOnly(Map.entry("ClusterSyncAssembly.java", 1),
-                                                             Map.entry("ClusterSyncContext.java", 7),
+                                                             Map.entry("ClusterSyncContext.java", 8),
                                                              Map.entry("DeparturePushRun.java", 6),
                                                              Map.entry("DrainAssembly.java", 1),
                                                              Map.entry("DrainCommandRegistry.java", 1),

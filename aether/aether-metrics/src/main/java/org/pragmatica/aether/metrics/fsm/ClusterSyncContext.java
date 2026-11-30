@@ -427,7 +427,11 @@ public final class ClusterSyncContext {
                                 : Map.<NodeId, MetricObservation> of();
         var directory = leaderDirectory(currentEpoch);
         var view = stampedView();
-        var localPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), view);
+        var targets = drainTargets.get().get();
+
+        offerOwnDrainSet(targets);
+        var localPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), Option.none());
+        var targetPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), view);
         var corePings = new ArrayList<ClusterSyncPing>();
 
         for (var index = 0; index < batches.size(); index++) {
@@ -439,8 +443,23 @@ public final class ClusterSyncContext {
                                            view));
         }
 
-        pingRecipients().forEach(peer -> sendScopedPings(peer, corePings, localPing, directory));
+        pingRecipients().forEach(peer -> sendScopedPings(peer,
+                                                         corePings,
+                                                         localPingFor(peer, targets, localPing, targetPing),
+                                                         directory));
         publishSourceMetrics();
+    }
+
+    /// The view is attached per recipient (G34 m2): a non-core recipient receives it only as a drain target, so a governor that is not a
+    /// target gets the ping without it. A core recipient is served from `corePings` and always receives it. `targets` is the broadcast's
+    /// own snapshot of the leader-local set (not the ping's `drainNodes`, which P10c deletes).
+    private static ClusterSyncPing localPingFor(NodeId peer,
+                                                Set<NodeId> targets,
+                                                ClusterSyncPing localPing,
+                                                ClusterSyncPing targetPing) {
+        return targets.contains(peer)
+               ? targetPing
+               : localPing;
     }
 
     /// The directory the leader attaches to its authority pings: produced here, and held by this node under the same acceptance rule as a
@@ -524,6 +543,14 @@ public final class ClusterSyncContext {
                ? DrainViewStamp.stamp(ledgerSnapshot.get().get()).onPresent(view -> drainViewHolder.get()
                                                                                                    .offer(view))
                : Option.none();
+    }
+
+    /// The leader never receives its own ping, so its collector's drain-set observer is fed here: the same global set the broadcast
+    /// carries, offered on the path the receivers use (G34 m1, the feed the deleted `leaderOnlyDrainRecordTick` provided). A non-leader offers nothing.
+    private void offerOwnDrainSet(Set<NodeId> targets) {
+        if (isLeader()) {
+            collector.offerOwnDrainSet(targets);
+        }
     }
 
     private static RevisionedSnapshot<AetherKey, AetherValue> neverExact() {

@@ -259,6 +259,11 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDrainSetObserver(java.util.function.Consumer<Set<NodeId>> observer) {}
 
+    /// The leader's own feed of the observer above (#3413 P10b, G34 m1): the leader never receives its own ping, so its broadcast path
+    /// offers the global drain set it just broadcast. Default no-op for test doubles.
+    @Contract
+    default void offerOwnDrainSet(Set<NodeId> targets) {}
+
     /// The holder the ping handler offers the leader's stamped drain view to (#3413 P10b). One holder per node, shared
     /// with the node's own leader stamp, so the leader and a follower read the ledger through the same type. Default no-op
     /// for test doubles; `null` resets an implementation to a private holder.
@@ -1014,6 +1019,12 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         drainSetObserver.set(observer == null
                              ? _ -> {}
                              : observer);
+    }
+
+    @Override
+    @Contract
+    public void offerOwnDrainSet(Set<NodeId> targets) {
+        drainSetObserver.get().accept(targets);
     }
 
     @Override

@@ -35,6 +35,7 @@ import static org.pragmatica.cluster.state.kvstore.KVStore.RevisionedSnapshot.re
 class DrainViewStampTest {
     private static final NodeId SELF = NodeId.nodeId("self").unwrap();
     private static final NodeId LEADER = NodeId.nodeId("leader").unwrap();
+    private static final NodeId PEER_A = NodeId.nodeId("peer-a").unwrap();
     private static final NodeId PEER_B = NodeId.nodeId("peer-b").unwrap();
     private static final NodeId DRAINED = NodeId.nodeId("drained").unwrap();
     private static final Epoch EPOCH = Epoch.epoch(0L, 1L, 0L);
@@ -63,12 +64,14 @@ class DrainViewStampTest {
 
     @Nested
     class Broadcast {
+        /// G34 m2: the view is attached per recipient, so the one recipient of this harness (`RecordingNetwork` connects only `peer-a`, a
+        /// non-core peer) is a drain target here; `DrainViewEditRoundTest.NonCoreRecipients` pins the non-target arm.
         @Test
         void leaderWithExactSnapshot_everyAuthorityPingCarriesTheOneStamp_andTheLeaderOffersItToItsOwnHolder() {
             var open = open(DRAINED);
             var holder = DrainViewHolder.drainViewHolder();
             var network = new RecordingNetwork();
-            var ctx = DrainCommandPlumbingTest.buildContext(network, Set::of, () -> true);
+            var ctx = DrainCommandPlumbingTest.buildContext(network, () -> Set.of(PEER_A), () -> true);
 
             ctx.setDrainViewStamp(() -> snapshot(12L, true, ledgerOf(open)), holder);
             ctx.broadcastPing(EPOCH, 1L);

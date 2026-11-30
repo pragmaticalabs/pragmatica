@@ -95,6 +95,37 @@ class DrainViewEditRoundTest {
         }
     }
 
+    /// m1 (G34), at the context: the leader never receives its own ping, so its broadcast offers the global drain set it carries to
+    /// the collector's observer; a non-leader offers nothing. `DrainViewEditRoundNodeTest` pins the same feed through the scheduler and
+    /// the real `AlertManager`; the scheduler's tick never reaches `broadcastPing` on a non-leader (#231), so only a direct
+    /// `broadcastPing` on a non-leader context reaches the gate pinned here.
+    @Nested
+    class OwnObserverFeed {
+        @Test
+        void aLeadersBroadcast_offersItsDrainSetToItsOwnObserver() {
+            var network = new RecordingNetwork(Set.of(CORE));
+            var observed = new ArrayList<Set<NodeId>>();
+            var collector = ClusterSyncCollector.clusterSyncCollector(LEADER, network);
+
+            collector.setDrainSetObserver(observed::add);
+            context(collector, network, Set.of(TARGET), true).broadcastPing(EPOCH, 5L);
+
+            assertThat(observed).containsExactly(Set.of(TARGET));
+        }
+
+        @Test
+        void aNonLeadersBroadcast_offersNothing() {
+            var network = new RecordingNetwork(Set.of(CORE));
+            var observed = new ArrayList<Set<NodeId>>();
+            var collector = ClusterSyncCollector.clusterSyncCollector(LEADER, network);
+
+            collector.setDrainSetObserver(observed::add);
+            context(collector, network, Set.of(TARGET), false).broadcastPing(EPOCH, 5L);
+
+            assertThat(observed).isEmpty();
+        }
+    }
+
     /// a15/a16: `ClusterSyncScheduler.setDrainViewStamp` is the only production entry to the context's stamp inputs
     /// (`ClusterSyncAssembly` calls it). Forwarding a `null` holder (a15) or a `null` snapshot supplier (a16) must turn a test red.
     @Nested
@@ -171,7 +202,10 @@ class DrainViewEditRoundTest {
     }
 
     private static ClusterSyncContext leader(RecordingNetwork network, Set<NodeId> drainTargets) {
-        var collector = ClusterSyncCollector.clusterSyncCollector(LEADER, network);
+        return context(ClusterSyncCollector.clusterSyncCollector(LEADER, network), network, drainTargets, true);
+    }
+
+    private static ClusterSyncContext context(ClusterSyncCollector collector, RecordingNetwork network, Set<NodeId> drainTargets, boolean isLeader) {
         var ctxRef = new AtomicReference<ClusterSyncContext>();
         Function<Fsm<ClusterSyncState, ClusterFsmEvent>, ClusterSyncState> factory = fsm -> {
             var ctx = new ClusterSyncContext(fsm,
@@ -184,7 +218,7 @@ class DrainViewEditRoundTest {
                                              () -> EPOCH,
                                              PeerObservationStore.peerObservationStore(),
                                              PeriodicObservationConfig.defaultConfig(),
-                                             () -> true,
+                                             () -> isLeader,
                                              () -> drainTargets);
 
             ctxRef.set(ctx);
