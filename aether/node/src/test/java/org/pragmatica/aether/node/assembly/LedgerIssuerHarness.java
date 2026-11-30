@@ -40,6 +40,7 @@ import org.pragmatica.serialization.Serializer;
 
 import io.netty.buffer.ByteBuf;
 
+/// (Public so a test outside this package, `ManagementAssemblyDrainPortSeamTest`, can drive the same seam; the members it uses are public.)
 /// #3413 P11a lane A: the one fixture of the issuer-path reds ([LedgerIssuerRedsTest]). A REAL `KVStore` with a committed leader, a REAL
 /// `BootTokens`, a REAL `MembershipFsm` and a REAL `DrainCommandRegistry`, so a red reads the committed ledger and not a double of it.
 ///
@@ -50,7 +51,7 @@ import io.netty.buffer.ByteBuf;
 /// [#applier()] has the production type of the cluster apply seam (`ClusterSyncAssembly:81`), and runs a one-shot hook before the first
 /// leader transaction on the ledger key reaches the store: that is how a red places a competing commit between the writer's read and its
 /// commit (the EXPECTED refusal of r3:119-121).
-final class LedgerIssuerHarness {
+public final class LedgerIssuerHarness {
     static final NodeId LEADER_ID = NodeId.nodeId("core-1").unwrap();
     static final NodeId A = NodeId.nodeId("core-2").unwrap();
     static final NodeId B = NodeId.nodeId("core-3").unwrap();
@@ -59,8 +60,8 @@ final class LedgerIssuerHarness {
 
     final KVStore<StructuredKey, Object> store;
     final BootTokens tokens = BootTokens.bootTokens(99L);
-    final MembershipFsm fsm = MembershipFsm.membershipFsm();
-    final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
+    public final MembershipFsm fsm = MembershipFsm.membershipFsm();
+    public final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
     /// The leader's reads the writer's ACCEPT carries as `Budget(voters, counted)` (NLR:893-922): three cores, all counted (applied to the state machine by [#roster()]).
     final Set<NodeId> voters = Set.of(A, B, C);
     Set<NodeId> counted = Set.of(A, B, C);
@@ -68,7 +69,7 @@ final class LedgerIssuerHarness {
     private int ledgerTransactions;
     private final DrainLedgerWriter writer;
 
-    LedgerIssuerHarness() {
+    public LedgerIssuerHarness() {
         store = new KVStore<>(MessageRouter.mutable(),
                               new Serializer() {
                                   @Override
@@ -126,7 +127,7 @@ final class LedgerIssuerHarness {
     }
 
     /// The issuer channel under test: what the route and the topology manager both end in.
-    NodeLifecycleRoutes.DrainPort port() {
+    public NodeLifecycleRoutes.DrainPort port() {
         return DrainAssembly.drainPort(writer, fsm, roster());
     }
 
@@ -145,13 +146,13 @@ final class LedgerIssuerHarness {
     }
 
     /// Joins this node to the membership view and records its process token, as a healthy SWIM observation does.
-    void admitted(NodeId node, long token) {
+    public void admitted(NodeId node, long token) {
         tokens.admit(node, token);
         fsm.onSwimHealthy(node, 1L);
     }
 
     /// The node's role label as its member descriptor announces it (what `MembershipFsm#memberDescriptor` reads).
-    void labelled(NodeId node, String role) {
+    public void labelled(NodeId node, String role) {
         fsm.onMemberDescriptor(NodeInfo.nodeInfo(node, NodeAddress.nodeAddress("host-x", 6000).unwrap(), java.util.Map.of(NodeInfo.LABEL_ROLE, role)));
     }
 
@@ -161,12 +162,12 @@ final class LedgerIssuerHarness {
                                     new ActivationDirectiveValue(role, "", "")));
     }
 
-    Option<DrainLedger> ledger() {
+    public Option<DrainLedger> ledger() {
         return store.get(DrainLedgerKey.INSTANCE).map(DrainLedger.class::cast);
     }
 
     /// Test-only direct commit (a competing writer, or the set-up of a ledger): replaces `expected` by `next` as the leader.
-    boolean commit(Option<DrainLedger> expected, DrainLedger next) {
+    public boolean commit(Option<DrainLedger> expected, DrainLedger next) {
         var mutation = new KVCommand.Mutation<StructuredKey, Object>(DrainLedgerKey.INSTANCE,
                                                                      expected.map(Object.class::cast),
                                                                      Option.option(next));
@@ -179,7 +180,7 @@ final class LedgerIssuerHarness {
         return ((KVCommand.TransactionResult) process(command).getFirst()).accepted();
     }
 
-    static OpenDrain open(NodeId target, long token, boolean started) {
+    public static OpenDrain open(NodeId target, long token, boolean started) {
         return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), token, Origin.OPERATOR, started, Option.none());
     }
 
@@ -188,11 +189,11 @@ final class LedgerIssuerHarness {
         return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), token, origin, started, Option.none());
     }
 
-    static DrainLedger ledgerOf(OpenDrain... queue) {
+    public static DrainLedger ledgerOf(OpenDrain... queue) {
         return DrainLedger.drainLedger(List.of(queue), List.of());
     }
 
-    static List<NodeId> queueTargets(Option<DrainLedger> ledger) {
+    public static List<NodeId> queueTargets(Option<DrainLedger> ledger) {
         return ledger.map(l -> l.queue().stream().map(OpenDrain::target).toList()).or(List.of());
     }
 

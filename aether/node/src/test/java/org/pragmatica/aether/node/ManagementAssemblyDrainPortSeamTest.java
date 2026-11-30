@@ -4,17 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
-import java.util.Map;
-
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
-import org.pragmatica.aether.node.assembly.MirrorWriters;
+import org.pragmatica.aether.node.assembly.LedgerIssuerHarness;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.net.NodeInfo;
-import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.net.tcp.NodeAddress;
-import org.pragmatica.statemachine.FsmObserver;
+import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,43 +17,37 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// remains (#3303, A3c) is on the management validator and flag in `ManagementAssembly`.
 class ManagementAssemblyDrainPortSeamTest {
     private static final NodeId TARGET = NodeId.nodeId("node-target").unwrap();
+    private static final long TOKEN = 7L;
 
-    private final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
+    /// A1: a request goes through the FSM-aware sink, so the committed ledger AND the FSM both see it; a sink that only enqueued, or
+    /// dropped the request, leaves the FSM member un-DEPARTING or the ledger empty. A request is the ledger's ACCEPT (#3413 P11a), and
+    /// the FSM is told only once it is committed.
+    @Test
+    void request_goesThroughTheFsmAwareSink_ledgerAndFsmBothSeeIt() {
+        var h = new LedgerIssuerHarness();
 
-    private static MembershipFsm fsm() {
-        return MembershipFsm.membershipFsm(FsmObserver.noop(),
-                                           System::currentTimeMillis,
-                                           Long.MAX_VALUE,
-                                           TimeSpan.timeSpan(40).millis(),
-                                           TimeSpan.timeSpan(30).seconds(),
-                                           TimeSpan.timeSpan(30).seconds());
+        h.labelled(TARGET, "core");
+        h.admitted(TARGET, TOKEN);
+        var answer = h.port().request(TARGET).await();
+
+        assertThat(answer.isSuccess()).as("instrument check: the ACCEPT committed: %s", answer).isTrue();
+        assertThat(LedgerIssuerHarness.queueTargets(h.ledger())).as("the committed ledger holds the command").containsExactly(TARGET);
+        assertThat(h.fsm.memberStates()).as("the FSM saw DrainRequested").containsEntry(TARGET, "Departing");
     }
 
-    /// A1: a request goes through the FSM-aware sink, so the registry AND the FSM both see it; a sink that only
-    /// enqueued, or dropped the request, leaves the FSM member un-DEPARTING or the registry empty.
+    /// A2: the pending read is the committed ledger's open entries, read live (an entry committed after the port was built shows).
     @Test
-    void request_goesThroughTheFsmAwareSink_registryAndFsmBothSeeIt() {
-        var fsm = fsm();
-
-        fsm.onMemberDescriptor(NodeInfo.nodeInfo(TARGET, new NodeAddress(TARGET.id(), 6000), Map.of(NodeInfo.LABEL_ROLE, "core")));
-        fsm.onSwimHealthy(TARGET, 1L);
-        MirrorWriters.drainPort(registry, fsm).request(TARGET);
-
-        assertThat(registry.isDrainRequested(TARGET)).as("the registry holds the command").isTrue();
-        assertThat(fsm.memberStates()).as("the FSM saw DrainRequested").containsEntry(TARGET, "Departing");
-    }
-
-    /// A2: the pending read is the registry's commanded set, read live (a request made after the port was built shows).
-    @Test
-    void pending_isTheRegistrysDrainTargets_readLive() {
-        var port = MirrorWriters.drainPort(registry, fsm());
+    void pending_isTheCommittedLedgersOpenEntries_readLive() {
+        var h = new LedgerIssuerHarness();
+        var port = h.port();
 
         assertThat(port.pending()).isEmpty();
 
-        registry.requestDrain(TARGET);
+        h.commit(Option.none(), LedgerIssuerHarness.ledgerOf(LedgerIssuerHarness.open(TARGET, TOKEN, false)));
 
         assertThat(port.pending()).containsExactly(TARGET);
     }
+
     /// #3303 (A3c): the assembly builds the management validator and the enabled flag from ONE call, so one read of the
     /// configured mode feeds both. A second mode read (a `managementSecurityEnabled()` call, or the mode itself) can
     /// disagree with the validator; deriving the flag from the app plane (`securityEnabled()`, `securityMode()`) breaks
