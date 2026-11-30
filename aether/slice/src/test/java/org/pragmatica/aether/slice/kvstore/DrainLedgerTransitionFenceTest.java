@@ -36,18 +36,20 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// #3413 P5c lane A, ruling G10 (R3-F7): step legality of the drain ledger is an APPLIER arm (`TransitionFenced`), so every commit is driven
-/// through the real `KVStore` and never through `DrainLedger.apply`. The arm refuses a commit in which a started head leaves the queue without
-/// reappearing in `ends` with a cause allowed for the step (E1 COMPLETED, E2 SUPERSEDED, E3 CANCELLED, E5 ATTESTED), and refuses an end whose
-/// cause is outside that set. It cannot check E1's evidence (a pong is not committed): a wrong cause is refused, a false claim is not.
+/// #3413 P5c lane A, rulings G10 (R3-F7) and G32: step legality of the drain ledger is an APPLIER arm (`TransitionFenced`), so every commit is
+/// driven through the real `KVStore` and never through `DrainLedger.apply`. G32 restates the allowed set from the r5 section 2.1 table: every
+/// entry that leaves `queue` appears in `ends` with a (started, kind, authorized) triple of that table, and `authorized == started`. A started
+/// entry ends COMPLETED (E1), TERMINATED (E4), ATTESTED (E5) or CANCELLED authorized (E3); an unstarted one COMPLETED, TERMINATED, ATTESTED,
+/// SUPERSEDED (E2) or CANCELLED unauthorized; UNKNOWN is never allowed. A removal of a ledger with any open entry is refused; an empty queue is
+/// admitted. The arm cannot check E1's evidence (a pong is not committed) nor that a started CANCELLED entry is a worker, unless the entry carries it.
 ///
 /// Reds (fail until the arm exists): the `*_isRefused` tests. Controls (green now and after): the `*_commits` tests, which prove each legal end
 /// commits and a non-ledger value is untouched, and the `*_isClosed` tests, which pin that the bare and fenced paths cannot commit a ledger at all
 /// (so they need no arm). Every ledger commit here, including the setup, is a leader transaction: the only path `armAdmits` sees.
 ///
-/// Marked guesses, to be settled by the CTO: (1) E4 TERMINATED is a legal started dequeue (r5:198) though G10's text lists only E1-E3 and E5, so
-/// no test pins TERMINATED either way; (2) SUPERSEDED on a STARTED head (E2 is for an unstarted entry only) is unpinned for the same reason;
-/// (3) an `UNKNOWN` cause (the wire sentinel, never minted) is taken as outside the allowed set on any entry, started or not.
+/// Marked guesses: (1) `UNKNOWN` (the wire sentinel, never minted) is refused on any entry, started or not; (2) a started CANCELLED end is tested
+/// only as authorized (the arm cannot tell E3's worker role, G32 stated limit); (3) the matrix below covers the G32 failure inputs and one control per
+/// admissible row family, not all 18 (started x kind x authorized) cells.
 class DrainLedgerTransitionFenceTest {
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final NodeId HEAD = NodeId.nodeId("core-3").unwrap();
@@ -235,13 +237,86 @@ class DrainLedgerTransitionFenceTest {
         assertThat(stored()).isSameAs(next);
     }
 
-    /// An unstarted head may leave and a started head is absent: nothing for the arm to police. Removal of an unstarted-only ledger commits.
+    /// G32: a removal of a ledger holding ANY open entry is refused, started or not, because every open entry would leave without an end.
     @Test
-    void leaderTransaction_removalOfTheLedger_withNoStartedHead_commits() {
+    void leaderTransaction_removalOfTheLedger_withOnlyUnstartedEntries_isRefused() {
+        var committed = commitInitial(ledger(List.of(head(false), other()), List.of()));
+
+        assertThat(remove(committed)).as("every open entry would leave without an end").isFalse();
+        assertThat(stored()).as("a refused removal leaves the committed ledger").isSameAs(committed);
+    }
+
+    /// G32 control: a ledger with an empty queue (only ends) is admitted for removal.
+    @Test
+    void leaderTransaction_removalOfTheLedger_withAnEmptyQueue_commits() {
+        var committed = commitInitial(ledger(List.of(), List.of(endOfHead(EndCause.COMPLETED, true))));
+
+        assertThat(remove(committed)).as("no open entry leaves").isTrue();
+        assertThat(stored()).isNull();
+    }
+
+    /// G32 control, E4: the provider's TERMINATED ends a started head, authorized=true (r5:198; G10's list had dropped it).
+    @Test
+    void leaderTransaction_startedHeadEndedTerminated_commits() {
+        var committed = commitInitial(ledger(List.of(head(true)), List.of()));
+        var next = ledger(List.of(), List.of(endOfHead(EndCause.TERMINATED, true)));
+
+        assertThat(replace(committed, next)).as("E4 TERMINATED").isTrue();
+        assertThat(stored()).isSameAs(next);
+    }
+
+    /// G32 controls: an unstarted entry may end TERMINATED or CANCELLED, authorized=false (authorized == started).
+    @Test
+    void leaderTransaction_unstartedEntryEndedTerminatedOrCancelled_commits() {
+        var terminated = commitInitial(ledger(List.of(head(false)), List.of()));
+        var afterTerminated = ledger(List.of(), List.of(endOfHead(EndCause.TERMINATED, false)));
+
+        assertThat(replace(terminated, afterTerminated)).as("unstarted TERMINATED, authorized=false").isTrue();
+        assertThat(mutate(Option.option(afterTerminated), Option.none())).as("empty queue, cleared for the next case").isTrue();
+        var cancelled = commitInitial(ledger(List.of(head(false)), List.of()));
+        var afterCancelled = ledger(List.of(), List.of(endOfHead(EndCause.CANCELLED, false)));
+
+        assertThat(replace(cancelled, afterCancelled)).as("unstarted CANCELLED, authorized=false").isTrue();
+    }
+
+    /// G32 failure input: a started entry dequeued with SUPERSEDED (E2 is for an unstarted entry), authorized=true as the entry was started.
+    @Test
+    void leaderTransaction_startedHeadEndedSuperseded_isRefused() {
+        var committed = commitInitial(ledger(List.of(head(true)), List.of()));
+
+        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.SUPERSEDED, true)))))
+            .as("SUPERSEDED is no started entry's end").isFalse();
+        assertThat(stored()).isSameAs(committed);
+    }
+
+    /// G32 failure input: a started entry dequeued with CANCELLED authorized=false (E3 is authorized).
+    @Test
+    void leaderTransaction_startedHeadEndedCancelledUnauthorized_isRefused() {
+        var committed = commitInitial(ledger(List.of(head(true)), List.of()));
+
+        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.CANCELLED, false)))))
+            .as("authorized != started").isFalse();
+        assertThat(stored()).isSameAs(committed);
+    }
+
+    /// G32 failure input: authorized != started, started side: a legal cause (COMPLETED) with authorized=false on a started head.
+    @Test
+    void leaderTransaction_startedHeadEndedCompletedUnauthorized_isRefused() {
+        var committed = commitInitial(ledger(List.of(head(true)), List.of()));
+
+        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.COMPLETED, false)))))
+            .as("authorized != started").isFalse();
+        assertThat(stored()).isSameAs(committed);
+    }
+
+    /// G32 failure input: authorized != started, unstarted side: a legal cause (SUPERSEDED) with authorized=true on an unstarted entry.
+    @Test
+    void leaderTransaction_unstartedEntryEndedSupersededAuthorized_isRefused() {
         var committed = commitInitial(ledger(List.of(head(false)), List.of()));
 
-        assertThat(remove(committed)).as("no started head leaves").isTrue();
-        assertThat(stored()).isNull();
+        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.SUPERSEDED, true)))))
+            .as("authorized != started").isFalse();
+        assertThat(stored()).isSameAs(committed);
     }
 
     /// A non-`DrainLedger` value is unaffected: a leader transaction replaces then removes a plain key's value.
