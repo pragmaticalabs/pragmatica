@@ -43,8 +43,6 @@ class TopologyDrainsRequesterTest {
         assertThat(h.port().request(A).await().isSuccess()).as("instrument check: the operator's ACCEPT committed")
                   .isTrue();
         var managers = drains.request(A, freshAttempt()).await();
-
-        var managers = drains.request(A).await();
         drains.clear(A);
 
         assertThat(managers.isFailure()).as("the entry is the operator's: %s", managers).isTrue();
