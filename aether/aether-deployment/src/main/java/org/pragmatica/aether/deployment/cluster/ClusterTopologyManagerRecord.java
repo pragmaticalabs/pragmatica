@@ -3703,7 +3703,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
-    /// E4 (#3413 G26 r2), the read marker: one object per issued read, put against the head by `putIfAbsent` and removed only as `remove(head, issue)`. It
+    /// E4 (#3413 G26 r2), the read marker: one object per issued read, written against the head by an atomic `compute` (e4Marked) and removed only as `remove(head, issue)`. It
     /// is compared by identity (no `equals`), so a completion of an earlier issue never removes a later one; it carries the key the read was issued under.
     static final class E4Issue {
         private final E4Key key;
