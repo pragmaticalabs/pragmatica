@@ -136,7 +136,7 @@ class DrainLedgerG36FenceTest {
     void clause1_unstartedEntry_swappedByAcceptIdWithoutAnEnd_isRefused() {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
         var swapped = accepted(Option.none(), A, TOKEN_A);
-        var superseded = accepted(Option.option(open), A, TOKEN_A);
+        var superseded = accepted(Option.option(open), A, TOKEN_B);
 
         assertThat(swapped.queue().getFirst().acceptId()).as("setup: another accept of the same target").isNotEqualTo(open.queue().getFirst().acceptId());
         assertThat(superseded.ends()).as("setup: the production supersede records the end").hasSize(1);
