@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -109,6 +110,24 @@ class DrainRosterRoleTest {
         directed(OTHER, "worker");
 
         assertThat(roster().roleOf(OTHER)).isEqualTo(TargetRole.WORKER);
+    }
+
+    /// The slice floor's capacity is every COUNTED member, workers included (`DrainRoster#counted`), where the disruption budget counts only the
+    /// core. Red when: the floor's capacity is read through the core-only set.
+    @Test
+    void floorFor_judgesAgainstEveryCountedMember_workersIncluded() {
+        var worker = OTHER;
+        var core = NodeId.nodeId("node-8").unwrap();
+
+        labelled(worker, "worker");
+        labelled(core, "core");
+        assertThat(fsm.coreCountedMembers()).as("instrument: the worker is not a core member").doesNotContain(worker);
+        assertThat(fsm.countedMembers()).as("instrument: the worker is a counted member").contains(worker, core);
+
+        var floor = DrainRoster.drainRoster(() -> voters, () -> Option.some(fsm), store, () -> Option.some((SliceRowSource) (_, _) -> {}))
+                               .floorFor(worker);
+
+        assertThat(floor.counted()).as("the floor's capacity is the counted members").contains(worker, core);
     }
 
     @Test

@@ -71,6 +71,39 @@ class DrainAttemptIdentityTest {
         assertThat(h.registry.isDrainRequested(A)).as("F1: the mirror must not keep the DRAIN command").isFalse();
     }
 
+    /// The manager's first request answers ApplyTimeout with NOTHING committed, and the operator's ACCEPT of the same target commits before the
+    /// manager's clear. The clear is END CLEARED of the manager's attempt: a withdrawal, so it ends only an entry that attempt opened (G35 E1);
+    /// the operator's entry stays. Red when: the manager's end is issued as a fact kind (DEAD), which ends an unstarted entry of any origin.
+    @Test
+    void clearOfAnAttemptWhoseAcceptDidNotCommit_leavesTheOperatorsEntry() {
+        var h = new LedgerIssuerHarness();
+        var calls = new AtomicInteger();
+        var writer = DrainLedgerWriter.drainLedgerWriter(h::ledger,
+                                                         () -> Option.some(LEADER),
+                                                         commands -> calls.getAndIncrement() == 0
+                                                                     ? new ConsensusError.ApplyTimeout(1000L).<List<Object>> promise()
+                                                                     : h.applier().apply(commands),
+                                                         h.tokens,
+                                                         h.registry);
+        var topology = h.topologyDrainsOver(writer);
+        var sink = topology.sink(_ -> {});
+
+        h.admitted(A, TOKEN);
+        assertThat(sink.request(A, DrainGate.always()).await().isFailure()).as("instrument: the manager's request answers ApplyTimeout").isTrue();
+        assertThat(queueTargets(h.ledger())).as("instrument: nothing committed").isEmpty();
+        assertThat(writer.accept(A,
+                                 Origin.OPERATOR,
+                                 AcceptId.acceptId(UUID.randomUUID()),
+                                 TargetRole.WORKER,
+                                 () -> Budget.budget(Set.of(A, B, C), Set.of(A, B, C)),
+                                 Floor::none)
+                         .await()
+                         .isSuccess()).as("instrument: the operator's ACCEPT committed").isTrue();
+        topology.clear(A);
+
+        assertThat(entryOrigins(h)).as("the manager's clear leaves the operator's entry").containsExactly(Origin.OPERATOR);
+    }
+
     /// F2: END of attempt a1 is in flight (it has read the ledger) when attempt a2 asks for the same target. a2 must be refused (a1's entry is
     /// open when a2 is decided) or hold an entry of its own; "answered accepted, and the ledger holds no entry" is the defect.
     @Test
@@ -150,6 +183,12 @@ class DrainAttemptIdentityTest {
 
     private static boolean holdsEntryOf(LedgerIssuerHarness h, AcceptId attempt) {
         return entryAcceptIds(h).contains(attempt);
+    }
+
+    private static List<Origin> entryOrigins(LedgerIssuerHarness h) {
+        return h.ledger()
+                .map(ledger -> ledger.queue().stream().map(OpenDrain::origin).toList())
+                .or(List.of());
     }
 
     private static List<AcceptId> entryAcceptIds(LedgerIssuerHarness h) {

@@ -30,6 +30,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopologyEntry;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
@@ -212,6 +213,22 @@ class DrainEntryOwnershipTest {
         assertThat(queueTargets(h.ledger())).as("E1: a deactivation ended the eviction's ledger entry").containsExactly(TARGET);
     }
 
+    /// The eviction attempt ended leaving its command to the DEAD edge and handed its id over (G39): the sink forgets it, so a later clear of the
+    /// target (the `drainCommandClear` every other attempt end makes) ends nothing of the eviction's entry. Red when: the manager does not hand the
+    /// eviction over (`endAttempt`), the sink's handOver does not reach the holder, or the holder keeps the id: the clear then ends the entry.
+    @Test
+    void e1_eviction_handedOver_aLaterClearOfTheTarget_endsNothingOfTheEvictionsEntry() {
+        start(AutoHealConfig.DEFAULT);
+        join();
+        await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(EVICTED));
+        assertThat(queueTargets(h.ledger())).as("instrument: the eviction's entry is open").containsExactly(TARGET);
+
+        drains.clear(TARGET);
+
+        assertThat(queueTargets(h.ledger())).as("E1: a later clear ended the entry the handed-over eviction left to the DEAD edge").containsExactly(TARGET);
+        assertThat(registry.isDrainRequested(TARGET)).as("E1: the eviction's command stands").isTrue();
+    }
+
     /// The eviction's command still ends where the invariant puts its end: the DEAD edge (`clearEndedLife`, the clear the node's
     /// membership listener makes on the edge into DEAD).
     @Test
@@ -272,6 +289,11 @@ class DrainEntryOwnershipTest {
             @Override
             public void release(NodeId target) {
                 production.release(target);
+            }
+
+            @Override
+            public void handOver(NodeId target, AcceptId attempt) {
+                production.handOver(target, attempt);
             }
         };
     }

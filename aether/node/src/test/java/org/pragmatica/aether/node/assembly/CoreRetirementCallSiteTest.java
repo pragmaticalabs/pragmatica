@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
@@ -25,7 +26,10 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.node.AetherNodeConfig;
+import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -62,15 +66,32 @@ class CoreRetirementCallSiteTest {
     private static final NodeId VOTER_B = new NodeId("voter-b");
     private static final NodeId YOUNG = new NodeId("young-excluded-core");
     private static final NodeId MATURE = new NodeId("mature-excluded-core");
+    private static final Artifact SLICE = Artifact.artifact("org.example:floor-slice:1.0.0").unwrap();
 
     /// A collaborator this test does not script answers every `Option` read with "absent" instead of null.
     private static final Answer<Object> ABSENT_OPTIONS = invocation -> invocation.getMethod().getReturnType() == Option.class
                                                                        ? Option.none()
                                                                        : Mockito.RETURNS_DEFAULTS.answer(invocation);
 
-    @SuppressWarnings("unchecked")
     @Test
     void retirementTask_readsTheReconcilerHolderTheAssemblyReturns_drainsMatureNotYoung() throws Exception {
+        run(new AtomicReference<>(), CoreRetirementCallSiteTest::assertMatureDrainedYoungNot);
+    }
+
+    /// The assembly's drain roster reads the slice rows the deployment wiring sets into `sliceRowsRef` (`TopologyAssembly`): with the mature
+    /// candidate the ONLY ACTIVE host of a slice, the manager's drain of it breaches the slice floor, so the ledger refuses and holds no entry.
+    /// Red when: the roster reads no rows (the floor is then none and the same request commits, as the test above shows).
+    @Test
+    void retirementTask_withTheMatureCandidateTheOnlyHostOfASlice_isRefusedByTheFloor() throws Exception {
+        var rows = new AtomicReference<SliceRowSource>((store, consumer) -> consumer.accept(MATURE, SLICE, SliceState.ACTIVE));
+
+        run(rows, h -> await().during(Duration.ofSeconds(3))
+                              .atMost(Duration.ofSeconds(10))
+                              .untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the floor refused the drain of the only host").isEmpty()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void run(AtomicReference<SliceRowSource> sliceRows, Consumer<LedgerIssuerHarness> check) throws Exception {
         var config = mock(AetherNodeConfig.class);
 
         when(config.self()).thenReturn(SELF);
@@ -151,7 +172,7 @@ class CoreRetirementCallSiteTest {
                                                                                                   () -> Option.some(clusterConfig),
                                                                                                   _ -> org.pragmatica.lang.Promise.success(List.of()),
                                                                                                   mock(GenerationSnapshotSource.class, ABSENT_OPTIONS),
-                                                                                                  new AtomicReference<>(),
+                                                                                                  sliceRows,
                                                                                                   deferred::add));
         var reconciler = mock(LeaderReconciler.class);
 
@@ -163,15 +184,19 @@ class CoreRetirementCallSiteTest {
         var task = deferred.getFirst().get();
 
         try {
-            await().atMost(Duration.ofSeconds(10))
-                   .until(() -> queueTargets(h.ledger()).contains(MATURE));
-            assertThat(h.ledger().unwrap().queue()).as("the committed ledger holds the mature candidate, as the manager's entry")
-                                                  .singleElement()
-                                                  .satisfies(entry -> assertThat(entry.origin()).isEqualTo(Origin.MANAGER));
-            assertThat(queueTargets(h.ledger())).as("the young candidate is never asked for").doesNotContain(YOUNG);
-            assertThat(h.registry.isDrainRequested(YOUNG)).isFalse();
+            check.accept(h);
         } finally {
             task.cancel(false);
         }
+    }
+
+    private static void assertMatureDrainedYoungNot(LedgerIssuerHarness h) {
+        await().atMost(Duration.ofSeconds(10))
+               .until(() -> queueTargets(h.ledger()).contains(MATURE));
+        assertThat(h.ledger().unwrap().queue()).as("the committed ledger holds the mature candidate, as the manager's entry")
+                                              .singleElement()
+                                              .satisfies(entry -> assertThat(entry.origin()).isEqualTo(Origin.MANAGER));
+        assertThat(queueTargets(h.ledger())).as("the young candidate is never asked for").doesNotContain(YOUNG);
+        assertThat(h.registry.isDrainRequested(YOUNG)).isFalse();
     }
 }

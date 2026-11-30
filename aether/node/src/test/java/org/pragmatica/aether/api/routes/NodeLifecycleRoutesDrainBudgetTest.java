@@ -177,6 +177,16 @@ class NodeLifecycleRoutesDrainBudgetTest {
         assertThat(routes().drainNodeForTest(node(1).id()).await().isSuccess()).isTrue();
     }
 
+    /// The admitted answer names where the decision was made: the drain ledger's one admission (#3413 P11a B5), for a drain and for a shutdown.
+    /// Red when: the note is dropped or reworded to something that no longer names the ledger's budget and floor.
+    @Test
+    void admittedAnswer_namesTheLedgersAdmission_forDrainAndShutdown() {
+        var note = "admitted by the drain ledger: disruption budget and slice floor held";
+
+        assertThat(routes().drainNodeForTest(node(1).id()).await().unwrap().message()).as("drain").contains(note);
+        assertThat(routes().shutdownNodeForTest(node(2).id()).await().unwrap().message()).as("shutdown").contains(note);
+    }
+
     @Test
     void pendingDepartingVoterIsNotSubtractedTwice() {
         pendingDrains.add(node(1));
