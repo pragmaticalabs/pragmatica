@@ -232,12 +232,31 @@ class DrainLedgerWriterTest {
                   .satisfies(end -> assertThat(end.target()).isEqualTo(A));
     }
 
+    /// G39.2a: an END naming an attempt finds nothing to end and COMMITS an end of the target naming that attempt, so a late ACCEPT of it is refused.
     @Test
-    void end_withNoEntryForTheTarget_succeedsWithoutACommit() {
+    void end_namingAnAttemptWithNoEntryForTheTarget_commitsAnEndNamingIt() {
+        var fixture = new Fixture();
+        var attempt = AcceptId.acceptId(UUID.randomUUID());
+
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        var result = fixture.writer().end(A, EndKind.CLEARED, attempt).await();
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(fixture.commands).as("the end naming the attempt is a committed step").hasSize(1);
+        assertThat(fixture.committedReplacement(0).queue()).extracting(OpenDrain::target).containsExactly(B);
+        assertThat(fixture.committedReplacement(0).ends()).singleElement().satisfies(end -> {
+            assertThat(end.target()).isEqualTo(A);
+            assertThat(end.acceptId()).isEqualTo(attempt);
+        });
+    }
+
+    /// An END that names no attempt (a fact kind) finds nothing to end and has no id to record: it succeeds without a commit.
+    @Test
+    void end_namingNoAttemptWithNoEntryForTheTarget_succeedsWithoutACommit() {
         var fixture = new Fixture();
 
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
-        var result = fixture.writer().end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID())).await();
+        var result = fixture.writer().end(A, EndKind.DEAD).await();
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.commands).as("a step that changes nothing commits nothing").isEmpty();
@@ -279,7 +298,8 @@ class DrainLedgerWriterTest {
         assertThat(fixture.commands).isEmpty();
     }
 
-    /// G35 E1: a clear naming another attempt than the one that opened the manager's entry holds (the request is not in the ledger) and commits nothing.
+    /// G35 E1: a clear naming another attempt than the one that opened the manager's entry leaves that entry queued; since G39.2a it commits an end
+    /// naming the other attempt (nothing to end for it).
     @Test
     void g35_endCleared_namingAnotherAttempt_succeedsAndTheManagersEntryStays() {
         var fixture = new Fixture();
@@ -289,8 +309,8 @@ class DrainLedgerWriterTest {
         var result = fixture.writer().end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID())).await();
 
         assertThat(result.isSuccess()).isTrue();
-        assertThat(fixture.commands).isEmpty();
-        assertThat(fixture.ledger.get().unwrap()).as("E1: another attempt's clear leaves the entry").isEqualTo(committed);
+        assertThat(fixture.commands).hasSize(1);
+        assertThat(fixture.committedReplacement(0).queue()).as("E1: another attempt's clear leaves the entry").isEqualTo(committed.queue());
     }
 
     @Test
