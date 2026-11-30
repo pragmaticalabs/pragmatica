@@ -13,6 +13,11 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -104,6 +109,20 @@ class DrainLedgerTransitionFenceTest {
 
     private static DrainLedger ledger(List<OpenDrain> queue, List<DrainEnd> ends) {
         return DrainLedger.drainLedger(queue, ends);
+    }
+
+    /// A first ledger by the production step (G36: a first write is the step from EMPTY and carries no ends).
+    private static DrainLedger productionAccept() {
+        var accept = Input.Accept.accept(HEAD, 7L, Origin.OPERATOR, HEAD_ACCEPT, TargetRole.WORKER, Budget.budget(Set.of(), Set.of()));
+
+        return ((Transition.Next) DrainLedgerTransitions.apply(Option.none(), accept).unwrap()).next();
+    }
+
+    /// The production END of the unstarted entry of `from`: an empty queue and one end.
+    private static DrainLedger productionEnd(DrainLedger from) {
+        var end = Input.End.end(HEAD, EndKind.CLEARED);
+
+        return ((Transition.Next) DrainLedgerTransitions.apply(Option.option(from), end).unwrap()).next();
     }
 
     private DrainLedger commitInitial(DrainLedger initial) {
@@ -271,9 +290,13 @@ class DrainLedgerTransitionFenceTest {
     /// G32 control: a ledger with an empty queue (only ends) is admitted for removal.
     @Test
     void leaderTransaction_removalOfTheLedger_withAnEmptyQueue_commits() {
-        var committed = commitInitial(ledger(List.of(), List.of(endOfHead(EndCause.COMPLETED, true))));
+        var open = commitInitial(productionAccept());
+        var ended = productionEnd(open);
 
-        assertThat(remove(committed)).as("no open entry leaves").isTrue();
+        assertThat(ended.queue()).as("setup: the production END emptied the queue").isEmpty();
+        assertThat(ended.ends()).as("setup: and recorded the end").hasSize(1);
+        assertThat(replace(open, ended)).as("setup: the production end commits").isTrue();
+        assertThat(remove(ended)).as("no open entry leaves").isTrue();
         assertThat(stored()).isNull();
     }
 

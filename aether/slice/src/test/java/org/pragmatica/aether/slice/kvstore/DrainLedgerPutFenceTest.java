@@ -12,6 +12,8 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -81,6 +83,16 @@ class DrainLedgerPutFenceTest {
         return new DrainLedger(List.of(open), List.of());
     }
 
+    /// The production AUTHORIZE step over `committed`: the same entry (same acceptId), started. G36 admits it; a fresh acceptId with no end
+    /// (what the fixture used to build by hand) is a swap of the entry, which G36 refuses.
+    private static DrainLedger startedByProduction(DrainLedger committed) {
+        var transition = DrainLedgerTransitions.apply(Option.option(committed),
+                                                      Input.Authorize.authorize(TARGET, 5L, false, Option.none()))
+                                               .unwrap();
+
+        return ((Transition.Next) transition).next();
+    }
+
     private boolean commit(DrainLedger ledger) {
         return transaction(Option.none(), ledger);
     }
@@ -124,7 +136,7 @@ class DrainLedgerPutFenceTest {
         assertThat(commit(committed)).isTrue();
         assertThat(transaction(Option.option(committed), "unmarked")).as("an unmarked replacement is refused").isFalse();
         assertThat(store.get(DrainLedgerKey.INSTANCE).or((Object) null)).isSameAs(committed);
-        var next = ledgerOf(true);
+        var next = startedByProduction(committed);
 
         assertThat(transaction(Option.option(committed), next)).as("control: a ledger replaces a ledger").isTrue();
         assertThat(store.get(DrainLedgerKey.INSTANCE).or((Object) null)).isSameAs(next);
