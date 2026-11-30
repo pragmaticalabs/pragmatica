@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.time.Duration;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -24,6 +25,7 @@ import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -100,6 +102,11 @@ class FencedDrainSinkTest {
             this.name = name;
             this.owned = owned;
             this.falseAnswers = falseAnswers;
+        }
+
+        @Override
+        public AcceptId attempt() {
+            return AcceptId.acceptId(new UUID(0L, 0L));
         }
 
         @Override
@@ -740,6 +747,11 @@ class FencedDrainSinkTest {
 
     private static DrainGate writesNothing() {
         return new DrainGate() {
+            @Override
+            public AcceptId attempt() {
+                return AcceptId.acceptId(new UUID(0L, 0L));
+            }
+
             @Override
             public boolean runIfOwned(Runnable write) {
                 return false;

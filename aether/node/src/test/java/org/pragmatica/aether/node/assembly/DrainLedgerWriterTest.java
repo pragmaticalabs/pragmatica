@@ -20,7 +20,6 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
@@ -134,10 +133,16 @@ class DrainLedgerWriterTest {
     }
 
     private static Result<Unit> acceptAs(Fixture fixture, Origin origin) {
+        return acceptAs(fixture,
+                        origin,
+                        AcceptId.acceptId(UUID.randomUUID()));
+    }
+
+    private static Result<Unit> acceptAs(Fixture fixture, Origin origin, AcceptId attempt) {
         return fixture.writer()
                       .accept(A,
                               origin,
-                              AcceptId.acceptId(UUID.randomUUID()),
+                              attempt,
                               TargetRole.CORE,
                               () -> ROOMY,
                               Floor::none)
@@ -238,7 +243,7 @@ class DrainLedgerWriterTest {
         assertThat(fixture.commands).as("a step that changes nothing commits nothing").isEmpty();
     }
 
-    // ---- G28 r2/r3: the answer is decided by what the ledger holds, so a replay is a success
+    // ---- G37: the answer rests on a committed step (or an END with nothing to end); a replay is the same attempt's equal AcceptId, committed
     @Test
     void g28_endCleared_twiceOnTheManagersEntry_theSecondSucceedsWithoutACommit() {
         var fixture = new Fixture();
@@ -314,18 +319,39 @@ class DrainLedgerWriterTest {
         assertThat(fixture.committedReplacement(0).queue()).isEmpty();
     }
 
+    /// G37 (premise changed from G28's token-and-origin replay, which answered success with no commit): the same attempt asking again is
+    /// recognised by the equal AcceptId INSIDE the step and committed as the ledger unchanged, over the entry it found.
     @Test
-    void g28_accept_replayWithTheSameTokenAndOrigin_succeedsWithoutASecondEntry() {
+    void g37_accept_replayWithTheSameAttempt_commitsTheLedgerUnchanged_andSucceedsWithoutASecondEntry() {
+        var fixture = new Fixture();
+        var entry = openBy(A, TOKEN_A, Origin.OPERATOR, false);
+        var committed = ledgerOf(entry);
+
+        fixture.tokens.admit(A, TOKEN_A);
+        fixture.ledger.set(some(committed));
+        var result = acceptAs(fixture, Origin.OPERATOR, entry.acceptId());
+
+        assertThat(result.isSuccess()).as("the same attempt asking again").isTrue();
+        assertThat(fixture.commands).as("the answer rests on a committed step").hasSize(1);
+        assertThat(fixture.commands.getFirst().mutations().getFirst().expected().unwrap()).as("over the entry it found")
+                  .isEqualTo(committed);
+        assertThat(fixture.committedReplacement(0)).as("the ledger unchanged").isEqualTo(committed);
+    }
+
+    /// G37 (premise changed: G28 answered this success): the same token and origin under ANOTHER AcceptId is another attempt, refused.
+    @Test
+    void g37_accept_sameTokenAndOrigin_underAnotherAttempt_isRefused_andNothingIsCommitted() {
         var fixture = new Fixture();
         var committed = ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false));
 
         fixture.tokens.admit(A, TOKEN_A);
         fixture.ledger.set(some(committed));
-        var result = acceptAs(fixture, Origin.OPERATOR);
+        var failure = failureOf(acceptAs(fixture, Origin.OPERATOR));
 
-        assertThat(result.isSuccess()).as("already accepted").isTrue();
+        assertThat(failure.isPresent()).as("another attempt's open entry is never answered success").isTrue();
+        assertThat(failure.unwrap()).isInstanceOf(Failure.NotHeld.class);
         assertThat(fixture.commands).isEmpty();
-        assertThat(fixture.ledger.get().unwrap()).isEqualTo(committed);
+        assertThat(fixture.registry.isDrainRequested(A)).as("a refused request mirrors nothing").isFalse();
     }
 
     @Test
@@ -368,14 +394,15 @@ class DrainLedgerWriterTest {
         assertThat(fixture.commands).isEmpty();
     }
 
-    // ---- the mirror follows the answer: written iff the ledger holds the input, from the ledger the request left
+    // ---- the mirror is a projection of the STORED ledger entry, written after a request succeeded (G37)
     @Test
-    void g28_accept_replayThatHolds_rederivesTheRegistryMirror() {
+    void g37_accept_replayOfTheSameAttempt_rederivesTheRegistryMirror() {
         var fixture = new Fixture();
+        var entry = openBy(A, TOKEN_A, Origin.OPERATOR, false);
 
         fixture.tokens.admit(A, TOKEN_A);
-        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false))));
-        var result = acceptAs(fixture, Origin.OPERATOR);
+        fixture.ledger.set(some(ledgerOf(entry)));
+        var result = acceptAs(fixture, Origin.OPERATOR, entry.acceptId());
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.registry.isDrainRequested(A)).as("a mirror write the process did not survive is re-derived by the replay")
@@ -407,11 +434,6 @@ class DrainLedgerWriterTest {
 
         assertThat(failure.isPresent()).isTrue();
         assertThat(fixture.registry.isDrainRequested(A)).as("a refused request leaves the mirror as it was").isFalse();
-    }
-
-    @Test
-    void holds_anInputTheWriterNeverIssues_neverHolds() {
-        assertThat(DrainLedgerWriter.holds(none(), Input.Settled.settled(A, 1L))).isFalse();
     }
 
     @Test

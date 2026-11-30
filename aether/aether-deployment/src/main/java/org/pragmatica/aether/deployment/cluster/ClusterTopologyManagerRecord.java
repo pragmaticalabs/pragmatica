@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -65,6 +66,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -2540,7 +2542,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// Puts a new attempt: the map is the only place a pending drain or eviction exists. Called under the monitor.
     private DrainDecision putAttempt(NodeId targetNodeId, DrainAttempt.Kind kind, Option<DrainReason> reason, long e) {
-        var entry = DrainAttempt.drainAttempt(kind, reason, e, drainSeq.incrementAndGet(), Promise.promise());
+        var entry = DrainAttempt.drainAttempt(kind,
+                                              reason,
+                                              e,
+                                              drainSeq.incrementAndGet(),
+                                              AcceptId.acceptId(UUID.randomUUID()),
+                                              Promise.promise());
 
         pendingDrains.put(targetNodeId, entry);
 
@@ -2563,22 +2570,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                  targetNodeId,
                  entry.reason());
 
-        return requestDrain(targetNodeId, entry.seq(), retryable).fold(result -> resolveAttempt(targetNodeId,
-                                                                                                entry,
-                                                                                                result));
+        return requestDrain(targetNodeId, entry, retryable).fold(result -> resolveAttempt(targetNodeId, entry, result));
     }
 
     /// One request of the sink under the attempt's gate. A retry is the same attempt (R6-1): an opener that may retry calls
     /// the sink once more with the same `seq`, so a cancel or a deactivation between the two answers `false` at the gate.
-    private Promise<Unit> requestDrain(NodeId targetNodeId, long seq, boolean retryable) {
+    private Promise<Unit> requestDrain(NodeId targetNodeId, DrainAttempt entry, boolean retryable) {
         return drainSink.request(targetNodeId,
-                                 gateOf(targetNodeId, seq))
-                        .fold(result -> retryOrKeep(result, targetNodeId, seq, retryable));
+                                 gateOf(targetNodeId, entry))
+                        .fold(result -> retryOrKeep(result, targetNodeId, entry, retryable));
     }
 
-    private Promise<Unit> retryOrKeep(Result<Unit> result, NodeId targetNodeId, long seq, boolean retryable) {
+    private Promise<Unit> retryOrKeep(Result<Unit> result, NodeId targetNodeId, DrainAttempt entry, boolean retryable) {
         return retryable && isApplyTimeout(result)
-               ? requestDrain(targetNodeId, seq, false)
+               ? requestDrain(targetNodeId, entry, false)
                : Promise.resolved(result);
     }
 
@@ -2614,13 +2619,19 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return Option.option(pendingDrains.get(targetNodeId)).filter(entry -> entry.seq() == seq);
     }
 
-    /// The gate of attempt `seq`: it answers whether the attempt still owns its target, and whether the calling thread holds
-    /// this manager's monitor (the sink refuses a request made under it).
-    private DrainGate gateOf(NodeId targetNodeId, long seq) {
+    /// The gate of `attempt`: it names the attempt's one AcceptId (G37: minted where the attempt was put, never per request), answers
+    /// whether the attempt still owns its target, and whether the calling thread holds this manager's monitor (the sink refuses a
+    /// request made under it).
+    private DrainGate gateOf(NodeId targetNodeId, DrainAttempt attempt) {
         return new DrainGate() {
             @Override
+            public AcceptId attempt() {
+                return attempt.acceptId();
+            }
+
+            @Override
             public boolean runIfOwned(Runnable write) {
-                return acceptDrain(targetNodeId, seq, write);
+                return acceptDrain(targetNodeId, attempt.seq(), write);
             }
 
             @Override

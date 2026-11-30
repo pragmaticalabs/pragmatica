@@ -185,6 +185,11 @@ public final class LedgerIssuerHarness {
         return ((KVCommand.TransactionResult) process(command).getFirst()).accepted();
     }
 
+    /// A new attempt's identity (G37): what the issuer mints once where its attempt begins and a test hands to [TopologyDrains#request].
+    static AcceptId freshAttempt() {
+        return AcceptId.acceptId(UUID.randomUUID());
+    }
+
     public static OpenDrain open(NodeId target, long token, boolean started) {
         return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), token, Origin.OPERATOR, started, Option.none());
     }

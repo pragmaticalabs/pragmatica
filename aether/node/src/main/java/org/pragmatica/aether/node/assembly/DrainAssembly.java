@@ -344,7 +344,11 @@ public sealed interface DrainAssembly {
                                                 DrainRoster roster,
                                                 AtomicReference<MembershipFsm> membershipFsmRef,
                                                 NodeId target) {
-        return operatorAccept(writer, roster, target, roster::floorFor).onSuccess(_ -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target)));
+        return operatorAccept(writer,
+                              roster,
+                              target,
+                              AcceptId.acceptId(UUID.randomUUID()),
+                              roster::floorFor).onSuccess(_ -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target)));
     }
 
     /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
@@ -353,9 +357,17 @@ public sealed interface DrainAssembly {
     static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer,
                                                    MembershipFsm membershipFsm,
                                                    DrainRoster roster) {
-        var sink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target, roster::floorFor),
+        var sink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
+                                                                               roster,
+                                                                               target,
+                                                                               attempt,
+                                                                               roster::floorFor),
                                            membershipFsm::onDrainRequested);
-        var forcedSink = DrainSink.acknowledging(target -> operatorAccept(writer, roster, target, _ -> Floor.none()),
+        var forcedSink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
+                                                                                     roster,
+                                                                                     target,
+                                                                                     attempt,
+                                                                                     _ -> Floor.none()),
                                                  membershipFsm::onDrainRequested);
 
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
@@ -364,15 +376,17 @@ public sealed interface DrainAssembly {
                                                       null);
     }
 
-    /// The operator's ACCEPT. `floor` reads the slice floor the ledger's admission judges; a request forced past the floor (#1720) reads
+    /// The operator's ACCEPT of the attempt `attempt` (G37: one route request is one attempt, its id minted where the request's gate is made
+    /// and never here). `floor` reads the slice floor the ledger's admission judges; a request forced past the floor (#1720) reads
     /// [Floor#none()], and the budget and the open entries are judged all the same.
     private static Promise<Unit> operatorAccept(DrainLedgerWriter writer,
                                                 DrainRoster roster,
                                                 NodeId target,
+                                                AcceptId attempt,
                                                 Function<NodeId, Floor> floor) {
         return writer.accept(target,
                              Origin.OPERATOR,
-                             AcceptId.acceptId(UUID.randomUUID()),
+                             attempt,
                              roster.roleOf(target),
                              roster::budget,
                              () -> floor.apply(target));

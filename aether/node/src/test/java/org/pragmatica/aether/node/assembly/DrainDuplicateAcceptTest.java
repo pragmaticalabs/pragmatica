@@ -7,11 +7,14 @@ package org.pragmatica.aether.node.assembly;
 
 import java.util.List;
 
+import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.consensus.drain.OpenDrain;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 
@@ -28,7 +31,7 @@ class DrainDuplicateAcceptTest {
         h.admitted(A, 7L);
         var first = operator.request(A).await();
         var entryAfterFirst = openEntries(h);
-        var second = manager.request(A).await();
+        var second = manager.request(A, freshAttempt()).await();
 
         assertThat(first.isSuccess()).as("the first ACCEPT commits").isTrue();
         assertThat(entryAfterFirst).as("control: the first ACCEPT opened exactly one entry").hasSize(1);
@@ -36,23 +39,32 @@ class DrainDuplicateAcceptTest {
         assertThat(openEntries(h)).as("still one open entry, the first's, untouched").isEqualTo(entryAfterFirst);
     }
 
-    /// Marked deviation from G33's text ("the second ... is refused as a duplicate, whichever leader issued it"): the writer answers a repeated
-    /// ACCEPT of the SAME origin and process token as held (`DrainLedgerWriter#replaysAccept`, the replay of G28), so the repeat succeeds with
-    /// the first's entry, still one. This pins what the code does; the ruling decides whether a same-origin repeat is a refusal.
+    /// G37 (premise changed from G28's token-and-origin replay): a repeat of the SAME origin and token is a replay only as the SAME attempt,
+    /// by an equal AcceptId through one gate; a second route request is another attempt and is refused with the first's entry untouched.
     @Test
-    void twoAcceptsForOneTarget_ofOneIssuer_leaveOneOpenEntry_theRepeatHolds() {
+    void twoAcceptsForOneTarget_ofOneIssuer_anotherAttemptIsRefused_theSameAttemptIsAReplay() {
         var h = new LedgerIssuerHarness();
         var port = h.port();
+        var gate = DrainGate.always();
 
         h.admitted(A, 7L);
         var first = port.request(A).await();
         var entryAfterFirst = openEntries(h);
-        var repeat = port.request(A).await();
+        var anotherAttempt = port.request(A).await();
 
         assertThat(first.isSuccess()).as("the first ACCEPT commits").isTrue();
         assertThat(entryAfterFirst).as("control: the first ACCEPT opened exactly one entry").hasSize(1);
-        assertThat(repeat.isSuccess()).as("a repeat of the same origin and token holds, it is a replay").isTrue();
+        assertThat(anotherAttempt.isFailure()).as("a second route request is another attempt: refused").isTrue();
         assertThat(openEntries(h)).as("still one open entry, the first's, untouched").isEqualTo(entryAfterFirst);
+        var other = new LedgerIssuerHarness();
+
+        other.admitted(A, 7L);
+        var viaSink = other.topologyDrains().sink(_ -> {});
+
+        assertThat(viaSink.request(A, gate).await().isSuccess()).as("control: the attempt's first request commits")
+                  .isTrue();
+        assertThat(viaSink.request(A, gate).await().isSuccess()).as("the same attempt's repeat is a replay").isTrue();
+        assertThat(openEntries(other)).as("one entry").hasSize(1);
     }
 
     private static List<OpenDrain> openEntries(LedgerIssuerHarness h) {

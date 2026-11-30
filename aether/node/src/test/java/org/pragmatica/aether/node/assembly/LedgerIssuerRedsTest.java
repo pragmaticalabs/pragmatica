@@ -17,7 +17,7 @@ import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
@@ -141,8 +141,9 @@ class LedgerIssuerRedsTest {
     /// `[A, B]` unstarted, A opened by the manager's own attempt (the one its clear names, G35 E1) and B an operator's.
     private static DrainLedger managersAThenB(LedgerIssuerHarness h, TopologyDrains topology) {
         h.admitted(A, T_LEADER_VIEW);
-        assertThat(topology.request(A).await().isSuccess()).as("instrument: the manager's ACCEPT of A committed").isTrue();
-
+        assertThat(topology.request(A,
+                                    freshAttempt()).await().isSuccess()).as("instrument: the manager's ACCEPT of A committed")
+                  .isTrue();
         var onlyA = h.ledger().unwrap();
         var both = ledgerOf(onlyA.queue().getFirst(), open(B, 8L, false));
 
@@ -195,11 +196,10 @@ class LedgerIssuerRedsTest {
     }
 
     // ---- "already accepted" (D1 section 1.3 step 3) ----
-
-    /// An open row for the same target with the same (or an UNKNOWN) process: the repeat is answered "already accepted" (success) and the queue
-    /// names the target once, with the FIRST accept's id: the second is refused EXPECTED or `Unchanged`, never appended.
+    /// An open row for the same target: a repeat route request is another attempt (G37: one route request is one attempt, premise changed from
+    /// the G28 "already accepted" success), so it is refused and the queue names the target once, with the FIRST accept's id, never appended.
     @Test
-    void alreadyAccepted_aRepeatRequest_isAnswered_withoutASecondEntry() {
+    void alreadyAccepted_aRepeatRouteRequest_isAnotherAttempt_refusedWithoutASecondEntry() {
         var h = new LedgerIssuerHarness();
 
         h.admitted(A, T_LEADER_VIEW);
@@ -207,7 +207,7 @@ class LedgerIssuerRedsTest {
 
         var first = h.ledger().unwrap().queue().getFirst();
 
-        assertThat(h.port().request(A).await().isSuccess()).as("answered already accepted").isTrue();
+        assertThat(h.port().request(A).await().isFailure()).as("another attempt's request is refused").isTrue();
         assertThat(queueTargets(h.ledger())).as("A is named once").containsExactly(A);
         assertThat(h.ledger().unwrap().queue().getFirst().acceptId()).as("the first accept's id stays").isEqualTo(first.acceptId());
     }
@@ -219,8 +219,7 @@ class LedgerIssuerRedsTest {
         var h = new LedgerIssuerHarness();
 
         h.admitted(A, T_LEADER_VIEW);
-        assertThat(h.topologyDrains().request(A).await().isSuccess()).isTrue();
-
+        assertThat(h.topologyDrains().request(A, freshAttempt()).await().isSuccess()).isTrue();
         var first = h.ledger().unwrap().queue().getFirst();
 
         assertThat(h.port().request(A).await().isFailure()).as("the operator never believes the manager's entry is its own").isTrue();

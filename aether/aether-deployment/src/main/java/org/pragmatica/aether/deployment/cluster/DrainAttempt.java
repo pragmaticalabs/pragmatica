@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -15,8 +16,14 @@ import org.pragmatica.lang.Unit;
 ///
 /// `seq` is the attempt's identity: one counter per manager instance. A raise replaces the entry with one of the same `seq`,
 /// `epoch` and `outcome`, so identity is never record equality. `reason` is empty for an [Kind#EVICTION]. `outcome` is resolved
-/// once, by the caller that opened the attempt.
-record DrainAttempt(Kind kind, Option<DrainReason> reason, long epoch, long seq, Promise<Unit> outcome) {
+/// once, by the caller that opened the attempt. `acceptId` is the identity the attempt carries to the ledger (G37): minted once, where the
+/// attempt is put, and kept by a raise, so every request of the attempt (a retry included) and its clear name the same id.
+record DrainAttempt(Kind kind,
+                    Option<DrainReason> reason,
+                    long epoch,
+                    long seq,
+                    AcceptId acceptId,
+                    Promise<Unit> outcome) {
     /// DRAIN writes the command and arms the grace reap; EVICTION writes the command only (an operator's node is never reaped).
     enum Kind {
         DRAIN,
@@ -27,15 +34,16 @@ record DrainAttempt(Kind kind, Option<DrainReason> reason, long epoch, long seq,
                                      Option<DrainReason> reason,
                                      long epoch,
                                      long seq,
+                                     AcceptId acceptId,
                                      Promise<Unit> outcome) {
-        return new DrainAttempt(kind, reason, epoch, seq, outcome);
+        return new DrainAttempt(kind, reason, epoch, seq, acceptId, outcome);
     }
 
     DrainAttempt withKind(Kind newKind) {
-        return drainAttempt(newKind, reason, epoch, seq, outcome);
+        return drainAttempt(newKind, reason, epoch, seq, acceptId, outcome);
     }
 
     DrainAttempt withReason(DrainReason newReason) {
-        return drainAttempt(kind, Option.some(newReason), epoch, seq, outcome);
+        return drainAttempt(kind, Option.some(newReason), epoch, seq, acceptId, outcome);
     }
 }

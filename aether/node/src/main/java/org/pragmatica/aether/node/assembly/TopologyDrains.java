@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
@@ -52,12 +51,12 @@ final class TopologyDrains {
         return DrainSink.acknowledging(this::request, fsmCall);
     }
 
-    /// ACCEPT of `target` as the manager's drain; fails with the refusal that kept it from the ledger. The attempt's id is held per target
-    /// from the moment it is asked (a refused or failed attempt included): the latest attempt is the one whose end [#clear] names, so an
-    /// attempt that shares an entry another attempt opened (a replay holds, G33) names an id the entry does not carry.
-    Promise<Unit> request(NodeId target) {
-        var attempt = AcceptId.acceptId(UUID.randomUUID());
-
+    /// ACCEPT of `target` as the manager's drain of the attempt `attempt`; fails with the refusal that kept it from the ledger. The id is
+    /// the manager's, minted once where its attempt began and carried by every retry of it (G37: this class never mints, so a retry is a
+    /// replay the ledger's admission recognises by the equal id). It is held per target from the moment it is asked (a refused or failed
+    /// attempt included): the latest attempt is the one whose end [#clear] names, and an entry another attempt opened is refused to this
+    /// one, so an id held here that the entry does not carry ends nothing.
+    Promise<Unit> request(NodeId target, AcceptId attempt) {
         attempts.put(target, attempt);
 
         return writer.accept(target,

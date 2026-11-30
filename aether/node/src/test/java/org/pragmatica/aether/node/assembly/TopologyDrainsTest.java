@@ -7,6 +7,7 @@ package org.pragmatica.aether.node.assembly;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.drain.Origin;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
@@ -24,20 +25,23 @@ class TopologyDrainsTest {
     @Test
     void clear_endsTheDrainTheManagerSet_andLeavesTheNodeFreeToBeDrainedAgain() {
         h.admitted(A, TOKEN);
-        assertThat(drains.request(A).await().isSuccess()).as("instrument check: the ACCEPT committed").isTrue();
-
+        assertThat(drains.request(A,
+                                  freshAttempt()).await().isSuccess()).as("instrument check: the ACCEPT committed")
+                  .isTrue();
         drains.clear(A);
 
         assertThat(queueTargets(h.ledger())).as("the committed ledger no longer names the node").isEmpty();
         assertThat(h.registry.isDrainRequested(A)).as("the registry mirror follows the ledger").isFalse();
-        assertThat(drains.request(A).await().isSuccess()).as("nothing of the ended drain is held: a fresh ACCEPT commits").isTrue();
+        assertThat(drains.request(A,
+                                  freshAttempt()).await().isSuccess()).as("nothing of the ended drain is held: a fresh ACCEPT commits")
+                  .isTrue();
         assertThat(queueTargets(h.ledger())).containsExactly(A);
     }
 
     @Test
     void clear_afterAnOperatorsNewerDrainOfTheNode_leavesTheNewerEntry() {
         h.admitted(A, TOKEN);
-        assertThat(drains.request(A).await().isSuccess()).isTrue();
+        assertThat(drains.request(A, freshAttempt()).await().isSuccess()).isTrue();
         drains.clear(A);
         assertThat(h.port().request(A).await().isSuccess()).as("instrument check: the operator's ACCEPT committed").isTrue();
 

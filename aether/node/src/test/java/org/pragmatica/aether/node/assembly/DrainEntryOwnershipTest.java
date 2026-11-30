@@ -249,7 +249,7 @@ class DrainEntryOwnershipTest {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
                 if (failNextRequest.compareAndSet(true, false)) {
-                    drains.request(target);
+                    drains.request(target, gate.attempt());
 
                     return Causes.cause("apply failed").promise();
                 }

@@ -15,6 +15,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
@@ -36,7 +37,7 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrains();
 
         h.admitted(A, TOKEN);
-        var accepted = topology.request(A).await();
+        var accepted = topology.request(A, freshAttempt()).await();
 
         assertThat(accepted.isSuccess()).as("the ACCEPT commits: %s", accepted).isTrue();
         assertThat(queueTargets(h.ledger())).as("the accepted entry is queued").containsExactly(A);
@@ -61,7 +62,9 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrainsOver(writer);
 
         h.admitted(A, TOKEN);
-        assertThat(topology.request(A).await().isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        assertThat(topology.request(A,
+                                    freshAttempt()).await().isSuccess()).as("instrument: the ACCEPT committed")
+                  .isTrue();
         assertThatCode(() -> topology.clear(A)).as("a failed END is absorbed").doesNotThrowAnyException();
         assertThat(failures.get()).as("instrument: the END reached the apply seam and failed there").isPositive();
         assertThat(writer.queuedTargets()).as("the committed ledger still names A").containsExactly(A);
@@ -79,15 +82,20 @@ class TopologyDrainsLedgerTest {
         assertThat(queueTargets(h.ledger())).as("an entry no attempt of this manager opened stays").containsExactly(A);
     }
 
-    /// G35 E1: the later attempt shares the entry the earlier one opened (a replay holds) and names its own id: its clear ends nothing.
+    /// G35 E1 under G37: the later attempt asks for the entry the earlier one opened and is refused (another attempt), yet names its own id as the
+    /// latest asked: its clear ends nothing.
     @Test
-    void clear_ofALaterAttemptThatSharedTheEntry_leavesTheEarlierAttemptsEntry() {
+    void clear_ofALaterAttemptThatWasRefused_leavesTheEarlierAttemptsEntry() {
         var h = new LedgerIssuerHarness();
         var topology = h.topologyDrains();
 
         h.admitted(A, TOKEN);
-        assertThat(topology.request(A).await().isSuccess()).as("instrument: the first attempt opened the entry").isTrue();
-        assertThat(topology.request(A).await().isSuccess()).as("instrument: the second attempt shares it").isTrue();
+        assertThat(topology.request(A,
+                                    freshAttempt()).await().isSuccess()).as("instrument: the first attempt opened the entry")
+                  .isTrue();
+        assertThat(topology.request(A,
+                                    freshAttempt()).await().isFailure()).as("instrument: the second attempt is refused")
+                  .isTrue();
         topology.clear(A);
 
         assertThat(queueTargets(h.ledger())).as("the second attempt's clear left the first attempt's entry").containsExactly(A);

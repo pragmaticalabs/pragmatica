@@ -7,6 +7,7 @@ package org.pragmatica.aether.node.assembly;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.drain.Origin;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,8 +26,9 @@ class TopologyDrainsRequesterTest {
     @Test
     void operatorDrain_requestedAfterTheManagersDrain_isRefused_andTheEntryStaysTheManagers() {
         h.admitted(A, TOKEN);
-        assertThat(drains.request(A).await().isSuccess()).as("instrument check: the manager's ACCEPT committed").isTrue();
-
+        assertThat(drains.request(A,
+                                  freshAttempt()).await().isSuccess()).as("instrument check: the manager's ACCEPT committed")
+                  .isTrue();
         var operators = h.port().request(A).await();
 
         assertThat(operators.isFailure()).as("the entry is the manager's: %s", operators).isTrue();
@@ -38,7 +40,9 @@ class TopologyDrainsRequesterTest {
     @Test
     void operatorDrain_requestedBeforeTheManagersDrain_survivesTheManagersRequestAndClear() {
         h.admitted(A, TOKEN);
-        assertThat(h.port().request(A).await().isSuccess()).as("instrument check: the operator's ACCEPT committed").isTrue();
+        assertThat(h.port().request(A).await().isSuccess()).as("instrument check: the operator's ACCEPT committed")
+                  .isTrue();
+        var managers = drains.request(A, freshAttempt()).await();
 
         var managers = drains.request(A).await();
         drains.clear(A);
@@ -53,7 +57,7 @@ class TopologyDrainsRequesterTest {
     @Test
     void managersDrain_survivesTheOperatorsRefusedRequest_andItsOwnClearEndsIt() {
         h.admitted(A, TOKEN);
-        assertThat(drains.request(A).await().isSuccess()).isTrue();
+        assertThat(drains.request(A, freshAttempt()).await().isSuccess()).isTrue();
         var before = h.ledger().unwrap();
 
         h.port().request(A).await();

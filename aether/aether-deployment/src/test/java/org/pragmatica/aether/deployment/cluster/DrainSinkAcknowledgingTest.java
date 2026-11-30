@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -11,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -39,6 +41,11 @@ class DrainSinkAcknowledgingTest {
         }
 
         @Override
+        public AcceptId attempt() {
+            return AcceptId.acceptId(new UUID(0L, 0L));
+        }
+
+        @Override
         public boolean runIfOwned(Runnable write) {
             runIfOwnedCalls.incrementAndGet();
             if (owned) {
@@ -54,7 +61,7 @@ class DrainSinkAcknowledgingTest {
     }
 
     private DrainSink committedAccept() {
-        return DrainSink.acknowledging(target -> {
+        return DrainSink.acknowledging((target, _) -> {
                                            accepts.add(target);
                                            return Promise.unitPromise();
                                        },
@@ -98,8 +105,7 @@ class DrainSinkAcknowledgingTest {
     @Test
     void request_refusedAccept_failsAndNeverReachesTheFsm() {
         var refusal = Causes.cause("ledger refused");
-        var sink = DrainSink.acknowledging(_ -> refusal.<Unit> promise(), fsmCalls::add);
-
+        var sink = DrainSink.acknowledging((_, _) -> refusal.<Unit> promise(), fsmCalls::add);
         var outcome = sink.request(TARGET, DrainGate.always()).await();
 
         assertThat(outcome.isFailure()).isTrue();

@@ -5,12 +5,13 @@
 package org.pragmatica.aether.deployment.cluster;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.Function;
 
 import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -60,11 +61,12 @@ public interface DrainSink {
     }
 
     /// A sink whose write is the ledger's ACCEPT (#3413 P11a): it reads [DrainGate#ownerMonitorHeld] at entry and fails with
-    /// [FenceFailure.CalledUnderOwnerMonitor] as [#synchronous] does. Otherwise it submits `accept` under [DrainGate#runIfOwned]; when the gate ran,
-    /// the answer is the ACCEPT's own, and `fsmCall` runs only once the ACCEPT is committed (ledger first, then the membership state machine). A
+    /// [FenceFailure.CalledUnderOwnerMonitor] as [#synchronous] does. Otherwise it submits `accept` under [DrainGate#runIfOwned], naming the
+    /// attempt the gate belongs to ([DrainGate#attempt], G37: the sink never mints one, so a retry through the same gate is the same attempt);
+    /// when the gate ran, the answer is the ACCEPT's own, and `fsmCall` runs only once the ACCEPT is committed (ledger first, then the membership state machine). A
     /// refused or failed ACCEPT fails the request and never reaches `fsmCall`; when the gate did not run it fails with
     /// [FenceFailure.AttemptCancelled]. It keeps no request in flight and no attempt to release: an accepted entry leaves the ledger by its own END.
-    static DrainSink acknowledging(Function<NodeId, Promise<Unit>> accept, Consumer<NodeId> fsmCall) {
+    static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept, Consumer<NodeId> fsmCall) {
         return new DrainSink() {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
@@ -75,13 +77,15 @@ public interface DrainSink {
         };
     }
 
-    private static Promise<Unit> acceptIfOwned(Function<NodeId, Promise<Unit>> accept,
+    private static Promise<Unit> acceptIfOwned(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
                                                Consumer<NodeId> fsmCall,
                                                NodeId target,
                                                DrainGate gate) {
         var submitted = new AtomicReference<Promise<Unit>>();
 
-        return gate.runIfOwned(() -> submitted.set(accept.apply(target).onSuccess(_ -> fsmCall.accept(target))))
+        return gate.runIfOwned(() -> submitted.set(accept.apply(target,
+                                                                gate.attempt())
+                                                         .onSuccess(_ -> fsmCall.accept(target))))
                ? submitted.get()
                : AttemptCancelled.attemptCancelled().promise();
     }

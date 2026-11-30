@@ -148,7 +148,9 @@ class TopologyDrainsAttemptEndTest {
         return new DrainSink() {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
-                drains.request(target).await();
+                drains.request(target,
+                               gate.attempt())
+                      .await();
 
                 return Causes.cause("apply failed").promise();
             }

@@ -177,11 +177,57 @@ class DrainLedgerTransitionsTest {
                              });
     }
 
+    /// G37 (premise changed: the ACCEPT used to stay, and the writer answered it from its read): a started entry of another process is another
+    /// attempt's, and the request is refused, never answered success.
     @Test
-    void accept_withAKnownDifferentToken_onAStartedEntry_isUnchanged() {
+    void accept_withAKnownDifferentToken_onAStartedEntry_isRefused() {
         var expected = startedAThenB();
+        var result = run(expected, accept(A, OTHER, TargetRole.CORE, ALL_THREE));
 
-        assertThat(isUnchanged(run(expected, accept(A, OTHER, TargetRole.CORE, ALL_THREE)))).isTrue();
+        assertThat(refusedWith(result, Refusal.DuplicateOpenEntry.class)).isTrue();
+    }
+
+    /// G37: the same attempt asking again (an equal AcceptId, a known equal token, the same origin) is a replay: a step that commits the ledger
+    /// as it is, so its answer rests on a compare-and-set over the entry it found.
+    @Test
+    void accept_withTheEqualAcceptId_ofAnOpenEntry_isAReplay_theLedgerUnchanged() {
+        var entry = open(A, TOKEN_A, false);
+        var expected = ledger(List.of(entry), List.of());
+        var result = run(expected, acceptOf(entry, TOKEN_A));
+
+        assertThat(nextOf(result)).isEqualTo(expected);
+    }
+
+    /// G37: the equal AcceptId does not replay when the token or the origin differs (the token is the authorization, the origin the issuer).
+    @Test
+    void accept_withTheEqualAcceptId_butAnotherOriginOrAnUnknownToken_isRefused() {
+        var entry = open(A, TOKEN_A, false);
+        var expected = ledger(List.of(entry), List.of());
+        var otherOrigin = Input.Accept.accept(A,
+                                              TOKEN_A,
+                                              Origin.MANAGER,
+                                              entry.acceptId(),
+                                              TargetRole.CORE,
+                                              ALL_THREE,
+                                              Floor.none());
+
+        assertThat(refusedWith(run(expected, otherOrigin),
+                               Refusal.DuplicateOpenEntry.class)).as("another origin")
+                  .isTrue();
+        assertThat(refusedWith(run(expected,
+                                   acceptOf(entry, 0L)),
+                               Refusal.DuplicateOpenEntry.class)).as("an unknown token")
+                  .isTrue();
+    }
+
+    private static Input.Accept acceptOf(OpenDrain entry, long token) {
+        return Input.Accept.accept(entry.target(),
+                                   token,
+                                   entry.origin(),
+                                   entry.acceptId(),
+                                   TargetRole.CORE,
+                                   ALL_THREE,
+                                   Floor.none());
     }
 
     @Test

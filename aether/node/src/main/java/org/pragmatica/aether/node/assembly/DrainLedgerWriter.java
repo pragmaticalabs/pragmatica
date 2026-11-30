@@ -30,7 +30,6 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
-import org.pragmatica.consensus.drain.TokenCompare;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -40,8 +39,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
-
-import static org.pragmatica.lang.Option.some;
 
 
 /// The one writer of the drain ledger (#3413 P11a, G24.1 and G24.4). A step is [DrainLedger#apply] over the ledger READ from the store on
@@ -54,23 +51,22 @@ import static org.pragmatica.lang.Option.some;
 /// recorded token (`0`) is refused as a failed [Promise], and nothing is committed. A step whose precondition does not hold on the ledger
 /// (the transition function refused it) fails with that refusal.
 ///
-/// The answer is decided by what the ledger HOLDS (G28 r2 to r4), never by how the transition ended: one predicate, [#holds], is applied
-/// to the ledger the request left (the committed one, or the one read when nothing was committed) and succeeds exactly when the ledger now
-/// holds the input. ACCEPT holds iff an open entry of the target has a KNOWN_EQUAL token and the same origin (an UNKNOWN comparison does
-/// not hold: a replay cannot be told from another process). A withdrawal END holds iff the target has no open entry of the origin that
-/// withdraws opened by the attempt it names (G35 E1); a fact END holds iff the target has no open entry. A request the ledger does not hold fails with [Failure.NotHeld], or with
-/// [Failure.OpenEntryOfAnotherOrigin] when the target's open entry is another issuer's (G27 r2: the issuer never believes that entry is
-/// its own). A replay that holds succeeds without a commit.
+/// The answer rests on the step (G37, superseding G28's post-hoc hold check): an ACCEPT or END succeeds only when its transaction COMMITTED, or,
+/// for an END alone, when the transition function decided the target holds no entry the END concerns (nothing to end: the ledger's own
+/// decision over the ledger read, never a claim about an entry). The replay of an ACCEPT is decided inside the committed step by
+/// [DrainLedgerTransitions]'s admission: an open entry with an EQUAL AcceptId is the same attempt asking again, committed as the ledger
+/// unchanged over the entry it found, so an END that commits in between makes that commit lose and the step re-run; an open entry of another
+/// attempt is a refusal, reported as [Failure.OpenEntryOfAnotherOrigin] when the entry is another issuer's and as [Failure.NotHeld]
+/// otherwise (G27 r2: the issuer never believes that entry is its own). The writer has no success answer without a committed step or that
+/// END decision, and never reports a request as done while its commit is in flight or refused.
 ///
-/// A request succeeds only when the ledger holds its input after its transaction is committed; it is never reported as done while the
-/// commit is in flight or refused.
-///
-/// The [DrainCommandRegistry] is a DERIVED mirror of the committed ledger (G24.2), and this is its only writer: after a request is answered
-/// by the ledger (the ledger holds the input), the target's entry in the registry is made to match the ledger's: an open entry
-/// is requested there under the requester its origin names, no entry clears every pin of the target. The mirror is written only after the
-/// ledger answered, so it never shows a drain the ledger does not hold; a mirror write the process does not survive is re-derived by the
-/// next request for the target. Readers of the registry (ping export, alerts, the DEAD-edge clear) move to the ledger in P10b, P10c and
-/// P11c; the registry is deleted by the last of them, and the two edge clears below go with it.
+/// The [DrainCommandRegistry] is a DERIVED mirror of the committed ledger (G24.2, G37), and this is its only writer: after a request
+/// succeeded, [#mirror] makes the target's registry entry the projection of the ledger entry the STORE holds at that moment (an open entry
+/// is requested under the requester its origin names, no entry clears every pin of the target), read there and never taken from a
+/// transition or an answer. It is written only after the ledger answered, so it never shows a drain the ledger does not hold at the end of
+/// the last mirror; a mirror write the process does not survive is re-derived by the next request for the target. Readers of the registry
+/// (ping export, alerts, the DEAD-edge clear) move to the ledger in P10b, P10c and P11c; the registry is deleted by the last of them, and
+/// the two edge clears below go with it.
 public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 Supplier<Option<LeaderValue>> authority,
                                 Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
@@ -220,69 +216,28 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                   Input step,
                                   Transition transition,
                                   Supplier<Promise<Unit>> again) {
-        return submit(expected, transition).flatMap(verdict -> settle(verdict,
-                                                                      afterOf(expected, transition),
-                                                                      step,
-                                                                      again));
+        return switch (transition) {
+            case Transition.Unchanged _ -> decidedWithoutCommit(expected, step);
+            case Transition.Next next -> commitOf(expected, next).flatMap(verdict -> settle(verdict, step, again));
+        };
     }
 
-    private Promise<Unit> settle(Verdict verdict,
-                                 Option<DrainLedger> after,
-                                 Input step,
-                                 Supplier<Promise<Unit>> again) {
+    private Promise<Unit> settle(Verdict verdict, Input step, Supplier<Promise<Unit>> again) {
         return switch (verdict) {
-            case COMMITTED -> answered(after, step, unheld(after, step));
+            case COMMITTED -> answered(step.target());
             case CONTENDED -> again.get();
         };
     }
 
-    /// The transition function refused the step: the ledger may still hold its input (a replay), and a refusal that is no duplicate of an
-    /// open entry (the budget) passes through unchanged.
-    private Promise<Unit> refused(Option<DrainLedger> expected, Input step, Cause refusal) {
-        return answered(expected,
-                        step,
-                        refusal instanceof DuplicateOpenEntry
-                        ? unheld(expected, step)
-                        : refusal);
-    }
-
-    /// The one answer (G28 r2): the request succeeds iff `after` holds `step`, and only then is the mirror written. `notHeld` is the failure
-    /// otherwise.
-    private Promise<Unit> answered(Option<DrainLedger> after, Input step, Cause notHeld) {
-        return holds(after, step)
-               ? Promise.unitPromise().onSuccess(_ -> mirror(step.target(), after))
-               : notHeld.promise();
-    }
-
-    private static Option<DrainLedger> afterOf(Option<DrainLedger> expected, Transition transition) {
-        return switch (transition) {
-            case Transition.Unchanged _ -> expected;
-            case Transition.Next next -> some(next.next());
+    /// The transition function decided the step changes nothing. Only an END can end that way with a success: the read the step ran on holds
+    /// no open entry the END concerns, so there is nothing to end (G37 section 6, b2: the answer is a function of that read and the END, no
+    /// later read; a started entry the END concerns is not "nothing to end" and fails). Any other input has no answer without a committed
+    /// step, so it fails closed.
+    private Promise<Unit> decidedWithoutCommit(Option<DrainLedger> expected, Input step) {
+        return switch (step) {
+            case Input.End end when unended(expected, end) -> answered(end.target());
+            default -> unheld(expected, step).promise();
         };
-    }
-
-    private Promise<Verdict> submit(Option<DrainLedger> expected, Transition transition) {
-        return switch (transition) {
-            case Transition.Unchanged _ -> Promise.success(Verdict.COMMITTED);
-            case Transition.Next next -> authority.get().fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
-                                                              leader -> commit(leader, expected, next));
-        };
-    }
-
-    /// Whether `ledger` holds `input` (G28 r2 to r4). The writer issues only ACCEPT and END; any other input is not a request it answers,
-    /// so it never holds (fail closed).
-    static boolean holds(Option<DrainLedger> ledger, Input input) {
-        return switch (input) {
-            case Input.Accept accept -> replayed(ledger, accept);
-            case Input.End end -> unended(ledger, end);
-            default -> false;
-        };
-    }
-
-    private static boolean replayed(Option<DrainLedger> ledger, Input.Accept accept) {
-        return openEntry(ledger,
-                         accept.target()).filter(entry -> replaysAccept(entry, accept))
-                        .isPresent();
     }
 
     private static boolean unended(Option<DrainLedger> ledger, Input.End end) {
@@ -291,8 +246,25 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                         .isEmpty();
     }
 
-    private static boolean replaysAccept(OpenDrain entry, Input.Accept accept) {
-        return TokenCompare.compare(entry.processToken(), accept.processToken()) == TokenCompare.KNOWN_EQUAL && entry.origin() == accept.origin();
+    /// The transition function refused the step: a refusal that is a duplicate of an open entry (another attempt's, G37) is reported as the
+    /// open entry's owner shows it, and a refusal that is no duplicate (the budget, the floor) passes through unchanged. Nothing is
+    /// committed and nothing is mirrored.
+    private Promise<Unit> refused(Option<DrainLedger> expected, Input step, Cause refusal) {
+        return (refusal instanceof DuplicateOpenEntry
+                ? unheld(expected, step)
+                : refusal).promise();
+    }
+
+    /// The one success answer: it rests on a step the ledger committed, or on an END the transition function decided had nothing to end.
+    /// Only then is the mirror written, from the stored ledger.
+    private Promise<Unit> answered(NodeId target) {
+        return Promise.unitPromise().onSuccess(_ -> mirror(target));
+    }
+
+    private Promise<Verdict> commitOf(Option<DrainLedger> expected, Transition.Next next) {
+        return authority.get()
+                        .fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
+                              leader -> commit(leader, expected, next));
     }
 
     private static Cause unheld(Option<DrainLedger> ledger, Input step) {
@@ -309,12 +281,26 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                         .isPresent();
     }
 
-    /// Makes the registry mirror match `answered`, the ledger as the request left it, once the ledger holds the request's input.
+    /// Makes the registry mirror a projection of the STORED ledger entry of `target` (G37 clause 2): the input is what the store holds when
+    /// this runs, read here, never a value computed by a transition or carried by an answer. A write is verified against a second read of
+    /// the store and repeated while the store moved under it, so of two interleaved mirrors the last write is the projection of the entry
+    /// the store holds at its end, and a continuation that runs late (an ACCEPT's after a committed END) projects what the store holds
+    /// now, not what its own step wrote.
     @Contract
-    private void mirror(NodeId target, Option<DrainLedger> answered) {
-        openEntry(answered, target).onPresent(entry -> registry.requestDrain(target,
-                                                                             requesterOf(entry.origin())))
-                 .onEmpty(() -> registry.clearEndedLife(target, Long.MAX_VALUE));
+    private void mirror(NodeId target) {
+        mirrorAs(target, requesterOf(ledger.get(), target));
+    }
+
+    @Contract
+    private void mirrorAs(NodeId target, Option<DrainCommandRegistry.Requester> projected) {
+        registry.project(target, projected);
+        if (!projected.equals(requesterOf(ledger.get(), target))) {
+            mirror(target);
+        }
+    }
+
+    private static Option<DrainCommandRegistry.Requester> requesterOf(Option<DrainLedger> stored, NodeId target) {
+        return openEntry(stored, target).map(entry -> requesterOf(entry.origin()));
     }
 
     private static Option<OpenDrain> openEntry(Option<DrainLedger> ledger, NodeId target) {

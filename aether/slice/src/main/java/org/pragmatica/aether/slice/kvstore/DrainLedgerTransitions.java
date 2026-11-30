@@ -295,7 +295,8 @@ public interface DrainLedgerTransitions {
 
     /// An ACCEPT the ledger refuses: the writer re-reads the ledger and decides again.
     sealed interface Refusal extends Cause {
-        /// `target` already has an open entry whose token is the same or unknown.
+        /// `target` already has an open entry the request may not take: another attempt's (an unequal AcceptId), or one whose token is unknown, or a
+        /// started entry of another process. A replay (an equal AcceptId, a known equal token) is not refused.
         record DuplicateOpenEntry(NodeId target, String message) implements Refusal {
             static final Fn1<DuplicateOpenEntry, NodeId> FACTORY = Causes.forOneValue("Node %s already has an open drain entry",
                                                                                       DuplicateOpenEntry::new);
@@ -548,15 +549,36 @@ public interface DrainLedgerTransitions {
                                                      existing -> againstExisting(ledger, accept, existing));
     }
 
-    /// The fence over `queue`: a same or UNKNOWN token is a duplicate; a KNOWN_DIFFERENT token supersedes an unstarted entry and leaves a
-    /// started one to the E-rows.
+    /// The admission over an open entry of the target (G37, decided here, inside the committed step, so it is linearised with any END): the
+    /// REQUEST'S ATTEMPT is the identity. An entry with an EQUAL AcceptId, a KNOWN_EQUAL token (the authorization) and the same origin is the
+    /// same attempt asking again: a replay, committed as the ledger unchanged, so its answer rests on a compare-and-set over the entry it
+    /// found (an END that commits in between makes the commit lose and the step re-run over the ledger without the entry). Any other open
+    /// entry is another attempt's and is refused, never answered success: the one exception is the token fence, a KNOWN_DIFFERENT token
+    /// against an unstarted entry, which is another process of the target and supersedes it.
     private static Result<Transition> againstExisting(DrainLedger ledger, Input.Accept accept, OpenDrain existing) {
         return switch (TokenCompare.compare(existing.processToken(), accept.processToken())) {
-            case KNOWN_EQUAL, UNKNOWN -> Refusal.DuplicateOpenEntry.FACTORY.apply(accept.target()).result();
+            case KNOWN_EQUAL -> sameAttempt(existing, accept)
+                                ? success(replayed(ledger))
+                                : duplicate(accept);
+            case UNKNOWN -> duplicate(accept);
             case KNOWN_DIFFERENT -> existing.started()
-                                    ? success(stay())
+                                    ? duplicate(accept)
                                     : admit(ledger, accept, some(existing));
         };
+    }
+
+    private static Result<Transition> duplicate(Input.Accept accept) {
+        return Refusal.DuplicateOpenEntry.FACTORY.apply(accept.target()).result();
+    }
+
+    private static boolean sameAttempt(OpenDrain existing, Input.Accept accept) {
+        return existing.acceptId()
+                       .equals(accept.acceptId()) && existing.origin() == accept.origin();
+    }
+
+    /// The replay's step: the ledger as it is, committed over the entry it was decided on.
+    private static Transition replayed(DrainLedger ledger) {
+        return Transition.Next.next(ledger, List.of());
     }
 
     private static Result<Transition> admit(DrainLedger ledger, Input.Accept accept, Option<OpenDrain> superseded) {

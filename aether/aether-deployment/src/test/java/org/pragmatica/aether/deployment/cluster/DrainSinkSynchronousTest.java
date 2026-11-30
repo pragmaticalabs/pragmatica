@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -12,6 +13,7 @@ import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.testlogging.LogCapture;
@@ -39,6 +41,11 @@ class DrainSinkSynchronousTest {
         ScriptedGate(boolean monitorHeld, boolean owned) {
             this.monitorHeld = monitorHeld;
             this.owned = owned;
+        }
+
+        @Override
+        public AcceptId attempt() {
+            return AcceptId.acceptId(new UUID(0L, 0L));
         }
 
         @Override

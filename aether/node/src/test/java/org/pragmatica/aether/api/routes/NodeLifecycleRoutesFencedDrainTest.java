@@ -5,6 +5,7 @@
 package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
+import java.util.UUID;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +67,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -544,6 +546,11 @@ class NodeLifecycleRoutesFencedDrainTest {
 
     private static DrainGate gateThatWritesNothing() {
         return new DrainGate() {
+            @Override
+            public AcceptId attempt() {
+                return AcceptId.acceptId(new UUID(0L, 0L));
+            }
+
             @Override
             public boolean runIfOwned(Runnable write) {
                 return false;
