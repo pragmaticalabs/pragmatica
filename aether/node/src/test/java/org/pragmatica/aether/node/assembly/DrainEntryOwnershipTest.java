@@ -50,6 +50,7 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -60,9 +61,9 @@ import static org.awaitility.Awaitility.await;
 /// own it (`TopologyDrains:28-29`, `:61-62`).
 ///
 /// The harness drives the events in PRODUCTION ORDER, through the real `ClusterTopologyManager` over the real `TopologyDrains` and
-/// `DrainCommandRegistry`, wired as `TopologyAssembly` wires them (`drains.sink`, `drains::clear`): a rejoin of a retired identity
+/// `DrainLedgerWriter` (via [LedgerIssuerHarness], the ledger path of #3413 P11a B7; the registry is its mirror), wired as `TopologyAssembly` wires them (`drains.sink`, `drains::clear`): a rejoin of a retired identity
 /// is the EVICTION (`evict`, the gate, `endAttempt` by release); `drainNode` of the same, still-live process is the later DRAIN
-/// attempt (the registry hands it a new pin, not the eviction's); then each end that clears by id (grace expiry whose reap does not run, cancel on
+/// attempt (the ledger holds one entry per target, so it shares the eviction's entry: #3413 G30); then each end that clears by id (grace expiry whose reap does not run, cancel on
 /// rejoin, deactivation).
 ///
 /// Each failing input asserts that the eviction's command (or the command a failed attempt left) survives the end of the later
@@ -88,8 +89,9 @@ class DrainEntryOwnershipTest {
     private static final String EVICTED = OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED.code();
     private static final String CANCELLED = OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED.code();
 
-    private final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    private final TopologyDrains drains = MirrorWriters.topologyDrains(registry);
+    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final DrainCommandRegistry registry = h.registry;
+    private final TopologyDrains drains = h.topologyDrains();
     private final CopyOnWriteArrayList<String> raised = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<NodeId> refusalsAsked = new CopyOnWriteArrayList<>();
     private final AtomicBoolean retiring = new AtomicBoolean(true);
@@ -102,6 +104,7 @@ class DrainEntryOwnershipTest {
     }
 
     private void start(AutoHealConfig config) {
+        h.admitted(TARGET, 7L);
         ctm = manager(config);
         ctm.setRetirementRefusal(_ -> Option.none());
         ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(this::record));
@@ -120,7 +123,8 @@ class DrainEntryOwnershipTest {
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(TARGET, "worker", HLC));
     }
 
-    /// The eviction, then the later manager DRAIN attempt of the same live process, which owns a pin of its own.
+    /// The eviction, then the later manager DRAIN attempt of the same live process: the ledger holds one entry per target, so the attempt
+    /// shares the eviction's entry (a duplicate ACCEPT of one origin holds) and owns no pin of its own.
     private void evictThenDrain() {
         join();
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(EVICTED));
@@ -128,7 +132,8 @@ class DrainEntryOwnershipTest {
 
         assertThat(evictionsPin).as("instrument: the eviction's command is set").hasSize(1);
         assertThat(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("instrument: the DRAIN attempt was accepted").isTrue();
-        assertThat(pins()).as("instrument: the DRAIN attempt owns a new pin, not the eviction's").isNotEqualTo(evictionsPin);
+        assertThat(pins()).as("instrument: the DRAIN attempt shares the eviction's entry, the ledger holds one per target").isEqualTo(evictionsPin);
+        assertThat(queueTargets(h.ledger())).as("instrument: one open ledger entry for the target").containsExactly(TARGET);
     }
 
     // ---- E1 through grace expiry whose reap does not run (M6 `reapOwned` clears at its end, :2980) ----
@@ -213,7 +218,7 @@ class DrainEntryOwnershipTest {
     // ---- M5 `untrack` (a failed request ends its attempt by release too): the same shape through the other release ----
 
     /// A DRAIN attempt whose request failed after the sink set the command ends by release (`untrack`, :2543) and leaves the command;
-    /// a later DRAIN attempt of the same process takes the same pin, and its cancel clears it.
+    /// a later DRAIN attempt of the same process shares the same ledger entry, and its cancel must leave it.
     private void failedAttemptThenAnotherThenCancel() {
         retiring.set(false);
         start(AutoHealConfig.DEFAULT);
@@ -223,7 +228,8 @@ class DrainEntryOwnershipTest {
 
         assertThat(failedAttemptsPin).as("instrument: the failed attempt left its command").hasSize(1);
         assertThat(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("instrument: the second attempt was accepted").isTrue();
-        assertThat(pins()).as("instrument: the second attempt owns a new pin, not the failed attempt's").isNotEqualTo(failedAttemptsPin);
+        assertThat(pins()).as("instrument: the second attempt shares the failed attempt's entry, the ledger holds one per target").isEqualTo(failedAttemptsPin);
+        assertThat(queueTargets(h.ledger())).as("instrument: one open ledger entry for the target").containsExactly(TARGET);
         join();
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(CANCELLED));
     }
