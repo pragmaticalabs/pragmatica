@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node.assembly;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.pragmatica.aether.deployment.cluster.DrainGate;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// #3413 P11a G37 (clause 2, the mirror is a projection of the committed ledger): after ANY interleaving of requests and their answers, the
+/// DRAIN registry holds a target exactly when the stored ledger holds an open entry for it. The writer's class doc claims "never shows a drain
+/// the ledger does not hold"; each test drives an interleaving the production apply seam allows (the store applies at commit, the answer
+/// resolves later: RabiaEngine.apply:2373-2378) and compares the registry with `project(stored ledger)`.
+///
+/// f3 is the verifier's red (verify-3413-p11a lane 1, F3), driven through the manager's sink the way production drives it; the rest go through
+/// the writer's own `accept` and `end`.
+class DrainMirrorProjectionTest {
+    private static final long TOKEN = 7L;
+
+    /// F3: the mirror is written in the ACCEPT's continuation; an END that commits and mirrors in between must not be overwritten by the late
+    /// continuation of the ACCEPT (it would re-request the DRAIN in the registry with an empty ledger).
+    @Test
+    void f3_acceptMirrorAfterALaterEnd_mustNotShowADrainTheLedgerDoesNotHold() {
+        var h = new LedgerIssuerHarness();
+        var held = Promise.<List<Object>> promise();
+        var heldResults = new AtomicReference<List<Object>>();
+        var calls = new AtomicInteger();
+        var writer = DrainLedgerWriter.drainLedgerWriter(h::ledger,
+                                                         () -> Option.some(LEADER),
+                                                         commands -> answeredLate(h, calls, held, heldResults, commands),
+                                                         h.tokens,
+                                                         h.registry);
+        var topology = h.topologyDrainsOver(writer);
+
+        h.admitted(A, TOKEN);
+        var accepted = topology.sink(_ -> {}).request(A, DrainGate.always());
+        assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT is applied in the store").containsExactly(A);
+        topology.clear(A);
+        assertThat(queueTargets(h.ledger())).as("instrument: the END committed").isEmpty();
+        assertThat(h.registry.isDrainRequested(A)).as("instrument: the END's mirror cleared").isFalse();
+        held.resolve(Result.success(heldResults.get()));
+        assertThat(accepted.await().isSuccess()).as("instrument: the ACCEPT answered success").isTrue();
+
+        assertThat(queueTargets(h.ledger())).as("control: the ledger holds no drain of A").isEmpty();
+        assertThat(h.registry.isDrainRequested(A)).as("F3: the mirror shows a DRAIN of A that the ledger does not hold").isFalse();
+    }
+
+    /// The same interleaving at the writer, with another target committed meanwhile: the registry is exactly the ledger's open targets.
+    @Test
+    void lateAcceptAnswer_afterTheEntryEnded_andAnotherTargetAccepted_mirrorEqualsTheStoredLedger() {
+        var h = new LedgerIssuerHarness();
+        var held = Promise.<List<Object>> promise();
+        var heldResults = new AtomicReference<List<Object>>();
+        var calls = new AtomicInteger();
+        var writer = DrainLedgerWriter.drainLedgerWriter(h::ledger,
+                                                         () -> Option.some(LEADER),
+                                                         commands -> answeredLate(h, calls, held, heldResults, commands),
+                                                         h.tokens,
+                                                         h.registry);
+        var a1 = AcceptId.acceptId(UUID.randomUUID());
+
+        h.admitted(A, TOKEN);
+        h.admitted(B, TOKEN);
+        var late = writer.accept(A, Origin.MANAGER, a1, TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none);
+        assertThat(writer.end(A, EndKind.CLEARED, a1).await().isSuccess()).as("instrument: the END of a1 committed").isTrue();
+        assertThat(writer.accept(B, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+                         .await()
+                         .isSuccess()).as("instrument: B accepted").isTrue();
+        held.resolve(Result.success(heldResults.get()));
+        late.await();
+
+        assertMirrorProjectsLedger(h);
+    }
+
+    /// An END in flight and another attempt asking meanwhile: whatever the second answer is, the registry is the stored ledger's projection.
+    @Test
+    void endInFlight_whenAnotherAttemptAsks_mirrorEqualsTheStoredLedger() {
+        var h = new LedgerIssuerHarness();
+        var writer = h.writer();
+        var a1 = AcceptId.acceptId(UUID.randomUUID());
+        var second = new AtomicReference<Result<Unit>>();
+
+        h.admitted(A, TOKEN);
+        writer.accept(A, Origin.MANAGER, a1, TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none).await();
+        h.beforeNextLedgerCommit(() -> second.set(writer.accept(A,
+                                                                Origin.MANAGER,
+                                                                AcceptId.acceptId(UUID.randomUUID()),
+                                                                TargetRole.WORKER,
+                                                                DrainMirrorProjectionTest::budget,
+                                                                Floor::none)
+                                                        .await()));
+        writer.end(A, EndKind.CLEARED, a1).await();
+
+        assertThat(second.get()).as("instrument: the other attempt ran while the END was in flight").isNotNull();
+        assertMirrorProjectsLedger(h);
+    }
+
+    private static Budget budget() {
+        return Budget.budget(Set.of(A, B, C), Set.of(A, B, C));
+    }
+
+    private static Promise<List<Object>> answeredLate(LedgerIssuerHarness h,
+                                                     AtomicInteger calls,
+                                                     Promise<List<Object>> held,
+                                                     AtomicReference<List<Object>> heldResults,
+                                                     List<KVCommand<AetherKey>> commands) {
+        if (calls.getAndIncrement() == 0) {
+            heldResults.set(h.applier().apply(commands).await().unwrap());
+            return held;
+        }
+        return h.applier().apply(commands);
+    }
+
+    /// `project(stored ledger)`: the registry holds exactly the targets the stored ledger holds open.
+    private static void assertMirrorProjectsLedger(LedgerIssuerHarness h) {
+        var open = new HashSet<NodeId>(queueTargets(h.ledger()));
+
+        assertThat(h.registry.drainTargets()).as("the registry holds exactly the targets the stored ledger holds open: " + open)
+                                             .isEqualTo(Set.copyOf(open));
+    }
+}
