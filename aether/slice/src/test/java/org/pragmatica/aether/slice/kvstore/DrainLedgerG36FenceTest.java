@@ -78,8 +78,11 @@ class DrainLedgerG36FenceTest {
     }
 
     private static DrainLedger accepted(Option<DrainLedger> from, NodeId target, long token) {
-        return produce(from,
-                       Input.Accept.accept(target, token, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, NO_BUDGET));
+        return accepted(from, target, token, AcceptId.acceptId(UUID.randomUUID()));
+    }
+
+    private static DrainLedger accepted(Option<DrainLedger> from, NodeId target, long token, AcceptId acceptId) {
+        return produce(from, Input.Accept.accept(target, token, Origin.OPERATOR, acceptId, TargetRole.WORKER, NO_BUDGET));
     }
 
     private static DrainLedger started(DrainLedger from, NodeId target, long token) {
@@ -141,6 +144,22 @@ class DrainLedgerG36FenceTest {
         assertThat(swapped.queue().getFirst().acceptId()).as("setup: another accept of the same target").isNotEqualTo(open.queue().getFirst().acceptId());
         assertThat(superseded.ends()).as("setup: the production supersede records the end").hasSize(1);
         assertThat(replace(open, swapped)).as("the swap leaves the old accept without an end").isFalse();
+        assertThat(replace(open, superseded)).as("the writer's own supersede").isTrue();
+    }
+
+    /// The entry's target is swapped while its acceptId is kept and no end is recorded: the acceptId alone cannot tell that the entry left, so the
+    /// identity is the pair (target, acceptId). Control in the same run: the production supersede of the original target commits.
+    @Test
+    void clause1_entryWithTargetSwappedAndAcceptIdKept_withoutAnEnd_isRefused() {
+        var open = committed(accepted(Option.none(), A, TOKEN_A));
+        var keptId = open.queue().getFirst().acceptId();
+        var retargeted = accepted(Option.none(), B, TOKEN_B, keptId);
+        var superseded = accepted(Option.option(open), A, TOKEN_B);
+
+        assertThat(retargeted.queue().getFirst().acceptId()).as("setup: the acceptId is kept").isEqualTo(keptId);
+        assertThat(retargeted.queue().getFirst().target()).as("setup: the target differs").isNotEqualTo(open.queue().getFirst().target());
+        assertThat(retargeted.ends()).as("setup: no end is recorded").isEmpty();
+        assertThat(replace(open, retargeted)).as("the retarget leaves the old entry without an end").isFalse();
         assertThat(replace(open, superseded)).as("the writer's own supersede").isTrue();
     }
 
