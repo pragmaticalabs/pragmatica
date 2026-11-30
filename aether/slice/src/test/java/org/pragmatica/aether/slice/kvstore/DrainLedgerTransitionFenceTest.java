@@ -203,6 +203,18 @@ class DrainLedgerTransitionFenceTest {
         assertThat(stored()).isSameAs(committed);
     }
 
+    /// An end that carries the departed head's accept and a legal triple but names ANOTHER target: identity is (target, acceptId), so it closes nothing.
+    @Test
+    void leaderTransaction_replacement_withAnEndOfTheHeadsAcceptNamingAnotherTarget_isRefused() {
+        var committed = commitInitial(ledger(List.of(head(true)), List.of()));
+        var otherTarget = DrainEnd.drainEnd(OTHER, HEAD_ACCEPT, 7L, EndCause.COMPLETED, true);
+
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(otherTarget)))).as("the end names another target").isFalse();
+        assertThat(stored()).isSameAs(committed);
+    }
+
     /// G10 failure input 2 on a started head: the end carries the wire sentinel, a cause no step allows.
     @Test
     void leaderTransaction_startedHeadEnded_withACauseOutsideTheAllowedSet_isRefused() {

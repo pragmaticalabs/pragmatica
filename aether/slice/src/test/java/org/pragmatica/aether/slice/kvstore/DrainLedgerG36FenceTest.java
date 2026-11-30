@@ -129,6 +129,21 @@ class DrainLedgerG36FenceTest {
         return store.get(DrainLedgerKey.INSTANCE).or((Object) null);
     }
 
+    //----- G36 clause 1: an entry is identified by (target, acceptId), and an entry that left is closed
+    /// An UNSTARTED entry is swapped for another accept of the same target with no end: the target is unchanged, so only the acceptId tells that the
+    /// entry left, and a started flag that does not drop cannot object. Control in the same run: the production supersede (with its end) commits.
+    @Test
+    void clause1_unstartedEntry_swappedByAcceptIdWithoutAnEnd_isRefused() {
+        var open = committed(accepted(Option.none(), A, TOKEN_A));
+        var swapped = accepted(Option.none(), A, TOKEN_A);
+        var superseded = accepted(Option.option(open), A, TOKEN_A);
+
+        assertThat(swapped.queue().getFirst().acceptId()).as("setup: another accept of the same target").isNotEqualTo(open.queue().getFirst().acceptId());
+        assertThat(superseded.ends()).as("setup: the production supersede records the end").hasSize(1);
+        assertThat(replace(open, swapped)).as("the swap leaves the old accept without an end").isFalse();
+        assertThat(replace(open, superseded)).as("the writer's own supersede").isTrue();
+    }
+
     //----- G36 clause 2: P.ends is kept
     /// An end of a committed ledger is removed in a step that closes nothing: no entry left, so a delta check that looks only at departed entries
     /// admits it. Control in the same run: the production END commits.
@@ -153,6 +168,21 @@ class DrainLedgerG36FenceTest {
 
         assertThat(afterBoth.ends()).as("setup: two production ends").hasSize(2);
         assertThat(replace(afterBoth, dropsA)).as("the end of A removed").isFalse();
+    }
+
+    /// G36.1: the one admitted replacement is a target's end by the new end of an entry of that target that left in this step. Here the end of A
+    /// is removed while B's entry leaves with a legal end of its own: the step closes something, but the end it removes belongs to another target.
+    @Test
+    void clause2_anEndOfAnotherTargetRemoved_whileALegalEndIsAdded_isRefused() {
+        var open = committed(accepted(Option.none(), A, TOKEN_A));
+        var ended = next(open, cancelled(open, A));
+        var withB = next(ended, accepted(Option.option(ended), B, TOKEN_B));
+        var afterB = cancelled(withB, B);
+        var dropsA = DrainLedger.drainLedger(afterB.queue(), afterB.ends().stream().filter(end -> end.target().equals(B)).toList());
+
+        assertThat(afterB.ends()).as("setup: production keeps A's end and adds B's").hasSize(2);
+        assertThat(replace(withB, dropsA)).as("A's end removed beside B's legal end").isFalse();
+        assertThat(stored()).isSameAs(withB);
     }
 
     /// An end rewritten to another G32 row (CANCELLED -> TERMINATED, both unstarted unauthorized): no entry left and the shape is a table row, so
@@ -243,6 +273,20 @@ class DrainLedgerG36FenceTest {
         assertThat(appended.ends()).as("setup: production keeps the end").isEqualTo(ended.ends());
         assertThat(replace(ended, appended)).as("append keeps the committed end").isTrue();
         assertThat(stored()).isSameAs(appended);
+    }
+
+    /// G36 clause 2 allows exactly one change of a committed end: a target's NEW end replaces its earlier one (INV-L2, `endsWith`). A target that
+    /// ended, was accepted again and ends again must commit; a fix that required every committed end to survive verbatim would refuse the writer.
+    @Test
+    void control_aTargetsNewEnd_replacesItsEarlierEnd_commits() {
+        var open = committed(accepted(Option.none(), A, TOKEN_A));
+        var ended = next(open, cancelled(open, A));
+        var again = next(ended, accepted(Option.option(ended), A, TOKEN_B));
+        var endedAgain = cancelled(again, A);
+
+        assertThat(endedAgain.ends()).as("setup: production replaces the earlier end of A").hasSize(1).doesNotContainAnyElementsOf(ended.ends());
+        assertThat(replace(again, endedAgain)).as("the replaced end is the writer's own step").isTrue();
+        assertThat(stored()).isSameAs(endedAgain);
     }
 
     /// G36's premise (b): no production step from the EMPTY ledger yields an end. Every Input applied to `Option.none()` is either unchanged or a

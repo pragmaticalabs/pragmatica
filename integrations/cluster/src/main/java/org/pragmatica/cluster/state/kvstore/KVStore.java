@@ -939,11 +939,9 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                  .equals(token);
     }
 
-    /// #3413 P5c (G10, G32): a [TransitionFenced] write that is no legal step of the committed [TransitionFenced] value; see that type.
+    /// #3413 P5c (G10, G32, G36): a [TransitionFenced] write that is no legal step from the committed value, or from none; see that type.
     private boolean skipsAnIllegalStep(K key, Object incoming) {
-        return incoming instanceof TransitionFenced in
-               && storage.get(key) instanceof TransitionFenced stored
-               && !in.admitsFrom(stored);
+        return incoming instanceof TransitionFenced in && !in.admitsFrom(Option.<Object> option(storage.get(key)));
     }
 
     /// #1278: a write that would replace the committed non-zero life of an [IncarnationFenced] value; see that type.
