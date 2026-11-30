@@ -361,7 +361,7 @@ public sealed interface DrainAssembly {
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
                                                       target -> forcedSink.request(target, DrainGate.always()),
                                                       writer::queuedTargets,
-                                                      sink::inFlight);
+                                                      null);
     }
 
     /// The operator's ACCEPT. `floor` reads the slice floor the ledger's admission judges; a request forced past the floor (#1720) reads

@@ -12,7 +12,6 @@ import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -23,10 +22,6 @@ import org.slf4j.LoggerFactory;
 public interface DrainSink {
     /// Requests a drain of `target`; `gate` runs once, in the continuation, before the write.
     Promise<Unit> request(NodeId target, DrainGate gate);
-    /// The request already in flight for `target`, if any. Its promise succeeds only if the target is registered after every joined
-    /// gate ran, fails with [FenceFailure.AttemptCancelled] if a gate ran and nothing is registered, and fails with the witness's
-    /// cause on a refused witness.
-    Option<Promise<Unit>> inFlight(NodeId target);
 
     /// The attempt that requested the drain of `target` is over, and the command is not: the sink forgets what it held for the
     /// attempt (#2315). Called when an attempt ends without a clear of the command (a failed request, an eviction at its gate); the
@@ -56,11 +51,6 @@ public interface DrainSink {
                        : drainIfOwned(registryAdd, fsmCall, target, gate);
             }
 
-            @Override
-            public Option<Promise<Unit>> inFlight(NodeId target) {
-                return Option.none();
-            }
-
             @Contract
             @Override
             public void release(NodeId target) {
@@ -81,11 +71,6 @@ public interface DrainSink {
                 return gate.ownerMonitorHeld()
                        ? refuseUnderOwnerMonitor(target)
                        : acceptIfOwned(accept, fsmCall, target, gate);
-            }
-
-            @Override
-            public Option<Promise<Unit>> inFlight(NodeId target) {
-                return Option.none();
             }
         };
     }

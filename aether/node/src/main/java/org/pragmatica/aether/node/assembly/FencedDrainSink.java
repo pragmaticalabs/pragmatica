@@ -139,7 +139,7 @@ final class FencedDrainSink implements DrainSink {
                : admit(target, gate);
     }
 
-    @Override
+    /// The request in flight for `target`, if any: read by this sink's own tests and the scripted route fixtures; not a [DrainSink] seam (G33).
     public Option<Promise<Unit>> inFlight(NodeId target) {
         return Option.option(intents.get(target)).map(Intent::outcome);
     }

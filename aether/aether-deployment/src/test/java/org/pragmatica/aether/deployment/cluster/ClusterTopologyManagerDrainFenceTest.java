@@ -510,11 +510,6 @@ class ClusterTopologyManagerDrainFenceTest {
             return answer;
         }
 
-        @Override
-        public Option<Promise<Unit>> inFlight(NodeId target) {
-            return Option.none();
-        }
-
         int requests() {
             return held.size();
         }

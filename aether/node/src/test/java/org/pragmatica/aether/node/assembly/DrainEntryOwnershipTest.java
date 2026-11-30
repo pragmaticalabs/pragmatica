@@ -252,11 +252,6 @@ class DrainEntryOwnershipTest {
             }
 
             @Override
-            public Option<Promise<Unit>> inFlight(NodeId target) {
-                return production.inFlight(target);
-            }
-
-            @Override
             public void release(NodeId target) {
                 production.release(target);
             }

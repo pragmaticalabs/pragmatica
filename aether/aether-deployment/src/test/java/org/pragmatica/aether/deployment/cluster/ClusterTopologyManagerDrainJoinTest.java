@@ -642,11 +642,6 @@ class ClusterTopologyManagerDrainJoinTest {
             return witness;
         }
 
-        @Override
-        public Option<Promise<Unit>> inFlight(NodeId target) {
-            return Option.none();
-        }
-
         void accept(int index) {
             var request = requests.get(index);
             var ran = request.gate().runIfOwned(() -> registryAdd.accept(request.target()));

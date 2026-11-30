@@ -105,13 +105,6 @@ class DrainSinkSynchronousTest {
         assertThat(fsmCalls).containsExactly(TARGET);
     }
 
-    @Test
-    void inFlight_synchronousSink_answersNone() {
-        sink.request(TARGET, DrainGate.always()).await();
-
-        assertThat(sink.inFlight(TARGET).isEmpty()).isTrue();
-    }
-
     /// #2315: `release` reaches the holder the three-argument sink was given; the two-argument sink holds nothing and releases nothing.
     @Test
     void release_callsTheHolder_whenOneWasGiven_andNothingOtherwise() {

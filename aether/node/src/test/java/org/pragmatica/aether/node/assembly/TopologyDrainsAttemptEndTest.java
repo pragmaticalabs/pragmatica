@@ -154,11 +154,6 @@ class TopologyDrainsAttemptEndTest {
             }
 
             @Override
-            public Option<Promise<Unit>> inFlight(NodeId target) {
-                return Option.none();
-            }
-
-            @Override
             public void release(NodeId target) {}
         };
     }
