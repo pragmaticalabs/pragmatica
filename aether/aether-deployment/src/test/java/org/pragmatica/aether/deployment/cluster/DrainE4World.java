@@ -94,11 +94,16 @@ final class DrainE4World {
     /// Reads handed out by the held answer and not yet completed by the test, and the highest that count reached.
     private final AtomicInteger outstanding = new AtomicInteger();
     private final AtomicInteger maxOutstanding = new AtomicInteger();
+    /// G31 F1: the manager's own re-check timer (and the adoption tick one millisecond after every activation) runs the E4 step on its own thread, so a
+    /// test that counts reads or holds one read is not the only ticker. The world keeps that timer QUIET by default: the ledger the timer's step reads
+    /// is empty, so only the test's own ticks ([#tick], [#heldTick], the reap's hook) read. [#timerLive] opens it for the test of the production
+    /// timer path.
+    private final AtomicBoolean timerQuiet = new AtomicBoolean(true);
     private final ClusterTopologyManagerRecord ctm;
 
     private DrainE4World(boolean wireSubmit, boolean wireLiveness) {
         ctm = newCtm();
-        ctm.setDrainLedgerReader(ledger::get);
+        ctm.setDrainLedgerReader(this::ledgerSeenBy);
         if (wireSubmit) {
             ctm.setDrainLedgerSubmit(this::record);
         }
@@ -129,6 +134,24 @@ final class DrainE4World {
     /// The process-liveness seam left unset: E4-5 has no liveness to ask, which refuses (a grant is only ever delayed). Everything else is wired.
     static DrainE4World drainE4WorldWithoutLiveness() {
         return new DrainE4World(true, false);
+    }
+
+    /// The production re-check timer reads the ledger like any caller: the one test of that path (`DrainE4G31Test`, F1) opens it.
+    void timerLive() {
+        timerQuiet.set(false);
+    }
+
+    private Option<DrainLedger> ledgerSeenBy() {
+        return timerQuiet.get() && onRecheckTimer()
+               ? Option.none()
+               : ledger.get();
+    }
+
+    /// The caller is the manager's re-check tick (timer or adoption): its frame is on the stack. A test thread, the reap chain and the reads'
+    /// completions never carry it.
+    private static boolean onRecheckTimer() {
+        return StackWalker.getInstance()
+                          .walk(frames -> frames.anyMatch(frame -> frame.getMethodName().equals("recheckUnconfirmed")));
     }
 
     ClusterTopologyManagerRecord ctm() {

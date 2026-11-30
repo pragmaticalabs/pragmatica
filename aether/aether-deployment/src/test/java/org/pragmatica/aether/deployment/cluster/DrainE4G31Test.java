@@ -50,6 +50,7 @@ class DrainE4G31Test {
     /// Nothing here calls e4Recheck(); only the manager's own re-check timer (started by activate, 750 ms in this world) can read the head.
     @Test
     void f1_theProductionRecheckTimerReadsTheStartedHead_andGrantsAfterASighting() {
+        world.timerLive();
         world.answerFound(InstanceStatus.RUNNING, false);
         await().atMost(SETTLE).until(() -> !world.reads()
                                                  .isEmpty());

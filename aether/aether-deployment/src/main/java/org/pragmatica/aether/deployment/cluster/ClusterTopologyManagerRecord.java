@@ -85,6 +85,7 @@ import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -3481,6 +3482,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                        cause.message()));
     }
 
+    /// E4 caller (iv) (#3413 G31 F1): the re-check tick's own E4 step, the last act of [#recheckUnconfirmed], so every tick of the production timer (and
+    /// the adoption tick one millisecond after an activation, where a new leader reads at once) runs [#e4Recheck]. Like [#e4AfterReap] its end is a
+    /// detached terminal effect: a failed submit is logged and the next tick asks again.
+    @Contract
+    private void e4AfterTick() {
+        e4Recheck().onFailure(cause -> log.debug("E4: the tick's read failed: {}", cause.message()));
+    }
+
     /// The node's reap is confirmed, but a later instance may carry its id without ever having joined (a replacement that booted under it,
     /// an orphan): confirmed-gone is a fact about the instances listed when it was confirmed ([#knownInstanceIds]), not about the id. The read is
     /// pure ([NodeLifecycleManager#readInstancesForNode]: it commits and releases nothing) and never made for an EXTERNAL node, which has no provider
@@ -3826,12 +3835,28 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return deriveKey(head).fold(Promise::unitPromise, key -> e4Issue(head, key));
     }
 
-    /// M1: the read is issued ONLY when `putIfAbsent(head, issue)` itself returned empty; a head that has a marker skips (M2).
+    /// M1: the read is issued ONLY when the marker write itself took (see [#e4Marked]); a head that has a marker skips (M2), and so does a key whose
+    /// tenure is no longer in force (G31 R1).
     private Promise<Unit> e4Issue(NodeId head, E4Key key) {
         var issue = E4Issue.e4Issue(key);
 
-        return Option.option(e4Issues.putIfAbsent(head, issue)).fold(() -> e4Issued(head, issue),
-                                                                     _ -> Promise.unitPromise());
+        return e4Marked(head, issue)
+               ? e4Issued(head, issue)
+               : Promise.unitPromise();
+    }
+
+    /// G31 R1: a marker is visible only in the tenure that issued it. The write is ONE atomic `compute` on the map that refuses a key made in a tenure
+    /// other than the current one (a tick derives its key, a deactivate and an activation pass, then the put arrives); [#deactivate] clears the map after
+    /// the tenure ends and [#activate] before the next begins, so a marker that took while its tenure was in force dies with it.
+    private boolean e4Marked(NodeId head, E4Issue issue) {
+        return e4Issues.compute(head, (_, held) -> e4Marker(held, issue)) == issue;
+    }
+
+    @NullReturn
+    private E4Issue e4Marker(E4Issue held, E4Issue issue) {
+        return Option.option(held)
+                     .orElse(() -> Option.some(issue).filter(fresh -> tenure.holds(fresh.key().epoch())))
+                     .or((E4Issue) null);
     }
 
     /// M1: the read and its named timeout are ONE first-wins promise (`timeout` fails the read's own promise, so a late answer of a timed-out read is
@@ -4052,6 +4077,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         nodes.forEach(nodeId -> recheckMarked(epoch,
                                               nodeId,
                                               Option.option(persisted.get(nodeId))));
+        e4AfterTick();
     }
 
     private void recheckMarked(long epoch, NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
@@ -4740,6 +4766,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         heldScaling.clear();
         // The evidence a trigger of this activation recorded dies with its chains (dropped by the epoch check).
         reuseEvidence.clear();
+        // E4 (#3413 G31 R1/E43): a read marker is visible only in the tenure that issued it, so it ends with the tenure (the tenure has ended above,
+        // so a put that arrives later is refused by [#e4Marked]); a completion of a read issued under this tenure then finds no marker and runs nothing.
+        e4Issues.clear();
         inventoryWaitRef.set(null);
         workerTopologyPolling.cancel();
         unconfirmedRecheck.cancel();
