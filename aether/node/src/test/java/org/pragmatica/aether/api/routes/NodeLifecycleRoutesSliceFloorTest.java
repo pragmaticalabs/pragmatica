@@ -476,8 +476,6 @@ class NodeLifecycleRoutesSliceFloorTest {
     /// is the same refusal four times, so one refusal event, and no "left the membership" recovery (a false all-clear
     /// that the next refusal would re-open, alternating for as long as the operator retries).
     @Test
-    @org.junit.jupiter.api.Disabled("#3413 P11a B7 GAP: DrainRoster#floorFor reads a DEPARTING target (tracked, not counted) as Floor.none, so the ledger admits"
-                                    + " it; enable with the roster reading the floor of every tracked member (see the tripwire right below)")
     void refusedTargetThatIsDeparting_hasNotLeft_soRetriesRaiseOneRefusalAndNoRecovery() {
         var routes = routes();
         host(slice("a", 3, 2), node(1), node(2), node(3));
@@ -494,20 +492,6 @@ class NodeLifecycleRoutesSliceFloorTest {
 
         assertThat(settledWarnings()).extracting(OperatorWarning::code)
                                      .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED);
-    }
-
-    /// Tripwire for the gap above (current behaviour): a DEPARTING target is not counted, the roster reads its floor as none, and the ledger
-    /// admits its shutdown, where the route refused it before B5. Goes red when the roster closes the gap: enable the test above then.
-    @Test
-    void tripwire_departingTargetIsAdmittedUnfloored_untilTheRosterReadsItsFloor() {
-        var routes = routes();
-        host(slice("a", 3, 2), node(1), node(2), node(3));
-        pendingDrains.add(node(1));
-        breach(routes.shutdownNodeForTest(node(2).id()).await());
-        fsm.onDrainRequested(node(2));
-        assertThat(fsm.memberStates()).as("control: node-2 is tracked, DEPARTING, and not counted").containsEntry(node(2), "Departing");
-
-        assertThat(routes.shutdownNodeForTest(node(2).id()).await().isSuccess()).as("admitted: the floor is read as none").isTrue();
     }
 
     /// Owner rule: the recovery arrives on the TRANSITION. Refuse, the target dies, and then no operator request ever
