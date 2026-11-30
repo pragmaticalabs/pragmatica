@@ -107,7 +107,8 @@ class CoreRetirementCallSiteTest {
         when(cluster.leaderManager()).thenReturn(leader);
         when(cluster.topologyManager()).thenReturn(observer);
         when(cluster.network()).thenReturn(mock(ClusterNetwork.class));
-        when(cluster.voterConfiguration()).thenReturn(Option.none());
+        // The ledger's disruption budget reads the INSTALLED voters (`DrainRoster`, `installedVoterIds`): with none installed no drain holds a majority.
+        when(cluster.voterConfiguration()).thenReturn(Option.some(voters));
         when(cluster.retirementSafeVoters()).thenReturn(Option.some(voters));
         when(cluster.verifiedVoterHistoryIds()).thenReturn(Set.of(SELF, VOTER_B));
         // #3626: a real observer always knows its own node (its construction requires it); the topology manager compares every
