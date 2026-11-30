@@ -10,6 +10,8 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -359,9 +361,9 @@ class ViewApplicationTableTest {
                                                         LONG,
                                                         LONG,
                                                         LONG,
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                         () -> true,
                                                         () -> kvLeader.get().map(leader -> leaderCommitted(leader, 1L)),
                                                         LONG,
@@ -374,7 +376,7 @@ class ViewApplicationTableTest {
                 return initial.apply(context);
             });
             ctx = holder.get();
-            manager = new FsmBackedLeaderManager(harness.fsm(), ctx, mode == Mode.LOCAL);
+            manager = LeaderInboundForTest.manager(ctx, mode == Mode.LOCAL);
         }
 
         static Node startedIn(StartState start, Mode mode) {
@@ -491,7 +493,13 @@ class ViewApplicationTableTest {
                                        LeaderElectionEvents.KvSyncGraceTimeout.class,
                                        LeaderElectionEvents.LeaderSilent.class,
                                        LeaderElectionEvents.LeaderDoubtConfirmed.class,
-                                       LeaderElectionEvents.LeaderOutOfView.class);
+                                       LeaderElectionEvents.LeaderOutOfView.class,
+                                       LeaderElectionEvents.PollDue.class,
+                                       LeaderElectionEvents.ObservationDue.class,
+                                       LeaderElectionEvents.LeaseCheckDue.class,
+                                       LeaderElectionEvents.ViewReassertDue.class,
+                                       LeaderElectionEvents.PreVoteRoundDue.class,
+                                       LeaderElectionEvents.PreVoteRetryDue.class);
         var declared = Stream.concat(Arrays.stream(ClusterFsmEvent.class.getDeclaredClasses()),
                                      Arrays.stream(LeaderElectionEvents.class.getDeclaredClasses()))
                              .filter(Class::isRecord)
@@ -673,6 +681,11 @@ class ViewApplicationTableTest {
     @Test
     void item6_localTick_onAnEmptyView_reschedulesAndElectsWhenAViewAppears() {
         localNode(StartState.ELECTING, Option::none, TimeSpan.timeSpan(20).millis());
+        // the Fsm runs no entry hook for its initial state: enter it on the drainer, with the initial entry's lifetime
+        OnDrainer.run(node.ctx, () -> node.ctx.current()
+                                              .onEntry(node.harness.fsm()
+                                                                   .entered()
+                                                                   .lifetime()));
         node.ctx.applyTopology(new ClusterFsmEvent.NodeGone(N1, List.of(), 2L));
 
         OnDrainer.dispatch(node.harness, new ElectionTick());

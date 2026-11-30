@@ -26,25 +26,23 @@ import org.pragmatica.statemachine.FsmObserver;
 /// Factory for the leader-election FSM. Builds the Fsm with a constructor-driven initial-state
 /// factory: the factory receives the partially-constructed Fsm, creates the shared
 /// [`LeaderElectionContext`] (which in turn builds every per-FSM state singleton), captures the
-/// context in an `AtomicReference` holder for the caller, and returns the `Dormant` initial state.
+/// context in an `AtomicReference` holder for the caller, and returns the `Dormant` initial state. Every factory returns
+/// the [LeaderWiring] of the built election (#3846): the context and the one granted [LeaderInbound] stay in the package,
+/// the owner reaches them only through `LeaderWiring#start`.
 ///
 /// No dispatcher thread: `Fsm.dispatch` runs on the thread draining the node's serial executor (#3587,
-/// [`LeaderElectionContext#serially`]), which every leader-election event of the node enters; a direct `Fsm.dispatch`
+/// [`LeaderInbound#serially`]), which every leader-election event of the node enters; a direct `Fsm.dispatch`
 /// (tests only) runs on the caller's thread.
 public final class LeaderElectionFsm {
-    /// Pair of the built Fsm and its context. Returned together so the factory caller (the
-    /// `LeaderManager` builder) can wire both into the final `LeaderManager` record.
-    public record FsmWithContext(Fsm<LeaderElectionState, ClusterFsmEvent> fsm, LeaderElectionContext context) {}
-
     private LeaderElectionFsm() {}
 
-    public static FsmWithContext leaderElectionFsm(NodeId self,
-                                                   Option<LeaderProposalHandler> proposalHandler,
-                                                   List<NodeId> expectedCluster,
-                                                   MessageRouter router,
-                                                   TimeSpan proposalRetryDelay,
-                                                   TimeSpan baseElectionDelay,
-                                                   TimeSpan perRankDelay) {
+    public static LeaderWiring leaderElectionFsm(NodeId self,
+                                                 Option<LeaderProposalHandler> proposalHandler,
+                                                 List<NodeId> expectedCluster,
+                                                 MessageRouter router,
+                                                 TimeSpan proposalRetryDelay,
+                                                 TimeSpan baseElectionDelay,
+                                                 TimeSpan perRankDelay) {
         return leaderElectionFsm(self,
                                  proposalHandler,
                                  expectedCluster,
@@ -53,18 +51,18 @@ public final class LeaderElectionFsm {
                                  baseElectionDelay,
                                  perRankDelay,
                                  FsmObserver.noop(),
-                                 LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                                 LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER);
+                                 LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                 LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER);
     }
 
-    public static FsmWithContext leaderElectionFsm(NodeId self,
-                                                   Option<LeaderProposalHandler> proposalHandler,
-                                                   List<NodeId> expectedCluster,
-                                                   MessageRouter router,
-                                                   TimeSpan proposalRetryDelay,
-                                                   TimeSpan baseElectionDelay,
-                                                   TimeSpan perRankDelay,
-                                                   FsmObserver<LeaderElectionState, ClusterFsmEvent> observer) {
+    static LeaderWiring leaderElectionFsm(NodeId self,
+                                          Option<LeaderProposalHandler> proposalHandler,
+                                          List<NodeId> expectedCluster,
+                                          MessageRouter router,
+                                          TimeSpan proposalRetryDelay,
+                                          TimeSpan baseElectionDelay,
+                                          TimeSpan perRankDelay,
+                                          FsmObserver<LeaderElectionState, ClusterFsmEvent> observer) {
         return leaderElectionFsm(self,
                                  proposalHandler,
                                  expectedCluster,
@@ -73,19 +71,19 @@ public final class LeaderElectionFsm {
                                  baseElectionDelay,
                                  perRankDelay,
                                  observer,
-                                 LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                                 LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER);
+                                 LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                 LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER);
     }
 
-    public static FsmWithContext leaderElectionFsm(NodeId self,
-                                                   Option<LeaderProposalHandler> proposalHandler,
-                                                   List<NodeId> expectedCluster,
-                                                   MessageRouter router,
-                                                   TimeSpan proposalRetryDelay,
-                                                   TimeSpan baseElectionDelay,
-                                                   TimeSpan perRankDelay,
-                                                   FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
-                                                   Supplier<Long> rabiaTermSupplier) {
+    static LeaderWiring leaderElectionFsm(NodeId self,
+                                          Option<LeaderProposalHandler> proposalHandler,
+                                          List<NodeId> expectedCluster,
+                                          MessageRouter router,
+                                          TimeSpan proposalRetryDelay,
+                                          TimeSpan baseElectionDelay,
+                                          TimeSpan perRankDelay,
+                                          FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
+                                          Supplier<Long> rabiaTermSupplier) {
         return leaderElectionFsm(self,
                                  proposalHandler,
                                  expectedCluster,
@@ -95,22 +93,22 @@ public final class LeaderElectionFsm {
                                  perRankDelay,
                                  observer,
                                  rabiaTermSupplier,
-                                 LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER);
+                                 LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER);
     }
 
     /// Factory accepting rabia-term + consensus-readiness suppliers; defaults the KV-leader
     /// supplier to `Option.none()`. Existing callers (and tests) that don't need the pull-from-KV
     /// path stay on this overload.
-    public static FsmWithContext leaderElectionFsm(NodeId self,
-                                                   Option<LeaderProposalHandler> proposalHandler,
-                                                   List<NodeId> expectedCluster,
-                                                   MessageRouter router,
-                                                   TimeSpan proposalRetryDelay,
-                                                   TimeSpan baseElectionDelay,
-                                                   TimeSpan perRankDelay,
-                                                   FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
-                                                   Supplier<Long> rabiaTermSupplier,
-                                                   Supplier<Boolean> consensusReadySupplier) {
+    static LeaderWiring leaderElectionFsm(NodeId self,
+                                          Option<LeaderProposalHandler> proposalHandler,
+                                          List<NodeId> expectedCluster,
+                                          MessageRouter router,
+                                          TimeSpan proposalRetryDelay,
+                                          TimeSpan baseElectionDelay,
+                                          TimeSpan perRankDelay,
+                                          FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
+                                          Supplier<Long> rabiaTermSupplier,
+                                          Supplier<Boolean> consensusReadySupplier) {
         return leaderElectionFsm(self,
                                  proposalHandler,
                                  expectedCluster,
@@ -121,7 +119,7 @@ public final class LeaderElectionFsm {
                                  observer,
                                  rabiaTermSupplier,
                                  consensusReadySupplier,
-                                 LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                                 LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Full-arity factory accepting all injectable suppliers including the cluster KV-Store
@@ -131,17 +129,17 @@ public final class LeaderElectionFsm {
     ///     (pull-side: cluster's source-of-truth leader read)
     /// Together they make the FSM pull-and-push on every `Electing`/`ReElecting` entry + tick:
     /// the FSM never gets stuck waiting for a notification that already fired (or never will).
-    public static FsmWithContext leaderElectionFsm(NodeId self,
-                                                   Option<LeaderProposalHandler> proposalHandler,
-                                                   List<NodeId> expectedCluster,
-                                                   MessageRouter router,
-                                                   TimeSpan proposalRetryDelay,
-                                                   TimeSpan baseElectionDelay,
-                                                   TimeSpan perRankDelay,
-                                                   FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
-                                                   Supplier<Long> rabiaTermSupplier,
-                                                   Supplier<Boolean> consensusReadySupplier,
-                                                   Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier) {
+    static LeaderWiring leaderElectionFsm(NodeId self,
+                                          Option<LeaderProposalHandler> proposalHandler,
+                                          List<NodeId> expectedCluster,
+                                          MessageRouter router,
+                                          TimeSpan proposalRetryDelay,
+                                          TimeSpan baseElectionDelay,
+                                          TimeSpan perRankDelay,
+                                          FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
+                                          Supplier<Long> rabiaTermSupplier,
+                                          Supplier<Boolean> consensusReadySupplier,
+                                          Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier) {
         return leaderElectionFsm(self,
                                  proposalHandler,
                                  expectedCluster,
@@ -153,25 +151,149 @@ public final class LeaderElectionFsm {
                                  rabiaTermSupplier,
                                  consensusReadySupplier,
                                  currentLeaderFromKvSupplier,
-                                 LeaderElectionContext.DEFAULT_LEADER_PING_FRESH_FN);
+                                 LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
     }
 
     /// Full-arity factory adding the leader-acting lease predicate consulted by
     /// [`LeaderElectionState.Led`]. Production wiring backs it with the follower's observed
     /// leader-ping freshness (`ClusterSyncCollector::hasAuthoritativeReadiness`); callers that
     /// don't wire a freshness signal stay on the prior overload (lease-neutral default).
-    public static FsmWithContext leaderElectionFsm(NodeId self,
-                                                   Option<LeaderProposalHandler> proposalHandler,
-                                                   List<NodeId> expectedCluster,
-                                                   MessageRouter router,
-                                                   TimeSpan proposalRetryDelay,
-                                                   TimeSpan baseElectionDelay,
-                                                   TimeSpan perRankDelay,
-                                                   FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
-                                                   Supplier<Long> rabiaTermSupplier,
-                                                   Supplier<Boolean> consensusReadySupplier,
-                                                   Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
-                                                   Predicate<NodeId> leaderPingFreshFn) {
+    static LeaderWiring leaderElectionFsm(NodeId self,
+                                          Option<LeaderProposalHandler> proposalHandler,
+                                          List<NodeId> expectedCluster,
+                                          MessageRouter router,
+                                          TimeSpan proposalRetryDelay,
+                                          TimeSpan baseElectionDelay,
+                                          TimeSpan perRankDelay,
+                                          FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
+                                          Supplier<Long> rabiaTermSupplier,
+                                          Supplier<Boolean> consensusReadySupplier,
+                                          Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
+                                          Predicate<NodeId> leaderPingFreshFn) {
+        var ctx = context(self,
+                          proposalHandler,
+                          expectedCluster,
+                          router,
+                          proposalRetryDelay,
+                          baseElectionDelay,
+                          perRankDelay,
+                          observer,
+                          rabiaTermSupplier,
+                          consensusReadySupplier,
+                          currentLeaderFromKvSupplier,
+                          leaderPingFreshFn);
+
+        return LeaderWiring.leaderWiring(ctx, LeaderInbound.leaderInbound(ctx));
+    }
+
+    /// Observer-free twin of the overload taking rabia-term supplier (#3846 S7): the same election with no
+    /// Fsm observer, so a caller outside the package never names `FsmObserver`. The observer forms are package-private.
+    public static LeaderWiring leaderElectionFsm(NodeId self,
+                                                 Option<LeaderProposalHandler> proposalHandler,
+                                                 List<NodeId> expectedCluster,
+                                                 MessageRouter router,
+                                                 TimeSpan proposalRetryDelay,
+                                                 TimeSpan baseElectionDelay,
+                                                 TimeSpan perRankDelay,
+                                                 Supplier<Long> rabiaTermSupplier) {
+        return leaderElectionFsm(self,
+                                 proposalHandler,
+                                 expectedCluster,
+                                 router,
+                                 proposalRetryDelay,
+                                 baseElectionDelay,
+                                 perRankDelay,
+                                 FsmObserver.noop(),
+                                 rabiaTermSupplier);
+    }
+
+    /// Observer-free twin of the overload taking rabia-term and consensus-readiness suppliers (#3846 S7): the same election with no
+    /// Fsm observer, so a caller outside the package never names `FsmObserver`. The observer forms are package-private.
+    public static LeaderWiring leaderElectionFsm(NodeId self,
+                                                 Option<LeaderProposalHandler> proposalHandler,
+                                                 List<NodeId> expectedCluster,
+                                                 MessageRouter router,
+                                                 TimeSpan proposalRetryDelay,
+                                                 TimeSpan baseElectionDelay,
+                                                 TimeSpan perRankDelay,
+                                                 Supplier<Long> rabiaTermSupplier,
+                                                 Supplier<Boolean> consensusReadySupplier) {
+        return leaderElectionFsm(self,
+                                 proposalHandler,
+                                 expectedCluster,
+                                 router,
+                                 proposalRetryDelay,
+                                 baseElectionDelay,
+                                 perRankDelay,
+                                 FsmObserver.noop(),
+                                 rabiaTermSupplier,
+                                 consensusReadySupplier);
+    }
+
+    /// Observer-free twin of the overload taking rabia-term, consensus-readiness and KV-leader suppliers (#3846 S7): the same election with no
+    /// Fsm observer, so a caller outside the package never names `FsmObserver`. The observer forms are package-private.
+    public static LeaderWiring leaderElectionFsm(NodeId self,
+                                                 Option<LeaderProposalHandler> proposalHandler,
+                                                 List<NodeId> expectedCluster,
+                                                 MessageRouter router,
+                                                 TimeSpan proposalRetryDelay,
+                                                 TimeSpan baseElectionDelay,
+                                                 TimeSpan perRankDelay,
+                                                 Supplier<Long> rabiaTermSupplier,
+                                                 Supplier<Boolean> consensusReadySupplier,
+                                                 Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier) {
+        return leaderElectionFsm(self,
+                                 proposalHandler,
+                                 expectedCluster,
+                                 router,
+                                 proposalRetryDelay,
+                                 baseElectionDelay,
+                                 perRankDelay,
+                                 FsmObserver.noop(),
+                                 rabiaTermSupplier,
+                                 consensusReadySupplier,
+                                 currentLeaderFromKvSupplier);
+    }
+
+    /// Observer-free twin of the overload taking all injectable suppliers and the leader-ping freshness predicate (#3846 S7): the same election with no
+    /// Fsm observer, so a caller outside the package never names `FsmObserver`. The observer forms are package-private.
+    public static LeaderWiring leaderElectionFsm(NodeId self,
+                                                 Option<LeaderProposalHandler> proposalHandler,
+                                                 List<NodeId> expectedCluster,
+                                                 MessageRouter router,
+                                                 TimeSpan proposalRetryDelay,
+                                                 TimeSpan baseElectionDelay,
+                                                 TimeSpan perRankDelay,
+                                                 Supplier<Long> rabiaTermSupplier,
+                                                 Supplier<Boolean> consensusReadySupplier,
+                                                 Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
+                                                 Predicate<NodeId> leaderPingFreshFn) {
+        return leaderElectionFsm(self,
+                                 proposalHandler,
+                                 expectedCluster,
+                                 router,
+                                 proposalRetryDelay,
+                                 baseElectionDelay,
+                                 perRankDelay,
+                                 FsmObserver.noop(),
+                                 rabiaTermSupplier,
+                                 consensusReadySupplier,
+                                 currentLeaderFromKvSupplier,
+                                 leaderPingFreshFn);
+    }
+
+    private static LeaderElectionContext context(NodeId self,
+                                                 Option<LeaderProposalHandler> proposalHandler,
+                                                 List<NodeId> expectedCluster,
+                                                 MessageRouter router,
+                                                 TimeSpan proposalRetryDelay,
+                                                 TimeSpan baseElectionDelay,
+                                                 TimeSpan perRankDelay,
+                                                 FsmObserver<LeaderElectionState, ClusterFsmEvent> observer,
+                                                 Supplier<Long> rabiaTermSupplier,
+                                                 Supplier<Boolean> consensusReadySupplier,
+                                                 Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
+                                                 Predicate<NodeId> leaderPingFreshFn) {
         var ctxHolder = new AtomicReference<LeaderElectionContext>();
         var timeout = LeaderElectionContext.proposalTimeoutFor(proposalRetryDelay);
         Function<Fsm<LeaderElectionState, ClusterFsmEvent>, LeaderElectionState> initialStateFactory = f -> buildContextAndInitialState(ctxHolder,
@@ -188,9 +310,10 @@ public final class LeaderElectionFsm {
                                                                                                                                         consensusReadySupplier,
                                                                                                                                         currentLeaderFromKvSupplier,
                                                                                                                                         leaderPingFreshFn);
-        var fsm = Fsm.fsm("leader-election", self.id(), initialStateFactory, observer);
+        // Building the Fsm runs the initial-state factory, which creates the context into the holder.
+        Fsm.fsm("leader-election", self.id(), initialStateFactory, observer);
 
-        return new FsmWithContext(fsm, ctxHolder.get());
+        return ctxHolder.get();
     }
 
     private static LeaderElectionState buildContextAndInitialState(AtomicReference<LeaderElectionContext> ctxHolder,
@@ -216,14 +339,14 @@ public final class LeaderElectionFsm {
                                             baseElectionDelay,
                                             perRankDelay,
                                             proposalTimeout,
-                                            LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                            LeaderElectionContext.DEFAULT_JITTER_SOURCE,
+                                            LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                            LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
                                             rabiaTermSupplier,
                                             consensusReadySupplier,
                                             currentLeaderFromKvSupplier,
-                                            LeaderElectionContext.DEFAULT_KV_SYNC_GRACE_DELAY,
-                                            LeaderElectionContext.DEFAULT_PEER_OBSERVATION_INTERVAL,
-                                            LeaderElectionContext.DEFAULT_LEADER_LEASE_CHECK_INTERVAL,
+                                            LeaderElectionDefaults.DEFAULT_KV_SYNC_GRACE_DELAY,
+                                            LeaderElectionDefaults.DEFAULT_PEER_OBSERVATION_INTERVAL,
+                                            LeaderElectionDefaults.DEFAULT_LEADER_LEASE_CHECK_INTERVAL,
                                             leaderPingFreshFn);
 
         ctxHolder.set(ctx);

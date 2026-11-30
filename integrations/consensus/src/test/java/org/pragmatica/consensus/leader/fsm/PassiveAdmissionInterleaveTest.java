@@ -7,6 +7,8 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.pragmatica.consensus.NodeId;
@@ -148,7 +150,7 @@ class PassiveAdmissionInterleaveTest {
                                                                                                   router,
                                                                                                   kvLeader).dormant());
         var ctx = ((LeaderElectionState) harness.state()).ctx();
-        var manager = new FsmBackedLeaderManager(ctx.fsm(), ctx, false);
+        var manager = LeaderInboundForTest.manager(ctx, false);
 
         manager.installPassiveCoreDirectory(CORES);
         manager.peerJoined(new PeerJoined(LEADER, List.of(SELF, LEADER, OTHER), ObservationSource.QUIC, 1));
@@ -167,9 +169,9 @@ class PassiveAdmissionInterleaveTest {
         LeaderProposalHandler neverSettling = (_, _) -> Promise.promise();
 
         return new LeaderElectionContext(fsm, SELF, Option.some(neverSettling), CORES, router, LONG, LONG, LONG, LONG,
-                                         LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          () -> true, kvLeader::get, LONG, LONG);
     }
 }

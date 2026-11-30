@@ -30,6 +30,10 @@ public interface FsmObserver<S, E> {
     /// the side-effect layer and must not conflate with truly-dropped events in dashboards.
     default void onHandled(FsmTags tags, S state, E event) {}
 
+    /// Fired when a step is refused at its start because its origin is no longer current (the entry that produced the
+    /// event has ended): no handler ran and the event is dropped.
+    default void onStaleStep(FsmTags tags, E event) {}
+
     /// No-op observer. Returned from [`#noop`].
     @SuppressWarnings("rawtypes")
     FsmObserver NOOP = new FsmObserver() {
@@ -48,6 +52,10 @@ public interface FsmObserver<S, E> {
         @Override
         @Contract
         public void onHandled(FsmTags tags, Object state, Object event) {}
+
+        @Override
+        @Contract
+        public void onStaleStep(FsmTags tags, Object event) {}
     };
 
     @SuppressWarnings("unchecked")

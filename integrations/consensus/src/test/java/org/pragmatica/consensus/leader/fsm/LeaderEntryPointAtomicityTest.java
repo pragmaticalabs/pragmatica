@@ -6,6 +6,10 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.contextOf;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.quorumSequenceOf;
+
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -68,6 +72,11 @@ class LeaderEntryPointAtomicityTest {
 
     private final List<Object> observed = new CopyOnWriteArrayList<>();
     private final List<Object> sent = new CopyOnWriteArrayList<>();
+
+    /// The handle of the fixture's current entry (A13, #3846): the `Led` entry's handle a pre-vote episode keeps, here the
+    /// initial entry's, which is the Fsm's current one. Set by [#manager]; read by the static `prepare` step [#suspectPeer],
+    /// which a static case table cannot reach through `this`. The tests of one class run one at a time.
+    private static volatile LeaderElectionContext.EpisodeHandle currentEntry;
 
     enum Fixture {
         DORMANT,
@@ -178,7 +187,7 @@ class LeaderEntryPointAtomicityTest {
                                         LeaderEntryPointAtomicityTest::nothing,
                                         LeaderEntryPointAtomicityTest::observeNewerClusterState,
                                         manager -> manager.watchClusterState(ClusterStateNotification.passive()),
-                                        ctx -> ctx.quorumSequence().get(),
+                                        ctx -> quorumSequenceOf(ctx).get(),
                                         ClusterFsmEvent.QuorumDisappeared.class::isInstance,
                                         Option.none())));
     }
@@ -191,7 +200,7 @@ class LeaderEntryPointAtomicityTest {
     @MethodSource("entryPoints")
     void entryPoint_checkThenAct_isOneTaskOfTheSerialOrder(String name, Case testCase) throws InterruptedException {
         var manager = manager(testCase.fixture());
-        var ctx = manager.context();
+        var ctx = contextOf(manager);
 
         testCase.prepare().accept(ctx);
         observed.clear();
@@ -199,7 +208,7 @@ class LeaderEntryPointAtomicityTest {
         var ownedBefore = testCase.owned().apply(ctx);
         var held = holdDrainer(ctx);
 
-        ctx.serially(() -> testCase.change().accept(ctx));
+        inbound(ctx).serially(() -> testCase.change().accept(ctx));
         testCase.call().accept(manager);
         assertThat(outcome()).as("%s acted on the caller's thread while another thread held the serial executor", name)
                              .isEmpty();
@@ -207,7 +216,7 @@ class LeaderEntryPointAtomicityTest {
                                                    name)
                                                .isEqualTo(ownedBefore);
         held.release();
-        ctx.serially(LeaderEntryPointAtomicityTest::nothing);
+        inbound(ctx).serially(LeaderEntryPointAtomicityTest::nothing);
         assertThat(outcome()).as("%s acted on the state read before the queued task ran: its check and its act are not "
                                  + "one task",
                                  name)
@@ -235,12 +244,12 @@ class LeaderEntryPointAtomicityTest {
     private static void suspectPeer(LeaderElectionContext ctx) {
         ctx.enablePreVote(LONG);
         ctx.preVote()
-           .onPresent(preVote -> preVote.suspect(PEER));
+           .onPresent(preVote -> preVote.suspect(PEER, currentEntry));
     }
 
     /// A newer cluster-state notification observed first: the entry point's own notification is then stale.
     private static void observeNewerClusterState(LeaderElectionContext ctx) {
-        new ClusterStateNotification(ClusterStateNotification.State.ACTIVE, Long.MAX_VALUE).advanceSequence(ctx.quorumSequence());
+        new ClusterStateNotification(ClusterStateNotification.State.ACTIVE, Long.MAX_VALUE).advanceSequence(quorumSequenceOf(ctx));
     }
 
     private static void nothing(LeaderElectionContext ctx) {}
@@ -281,7 +290,7 @@ class LeaderEntryPointAtomicityTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var holder = Thread.ofPlatform()
-                           .start(() -> ctx.serially(() -> block(entered, release)));
+                           .start(() -> inbound(ctx).serially(() -> block(entered, release)));
 
         assertThat(entered.await(10, TimeUnit.SECONDS)).as("instrument: the holder owns the drainer")
                                                        .isTrue();
@@ -308,7 +317,11 @@ class LeaderEntryPointAtomicityTest {
                                                                  f -> initial(context(f, router), fixture),
                                                                  recorder());
 
-        return new FsmBackedLeaderManager(fsm, fsm.current().ctx(), fixture == Fixture.LOCAL_DORMANT);
+        currentEntry = fsm.current()
+                   .ctx()
+                   .entryEpisode(fsm.entered().lifetime());
+
+        return LeaderInboundForTest.manager(fsm.current().ctx(), fixture == Fixture.LOCAL_DORMANT);
     }
 
     /// The initial state is set without an `onEnter` (`Fsm#fsm`), so `Electing` arms no timer: it only gives the
@@ -356,9 +369,9 @@ class LeaderEntryPointAtomicityTest {
                                          LONG,
                                          LONG,
                                          LONG,
-                                         LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          () -> true,
                                          kvLeader::get,
                                          LONG,

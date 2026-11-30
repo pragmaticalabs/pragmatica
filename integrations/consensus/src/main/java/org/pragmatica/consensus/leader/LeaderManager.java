@@ -7,6 +7,7 @@
 package org.pragmatica.consensus.leader;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -14,11 +15,13 @@ import java.util.function.Supplier;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmRouter;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionContext;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionState;
+import org.pragmatica.consensus.leader.fsm.LeaderInbound;
+import org.pragmatica.consensus.leader.fsm.LeaderView;
+import org.pragmatica.consensus.leader.fsm.LeaderWiring;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteRequest;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteResponse;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
@@ -36,8 +39,6 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.messaging.MessageRouter;
-import org.pragmatica.statemachine.Fsm;
-import org.pragmatica.statemachine.FsmObserver;
 import org.pragmatica.utility.react.ReactExecutor;
 
 
@@ -185,12 +186,12 @@ public interface LeaderManager {
                      router,
                      Option.none(),
                      List.of(),
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     static LeaderManager leaderManager(NodeId self, MessageRouter router, LeaderProposalHandler proposalHandler) {
@@ -198,12 +199,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      List.of(),
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     static LeaderManager leaderManager(NodeId self,
@@ -214,12 +215,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     static LeaderManager leaderManager(NodeId self,
@@ -236,9 +237,9 @@ public interface LeaderManager {
                      proposalRetryDelay,
                      baseElectionDelay,
                      perRankDelay,
-                     LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Factory accepting the `rabiaTermSupplier` consumed by [`#currentLeaderEpoch`]. The
@@ -254,12 +255,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                      rabiaTermSupplier,
-                     LeaderElectionContext.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Factory accepting rabia-term + consensus-readiness suppliers; defaults the KV-leader
@@ -275,12 +276,12 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                      rabiaTermSupplier,
                      consensusReadySupplier,
-                     LeaderElectionContext.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Full-arity factory accepting all injectable suppliers including the cluster KV-Store
@@ -302,9 +303,9 @@ public interface LeaderManager {
                      router,
                      Option.some(proposalHandler),
                      expectedCluster,
-                     LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                      rabiaTermSupplier,
                      consensusReadySupplier,
                      currentLeaderFromKvSupplier);
@@ -328,9 +329,9 @@ public interface LeaderManager {
                               router,
                               Option.some(proposalHandler),
                               expectedCluster,
-                              LeaderElectionContext.DEFAULT_PROPOSAL_RETRY_DELAY,
-                              LeaderElectionContext.DEFAULT_BASE_ELECTION_DELAY,
-                              LeaderElectionContext.DEFAULT_PER_RANK_DELAY,
+                              LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                              LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                              LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
                               rabiaTermSupplier,
                               consensusReadySupplier,
                               currentLeaderFromKvSupplier,
@@ -357,7 +358,7 @@ public interface LeaderManager {
                               rabiaTermSupplier,
                               consensusReadySupplier,
                               currentLeaderFromKvSupplier,
-                              LeaderElectionContext.DEFAULT_LEADER_PING_FRESH_FN);
+                              LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
     }
 
     private static LeaderManager buildWithLease(NodeId self,
@@ -371,99 +372,120 @@ public interface LeaderManager {
                                                 Supplier<Boolean> consensusReadySupplier,
                                                 Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier,
                                                 Predicate<NodeId> leaderPingFreshFn) {
-        var built = LeaderElectionFsm.leaderElectionFsm(self,
-                                                        proposalHandler,
-                                                        expectedCluster,
-                                                        router,
-                                                        proposalRetryDelay,
-                                                        baseElectionDelay,
-                                                        perRankDelay,
-                                                        FsmObserver.noop(),
-                                                        rabiaTermSupplier,
-                                                        consensusReadySupplier,
-                                                        currentLeaderFromKvSupplier,
-                                                        leaderPingFreshFn);
+        var wiring = LeaderElectionFsm.leaderElectionFsm(self,
+                                                         proposalHandler,
+                                                         expectedCluster,
+                                                         router,
+                                                         proposalRetryDelay,
+                                                         baseElectionDelay,
+                                                         perRankDelay,
+                                                         rabiaTermSupplier,
+                                                         consensusReadySupplier,
+                                                         currentLeaderFromKvSupplier,
+                                                         leaderPingFreshFn);
 
-        return new FsmBackedLeaderManager(built.fsm(), built.context(), proposalHandler.isEmpty());
+        return FsmBackedLeaderManager.fsmBackedLeaderManager(wiring, proposalHandler.isEmpty());
     }
 
     /// FSM-backed implementation. `localMode=true` means no consensus; we synthesize
     /// `LeaderCommitted` events locally to drive the FSM.
     ///
     /// #3587: every entry point that delivers a leader-election event, or reads and writes election state on the way to
-    /// one, enters the node's one serial executor ([LeaderElectionContext#serially], [LeaderElectionContext#submit]), as
+    /// one, enters the node's one serial executor ([LeaderInbound#serially], [LeaderInbound#submit]), as
     /// the FSM's own timers and proposal completions do: every event of the node is handled in one total order, so a
     /// handler's check-then-act is atomic against every other event. A call made while another thread is draining
     /// returns before its event is handled. The install-time wiring (`install*`, `enableLeaderPreVote`) and the reads
     /// (`leader`, `isLeader`, `currentLeaderEpoch`, `replaying`) are not events and stay on the caller's thread.
-    /// `stop` handles every earlier event, then `Shutdown`, and rejects every later one ([LeaderElectionContext#stop]).
-    record FsmBackedLeaderManager(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
-                                  LeaderElectionContext context,
-                                  boolean localMode) implements LeaderManager {
+    /// `stop` handles every earlier event, then `Shutdown`, and rejects every later one ([LeaderInbound#stop]).
+    ///
+    /// The manager never holds the Fsm or the context (#3846): it reads state through [LeaderView], writes through
+    /// [LeaderInbound] and wires through [LeaderWiring], and it has no accessor for any of them or for the mode, so a
+    /// test cannot reach the node's order through it.
+    final class FsmBackedLeaderManager implements LeaderManager {
+        private final LeaderWiring wiring;
+        private final LeaderView view;
+        private final LeaderInbound inbound;
+        private final boolean localMode;
+        /// The cluster-state sequence fence of `watchClusterState`: not leader state, so it lives here (#3846 S9).
+        private final AtomicLong quorumSequence = new AtomicLong(0);
+
+        private FsmBackedLeaderManager(LeaderWiring wiring, LeaderView view, LeaderInbound inbound, boolean localMode) {
+            this.wiring = wiring;
+            this.view = view;
+            this.inbound = inbound;
+            this.localMode = localMode;
+        }
+
+        public static FsmBackedLeaderManager fsmBackedLeaderManager(LeaderWiring wiring, boolean localMode) {
+            var runtime = wiring.start();
+
+            return new FsmBackedLeaderManager(wiring, runtime.view(), runtime.inbound(), localMode);
+        }
+
         @Override
         public org.pragmatica.lang.Unit installReactExecutor(ReactExecutor executor) {
-            return context.installReactExecutor(executor);
+            return wiring.installReactExecutor(executor);
         }
 
         @Override
         public org.pragmatica.lang.Unit installReplaySource(BooleanSupplier replaying) {
-            return context.installReplaySource(replaying);
+            return wiring.installReplaySource(replaying);
         }
 
         @Override
         public boolean replaying() {
-            return context.replaying();
+            return view.replaying();
         }
 
         @Override
         public org.pragmatica.lang.Unit installVoterConfiguration(org.pragmatica.consensus.rabia.VoterConfiguration configuration) {
-            context.serially(() -> applyVoterConfiguration(configuration));
+            inbound.serially(() -> applyVoterConfiguration(configuration));
 
             return org.pragmatica.lang.Unit.unit();
         }
 
         private void applyVoterConfiguration(VoterConfiguration configuration) {
-            if (configuration.contains(context.self())) {
+            if (configuration.contains(view.self())) {
                 installLeaderEligibility(configuration.members());
-                context.submit(new LeaderElectionEvents.VoterReadmitted());
+                inbound.submit(new LeaderElectionEvents.VoterReadmitted());
             } else {
-                context.submit(new LeaderElectionEvents.PassiveDirectory(configuration.members()));
+                inbound.submit(new LeaderElectionEvents.PassiveDirectory(configuration.members()));
             }
         }
 
         @Override
         public org.pragmatica.lang.Unit installPassiveCoreDirectory(List<NodeId> members) {
-            context.submit(new LeaderElectionEvents.PassiveDirectory(members));
+            inbound.submit(new LeaderElectionEvents.PassiveDirectory(members));
 
             return org.pragmatica.lang.Unit.unit();
         }
 
         /// A leader that lost eligibility is removed view-free (#3044): no read of the view, no re-dispatched view.
         private void installLeaderEligibility(List<NodeId> members) {
-            var previous = context.currentLeader();
+            var previous = view.currentLeader();
 
-            context.installVoters(members);
-            previous.filter(node -> !context.isEligible(node))
-                    .onPresent(node -> context.submit(new LeaderElectionEvents.PeerRemovedFromView(node)));
+            inbound.votersChanged(members);
+            previous.filter(node -> !view.isEligible(node))
+                    .onPresent(node -> inbound.submit(new LeaderElectionEvents.PeerRemovedFromView(node)));
         }
 
         @Override
         public Unit installKvSyncProgress(Supplier<Boolean> pending) {
-            context.installKvSyncPending(pending);
+            wiring.installKvSyncPending(pending);
 
             return Unit.unit();
         }
 
         @Override
         public Unit installTransportView(Supplier<Option<TransportView>> view) {
-            context.installTransportView(view, LeaderElectionContext.DEFAULT_REASSERT_PERIOD);
+            wiring.installTransportView(view, LeaderElectionDefaults.DEFAULT_REASSERT_PERIOD);
 
             return Unit.unit();
         }
 
         @Override
         public Unit enableLeaderPreVote() {
-            context.enablePreVote();
+            wiring.enablePreVote();
 
             return Unit.unit();
         }
@@ -471,86 +493,86 @@ public interface LeaderManager {
         @Contract
         @Override
         public void leaderPreVoteRequest(LeaderPreVoteRequest request) {
-            context.serially(() -> context.preVote()
-                                          .onPresent(preVote -> preVote.onRequest(request)));
+            inbound.serially(() -> inbound.preVoteRequest(request));
         }
 
         @Contract
         @Override
         public void leaderPreVoteResponse(LeaderPreVoteResponse response) {
-            context.serially(() -> context.preVote()
-                                          .onPresent(preVote -> preVote.onResponse(response)));
+            inbound.serially(() -> inbound.preVoteResponse(response));
         }
 
         @Override
         public Option<NodeId> leader() {
-            return context.currentLeader();
+            return view.currentLeader();
         }
 
         @Override
         public boolean isLeader() {
-            return context.isLeader();
+            return view.isLeader();
         }
 
         @Override
         public Option<Long> currentLeaderEpoch() {
-            return context.isLeader()
-                   ? Option.some(context.rabiaTermSupplier().get())
+            return view.isLeader()
+                   ? Option.some(view.rabiaTermSupplier().get())
                    : Option.none();
         }
 
         @Contract
         @Override
         public void onLeaderCommitted(NodeId leader) {
-            context.serially(() -> commitLeader(leader));
+            inbound.serially(() -> commitLeader(leader));
         }
 
         private void commitLeader(NodeId leader) {
-            if (!context.isEligible(leader)) {
+            if (!view.isEligible(leader)) {
                 return;
             }
 
-            context.submit(new LeaderElectionEvents.LeaderCommitted(leader));
+            inbound.submit(new LeaderElectionEvents.LeaderCommitted(leader));
         }
 
         /// The push of a committed leader with its view sequence enters the node's serial executor (#3587, #3605), the one
         /// every view write also enters; the model step this makes atomic (`P_Push`) is carried by
-        /// `LeaderElectionContext#submit`, where the dispatch is confined to that executor.
+        /// `LeaderInbound#submit`, where the dispatch is confined to that executor.
         @Contract
         @Override
         public void onLeaderCommitted(NodeId leader, long viewSequence) {
-            context.serially(() -> commitLeader(leader, viewSequence));
+            inbound.serially(() -> commitLeader(leader, viewSequence));
         }
 
         private void commitLeader(NodeId leader, long viewSequence) {
-            if (!context.isEligible(leader)) {
+            if (!view.isEligible(leader)) {
                 return;
             }
-
-            context.observeViewSequence(viewSequence);
+            // S9 (#3846 L3b2): every FSM state with a LeaderCommitted arm observes the carried sequence itself; this call stays
+            // for the two states that have no arm (Dormant, whose model row D_Push drops the commit, and Stopped), whose
+            // baseline the push boundary has always advanced. Delete it only with an observation arm in both (ruling).
+            inbound.viewSequenceObserved(viewSequence);
             // Carry the committed sequence on the event so the `Led` swap fence (FIX 2) can reject
             // a later-arriving lower-sequence commit. The sequence-less `onLeaderCommitted(leader)`
             // path (local mode / test stubs) dispatches `LeaderCommitted.NO_SEQUENCE` and bypasses
             // the fence, as before.
-            context.submit(new LeaderElectionEvents.LeaderCommitted(leader, viewSequence));
+            inbound.submit(new LeaderElectionEvents.LeaderCommitted(leader, viewSequence));
         }
 
         @Contract
         @Override
         public void triggerElection() {
-            context.submit(new LeaderElectionEvents.ConsensusReady());
+            inbound.submit(new LeaderElectionEvents.ConsensusReady());
         }
 
         @Contract
         @Override
         public void stop() {
-            context.stop();
+            inbound.stop();
         }
 
         @Contract
         @Override
         public void peerJoined(PeerJoined peerJoined) {
-            context.serially(() -> dispatchView(nodeAdded(peerJoined.nodeId(),
+            inbound.serially(() -> dispatchView(nodeAdded(peerJoined.nodeId(),
                                                           peerJoined.topology(),
                                                           peerJoined.sequence())));
         }
@@ -558,14 +580,14 @@ public interface LeaderManager {
         @Contract
         @Override
         public void peerDisconnected(PeerDisconnected peerDisconnected) {
-            context.serially(() -> disconnectPeer(peerDisconnected));
+            inbound.serially(() -> disconnectPeer(peerDisconnected));
         }
 
         private void disconnectPeer(PeerDisconnected peerDisconnected) {
             var nodeGone = new ClusterFsmEvent.NodeGone(peerDisconnected.nodeId(),
                                                         peerDisconnected.topology()
                                                                         .stream()
-                                                                        .filter(context::isEligible)
+                                                                        .filter(view::isEligible)
                                                                         .toList(),
                                                         peerDisconnected.sequence());
 
@@ -573,7 +595,7 @@ public interface LeaderManager {
         }
 
         private void dispatchView(ClusterFsmEvent.TopologyChange event) {
-            dispatchViewChange(() -> context.applyTopology(event), event);
+            dispatchViewChange(() -> inbound.viewChanged(event), event);
         }
 
         /// Every view change (a sequenced view, a view-free removal) takes this one path. Cluster mode dispatches it.
@@ -586,17 +608,17 @@ public interface LeaderManager {
         /// nothing, so `Led` loses it. A reconnect never takes this path (see [#peerReconnected]): it never elects.
         private void dispatchViewChange(BooleanSupplier applyLocally, ClusterFsmEvent event) {
             if (!localMode) {
-                context.submit(event);
+                inbound.submit(event);
             } else if (applyLocally.getAsBoolean()) {
                 electLocallyIfPossible();
-                context.submit(event);
+                inbound.submit(event);
             }
         }
 
         @Contract
         @Override
         public void peerObservedFaulty(PeerObservedFaulty peerObservedFaulty) {
-            context.serially(() -> removeFaultyPeer(peerObservedFaulty));
+            inbound.serially(() -> removeFaultyPeer(peerObservedFaulty));
         }
 
         private void removeFaultyPeer(PeerObservedFaulty peerObservedFaulty) {
@@ -606,14 +628,13 @@ public interface LeaderManager {
             // storage removes nothing, because a removal is never stale and `Led` loses a leader named failed.
             var nodeId = peerObservedFaulty.nodeId();
 
-            dispatchViewChange(() -> context.removeFromView(nodeId),
-                               new LeaderElectionEvents.PeerRemovedFromView(nodeId));
+            dispatchViewChange(() -> inbound.peerRemoved(nodeId), new LeaderElectionEvents.PeerRemovedFromView(nodeId));
         }
 
         @Contract
         @Override
         public void peerReconnected(PeerReconnected peerReconnected) {
-            context.serially(() -> reconnectPeer(peerReconnected));
+            inbound.serially(() -> reconnectPeer(peerReconnected));
         }
 
         private void reconnectPeer(PeerReconnected peerReconnected) {
@@ -629,27 +650,27 @@ public interface LeaderManager {
             // node. A lower node coming back is not a reason to move the leader; I3's election ticks cover a node that
             // holds no leader.
             if (restoresTheView(peerReconnected.nodeId(), peerReconnected.topology())) {
-                context.submit(nodeAdded(peerReconnected.nodeId(),
+                inbound.submit(nodeAdded(peerReconnected.nodeId(),
                                          peerReconnected.topology(),
                                          peerReconnected.sequence()));
             } else {
-                context.applyTopology(nodeAdded(peerReconnected.nodeId(),
-                                                peerReconnected.topology(),
-                                                peerReconnected.sequence()));
+                inbound.viewChanged(nodeAdded(peerReconnected.nodeId(),
+                                              peerReconnected.topology(),
+                                              peerReconnected.sequence()));
             }
         }
 
         private boolean restoresTheView(NodeId nodeId, List<NodeId> topology) {
-            var stored = context.currentTopology();
-            var eligibleView = topology.stream().filter(context::isEligible).sorted().toList();
-            var peerMissing = context.isEligible(nodeId) && !stored.contains(nodeId);
+            var stored = view.currentTopology();
+            var eligibleView = topology.stream().filter(view::isEligible).sorted().toList();
+            var peerMissing = view.isEligible(nodeId) && !stored.contains(nodeId);
 
             return peerMissing || !stored.equals(eligibleView);
         }
 
         private ClusterFsmEvent.NodeAdded nodeAdded(NodeId nodeId, List<NodeId> topology, long sequence) {
             return new ClusterFsmEvent.NodeAdded(nodeId,
-                                                 topology.stream().filter(context::isEligible).toList(),
+                                                 topology.stream().filter(view::isEligible).toList(),
                                                  sequence);
         }
 
@@ -657,30 +678,30 @@ public interface LeaderManager {
         @Override
         public void selfShutdown(SelfShutdown selfShutdown) {
             // Self-shutdown is not a cluster decision — local view collapsing.
-            context.submit(new ClusterFsmEvent.QuorumDisappeared());
+            inbound.submit(new ClusterFsmEvent.QuorumDisappeared());
         }
 
         @Contract
         @Override
         public void watchClusterState(ClusterStateNotification clusterState) {
-            context.serially(() -> applyClusterState(clusterState));
+            inbound.serially(() -> applyClusterState(clusterState));
         }
 
         private void applyClusterState(ClusterStateNotification clusterState) {
-            if (!clusterState.advanceSequence(context.quorumSequence())) {
+            if (!clusterState.advanceSequence(quorumSequence)) {
                 return;
             }
 
             switch (clusterState.state()) {
                 case ACTIVE -> onClusterActive();
-                case PASSIVE -> context.submit(new ClusterFsmEvent.QuorumDisappeared());
+                case PASSIVE -> inbound.submit(new ClusterFsmEvent.QuorumDisappeared());
             }
         }
 
         private void onClusterActive() {
-            context.submit(new ClusterFsmEvent.QuorumEstablished());
+            inbound.submit(new ClusterFsmEvent.QuorumEstablished());
             if (localMode) {
-                context.submit(new LeaderElectionEvents.ConsensusReady());
+                inbound.submit(new LeaderElectionEvents.ConsensusReady());
                 electLocallyIfPossible();
             }
         }
@@ -688,8 +709,8 @@ public interface LeaderManager {
         /// No external FSM-state read here: each state's handler ignores or logs a `LeaderCommitted` that does not fit
         /// it. An empty applied view has no candidate and commits nothing (I1: it is the view, not the one it replaced).
         private void electLocallyIfPossible() {
-            context.localLeaderCandidate()
-                   .onPresent(leader -> context.submit(new LeaderElectionEvents.LeaderCommitted(leader)));
+            view.localLeaderCandidate()
+                .onPresent(leader -> inbound.submit(new LeaderElectionEvents.LeaderCommitted(leader)));
         }
     }
 }

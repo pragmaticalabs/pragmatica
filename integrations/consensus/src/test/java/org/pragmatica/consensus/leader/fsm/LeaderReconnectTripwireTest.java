@@ -10,6 +10,8 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -91,9 +93,9 @@ class LeaderReconnectTripwireTest {
                                                         LONG,
                                                         LONG,
                                                         LONG,
-                                                        LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                         () -> true,
                                                         Option::none,
                                                         LONG,
@@ -108,7 +110,7 @@ class LeaderReconnectTripwireTest {
             ctx = holder.get();
             ctx.enablePreVote(LONG);
             router.addRoute(Send.class, (Consumer<Send>) _ -> sends.incrementAndGet());
-            manager = new FsmBackedLeaderManager(harness.fsm(), ctx, false);
+            manager = LeaderInboundForTest.manager(ctx, false);
             harness.dispatch(new ClusterFsmEvent.QuorumEstablished());
             harness.dispatch(new ClusterFsmEvent.NodeAdded(N2, ALL, seq()));
             harness.dispatch(new ConsensusReady());

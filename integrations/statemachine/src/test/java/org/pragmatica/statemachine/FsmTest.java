@@ -575,14 +575,14 @@ class FsmTest {
                 case DoorEvent.Open _ when name.equals("CLOSED") -> tx.transitionTo(ctx.open);
                 case DoorEvent.Close _ when name.equals("OPEN") -> tx.transitionTo(ctx.closed);
                 case DoorEvent.Lock _ when name.equals("CLOSED") -> tx.transitionTo(ctx.locked);
-                case DoorEvent.Unlock _ when name.equals("CLOSED") -> openAfterANestedDispatch(tx);
+                case DoorEvent.Unlock _ when name.equals("CLOSED") -> openAfterAnInStepDispatch(tx);
                 default -> tx.ignore();
             }
         }
 
-        /// A handler that dispatches nested (allowed: handlers may) BEFORE its own transition: the nested dispatch
-        /// returns with this handler's frame still in place, so the transition's hook follow-ups stay deferred.
-        private void openAfterANestedDispatch(TransitionRequest<DoorState, DoorEvent> tx) {
+        /// A handler that dispatches in-step BEFORE its own transition: the dispatch is queued in this handler's frame,
+        /// ahead of the transition's hook follow-ups.
+        private void openAfterAnInStepDispatch(TransitionRequest<DoorState, DoorEvent> tx) {
             ctx.fsm.dispatch(new DoorEvent.Tick());
             tx.transitionTo(ctx.open);
         }
@@ -590,8 +590,8 @@ class FsmTest {
         @Override
         public void onEntry() {
             switch (name) {
-                case "OPEN" -> ctx.fsm.followUp(new DoorEvent.Close());
-                case "CLOSED" -> ctx.fsm.followUp(new DoorEvent.Lock());
+                case "OPEN" -> ctx.fsm.dispatch(new DoorEvent.Close());
+                case "CLOSED" -> ctx.fsm.dispatch(new DoorEvent.Lock());
                 default -> {}
             }
         }
@@ -627,10 +627,12 @@ class FsmTest {
         assertThat(harness.state()).isSameAs(ctx.locked);
     }
 
-    /// A nested dispatch inside a handler restores the handler's follow-up frame when it returns: the hook follow-ups
-    /// of the handler's own transition after it are still delivered after that transition's observer callback.
+    /// A dispatch made in a handler is queued in the handler's frame ahead of the hook follow-ups of the handler's own
+    /// transition that follows it (#3846 Q1): it runs after the handler returns, against the NEW state (the Tick is
+    /// ignored by OPEN, not by CLOSED, where a nested run would have put it), and the hook follow-ups are still delivered
+    /// after that transition's observer callback.
     @Test
-    void nestedDispatchInAHandler_keepsTheHandlersFrame_followUpsStayAfterTheObserver() {
+    void dispatchInAHandler_isQueuedAheadOfTheHooksFollowUps_andRunsAgainstTheNewState() {
         var holder = new FollowUpCtx[1];
         var harness = followUpHarness(holder);
         var ctx = holder[0];
@@ -639,6 +641,8 @@ class FsmTest {
         assertThat(harness.transitions()).containsExactly(new FsmTestHarness.Transition<>(ctx.closed, ctx.open),
                                                           new FsmTestHarness.Transition<>(ctx.open, ctx.closed),
                                                           new FsmTestHarness.Transition<>(ctx.closed, ctx.locked));
+        assertThat(harness.ignored()).as("the queued Tick met OPEN, the state the handler's own transition entered")
+                                     .containsExactly(new FsmTestHarness.Ignored<>(ctx.open, new DoorEvent.Tick()));
         assertThat(harness.state()).isSameAs(ctx.locked);
     }
 
@@ -649,7 +653,7 @@ class FsmTest {
         var harness = followUpHarness(holder);
         var ctx = holder[0];
 
-        harness.fsm().followUp(new DoorEvent.Lock());
+        harness.fsm().dispatch(new DoorEvent.Lock());
         assertThat(harness.transitions()).containsExactly(new FsmTestHarness.Transition<>(ctx.closed, ctx.locked));
     }
 }
