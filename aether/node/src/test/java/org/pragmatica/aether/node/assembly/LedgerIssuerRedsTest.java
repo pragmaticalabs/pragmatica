@@ -17,6 +17,7 @@ import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.Test;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
