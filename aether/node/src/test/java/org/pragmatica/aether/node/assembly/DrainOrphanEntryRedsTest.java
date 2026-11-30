@@ -175,6 +175,10 @@ class DrainOrphanEntryRedsTest {
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(CANCELLED));
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT has not committed when the cancel's END answered")
                   .isEmpty();
+        await().pollDelay(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+               .untilAsserted(() -> assertThat(applyCalls.get()).as("r3 (G39 path 1 release rule): no END is submitted while the ACCEPT is unanswered; "
+                                                                    + "the END runs after the ACCEPT answers, never in flight")
+                                                                .isEqualTo(1));
         deferredAnswer.resolve(h.applier().apply(deferredCommands.get()).await());
         drain.await();
         assertThat(queueTargets(h.ledger())).as("r3 (G39 path 3): END(id) was answered by the cancel while ACCEPT(id) was in flight, "
@@ -215,7 +219,12 @@ class DrainOrphanEntryRedsTest {
                   .isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: the refusal left the original entry")
                   .containsExactly(worker);
+        var before = h.ledgerTransactions();
+
         drains.clear(worker);
+        assertThat(h.ledgerTransactions() - before).as("r4 (G39 clause 3): the refused request recorded nothing held, so the clear issues one END, "
+                                                       + "for the original attempt only")
+                  .isEqualTo(1);
         assertThat(queueTargets(h.ledger())).as("r4 (G39 path 4): a refused request replaced the held attempt id, so the later clear ended nothing; "
                                                + "the original entry stays")
                   .isEmpty();
