@@ -58,29 +58,30 @@ class DrainSetReadersTripwireTest {
                                                            Map.entry("ClusterSyncMessage.java", 6));
     }
 
-    /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the drain port and the
-    /// observer tick (DA:297, :345), the sink's pending and in-flight reads (FDS). `DeparturePushRun.drainTargets` is a
+    /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the observer tick (DA:305), the sink's
+    /// pending and in-flight reads (FDS). #3413 P11a B3: the drain port's pending read left this set, it reads the committed ledger's open
+    /// entries (`DrainLedgerWriter#queuedTargets`) and no longer the registry. `DeparturePushRun.drainTargets` is a
     /// different, private method of the DHT that shares the name; it is counted here so the pin names it.
     @Test
     void drainTargets_isReadByTheStampTheSinkAndTheWiringOnly() {
         assertThat(occurrences("drainTargets")).containsOnly(Map.entry("ClusterSyncAssembly.java", 1),
                                                              Map.entry("ClusterSyncContext.java", 7),
                                                              Map.entry("DeparturePushRun.java", 6),
-                                                             Map.entry("DrainAssembly.java", 2),
+                                                             Map.entry("DrainAssembly.java", 1),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }
 
-    /// Every main-source file that names the registry type: its owner, the four assembly units that thread it and the
-    /// topology manager's drain adapter (CSA, DA, MA, TA, TD).
+    /// Every main-source file that names the registry type: its owner, the ledger writer (the registry's only writer, #3413 P11a B3+B6;
+    /// `DrainRegistrySingleWriterScanTest` pins the calls) and the three assembly units that thread it (CSA, DA, MA). The topology
+    /// manager's drain adapter no longer names it: it writes the ledger through the writer.
     @Test
-    void drainCommandRegistry_isNamedByItsOwnerAndTheAssemblyUnitsOnly() {
+    void drainCommandRegistry_isNamedByItsOwnerTheLedgerWriterAndTheAssemblyUnitsOnly() {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
-                                                                     Map.entry("DrainAssembly.java", 5),
+                                                                     Map.entry("DrainAssembly.java", 2),
                                                                      Map.entry("DrainCommandRegistry.java", 4),
-                                                                     Map.entry("MembershipAssembly.java", 3),
-                                                                     Map.entry("TopologyAssembly.java", 2),
-                                                                     Map.entry("TopologyDrains.java", 5));
+                                                                     Map.entry("DrainLedgerWriter.java", 6),
+                                                                     Map.entry("MembershipAssembly.java", 2));
     }
 
     /// The control: the scan reads real files and a name no file holds comes back empty, so the "none" pin below can fail.
