@@ -142,6 +142,9 @@ class CoreRetirementCallSiteTest {
         var fsm = mock(MembershipFsm.class);
 
         when(fsm.coreCountedMembers()).thenReturn(Set.of(SELF, VOTER_B, YOUNG, MATURE));
+        // The slice floor judges a tracked target against the counted members (`DrainRoster#floorFor`).
+        when(fsm.broadcastEligibleMembers()).thenReturn(Set.of(SELF, VOTER_B, YOUNG, MATURE));
+        when(fsm.countedMembers()).thenReturn(Set.of(SELF, VOTER_B, YOUNG, MATURE));
         when(fsm.isTrackedAndNotDead(any())).thenReturn(true);
         when(fsm.memberDescriptor(any())).thenReturn(Option.some(descriptor));
 
