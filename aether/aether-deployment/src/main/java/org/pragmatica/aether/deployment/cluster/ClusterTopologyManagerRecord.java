@@ -2601,16 +2601,22 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     private synchronized void untrack(NodeId targetNodeId, long seq) {
-        ownedAttempt(targetNodeId, seq).onPresent(_ -> endAttempt(targetNodeId));
+        ownedAttempt(targetNodeId, seq).onPresent(entry -> endAttempt(targetNodeId, entry));
     }
 
     /// The end of an attempt that leaves the command in place (#2315): the entry goes and the sink releases what it held for the
-    /// attempt, so an id is never kept for an attempt that no longer exists. Every other end clears the command, and
-    /// `drainCommandClear` releases through the same holder. Called under the monitor.
+    /// attempt, so an id is never kept for an attempt that no longer exists. An EVICTION leaves its command to the node's DEAD edge by
+    /// design, so it is also handed over (G39): the sink forgets its id and ends nothing. A failed DRAIN is not handed over: the
+    /// sink that holds its id ends the entry the request may have opened. Every other end clears the command, and `drainCommandClear`
+    /// releases through the same holder. Called under the monitor.
     @Contract
-    private void endAttempt(NodeId targetNodeId) {
+    private void endAttempt(NodeId targetNodeId, DrainAttempt entry) {
         pendingDrains.remove(targetNodeId);
         drainSink.release(targetNodeId);
+        switch (entry.kind()) {
+            case DRAIN -> {}
+            case EVICTION -> drainSink.handOver(targetNodeId, entry.acceptId());
+        }
     }
 
     /// The entry of `targetNodeId` if it still belongs to the attempt `seq`. Identity is `seq`, never record equality; callers
@@ -2660,7 +2666,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void armOrRelease(DrainAttempt entry, NodeId targetNodeId) {
         switch (entry.kind()) {
             case DRAIN -> scheduleGraceTerminate(targetNodeId, entry.seq());
-            case EVICTION -> endAttempt(targetNodeId);
+            case EVICTION -> endAttempt(targetNodeId, entry);
         }
     }
 
