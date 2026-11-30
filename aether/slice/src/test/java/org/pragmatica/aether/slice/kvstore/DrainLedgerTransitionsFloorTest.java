@@ -170,4 +170,28 @@ class DrainLedgerTransitionsFloorTest {
         assertThat(refusalOf(run(Option.none(), accept(A, 11L, TargetRole.CORE, breaching)))).isInstanceOf(FloorNotHeld.class);
         assertThat(refusalOf(run(Option.none(), noMajority))).isInstanceOf(BudgetNotHeld.class);
     }
+
+    /// The floor binds a worker too: its role skips the budget, never the floor (#1720). The failing budget is never asked: the refusal is the
+    /// floor's. The control, the slice kept on a second instance, is admitted.
+    @Test
+    void floor_bindsAWorker_thoughTheBudgetIsSkipped() {
+        var worker = NodeId.nodeId("worker-1").unwrap();
+        var counted = Set.of(A, B, worker);
+        var failingBudget = Budget.budget(VOTERS, Set.of());
+        var breaching = Floor.floor(counted, List.of(hosting(SLICE_A, 1, Set.of(worker), Set.of(worker))));
+        var kept = Floor.floor(counted, List.of(hosting(SLICE_A, 1, Set.of(worker, A), Set.of(worker, A))));
+
+        assertThat(refusalOf(run(Option.none(), workerAccept(worker, failingBudget, breaching)))).isInstanceOf(FloorNotHeld.class);
+        assertThat(after(run(Option.none(), workerAccept(worker, failingBudget, kept))).map(DrainLedger::queue).or(List.of())).hasSize(1);
+    }
+
+    private static Input.Accept workerAccept(NodeId worker, Budget budget, Floor floor) {
+        return Input.Accept.accept(worker,
+                                   11L,
+                                   Origin.OPERATOR,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   TargetRole.WORKER,
+                                   budget,
+                                   floor);
+    }
 }
