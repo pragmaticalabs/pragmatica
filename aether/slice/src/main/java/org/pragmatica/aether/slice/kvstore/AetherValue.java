@@ -46,6 +46,7 @@ import org.pragmatica.cluster.state.kvstore.OwnerFenced;
 import org.pragmatica.cluster.state.kvstore.ScopedMonotonic;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorized;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthority;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
@@ -1810,7 +1811,7 @@ public sealed interface AetherValue {
     /// INV-L2, enforced by the compact constructor so that no writer and no decoding replica can hold a ledger that breaks it: a target is named
     /// at most once in `queue`, at most once in `ends`, and only the head may be `started`. The constructor throws on a violation (a construction
     /// invariant of a value type, ruled in the #3413 design): the one transition function checks before it constructs, so it never triggers it.
-    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends) implements AetherValue, LeaderAuthorized {
+    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends) implements AetherValue, LeaderAuthorized, TransitionFenced {
         @SuppressWarnings("JBCT-EX-01") public DrainLedger {
             queue = List.copyOf(queue);
             ends = List.copyOf(ends);
@@ -1830,6 +1831,18 @@ public sealed interface AetherValue {
         public static Result<DrainLedgerTransitions.Transition> apply(Option<DrainLedger> expected,
                                                                       DrainLedgerTransitions.Input input) {
             return DrainLedgerTransitions.apply(expected, input);
+        }
+
+        /// #3413 P5c, G10/G32: every entry that left `queue` has an end that is a row of [DrainEndTable#ADMISSIBLE]; another committed type fences nothing.
+        @Override
+        public boolean admitsFrom(Object previous) {
+            return ! (previous instanceof DrainLedger committed) || DrainEndTable.admitsStep(committed, this);
+        }
+
+        /// #3413 P5c, G32: a ledger with an open entry is not removable, because every open entry would leave without an end.
+        @Override
+        public boolean admitsRemoval() {
+            return queue.isEmpty();
         }
 
         @SuppressWarnings("JBCT-EX-01")

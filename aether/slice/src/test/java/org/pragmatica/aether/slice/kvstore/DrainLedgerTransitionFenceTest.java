@@ -5,6 +5,7 @@ package org.pragmatica.aether.slice.kvstore;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -48,8 +49,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// (so they need no arm). Every ledger commit here, including the setup, is a leader transaction: the only path `armAdmits` sees.
 ///
 /// Marked guesses: (1) `UNKNOWN` (the wire sentinel, never minted) is refused on any entry, started or not; (2) a started CANCELLED end is tested
-/// only as authorized (the arm cannot tell E3's worker role, G32 stated limit); (3) the matrix below covers the G32 failure inputs and one control per
-/// admissible row family, not all 18 (started x kind x authorized) cells.
+/// only as authorized (the arm cannot tell E3's worker role, G32 stated limit) in the named tests; (3) the named tests cover the G32 failure
+/// inputs and one control per row family, and `everyStartedKindAuthorizedTriple_commitsIffItIsInTheTable` drives ALL cells (2 started x 6 kinds
+/// x 2 authorized = 24; the brief said 18) against a table spelled out independently of the production one.
 class DrainLedgerTransitionFenceTest {
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final NodeId HEAD = NodeId.nodeId("core-3").unwrap();
@@ -131,18 +133,20 @@ class DrainLedgerTransitionFenceTest {
     }
 
     private Object stored() {
-        return store.get(DrainLedgerKey.INSTANCE).or((Object) null);
+        return store.get(DrainLedgerKey.INSTANCE)
+                    .or((Object) null);
     }
 
     //----- reds: the arm refuses
-
     /// G10 failure input 1, the put path: a started head leaves `queue` and `ends` is empty.
     @Test
     void leaderTransaction_replacement_droppingAStartedHeadWithNoEnd_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true), other()), List.of()));
 
-        assertThat(replace(committed, ledger(List.of(other()), List.of())))
-            .as("a started head left the queue with no end").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(other()),
+                                  List.of()))).as("a started head left the queue with no end")
+                  .isFalse();
         assertThat(stored()).as("a refused commit leaves the committed ledger").isSameAs(committed);
     }
 
@@ -159,10 +163,25 @@ class DrainLedgerTransitionFenceTest {
     @Test
     void leaderTransaction_replacement_withAnEndForAnotherTarget_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true), other()), List.of()));
-        var strangersEnd = DrainEnd.drainEnd(OTHER, OTHER_ACCEPT, 7L, EndCause.COMPLETED, true);
+        var strangersEnd = DrainEnd.drainEnd(OTHER, OTHER_ACCEPT, 7L, EndCause.COMPLETED, false);
 
-        assertThat(replace(committed, ledger(List.of(), List.of(strangersEnd))))
-            .as("the started head and the other entry both left, only the other has an end").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(strangersEnd)))).as("the started head and the other entry both left, only the other has an end")
+                  .isFalse();
+    }
+
+    /// An end that names the departed head's target but another accept: it is no end of that entry, so the started head still has none.
+    @Test
+    void leaderTransaction_replacement_withAnEndOfAnotherAccept_isRefused() {
+        var committed = commitInitial(ledger(List.of(head(true)), List.of()));
+        var otherAccept = DrainEnd.drainEnd(HEAD, OTHER_ACCEPT, 7L, EndCause.COMPLETED, true);
+
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(otherAccept)))).as("the end is of another accept")
+                  .isFalse();
+        assertThat(stored()).isSameAs(committed);
     }
 
     /// G10 failure input 2 on a started head: the end carries the wire sentinel, a cause no step allows.
@@ -170,8 +189,10 @@ class DrainLedgerTransitionFenceTest {
     void leaderTransaction_startedHeadEnded_withACauseOutsideTheAllowedSet_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true)), List.of()));
 
-        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.UNKNOWN, true)))))
-            .as("UNKNOWN is no step's cause").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(endOfHead(EndCause.UNKNOWN, true))))).as("UNKNOWN is no step's cause")
+                  .isFalse();
         assertThat(stored()).isSameAs(committed);
     }
 
@@ -180,13 +201,14 @@ class DrainLedgerTransitionFenceTest {
     void leaderTransaction_unstartedEntryEnded_withACauseOutsideTheAllowedSet_isRefused() {
         var committed = commitInitial(ledger(List.of(head(false)), List.of()));
 
-        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.UNKNOWN, false)))))
-            .as("UNKNOWN is no step's cause, started or not").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(endOfHead(EndCause.UNKNOWN, false))))).as("UNKNOWN is no step's cause, started or not")
+                  .isFalse();
         assertThat(stored()).isSameAs(committed);
     }
 
     //----- controls: a legal end commits
-
     /// E1: the target's own SETTLED report ends a started head as COMPLETED.
     @Test
     void leaderTransaction_startedHeadEndedCompleted_commits() {
@@ -272,7 +294,9 @@ class DrainLedgerTransitionFenceTest {
         var afterTerminated = ledger(List.of(), List.of(endOfHead(EndCause.TERMINATED, false)));
 
         assertThat(replace(terminated, afterTerminated)).as("unstarted TERMINATED, authorized=false").isTrue();
-        assertThat(mutate(Option.option(afterTerminated), Option.none())).as("empty queue, cleared for the next case").isTrue();
+        assertThat(mutate(Option.option(afterTerminated),
+                          Option.none())).as("empty queue, cleared for the next case")
+                  .isTrue();
         var cancelled = commitInitial(ledger(List.of(head(false)), List.of()));
         var afterCancelled = ledger(List.of(), List.of(endOfHead(EndCause.CANCELLED, false)));
 
@@ -284,8 +308,10 @@ class DrainLedgerTransitionFenceTest {
     void leaderTransaction_startedHeadEndedSuperseded_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true)), List.of()));
 
-        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.SUPERSEDED, true)))))
-            .as("SUPERSEDED is no started entry's end").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(endOfHead(EndCause.SUPERSEDED, true))))).as("SUPERSEDED is no started entry's end")
+                  .isFalse();
         assertThat(stored()).isSameAs(committed);
     }
 
@@ -294,8 +320,10 @@ class DrainLedgerTransitionFenceTest {
     void leaderTransaction_startedHeadEndedCancelledUnauthorized_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true)), List.of()));
 
-        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.CANCELLED, false)))))
-            .as("authorized != started").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(endOfHead(EndCause.CANCELLED, false))))).as("authorized != started")
+                  .isFalse();
         assertThat(stored()).isSameAs(committed);
     }
 
@@ -304,8 +332,10 @@ class DrainLedgerTransitionFenceTest {
     void leaderTransaction_startedHeadEndedCompletedUnauthorized_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true)), List.of()));
 
-        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.COMPLETED, false)))))
-            .as("authorized != started").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(endOfHead(EndCause.COMPLETED, false))))).as("authorized != started")
+                  .isFalse();
         assertThat(stored()).isSameAs(committed);
     }
 
@@ -314,9 +344,55 @@ class DrainLedgerTransitionFenceTest {
     void leaderTransaction_unstartedEntryEndedSupersededAuthorized_isRefused() {
         var committed = commitInitial(ledger(List.of(head(false)), List.of()));
 
-        assertThat(replace(committed, ledger(List.of(), List.of(endOfHead(EndCause.SUPERSEDED, true)))))
-            .as("authorized != started").isFalse();
+        assertThat(replace(committed,
+                           ledger(List.of(),
+                                  List.of(endOfHead(EndCause.SUPERSEDED, true))))).as("authorized != started")
+                  .isFalse();
         assertThat(stored()).isSameAs(committed);
+    }
+
+    /// G32, the table as the spec: the (started, kind, authorized) triples the ruling admits, spelled out here and not read from production.
+    private record Triple(boolean started, EndCause kind, boolean authorized) {}
+
+    private static final Set<Triple> TABLE = Set.of(new Triple(true, EndCause.COMPLETED, true),
+                                                    new Triple(true, EndCause.TERMINATED, true),
+                                                    new Triple(true, EndCause.ATTESTED, true),
+                                                    new Triple(true, EndCause.CANCELLED, true),
+                                                    new Triple(false, EndCause.COMPLETED, false),
+                                                    new Triple(false, EndCause.TERMINATED, false),
+                                                    new Triple(false, EndCause.ATTESTED, false),
+                                                    new Triple(false, EndCause.SUPERSEDED, false),
+                                                    new Triple(false, EndCause.CANCELLED, false));
+
+    /// Every cell of started x kind x authorized, driven through the KVStore on a fresh store: the commit is accepted iff the triple is in
+    /// [#TABLE]. A wrong cell in the production table, in either direction, is reported by name.
+    @Test
+    void everyStartedKindAuthorizedTriple_commitsIffItIsInTheTable() {
+        var wrong = new ArrayList<Triple>();
+
+        for (var started : List.of(true, false)) {
+            for (var kind : EndCause.values()) {
+                for (var authorized : List.of(true, false)) {
+                    var triple = new Triple(started, kind, authorized);
+
+                    if (commitsLeavingWith(triple) != TABLE.contains(triple)) {
+                        wrong.add(triple);
+                    }
+                }
+            }
+        }
+
+        assertThat(wrong).as("triples whose admission differs from the G32 table").isEmpty();
+    }
+
+    private boolean commitsLeavingWith(Triple triple) {
+        setUp();
+        var committed = commitInitial(ledger(List.of(head(triple.started())),
+                                             List.of()));
+
+        return replace(committed,
+                       ledger(List.of(),
+                              List.of(endOfHead(triple.kind(), triple.authorized()))));
     }
 
     /// A non-`DrainLedger` value is unaffected: a leader transaction replaces then removes a plain key's value.
@@ -328,27 +404,30 @@ class DrainLedgerTransitionFenceTest {
         var third = mutateKey(plainKey, Option.option("two"), Option.none());
 
         assertThat(List.of(first, second, third)).as("put, replace and remove of a plain value all commit")
-                                                 .containsOnly(true);
+                  .containsOnly(true);
         assertThat(store.get(plainKey).or((Object) null)).isNull();
     }
 
     private boolean mutateKey(StructuredKey key, Option<Object> expected, Option<Object> replacement) {
         var mutation = new KVCommand.Mutation<StructuredKey, Object>(key, expected, replacement);
-        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key, "tx", LEADER, List.of(), List.of(mutation));
+        var command = new KVCommand.LeaderTransaction<StructuredKey, Object>(key,
+                                                                             "tx",
+                                                                             LEADER,
+                                                                             List.of(),
+                                                                             List.of(mutation));
 
         return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(command)))
                                                    .getFirst()).accepted();
     }
 
     //----- controls: the other paths cannot commit a ledger, so they need no arm
-
     /// A fenced write of a ledger is refused at row 1 of `putRefusal` (SPECIAL, `LeaderAuthorized`), before any arm runs: the path never commits.
     @Test
     void fencedWrite_ofALedger_isClosed_soTheArmNeverSeesIt() {
         var committed = commitInitial(ledger(List.of(head(true), other()), List.of()));
-        var write = KVCommand.FencedWrite.<StructuredKey, Object>fencedWrite(List.of(new KVCommand.Put<>(DrainLedgerKey.INSTANCE,
-                                                                                                           ledger(List.of(other()),
-                                                                                                                  List.of()))));
+        var write = KVCommand.FencedWrite.<StructuredKey, Object> fencedWrite(List.of(new KVCommand.Put<>(DrainLedgerKey.INSTANCE,
+                                                                                                          ledger(List.of(other()),
+                                                                                                                 List.of()))));
         var result = (KVCommand.TransactionResult) store.process(store.createBatch(List.of(write))).getFirst();
 
         assertThat(result.accepted()).as("a fenced write of a ledger").isFalse();
@@ -371,7 +450,8 @@ class DrainLedgerTransitionFenceTest {
         var committed = commitInitial(ledger(List.of(head(true)), List.of()));
 
         published.clear();
-        apply(new KVCommand.Put<>(DrainLedgerKey.INSTANCE, ledger(List.of(), List.of(endOfHead(EndCause.COMPLETED, true)))));
+        apply(new KVCommand.Put<>(DrainLedgerKey.INSTANCE,
+                                  ledger(List.of(), List.of(endOfHead(EndCause.COMPLETED, true)))));
         assertThat(stored()).as("the bare put was dropped").isSameAs(committed);
         assertThat(published).as("and published nothing").isEmpty();
     }
