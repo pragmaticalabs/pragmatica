@@ -343,9 +343,36 @@ class DrainLedgerTransitionsRowsTest {
 
     @Test
     void g27_clearedFromTheManager_endsTheManagersOwnUnstartedEntry() {
+        var entry = unstartedBy(A, T1, Origin.MANAGER);
+        var expected = ledger(entry);
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.CLEARED, entry.acceptId()))), A, EndCause.CANCELLED, false);
+    }
+
+    /// G35 E1: an end names the attempt it ends; the manager's entry another attempt opened stays.
+    @Test
+    void g35_clearedNamingAnotherAttempt_leavesTheManagersUnstartedEntryOpen() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+        var another = AcceptId.acceptId(UUID.randomUUID());
+
+        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.CLEARED, another)))).isTrue();
+    }
+
+    /// G35 E1: a withdrawal that names no attempt ends nothing.
+    @Test
+    void g35_clearedNamingNoAttempt_leavesTheManagersUnstartedEntryOpen() {
         var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
 
-        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.CLEARED))), A, EndCause.CANCELLED, false);
+        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.CLEARED)))).isTrue();
+    }
+
+    /// G35 E1: a fact kind is a fact about the node, whichever attempt opened the entry.
+    @Test
+    void g35_aFactKindNamingAnotherAttempt_stillEndsTheEntry() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+        var another = AcceptId.acceptId(UUID.randomUUID());
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEAD, another))), A, EndCause.CANCELLED, false);
     }
 
     @Test

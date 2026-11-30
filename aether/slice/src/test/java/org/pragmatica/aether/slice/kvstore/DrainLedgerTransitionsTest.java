@@ -354,12 +354,9 @@ class DrainLedgerTransitionsTest {
     @Test
     void end_ofAnUnstartedEntry_dequeuesCancelled_forEveryKind() {
         for (var kind : EndKind.values()) {
-            var expected = ledger(List.of(open(A, TOKEN_A, true),
-                                          openBy(B,
-                                                 TOKEN_B,
-                                                 kind.withdrawnBy().or(Origin.OPERATOR))),
-                                  List.of());
-            var result = run(expected, Input.End.end(B, kind));
+            var entryB = openBy(B, TOKEN_B, kind.withdrawnBy().or(Origin.OPERATOR));
+            var expected = ledger(List.of(open(A, TOKEN_A, true), entryB), List.of());
+            var result = run(expected, Input.End.end(B, kind, entryB.acceptId()));
 
             assertThat(nextOf(result).queue()).as("kind %s", kind).extracting(OpenDrain::target).containsExactly(A);
             assertThat(endsAfter(result, expected)).as("kind %s", kind)

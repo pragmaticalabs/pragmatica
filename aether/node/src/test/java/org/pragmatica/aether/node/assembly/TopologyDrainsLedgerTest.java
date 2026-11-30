@@ -5,12 +5,10 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.util.List;
-import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.consensus.drain.Origin;
-import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Causes;
@@ -47,21 +45,52 @@ class TopologyDrainsLedgerTest {
         assertThat(h.registry.isDrainRequested(A)).as("the registry mirror follows the ledger").isFalse();
     }
 
+    /// The ACCEPT commits through the fixture's store; every later transaction (the END) fails at the apply seam.
     @Test
     void clear_whoseEndFailsToCommit_doesNotThrow_andLeavesTheLedgerAsItWas() {
         var h = new LedgerIssuerHarness();
-        var committed = ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER));
-        var attempts = new AtomicInteger();
-        var writer = DrainLedgerWriter.drainLedgerWriter(() -> Option.some(committed),
+        var failures = new AtomicInteger();
+        var acceptCommitted = new AtomicBoolean();
+        var writer = DrainLedgerWriter.drainLedgerWriter(h::ledger,
                                                          () -> Option.some(LEADER),
-                                                         commands -> countedFailure(attempts),
-                                                         BootTokens.bootTokens(99L),
-                                                         DrainCommandRegistry.drainCommandRegistry());
-        var topology = TopologyDrains.topologyDrains(writer, MirrorWriters.emptyRoster());
+                                                         commands -> acceptCommitted.getAndSet(true)
+                                                                     ? countedFailure(failures)
+                                                                     : h.applier().apply(commands),
+                                                         h.tokens,
+                                                         h.registry);
+        var topology = h.topologyDrainsOver(writer);
 
+        h.admitted(A, TOKEN);
+        assertThat(topology.request(A).await().isSuccess()).as("instrument: the ACCEPT committed").isTrue();
         assertThatCode(() -> topology.clear(A)).as("a failed END is absorbed").doesNotThrowAnyException();
-        assertThat(attempts.get()).as("instrument: the END reached the apply seam and failed there").isPositive();
+        assertThat(failures.get()).as("instrument: the END reached the apply seam and failed there").isPositive();
         assertThat(writer.queuedTargets()).as("the committed ledger still names A").containsExactly(A);
+    }
+
+    /// G35 E1: the clear names the attempt it asked for; a clear of a target no attempt asked for ends nothing, whoever's entry is open.
+    @Test
+    void clear_ofATargetNoAttemptAskedFor_endsNothing() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the entry is committed").isTrue();
+        topology.clear(A);
+
+        assertThat(queueTargets(h.ledger())).as("an entry no attempt of this manager opened stays").containsExactly(A);
+    }
+
+    /// G35 E1: the later attempt shares the entry the earlier one opened (a replay holds) and names its own id: its clear ends nothing.
+    @Test
+    void clear_ofALaterAttemptThatSharedTheEntry_leavesTheEarlierAttemptsEntry() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        h.admitted(A, TOKEN);
+        assertThat(topology.request(A).await().isSuccess()).as("instrument: the first attempt opened the entry").isTrue();
+        assertThat(topology.request(A).await().isSuccess()).as("instrument: the second attempt shares it").isTrue();
+        topology.clear(A);
+
+        assertThat(queueTargets(h.ledger())).as("the second attempt's clear left the first attempt's entry").containsExactly(A);
     }
 
     private static Promise<List<Object>> countedFailure(AtomicInteger attempts) {

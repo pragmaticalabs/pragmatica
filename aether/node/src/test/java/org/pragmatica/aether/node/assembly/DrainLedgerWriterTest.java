@@ -213,10 +213,11 @@ class DrainLedgerWriterTest {
     @Test
     void end_ofAnUnstartedEntry_commitsTheLedgerWithTheEntryEnded() {
         var fixture = new Fixture();
-        var committed = ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false));
+        var entry = openBy(A, TOKEN_A, Origin.MANAGER, false);
+        var committed = ledgerOf(entry);
 
         fixture.ledger.set(some(committed));
-        var result = fixture.writer().end(A, EndKind.CLEARED).await();
+        var result = fixture.writer().end(A, EndKind.CLEARED, entry.acceptId()).await();
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.commands).hasSize(1);
@@ -231,7 +232,7 @@ class DrainLedgerWriterTest {
         var fixture = new Fixture();
 
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
-        var result = fixture.writer().end(A, EndKind.CLEARED).await();
+        var result = fixture.writer().end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID())).await();
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.commands).as("a step that changes nothing commits nothing").isEmpty();
@@ -242,11 +243,13 @@ class DrainLedgerWriterTest {
     void g28_endCleared_twiceOnTheManagersEntry_theSecondSucceedsWithoutACommit() {
         var fixture = new Fixture();
 
-        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false))));
-        var first = fixture.writer().end(A, EndKind.CLEARED).await();
+        var entry = openBy(A, TOKEN_A, Origin.MANAGER, false);
+
+        fixture.ledger.set(some(ledgerOf(entry)));
+        var first = fixture.writer().end(A, EndKind.CLEARED, entry.acceptId()).await();
 
         fixture.ledger.set(some(fixture.committedReplacement(0)));
-        var second = fixture.writer().end(A, EndKind.CLEARED).await();
+        var second = fixture.writer().end(A, EndKind.CLEARED, entry.acceptId()).await();
 
         assertThat(first.isSuccess()).isTrue();
         assertThat(second.isSuccess()).as("the retried clear reads no entry of the manager's: its request is not in the ledger")
@@ -258,8 +261,10 @@ class DrainLedgerWriterTest {
     void g28_end_onAStartedEntry_isRefused_forAFactKindAndForTheWithdrawal() {
         var fixture = new Fixture();
 
-        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, true))));
-        var cleared = failureOf(fixture.writer().end(A, EndKind.CLEARED).await());
+        var entry = openBy(A, TOKEN_A, Origin.MANAGER, true);
+
+        fixture.ledger.set(some(ledgerOf(entry)));
+        var cleared = failureOf(fixture.writer().end(A, EndKind.CLEARED, entry.acceptId()).await());
         var departed = failureOf(fixture.writer().end(A, EndKind.DEPARTED).await());
 
         assertThat(cleared.isPresent()).as("a started entry of the issuer's origin is still open").isTrue();
@@ -269,13 +274,28 @@ class DrainLedgerWriterTest {
         assertThat(fixture.commands).isEmpty();
     }
 
+    /// G35 E1: a clear naming another attempt than the one that opened the manager's entry holds (the request is not in the ledger) and commits nothing.
+    @Test
+    void g35_endCleared_namingAnotherAttempt_succeedsAndTheManagersEntryStays() {
+        var fixture = new Fixture();
+        var committed = ledgerOf(openBy(A, TOKEN_A, Origin.MANAGER, false));
+
+        fixture.ledger.set(some(committed));
+        var result = fixture.writer().end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID())).await();
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(fixture.commands).isEmpty();
+        assertThat(fixture.ledger.get().unwrap()).as("E1: another attempt's clear leaves the entry").isEqualTo(committed);
+    }
+
     @Test
     void g28_endCleared_onAnOperatorsUnstartedEntry_succeedsAndTheEntryStays() {
         var fixture = new Fixture();
-        var committed = ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false));
+        var entry = openBy(A, TOKEN_A, Origin.OPERATOR, false);
+        var committed = ledgerOf(entry);
 
         fixture.ledger.set(some(committed));
-        var result = fixture.writer().end(A, EndKind.CLEARED).await();
+        var result = fixture.writer().end(A, EndKind.CLEARED, entry.acceptId()).await();
 
         assertThat(result.isSuccess()).as("the manager's request is not in the ledger: nothing of it is held open")
                   .isTrue();
@@ -366,9 +386,11 @@ class DrainLedgerWriterTest {
     void g28_endCleared_thatHoldsOnAnOperatorsEntry_leavesTheOperatorsPin() {
         var fixture = new Fixture();
 
-        fixture.ledger.set(some(ledgerOf(openBy(A, TOKEN_A, Origin.OPERATOR, false))));
+        var entry = openBy(A, TOKEN_A, Origin.OPERATOR, false);
+
+        fixture.ledger.set(some(ledgerOf(entry)));
         fixture.registry.requestDrain(A, DrainCommandRegistry.Requester.OPERATOR);
-        var result = fixture.writer().end(A, EndKind.CLEARED).await();
+        var result = fixture.writer().end(A, EndKind.CLEARED, entry.acceptId()).await();
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.registry.isDrainRequested(A)).as("#2315: the manager's clear never drops the operator's drain")

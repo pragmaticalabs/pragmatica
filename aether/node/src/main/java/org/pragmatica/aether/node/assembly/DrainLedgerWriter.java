@@ -58,7 +58,7 @@ import static org.pragmatica.lang.Option.some;
 /// to the ledger the request left (the committed one, or the one read when nothing was committed) and succeeds exactly when the ledger now
 /// holds the input. ACCEPT holds iff an open entry of the target has a KNOWN_EQUAL token and the same origin (an UNKNOWN comparison does
 /// not hold: a replay cannot be told from another process). A withdrawal END holds iff the target has no open entry of the origin that
-/// withdraws; a fact END holds iff the target has no open entry. A request the ledger does not hold fails with [Failure.NotHeld], or with
+/// withdraws opened by the attempt it names (G35 E1); a fact END holds iff the target has no open entry. A request the ledger does not hold fails with [Failure.NotHeld], or with
 /// [Failure.OpenEntryOfAnotherOrigin] when the target's open entry is another issuer's (G27 r2: the issuer never believes that entry is
 /// its own). A replay that holds succeeds without a commit.
 ///
@@ -185,9 +185,14 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                          1);
     }
 
-    /// END the unstarted entry of `target`; `kind` tells the operator-attention path why.
+    /// END the unstarted entry of `target`; `kind` tells the operator-attention path why. A fact kind names no attempt.
     public Promise<Unit> end(NodeId target, EndKind kind) {
         return attempt(target, () -> Input.End.end(target, kind), 1);
+    }
+
+    /// END the unstarted entry of `target` that the attempt `opened` opened (G35 E1): an entry another attempt opened is left as it is.
+    public Promise<Unit> end(NodeId target, EndKind kind, AcceptId opened) {
+        return attempt(target, () -> Input.End.end(target, kind, opened), 1);
     }
 
     private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number) {
@@ -282,20 +287,12 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     private static boolean unended(Option<DrainLedger> ledger, Input.End end) {
         return openEntry(ledger,
-                         end.target()).filter(entry -> endsBy(end.kind(),
-                                                              entry))
+                         end.target()).filter(end::concerns)
                         .isEmpty();
     }
 
     private static boolean replaysAccept(OpenDrain entry, Input.Accept accept) {
         return TokenCompare.compare(entry.processToken(), accept.processToken()) == TokenCompare.KNOWN_EQUAL && entry.origin() == accept.origin();
-    }
-
-    /// An open entry `kind` concerns: a withdrawal kind only its issuer's origin, a fact kind any entry.
-    private static boolean endsBy(EndKind kind, OpenDrain entry) {
-        return kind.withdrawnBy()
-                   .map(origin -> origin == entry.origin())
-                   .or(true);
     }
 
     private static Cause unheld(Option<DrainLedger> ledger, Input step) {

@@ -97,6 +97,11 @@ public final class LedgerIssuerHarness {
         return TopologyDrains.topologyDrains(writer, roster());
     }
 
+    /// The topology manager's drain wiring over `other`, a writer a test built over this fixture's ledger, tokens and registry.
+    TopologyDrains topologyDrainsOver(DrainLedgerWriter other) {
+        return TopologyDrains.topologyDrains(other, roster());
+    }
+
     private DrainRoster roster() {
         applyCounted();
         return DrainRoster.drainRoster(() -> voters, () -> Option.some(fsm), typedStore(), Option::none);

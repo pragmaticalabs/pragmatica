@@ -210,7 +210,7 @@ class DrainEntryOwnershipTest {
         ctm.deactivate();
         assertThat(registry.isDrainRequested(TARGET)).as("instrument: the DRAIN attempt ended and the eviction's command stands").isTrue();
 
-        registry.clearEndedLife(TARGET, 0L);
+        registry.clearEndedLife(TARGET, pins().getFirst().incarnation());
 
         assertThat(registry.isDrainRequested(TARGET)).as("the DEAD edge ends the eviction's command").isFalse();
     }

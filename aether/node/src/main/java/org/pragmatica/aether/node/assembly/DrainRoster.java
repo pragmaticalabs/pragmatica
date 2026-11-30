@@ -58,12 +58,14 @@ record DrainRoster(Supplier<Set<NodeId>> voters,
                : roleOfNonVoter(target);
     }
 
+    /// The floor carried for every TRACKED member (not DEAD, so a DEPARTING one included: it still hosts instances, G35 GAP1); only the
+    /// capacity it is judged against is the counted members. A target that has left the membership is answered as held.
     Floor floorFor(NodeId target) {
-        var counted = counted();
-
-        return counted.contains(target)
+        return tracked().contains(target)
                ? rows.get()
-                     .map(source -> SliceOwnershipQuery.floorOf(kvStore, source, counted))
+                     .map(source -> SliceOwnershipQuery.floorOf(kvStore,
+                                                                source,
+                                                                counted()))
                      .or(Floor.none())
                : Floor.none();
     }
@@ -96,6 +98,12 @@ record DrainRoster(Supplier<Set<NodeId>> voters,
     private Set<NodeId> coreCounted() {
         return fsm.get()
                   .map(MembershipFsm::coreCountedMembers)
+                  .or(Set.of());
+    }
+
+    private Set<NodeId> tracked() {
+        return fsm.get()
+                  .map(MembershipFsm::broadcastEligibleMembers)
                   .or(Set.of());
     }
 

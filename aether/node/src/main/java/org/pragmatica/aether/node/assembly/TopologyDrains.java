@@ -5,6 +5,8 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
 
 import org.pragmatica.aether.deployment.cluster.DrainSink;
@@ -13,6 +15,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -32,6 +35,7 @@ final class TopologyDrains {
 
     private final DrainLedgerWriter writer;
     private final DrainRoster roster;
+    private final ConcurrentMap<NodeId, AcceptId> attempts = new ConcurrentHashMap<>();
 
     private TopologyDrains(DrainLedgerWriter writer, DrainRoster roster) {
         this.writer = writer;
@@ -48,22 +52,34 @@ final class TopologyDrains {
         return DrainSink.acknowledging(this::request, fsmCall);
     }
 
-    /// ACCEPT of `target` as the manager's drain; fails with the refusal that kept it from the ledger.
+    /// ACCEPT of `target` as the manager's drain; fails with the refusal that kept it from the ledger. The attempt's id is held per target
+    /// from the moment it is asked (a refused or failed attempt included): the latest attempt is the one whose end [#clear] names, so an
+    /// attempt that shares an entry another attempt opened (a replay holds, G33) names an id the entry does not carry.
     Promise<Unit> request(NodeId target) {
+        var attempt = AcceptId.acceptId(UUID.randomUUID());
+
+        attempts.put(target, attempt);
+
         return writer.accept(target,
                              Origin.MANAGER,
-                             AcceptId.acceptId(UUID.randomUUID()),
+                             attempt,
                              roster.roleOf(target),
                              roster::budget,
                              () -> roster.floorFor(target));
     }
 
-    /// END CLEARED of the entry of `target`. A refused or failed END is absorbed: FER (degrade forward). The entry stays in the ledger and
-    /// ends at its own next END (a supersede, the node's DEAD edge in P11c), which is what a manager that never cleared would leave; the
-    /// failure is logged with its cause. `TopologyDrainsLedgerTest` pins that a failing clear neither throws nor changes the ledger.
+    /// END CLEARED of the entry of `target` that the attempt last asked for it opened (G35 E1): an entry another attempt opened stays, and
+    /// a target no attempt asked for ends nothing. A refused or failed END is absorbed: FER (degrade forward). The entry stays in the
+    /// ledger and ends at its own next END (a supersede, the node's DEAD edge in P11c), which is what a manager that never cleared would
+    /// leave; the failure is logged with its cause. `TopologyDrainsLedgerTest` pins that a failing clear neither throws nor changes the ledger.
     @Contract
     void clear(NodeId target) {
-        writer.end(target, EndKind.CLEARED)
+        Option.option(attempts.remove(target)).onPresent(attempt -> end(target, attempt));
+    }
+
+    @Contract
+    private void end(NodeId target, AcceptId attempt) {
+        writer.end(target, EndKind.CLEARED, attempt)
               .onFailure(cause -> log.warn("Clear of the drain of {} did not commit: {}",
                                            target,
                                            cause.message()));
