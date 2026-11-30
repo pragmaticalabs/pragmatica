@@ -570,7 +570,7 @@ class NodeLifecycleRoutesFencedDrainTest {
     /// The scripted witness port behind the ledger's judgment (budget, role and floor), as the writer fronts the commit: a refusal on the floor
     /// never reaches the witness, an admitted request submits one.
     private NodeLifecycleRoutes.DrainPort judged() {
-        return RouteJudgingPort.before(assembled.port(), this::presentMembers, () -> fsm, kvStore);
+        return RouteJudgingPort.before(assembled.port(), NodeLifecycleRoutesFencedDrainTest::presentMembers, () -> fsm, kvStore);
     }
 
     private NodeLifecycleRoutes routesOver(NodeLifecycleRoutes.DrainPort port) {
