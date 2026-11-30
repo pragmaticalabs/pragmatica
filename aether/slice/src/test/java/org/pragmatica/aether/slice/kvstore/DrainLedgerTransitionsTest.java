@@ -456,9 +456,9 @@ class DrainLedgerTransitionsTest {
     /// marker is written over it.
     @Test
     void end_namingTheAttemptOfAStartedEntry_isUnchanged_andWritesNoMarker() {
-        var started = startedAThenB().queue().getFirst();
+        var expected = startedAThenB();
 
-        assertThat(isUnchanged(run(startedAThenB(), Input.End.end(A, EndKind.DEAD, started.acceptId())))).isTrue();
+        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.DEAD, expected.queue().getFirst().acceptId())))).isTrue();
     }
 
     /// G39.2a: an ACCEPT whose AcceptId the target's end names is refused inside the step; another id is accepted.

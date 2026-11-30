@@ -290,7 +290,8 @@ class DrainLedgerTransitionsRowsTest {
                                         ROOMY,
                                         Floor.none());
 
-        assertThat(isUnchanged(run(startedAThenB(), stale))).isTrue();
+        // G37: an ACCEPT against another process's started entry is refused (never answered success); it changes nothing
+        assertThat(run(startedAThenB(), stale).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance, _ -> false)).isTrue();
         var control = nextOf(run(ledger(unstarted(A, T1), unstarted(B, T2)), stale));
 
         assertThat(endOf(control, A).cause()).isEqualTo(EndCause.SUPERSEDED);
@@ -355,7 +356,11 @@ class DrainLedgerTransitionsRowsTest {
         var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
         var another = AcceptId.acceptId(UUID.randomUUID());
 
-        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.CLEARED, another)))).isTrue();
+        var result = run(expected, Input.End.end(A, EndKind.CLEARED, another));
+
+        // G39.2a: the END of another attempt finds nothing to end and records an end naming that attempt; the manager's entry stays queued
+        assertThat(queueTargets(nextOf(result))).containsExactly(A);
+        assertThat(nextOf(result).queue()).isEqualTo(expected.queue());
     }
 
     /// G35 E1: a withdrawal that names no attempt ends nothing.
@@ -441,13 +446,16 @@ class DrainLedgerTransitionsRowsTest {
         var expected = startedAThenB();
         var inert = new ArrayList<Input>();
 
-        inert.add(Input.Accept.accept(A,
-                                      T0,
-                                      Origin.OPERATOR,
-                                      AcceptId.acceptId(UUID.randomUUID()),
-                                      TargetRole.CORE,
-                                      ROOMY,
-                                      Floor.none()));
+        // G37: an ACCEPT against the started entry is refused (never answered success), so it moves nothing either
+        assertThat(run(expected,
+                       Input.Accept.accept(A,
+                                           T0,
+                                           Origin.OPERATOR,
+                                           AcceptId.acceptId(UUID.randomUUID()),
+                                           TargetRole.CORE,
+                                           ROOMY,
+                                           Floor.none())).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance,
+                                                               _ -> false)).isTrue();
         inert.add(authorize(A, T1));
         inert.add(Input.TokenRetired.tokenRetired(A, T1));
         inert.add(Input.NewProcess.newProcess(A, T0));
