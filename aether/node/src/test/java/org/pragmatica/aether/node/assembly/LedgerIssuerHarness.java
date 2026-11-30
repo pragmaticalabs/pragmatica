@@ -86,6 +86,11 @@ final class LedgerIssuerHarness {
         writer = DrainLedgerWriter.drainLedgerWriter(this::ledger, () -> Option.some(LEADER), applier(), tokens, registry);
     }
 
+    /// The one ledger writer of this fixture, for a test that builds a production assembly over it (the writer the assembly's issuers share).
+    DrainLedgerWriter writer() {
+        return writer;
+    }
+
     /// The topology manager's drain wiring (request, clear, release).
     TopologyDrains topologyDrains() {
         return TopologyDrains.topologyDrains(writer, roster());

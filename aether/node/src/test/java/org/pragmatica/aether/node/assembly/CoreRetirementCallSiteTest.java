@@ -24,7 +24,6 @@ import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -33,6 +32,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ClusterConfig;
@@ -43,19 +43,20 @@ import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.NodeAddress;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #1055: the argument [TopologyAssembly#topologyManager] hands to `retireExcludedCores` is the reconciler holder it returns.
 /// [CoreRetirementWiringTest] passes the supplier in by hand, so a call site that wired some other supplier (here: one that is
 /// always empty, which fails closed and retires nothing, ever) would pass it. This test drives the assembly itself: the periodic
-/// retirement task it defers, the real topology manager it builds, the drain registry that manager enqueues into.
+/// retirement task it defers, the real topology manager it builds, and the real drain ledger writer (`LedgerIssuerHarness`) whose committed
+/// ledger that manager's ACCEPT lands in (#3413 P11a B7: the ledger outcome, not a registry call, is what the call site produces).
 class CoreRetirementCallSiteTest {
     private static final NodeId SELF = new NodeId("self");
     private static final NodeId VOTER_B = new NodeId("voter-b");
@@ -126,7 +127,13 @@ class CoreRetirementCallSiteTest {
         when(replacements.retirementProtected()).thenReturn(Set.of());
         when(replacements.voterSwaps()).thenReturn(Map.of());
 
-        var registry = mock(DrainCommandRegistry.class, ABSENT_OPTIONS);
+        var h = new LedgerIssuerHarness();
+
+        // Both candidates hold a boot token, so a request for either would commit: the young one is absent from the ledger because the call
+        // site never asked, not because the writer had no token to accept it with.
+        h.admitted(YOUNG, 11L);
+        h.admitted(MATURE, 12L);
+
         var deferred = new ArrayList<Supplier<ScheduledFuture<?>>>();
         var outputs = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,
                                                                                                   store,
@@ -138,7 +145,7 @@ class CoreRetirementCallSiteTest {
                                                                                                   replacements,
                                                                                                   mock(ClusterSyncCollector.class),
                                                                                                   () -> true,
-                                                                                                  MirrorWriters.over(registry),
+                                                                                                  h.writer(),
                                                                                                   () -> Option.some(clusterConfig),
                                                                                                   _ -> org.pragmatica.lang.Promise.success(List.of()),
                                                                                                   mock(GenerationSnapshotSource.class, ABSENT_OPTIONS),
@@ -154,27 +161,15 @@ class CoreRetirementCallSiteTest {
         var task = deferred.getFirst().get();
 
         try {
-            // The wait polls the mock's invocation log from OUTSIDE the mock: `verify(.., timeout(..))` polls inside the intercepted call,
-            // so on a registry whose public method is `synchronized` the test thread holds the mock's monitor and the manager's real
-            // call blocks on it (#3858 R2: the registry keeps one visible hold per call; the test is the consumer that adapts).
             await().atMost(Duration.ofSeconds(10))
-                   .until(() -> requestedAsManager(registry, MATURE));
-            verify(registry).requestDrain(MATURE, DrainCommandRegistry.Requester.MANAGER);
-            verify(registry, never()).requestDrain(eq(YOUNG), any(DrainCommandRegistry.Requester.class));
-            verify(registry, never()).requestDrain(YOUNG);
+                   .until(() -> queueTargets(h.ledger()).contains(MATURE));
+            assertThat(h.ledger().unwrap().queue()).as("the committed ledger holds the mature candidate, as the manager's entry")
+                                                  .singleElement()
+                                                  .satisfies(entry -> assertThat(entry.origin()).isEqualTo(Origin.MANAGER));
+            assertThat(queueTargets(h.ledger())).as("the young candidate is never asked for").doesNotContain(YOUNG);
+            assertThat(h.registry.isDrainRequested(YOUNG)).isFalse();
         } finally {
             task.cancel(false);
         }
-    }
-
-    private static boolean requestedAsManager(DrainCommandRegistry registry, NodeId target) {
-        return Mockito.mockingDetails(registry)
-                      .getInvocations()
-                      .stream()
-                      .anyMatch(invocation -> invocation.getMethod()
-                                                        .getName()
-                                                        .equals("requestDrain") && List.of(invocation.getArguments())
-                                                                                       .equals(List.of(target,
-                                                                                                       DrainCommandRegistry.Requester.MANAGER)));
     }
 }
