@@ -8,8 +8,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -97,8 +99,9 @@ class DrainViewEditRoundTest {
 
     /// m1 (G34), at the context: the leader never receives its own ping, so its broadcast offers the global drain set it carries to
     /// the collector's observer; a non-leader offers nothing. `DrainViewEditRoundNodeTest` pins the same feed through the scheduler and
-    /// the real `AlertManager`; the scheduler's tick never reaches `broadcastPing` on a non-leader (#231), so only a direct
-    /// `broadcastPing` on a non-leader context reaches the gate pinned here.
+    /// the real `AlertManager`. A non-leader does reach `broadcastPing` in production: `ClusterSyncScheduler.publishObservationsNow`
+    /// calls it when `!isLeader()`, on every ping interval (`MembershipAssembly` schedules it). `NonLeaderProductionTick` pins that path;
+    /// the direct non-leader call here pins the same gate at the context.
     @Nested
     class OwnObserverFeed {
         @Test
@@ -198,6 +201,62 @@ class DrainViewEditRoundTest {
             collector.onClusterSyncPing(ping(LEADER, 6L, 5L, true, view(9L)));
 
             assertThat(holder.current().revision()).isEqualTo(9L);
+        }
+    }
+
+    /// The production non-leader path (`MembershipAssembly` ping schedule -> `ClusterSyncScheduler.publishObservationsNow` -> `broadcastPing`):
+    /// a non-leader pings, and feeds nothing to its own drain-set observer (the observer feed is the leader's alone).
+    @Nested
+    class NonLeaderProductionTick {
+        @Test
+        void aNonLeadersPublishObservationsNow_pingsButNeverFeedsItsObserver() {
+            var network = new RecordingNetwork(Set.of(CORE));
+            var observed = new ArrayList<Set<NodeId>>();
+            var collector = ClusterSyncCollector.clusterSyncCollector(LEADER, network);
+            var scheduler = ClusterSyncScheduler.clusterSyncScheduler(LEADER,
+                                                                      network,
+                                                                      collector,
+                                                                      TimeSpan.timeSpan(1).seconds(),
+                                                                      () -> 5L,
+                                                                      3,
+                                                                      () -> EPOCH,
+                                                                      PeerObservationStore.peerObservationStore(),
+                                                                      PeriodicObservationConfig.defaultConfig(),
+                                                                      () -> false);
+
+            scheduler.setDrainTargets(() -> Set.of(TARGET));
+            scheduler.setMetricsRecipient(CORE::equals);
+            collector.setDrainSetObserver(observed::add);
+            collector.setMetricsProducerEligibility(_ -> true);
+            scheduler.publishObservationsNow();
+
+            assertThat(network.sentTo(CORE, ClusterSyncPing.class)).as("control: the non-leader tick reached broadcastPing").isNotEmpty();
+            assertThat(observed).as("a non-leader feeds nothing").isEmpty();
+        }
+    }
+
+    /// One supplier snapshot per broadcast: the drain-set supplier is read once, and the observer feed and the per-recipient filter use
+    /// that read. The supplier here changes after its first read (a drain command landing mid-tick), so a second read by either side shows.
+    @Nested
+    class OneSupplierSnapshot {
+        @Test
+        void aSupplierThatChangesAfterItsFirstRead_isReadOnce_feedAndFilterAgree() {
+            var network = new RecordingNetwork(Set.of(CORE, TARGET));
+            var observed = new ArrayList<Set<NodeId>>();
+            var collector = ClusterSyncCollector.clusterSyncCollector(LEADER, network);
+            var reads = new AtomicInteger();
+            Supplier<Set<NodeId>> flipping = () -> reads.getAndIncrement() == 0
+                                                   ? Set.of(TARGET)
+                                                   : Set.<NodeId>of();
+
+            collector.setDrainSetObserver(observed::add);
+            var ctx = context(collector, network, Set.of(), true);
+
+            ctx.setDrainTargets(flipping);
+            ctx.broadcastPing(EPOCH, 5L);
+
+            assertThat(observed).as("the feed saw the first read").containsExactly(Set.of(TARGET));
+            assertThat(nonEmptyViewsSentTo(network, TARGET)).as("the filter used the same first read").isNotEmpty();
         }
     }
 

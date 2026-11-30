@@ -107,7 +107,7 @@ class DrainViewStampTest {
             ctx.setDrainViewStamp(() -> snapshot(12L, true, ledgerOf(open(DRAINED))), holder);
             ctx.broadcastPing(EPOCH, 1L);
 
-            assertThat(network.sentPings).allSatisfy(ping -> assertThat(ping.drainView()).isEqualTo(Option.none()));
+            assertThat(network.sentPings).isNotEmpty().allSatisfy(ping -> assertThat(ping.drainView()).isEqualTo(Option.none()));
             assertThat(holder.current().revision()).isEqualTo(DrainViewHolder.NO_REVISION);
         }
 
