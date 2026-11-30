@@ -358,7 +358,10 @@ public sealed interface DrainAssembly {
                                                       NodeId self,
                                                       BooleanSupplier leader,
                                                       BooleanSupplier active) {
-        return committed.filter(value -> value.leader().equals(self) && leader.getAsBoolean() && active.getAsBoolean());
+        return committed.filter(value -> value.leader()
+                                              .equals(self)
+                                         && leader.getAsBoolean()
+                                         && active.getAsBoolean());
     }
 
     /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
