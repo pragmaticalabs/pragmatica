@@ -91,7 +91,8 @@ class CoreRetirementCallSiteTest {
 
         when(clusterConfig.coreCount()).thenReturn(2);
 
-        var store = (KVStore<AetherKey, AetherValue>) mock(KVStore.class);
+        // An unscripted read answers "absent" (the ledger roster reads the committed activation directive through `get`).
+        var store = (KVStore<AetherKey, AetherValue>) mock(KVStore.class, ABSENT_OPTIONS);
 
         Mockito.doReturn(Option.none()).when(store).getTyped(any(), any());
         Mockito.doReturn(Option.some(clusterConfig)).when(store).getTyped(eq(AetherKey.ClusterConfigKey.CURRENT), any());
