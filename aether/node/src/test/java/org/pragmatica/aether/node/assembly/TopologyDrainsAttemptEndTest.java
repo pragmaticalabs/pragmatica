@@ -118,7 +118,8 @@ class TopologyDrainsAttemptEndTest {
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(TARGET, "worker", HLC));
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(CANCELLED));
         assertThat(ledgerNamesTheTarget()).as("the cancel left the entry in the ledger").isFalse();
-        assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isFalse();
+        // the mirror is written in the continuation after the commit (G37), so a reader that saw the ledger change on another thread awaits it
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isFalse());
     }
 
     /// Red when: the grace-terminate backstop removes the attempt and leaves its entry in the ledger.
@@ -128,7 +129,8 @@ class TopologyDrainsAttemptEndTest {
               productionSink());
         drainTheTarget();
         await().atMost(Duration.ofSeconds(10)).until(() -> !ledgerNamesTheTarget());
-        assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isFalse();
+        // the mirror is written in the continuation after the commit (G37), so a reader that saw the ledger change on another thread awaits it
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isFalse());
     }
 
     /// A request that failed after the ACCEPT committed ends the attempt through `DrainSink#release`, which has no ledger step

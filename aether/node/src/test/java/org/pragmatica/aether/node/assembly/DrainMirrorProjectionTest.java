@@ -75,7 +75,8 @@ class DrainMirrorProjectionTest {
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("instrument: the END committed").isEmpty());
 
         assertThat(queueTargets(h.ledger())).as("control: the ledger holds no drain of A").isEmpty();
-        assertThat(h.registry.isDrainRequested(A)).as("F3: the mirror shows a DRAIN of A that the ledger does not hold").isFalse();
+        // the mirror is written in the continuation after the commit (G37): the END committed on another thread, so await the mirror itself
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(A)).as("F3: the mirror shows a DRAIN of A that the ledger does not hold").isFalse());
     }
 
     /// The same interleaving at the writer, with another target committed meanwhile: the registry is exactly the ledger's open targets.
