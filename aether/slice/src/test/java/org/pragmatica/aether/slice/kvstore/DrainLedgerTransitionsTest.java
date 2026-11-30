@@ -223,6 +223,45 @@ class DrainLedgerTransitionsTest {
         assertThat(core.isFailure()).isTrue();
     }
 
+    /// G30 F3: no installed voters is no electorate to protect, and the budget fails closed (the route's former 409 with missing authority).
+    /// The control, the same target under an installed electorate, is accepted.
+    @Test
+    void accept_ofACoreTarget_withNoInstalledVoters_isRefused_andWithThemIsAccepted() {
+        var noElectorate = Budget.budget(Set.of(), Set.of(A, B, C));
+        var refused = DrainLedgerTransitions.apply(Option.none(), accept(C, 33L, TargetRole.CORE, noElectorate));
+        var held = DrainLedgerTransitions.apply(Option.none(), accept(C, 33L, TargetRole.CORE, ALL_THREE));
+
+        assertThat(refusedWith(refused, Refusal.BudgetNotHeld.class)).isTrue();
+        assertThat(nextOf(held).queue()).hasSize(1);
+    }
+
+    /// A queued worker carries no consensus weight, so it does not deflate a core's budget; a queued core does (the control).
+    @Test
+    void accept_ofACoreTarget_isNotDeflatedByAQueuedWorker() {
+        var queuedWorker = ledger(List.of(open(W, 44L, false)), List.of());
+        var queuedCore = ledger(List.of(open(B, TOKEN_B, false)), List.of());
+        var core = accept(C, 33L, TargetRole.CORE, ALL_THREE);
+
+        assertThat(nextOf(run(queuedWorker, core)).queue()).extracting(OpenDrain::target).containsExactly(W, C);
+        assertThat(refusedWith(run(queuedCore, core), Refusal.BudgetNotHeld.class)).isTrue();
+    }
+
+    /// The reported repro: on five cores and four workers, accepting every worker in turn never trips the budget, and the queued workers
+    /// leave the first core's drain admitted.
+    @Test
+    void accept_ofSequentialWorkers_neverTripsTheBudget_onFiveCoresAndFourWorkers() {
+        var cores = Set.of(A, B, C, D, E);
+        var budget = Budget.budget(cores, cores);
+        var current = ledger(List.of(), List.of());
+
+        for (var index = 1; index <= 4; index++) {
+            current = nextOf(run(current, accept(NodeId.nodeId("worker-" + index).unwrap(), 50L + index, TargetRole.WORKER, budget)));
+        }
+
+        assertThat(current.queue()).hasSize(4);
+        assertThat(nextOf(run(current, accept(A, 33L, TargetRole.CORE, budget))).queue()).hasSize(5);
+    }
+
     // ---- E1 SETTLED
     @Test
     void settled_atTheStartedHead_endsCompleted_authorized() {
