@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -34,6 +35,7 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /// #3413 P11a G37 (clause 2, the mirror is a projection of the committed ledger): after ANY interleaving of requests and their answers, the
 /// DRAIN registry holds a target exactly when the stored ledger holds an open entry for it. The writer's class doc claims "never shows a drain
@@ -45,8 +47,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DrainMirrorProjectionTest {
     private static final long TOKEN = 7L;
 
-    /// F3: the mirror is written in the ACCEPT's continuation; an END that commits and mirrors in between must not be overwritten by the late
-    /// continuation of the ACCEPT (it would re-request the DRAIN in the registry with an empty ledger).
+    /// F3: the mirror is written in the ACCEPT's continuation; the END that follows must leave the registry equal to the ledger (no DRAIN
+    /// re-requested for an empty ledger). Since G39 the manager's END waits for its own ACCEPT's answer, so the interleaving "END commits
+    /// before the ACCEPT's late continuation" is driven at the writer by the next test; here the sink path is pinned to end in the same state.
     @Test
     void f3_acceptMirrorAfterALaterEnd_mustNotShowADrainTheLedgerDoesNotHold() {
         var h = new LedgerIssuerHarness();
@@ -64,10 +67,12 @@ class DrainMirrorProjectionTest {
         var accepted = topology.sink(_ -> {}).request(A, DrainGate.always());
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT is applied in the store").containsExactly(A);
         topology.clear(A);
-        assertThat(queueTargets(h.ledger())).as("instrument: the END committed").isEmpty();
-        assertThat(h.registry.isDrainRequested(A)).as("instrument: the END's mirror cleared").isFalse();
+        // G39 (path 3): the clear's END waits for the answer of its own ACCEPT, so it cannot commit in between any more; the entry is
+        // still open and the mirror still shows it until the ACCEPT answers, then the END ends it.
+        assertThat(queueTargets(h.ledger())).as("instrument: the END is deferred until the ACCEPT answers").containsExactly(A);
         held.resolve(Result.success(heldResults.get()));
         assertThat(accepted.await().isSuccess()).as("instrument: the ACCEPT answered success").isTrue();
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("instrument: the END committed").isEmpty());
 
         assertThat(queueTargets(h.ledger())).as("control: the ledger holds no drain of A").isEmpty();
         assertThat(h.registry.isDrainRequested(A)).as("F3: the mirror shows a DRAIN of A that the ledger does not hold").isFalse();

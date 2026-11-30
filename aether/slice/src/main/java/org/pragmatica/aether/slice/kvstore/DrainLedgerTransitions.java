@@ -302,6 +302,13 @@ public interface DrainLedgerTransitions {
                                                                                       DuplicateOpenEntry::new);
         }
 
+        /// The ledger already records an end of `target` that names the request's AcceptId (G39.2a): that attempt was ended, so a late ACCEPT
+        /// of it (a final ApplyTimeout answered before it committed) must not open an entry no attempt can end.
+        record AttemptEnded(NodeId target, String message) implements Refusal {
+            static final Fn1<AttemptEnded, NodeId> FACTORY = Causes.forOneValue("Node %s: the drain attempt was already ended",
+                                                                                AttemptEnded::new);
+        }
+
         /// Accepting a drain of core node `target` would leave fewer counted voters than a majority.
         record BudgetNotHeld(NodeId target, String message) implements Refusal {
             /// The message opens with the phrase `aether cluster destroy` matches in the route's 409 (`ClusterDestroyCommand`).
@@ -536,8 +543,50 @@ public interface DrainLedgerTransitions {
     private static Transition endUnstarted(DrainLedger ledger, Input.End end) {
         return unstartedEntryOf(ledger,
                                 end.target()).filter(end::concerns)
-                               .fold(DrainLedgerTransitions::stay,
+                               .fold(() -> endNamed(ledger, end),
                                      entry -> cancelled(ledger, entry));
+    }
+
+    /// An END that found no entry to end (G39.2a): when it names an attempt that no open entry carries and no end of the target records,
+    /// the ledger COMMITS an end of the target naming that AcceptId, so a later ACCEPT of the same attempt is refused inside the step
+    /// ([#acceptEntry]) instead of opening an entry no attempt can end. One slot per target (INV-L2) suffices while at most one attempt per
+    /// target has an unknown-outcome ACCEPT (G39.1 keeps an attempt owned until a committed outcome); a second one, concurrent with the
+    /// first, would replace its marker. The marker replaces the target's earlier end record, a COMPLETED one included (the planned-gone
+    /// fact of that earlier end is lost); its token is 0, unknown.
+    private static Transition endNamed(DrainLedger ledger, Input.End end) {
+        return end.attempt()
+                  .filter(attempt -> unnamed(ledger,
+                                             end.target(),
+                                             attempt))
+                  .fold(DrainLedgerTransitions::stay,
+                        attempt -> endMarker(ledger,
+                                             end.target(),
+                                             attempt));
+    }
+
+    private static boolean unnamed(DrainLedger ledger, NodeId target, AcceptId attempt) {
+        return entryOf(ledger, target).filter(entry -> entry.acceptId()
+                                                            .equals(attempt))
+                      .isEmpty() && !endNames(ledger, target, attempt);
+    }
+
+    private static boolean endNames(DrainLedger ledger, NodeId target, AcceptId attempt) {
+        return ledger.ends()
+                     .stream()
+                     .anyMatch(end -> end.target()
+                                         .equals(target) && end.acceptId()
+                                                               .equals(attempt));
+    }
+
+    private static Transition endMarker(DrainLedger ledger, NodeId target, AcceptId attempt) {
+        return Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
+                                                            endsWith(ledger,
+                                                                     DrainEnd.drainEnd(target,
+                                                                                       attempt,
+                                                                                       0L,
+                                                                                       EndCause.CANCELLED,
+                                                                                       false))),
+                                    List.of());
     }
 
     private static Option<OpenDrain> unstartedEntryOf(DrainLedger ledger, NodeId target) {
@@ -545,8 +594,10 @@ public interface DrainLedgerTransitions {
     }
 
     private static Result<Transition> acceptEntry(DrainLedger ledger, Input.Accept accept) {
-        return entryOf(ledger, accept.target()).fold(() -> admit(ledger, accept, none()),
-                                                     existing -> againstExisting(ledger, accept, existing));
+        return endNames(ledger, accept.target(), accept.acceptId())
+               ? Refusal.AttemptEnded.FACTORY.apply(accept.target()).result()
+               : entryOf(ledger, accept.target()).fold(() -> admit(ledger, accept, none()),
+                                                       existing -> againstExisting(ledger, accept, existing));
     }
 
     /// The admission over an open entry of the target (G37, decided here, inside the committed step, so it is linearised with any END): the

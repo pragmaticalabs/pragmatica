@@ -231,7 +231,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     /// The transition function decided the step changes nothing. Only an END can end that way with a success: the read the step ran on holds
     /// no open entry the END concerns, so there is nothing to end (G37 section 6, b2: the answer is a function of that read and the END, no
-    /// later read; a started entry the END concerns is not "nothing to end" and fails). Any other input has no answer without a committed
+    /// later read; an END(id) whose id no end of the target records is not this case, it commits an end naming id, G39.2a; a started entry the END concerns is not "nothing to end" and fails). Any other input has no answer without a committed
     /// step, so it fails closed.
     private Promise<Unit> decidedWithoutCommit(Option<DrainLedger> expected, Input step) {
         return switch (step) {

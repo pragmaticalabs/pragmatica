@@ -82,23 +82,21 @@ class TopologyDrainsLedgerTest {
         assertThat(queueTargets(h.ledger())).as("an entry no attempt of this manager opened stays").containsExactly(A);
     }
 
-    /// G35 E1 under G37: the later attempt asks for the entry the earlier one opened and is refused (another attempt), yet names its own id as the
-    /// latest asked: its clear ends nothing.
+    /// G35 E1 under G37: an attempt asks for an entry another issuer's attempt opened (not this manager's) and is refused; the refused attempt is
+    /// no owner of that entry (G39 clause 3: a refused request records nothing), so its clear ends nothing.
     @Test
     void clear_ofALaterAttemptThatWasRefused_leavesTheEarlierAttemptsEntry() {
         var h = new LedgerIssuerHarness();
         var topology = h.topologyDrains();
 
         h.admitted(A, TOKEN);
+        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the earlier attempt's entry is committed").isTrue();
         assertThat(topology.request(A,
-                                    freshAttempt()).await().isSuccess()).as("instrument: the first attempt opened the entry")
-                  .isTrue();
-        assertThat(topology.request(A,
-                                    freshAttempt()).await().isFailure()).as("instrument: the second attempt is refused")
+                                    freshAttempt()).await().isFailure()).as("instrument: the later attempt is refused")
                   .isTrue();
         topology.clear(A);
 
-        assertThat(queueTargets(h.ledger())).as("the second attempt's clear left the first attempt's entry").containsExactly(A);
+        assertThat(queueTargets(h.ledger())).as("the refused attempt's clear left the earlier attempt's entry").containsExactly(A);
     }
 
     private static Promise<List<Object>> countedFailure(AtomicInteger attempts) {

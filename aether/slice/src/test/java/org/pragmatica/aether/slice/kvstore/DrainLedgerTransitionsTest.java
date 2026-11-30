@@ -96,6 +96,10 @@ class DrainLedgerTransitionsTest {
                                    Floor.none());
     }
 
+    private static Input.Accept acceptOf(NodeId target, AcceptId id) {
+        return Input.Accept.accept(target, TOKEN_A, Origin.MANAGER, id, TargetRole.WORKER, ALL_THREE, Floor.none());
+    }
+
     private static Result<Transition> run(DrainLedger expected, Input input) {
         return DrainLedgerTransitions.apply(Option.some(expected), input);
     }
@@ -425,6 +429,47 @@ class DrainLedgerTransitionsTest {
     @Test
     void end_ofAbsentTarget_isUnchanged() {
         assertThat(isUnchanged(run(startedAThenB(), Input.End.end(C, EndKind.DEAD)))).isTrue();
+    }
+
+    /// G39.2a: an END(id) that finds nothing commits an end of the target naming id; the same END again changes nothing; an END naming another
+    /// id replaces the marker (INV-L2: one end per target).
+    @Test
+    void end_namingAnAttemptNoEntryCarries_commitsAnEndNamingIt_onceAndPerTarget() {
+        var id = AcceptId.acceptId(UUID.randomUUID());
+        var other = AcceptId.acceptId(UUID.randomUUID());
+        var expected = startedAThenB();
+        var first = run(expected, Input.End.end(C, EndKind.CLEARED, id));
+
+        assertThat(nextOf(first).queue()).as("the queue is untouched").isEqualTo(expected.queue());
+        assertThat(endsAfter(first, expected)).singleElement().satisfies(end -> {
+            assertThat(end.target()).isEqualTo(C);
+            assertThat(end.acceptId()).isEqualTo(id);
+            assertThat(end.cause()).isEqualTo(EndCause.CANCELLED);
+            assertThat(end.authorized()).isFalse();
+        });
+        assertThat(isUnchanged(run(nextOf(first), Input.End.end(C, EndKind.CLEARED, id)))).as("the same END again").isTrue();
+        assertThat(nextOf(run(nextOf(first), Input.End.end(C, EndKind.CLEARED, other))).ends()).as("another id replaces the marker")
+                  .extracting(DrainEnd::acceptId).containsExactly(other);
+    }
+
+    /// G39.2a: an END naming the attempt of the target's open entry is not "nothing to end": a started entry stays (E1, E4, E5 only), and no
+    /// marker is written over it.
+    @Test
+    void end_namingTheAttemptOfAStartedEntry_isUnchanged_andWritesNoMarker() {
+        var started = startedAThenB().queue().getFirst();
+
+        assertThat(isUnchanged(run(startedAThenB(), Input.End.end(A, EndKind.DEAD, started.acceptId())))).isTrue();
+    }
+
+    /// G39.2a: an ACCEPT whose AcceptId the target's end names is refused inside the step; another id is accepted.
+    @Test
+    void accept_ofAnAttemptTheTargetsEndNames_isRefused_andOfAnotherAttemptIsAccepted() {
+        var id = AcceptId.acceptId(UUID.randomUUID());
+        var ended = nextOf(run(ledger(List.of(), List.of()), Input.End.end(C, EndKind.CLEARED, id)));
+
+        assertThat(refusedWith(run(ended, acceptOf(C, id)), Refusal.AttemptEnded.class)).as("the late ACCEPT(id)").isTrue();
+        assertThat(nextOf(run(ended, acceptOf(C, AcceptId.acceptId(UUID.randomUUID())))).queue()).as("another attempt").extracting(OpenDrain::target)
+                  .containsExactly(C);
     }
 
     @Test
