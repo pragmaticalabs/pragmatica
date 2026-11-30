@@ -74,13 +74,15 @@ class DrainSetReadersTripwireTest {
 
     /// Every main-source file that names the registry type: its owner, the ledger writer (the registry's only writer, #3413 P11a B3+B6;
     /// `DrainRegistrySingleWriterScanTest` pins the calls) and the three assembly units that thread it (CSA, DA, MA). The topology
-    /// manager's drain adapter no longer names it: it writes the ledger through the writer.
+    /// manager's drain adapter no longer names it: it writes the ledger through the writer. The writer names it 8 times in code (import,
+    /// record component, factory parameter, `mirrorAs`, two `requesterOf` return types, the two `Requester` constants of G37's projection);
+    /// the pin read 6 and was stale from G37 (f0a78a8e97) on: the count is 8 at 22368d2e42 too, so G39 did not move it.
     @Test
     void drainCommandRegistry_isNamedByItsOwnerTheLedgerWriterAndTheAssemblyUnitsOnly() {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
                                                                      Map.entry("DrainAssembly.java", 2),
                                                                      Map.entry("DrainCommandRegistry.java", 4),
-                                                                     Map.entry("DrainLedgerWriter.java", 6),
+                                                                     Map.entry("DrainLedgerWriter.java", 8),
                                                                      Map.entry("MembershipAssembly.java", 2));
     }
 
