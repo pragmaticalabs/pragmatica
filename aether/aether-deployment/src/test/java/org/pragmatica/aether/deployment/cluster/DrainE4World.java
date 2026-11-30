@@ -80,6 +80,7 @@ final class DrainE4World {
     private final AtomicReference<Option<DrainLedger>> ledger = new AtomicReference<>(Option.none());
     private final AtomicReference<Function<String, Promise<InstanceInfo>>> answer = new AtomicReference<>(DrainE4World::notFound);
     private final AtomicReference<Option<SourceName>> committedSource = new AtomicReference<>(Option.some(SourceName.DEFAULT));
+    private final AtomicReference<SourceName> operatorSource = new AtomicReference<>(SourceName.DEFAULT);
     private final AtomicReference<Result<String>> sourceKind = new AtomicReference<>(Result.success(KIND));
     private final AtomicReference<List<InstanceInfo>> listing = new AtomicReference<>(List.of());
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
@@ -95,25 +96,39 @@ final class DrainE4World {
     private final AtomicInteger maxOutstanding = new AtomicInteger();
     private final ClusterTopologyManagerRecord ctm;
 
-    private DrainE4World() {
+    private DrainE4World(boolean wireSubmit, boolean wireLiveness) {
         ctm = newCtm();
         ctm.setDrainLedgerReader(ledger::get);
-        ctm.setDrainLedgerSubmit(this::record);
+        if (wireSubmit) {
+            ctm.setDrainLedgerSubmit(this::record);
+        }
         // Production always wires the retirement check (the reap of a departed node is REFUSED, and parked, without one); this world retires nothing.
         ctm.setRetirementRefusal(_ -> Option.none());
-        ctm.setProcessLiveness(MembershipLiveness.membershipLiveness(counted::get,
-                                                                     Set::of,
-                                                                     this::swimAsked,
-                                                                     node -> transportUp.get()
-                                                                                        .contains(node),
-                                                                     Set::of,
-                                                                     () -> 5,
-                                                                     _ -> Option.none())
-                                                 .withTokenOf(node -> recordedToken.getOrDefault(node, 0L)));
+        if (wireLiveness) {
+            ctm.setProcessLiveness(MembershipLiveness.membershipLiveness(counted::get,
+                                                                         Set::of,
+                                                                         this::swimAsked,
+                                                                         node -> transportUp.get()
+                                                                                            .contains(node),
+                                                                         Set::of,
+                                                                         () -> 5,
+                                                                         _ -> Option.none())
+                                                     .withTokenOf(node -> recordedToken.getOrDefault(node, 0L)));
+        }
     }
 
     static DrainE4World drainE4World() {
-        return new DrainE4World();
+        return new DrainE4World(true, true);
+    }
+
+    /// The ledger submit seam left at its unset default (G3): a submit fails with the "no drain ledger writer" cause. Everything else is wired.
+    static DrainE4World drainE4WorldWithoutSubmit() {
+        return new DrainE4World(false, true);
+    }
+
+    /// The process-liveness seam left unset: E4-5 has no liveness to ask, which refuses (a grant is only ever delayed). Everything else is wired.
+    static DrainE4World drainE4WorldWithoutLiveness() {
+        return new DrainE4World(true, false);
     }
 
     ClusterTopologyManagerRecord ctm() {
@@ -142,6 +157,18 @@ final class DrainE4World {
         var ahead = OpenDrain.openDrain(other, AcceptId.acceptId(new UUID(1L, 3L)), T0, Origin.OPERATOR, true, Option.some(reported(KIND, ID)));
 
         ledger.set(Option.some(DrainLedger.drainLedger(List.of(ahead, entry(T0, false, Option.none())), List.of())));
+    }
+
+    /// The ledger holds A as the started head with the given pair and an unstarted entry of B, with no pair, behind it (the head is the FIRST entry).
+    void startedHeadWithAnUnstartedEntryBehind(long token, String kind, String id) {
+        var behind = OpenDrain.openDrain(B, AcceptId.acceptId(new UUID(1L, 4L)), T0, Origin.OPERATOR, false, Option.none());
+
+        ledger.set(Option.some(DrainLedger.drainLedger(List.of(entry(token, true, Option.some(reported(kind, id))), behind), List.of())));
+    }
+
+    /// The provider source the lifecycle double names for every node (`sourceOf`): the operator's clear reads by id at this source.
+    void operatorSource(SourceName source) {
+        operatorSource.set(source);
     }
 
     /// The ledger as another entry of the same pair: E1 ended, the entry of A is a new one with token `token` (row 11, row 23 arm (c)).
@@ -469,7 +496,7 @@ final class DrainE4World {
 
         @Override
         public Option<SourceName> sourceOf(NodeId nodeId) {
-            return Option.some(SourceName.DEFAULT);
+            return Option.some(operatorSource.get());
         }
 
         @Override
