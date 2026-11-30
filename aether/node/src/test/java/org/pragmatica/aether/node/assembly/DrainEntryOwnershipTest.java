@@ -304,7 +304,7 @@ class DrainEntryOwnershipTest {
                                                              liveness);
     }
 
-    private static Option<ClusterConfigValue> clusterConfig() {
+    static Option<ClusterConfigValue> clusterConfig() {
         return Option.some(new ClusterConfigValue(Option.none(),
                                                   "",
                                                   "1.0.0",
@@ -316,7 +316,7 @@ class DrainEntryOwnershipTest {
                                                   System.currentTimeMillis()));
     }
 
-    private static MessageRouter.MutableRouter quietRouter() {
+    static MessageRouter.MutableRouter quietRouter() {
         var router = MessageRouter.mutable();
 
         router.addRoute(NetworkServiceMessage.ListConnectedNodes.class, _ -> {});
@@ -324,7 +324,7 @@ class DrainEntryOwnershipTest {
         return router;
     }
 
-    private static final class EmptySnapshotSource implements GenerationSnapshotSource {
+    static final class EmptySnapshotSource implements GenerationSnapshotSource {
         @Override
         public Option<MembershipView> currentMembershipView() {
             return Option.none();
@@ -338,7 +338,7 @@ class DrainEntryOwnershipTest {
 
     /// Answers a re-admission as a retired identity (the join is an EVICTION) while `retiring` is set, and as done (the join is a new
     /// incarnation, which cancels a pending DRAIN) after it is cleared.
-    private record SwitchableLifecycle(AtomicBoolean retiring) implements NodeLifecycleManager {
+    record SwitchableLifecycle(AtomicBoolean retiring) implements NodeLifecycleManager {
         @Override
         public Promise<Unit> readmitExternal(NodeId nodeId) {
             return retiring.get()
