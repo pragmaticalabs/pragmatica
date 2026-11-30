@@ -48,11 +48,14 @@ class DrainE4G31Test {
 
     /// Caller (iv) in PRODUCTION: G25 rows 12 and 22 claim a sighted head whose instance disappears without a reap event is granted on a later tick.
     /// Nothing here calls e4Recheck(); only the manager's own re-check timer (started by activate, 750 ms in this world) can read the head.
+    /// Pinned invariant: the answer is set before the timer can read, and the await is on a SIGHTING (e4Sightings), not on a read: a read that
+    /// met the default NotFound answer records no sighting, so waiting on reads let the test switch to NotFound with nothing sighted.
     @Test
     void f1_theProductionRecheckTimerReadsTheStartedHead_andGrantsAfterASighting() {
-        world.timerLive();
         world.answerFound(InstanceStatus.RUNNING, false);
-        await().atMost(SETTLE).until(() -> !world.reads()
+        world.timerLive();
+        await().atMost(SETTLE).until(() -> !world.ctm()
+                                                 .e4Sightings()
                                                  .isEmpty());
         world.answerNotFound();
         await().atMost(SETTLE).until(() -> !world.terminatedSubmits()
