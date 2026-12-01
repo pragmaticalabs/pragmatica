@@ -80,14 +80,17 @@ class DrainLedgerPutFenceTest {
                                        started,
                                        Option.none());
 
-        return new DrainLedger(List.of(open), List.of());
+        return new DrainLedger(List.of(open), List.of(), List.of());
     }
 
     /// The production AUTHORIZE step over `committed`: the same entry (same acceptId), started. G36 admits it; a fresh acceptId with no end
     /// (what the fixture used to build by hand) is a swap of the entry, which G36 refuses.
     private static DrainLedger startedByProduction(DrainLedger committed) {
         var transition = DrainLedgerTransitions.apply(Option.option(committed),
-                                                      Input.Authorize.authorize(TARGET, 5L, false, Option.none()))
+                                                      Input.Authorize.authorize(TARGET,
+                                                                                5L,
+                                                                                false,
+                                                                                Option.none()))
                                                .unwrap();
 
         return ((Transition.Next) transition).next();

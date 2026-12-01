@@ -48,7 +48,7 @@ class DrainLedgerTest {
 
     @Test
     void aLedgerNamingEachTargetOnce_isAccepted_withTheStartedHeadAtIndexZero() {
-        var ledger = new DrainLedger(List.of(open(N, true), open(M, false)), List.of(end(N), end(M)));
+        var ledger = new DrainLedger(List.of(open(N, true), open(M, false)), List.of(end(N), end(M)), List.of());
 
         assertThat(ledger.queue()).hasSize(2);
         assertThat(ledger.ends()).hasSize(2);
@@ -56,21 +56,21 @@ class DrainLedgerTest {
 
     @Test
     void aTargetNamedTwiceInTheQueue_isRefused() {
-        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(N, false)), List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(N, false)), List.of(), List.of())).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void aStartedEntryBehindTheHead_isRefused() {
-        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(M, true)), List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(M, true)), List.of(), List.of())).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void aTargetWithTwoEnds_isRefused() {
-        assertThatThrownBy(() -> new DrainLedger(List.of(), List.of(end(N), end(N)))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DrainLedger(List.of(), List.of(end(N), end(N)), List.of())).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void theLedger_carriesTheLeaderMarker() {
-        assertThat(new DrainLedger(List.of(), List.of())).isInstanceOf(LeaderAuthorized.class);
+        assertThat(new DrainLedger(List.of(), List.of(), List.of())).isInstanceOf(LeaderAuthorized.class);
     }
 }

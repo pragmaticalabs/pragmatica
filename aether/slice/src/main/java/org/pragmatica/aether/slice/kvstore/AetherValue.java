@@ -34,6 +34,7 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
@@ -1812,21 +1813,31 @@ public sealed interface AetherValue {
     /// INV-L2, enforced by the compact constructor so that no writer and no decoding replica can hold a ledger that breaks it: a target is named
     /// at most once in `queue`, at most once in `ends`, and only the head may be `started`. The constructor throws on a violation (a construction
     /// invariant of a value type, ruled in the #3413 design): the one transition function checks before it constructs, so it never triggers it.
-    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends) implements AetherValue, LeaderAuthorized, TransitionFenced {
+    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends, List<EndedAttempt> endedAttempts) implements AetherValue, LeaderAuthorized, TransitionFenced {
         @SuppressWarnings("JBCT-EX-01") public DrainLedger {
             queue = List.copyOf(queue);
             ends = List.copyOf(ends);
+            endedAttempts = List.copyOf(endedAttempts);
             requireAtMostOnce(queue.stream().map(OpenDrain::target).toList(),
                               "queue");
             requireAtMostOnce(ends.stream().map(DrainEnd::target).toList(),
                               "ends");
+            requireAtMostOnce(endedAttempts.stream().map(EndedAttempt::target).toList(),
+                              "endedAttempts");
             if (queue.stream().skip(1).anyMatch(OpenDrain::started)) {
                 throw new IllegalArgumentException("only the head of the drain queue may be started");
             }
         }
 
+        /// A ledger that carries no ended-attempt marker.
         public static DrainLedger drainLedger(List<OpenDrain> queue, List<DrainEnd> ends) {
-            return new DrainLedger(queue, ends);
+            return new DrainLedger(queue, ends, List.of());
+        }
+
+        public static DrainLedger drainLedger(List<OpenDrain> queue,
+                                              List<DrainEnd> ends,
+                                              List<EndedAttempt> endedAttempts) {
+            return new DrainLedger(queue, ends, endedAttempts);
         }
 
         public static Result<DrainLedgerTransitions.Transition> apply(Option<DrainLedger> expected,
@@ -1835,7 +1846,7 @@ public sealed interface AetherValue {
         }
 
         /// #3413 P5c, G36: the ledger a first write steps from.
-        private static final DrainLedger EMPTY = new DrainLedger(List.of(), List.of());
+        private static final DrainLedger EMPTY = new DrainLedger(List.of(), List.of(), List.of());
 
         /// #3413 P5c, G36: [#admits] over the committed ledger, or over the empty one when none is committed. A committed value of another
         /// type cannot sit under the ledger's key (the key is typed to it), so it is read as no ledger.

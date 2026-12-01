@@ -131,14 +131,16 @@ class SystemCodecPinningTest {
     /// The drain ledger's wire types (#3413, `consensus.drain`) sit in the 2963..2969 block ruled for them (G9), so each costs two wire bytes: no
     /// one-byte slot is free (every slot 0..127 is pinned). Their cost, stated: the ledger's types ride a KV transaction only when the ledger changes (a
     /// drain is accepted, started or ended), never in steady state; `ReportedInstance` (P7a) also rides the pong that carries `reported`, one extra
-    /// byte per pong carrying it. Only P2's types (tags 2963..2969) are listed: a type of a later part joins only with its own cost line.
+    /// byte per pong carrying it. Only P2's types (tags 2963..2969) are listed, and `EndedAttempt` (tag 2974, #3413 G40): it rides the same ledger value, written only
+    /// by an END that found no entry to end, so it costs two wire bytes only inside a ledger commit. A type of a later part joins only with its own cost line.
     private static final Set<String> DRAIN_LEDGER_TYPES = Set.of("org.pragmatica.consensus.drain.OpenDrain",
                                                                  "org.pragmatica.consensus.drain.DrainEnd",
                                                                  "org.pragmatica.consensus.drain.EndCause",
                                                                  "org.pragmatica.consensus.drain.Origin",
                                                                  "org.pragmatica.consensus.drain.DrainView",
                                                                  "org.pragmatica.consensus.drain.ReportedInstance",
-                                                                 "org.pragmatica.consensus.drain.AcceptId");
+                                                                 "org.pragmatica.consensus.drain.AcceptId",
+                                                                 "org.pragmatica.consensus.drain.EndedAttempt");
 
     /// The transaction-refusal exemption is exactly the two types ruled cold in #3303 RA-2; a third name cannot join it
     /// without this assertion being edited in the same diff.
