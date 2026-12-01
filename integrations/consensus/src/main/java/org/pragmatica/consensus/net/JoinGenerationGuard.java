@@ -62,7 +62,8 @@ public interface JoinGenerationGuard {
     /// 17: #3828 (semantic: `TerminationRetirement` judges `NodeDepartureValue` and `ActivationDirectiveValue` by one epoch comparison; four `SEMANTIC` baseline lines).
     /// 18: #3885 M1 (`KVCommand.RefusalKind` gained `GUARD`, `EPOCH`, `SCOPE` and `SPECIAL` before `UNKNOWN`; `UNKNOWN`'s ordinal moved from 6 to 10).
     /// 19: #3413 P6 (the hold wire left: `ClusterSyncPong` lost its `heldReport` component, `HeldReport` and `HeldEnd` left the wire baseline, tags 2960 and 2961 retired).
-    int WIRE_GENERATION = 19;
+    /// 20: #3413 P10b (`ClusterSyncPing` gained the `drainView` component; an older node decodes the new ping one component short).
+    int WIRE_GENERATION = 20;
     /// Bound on waiting for core members to handshake [guess: taste; a constant, not configuration].
     TimeSpan JOIN_GENERATION_WAIT = TimeSpan.timeSpan(10).seconds();
     /// Handshake poll cadence while waiting.

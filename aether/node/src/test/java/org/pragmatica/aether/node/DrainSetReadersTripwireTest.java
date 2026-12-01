@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The scan covers the five modules that hold every reader; a module that is not found fails loudly, because a scan of
 /// nothing passes every "none" pin.
 class DrainSetReadersTripwireTest {
+    private static final Pattern OFFER_TO_HOLDER = Pattern.compile("drainViewHolder\\s*\\.\\s*(?:get\\(\\)\\s*\\.\\s*)?offer\\(");
     private static final String[] MODULES = {"aether/node", "aether/aether-metrics", "aether/aether-deployment", "integrations/dht", "integrations/cluster"};
 
     /// Readers and holders of the ping's drain set on the receiving side: the getter the departure push reads, its
@@ -41,13 +42,14 @@ class DrainSetReadersTripwireTest {
     }
 
     /// The alert chain's input: the collector's observer slot, its setter and the one wiring in `DrainAssembly`
-    /// (CSC:265, :405, :790, :1017; DA:292, :298, :465-472).
+    /// (CSC:265, :405, :790, :1017; DA:292, :298, :465-472). G34 m1 added one read of the slot, `offerOwnDrainSet`: the leader never
+    /// receives its own ping, so its broadcast feeds the observer there (the feed the deleted leader tick provided); 3 became 4.
     @Test
     void drainSetObserver_isFedByTheCollectorAndWiredByDrainAssemblyOnly() {
         assertThat(occurrences("setDrainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 2),
                                                                      Map.entry("DrainAssembly.java", 1));
-        assertThat(occurrences("drainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 3),
-                                                                 Map.entry("DrainAssembly.java", 3));
+        assertThat(occurrences("drainSetObserver")).containsOnly(Map.entry("ClusterSyncCollector.java", 4),
+                                                                 Map.entry("DrainAssembly.java", 2));
     }
 
     /// The wire field: the ping record (CSM:37, :53, :65, :77, :91) and the one receiving read (CSC:789-795). The sender
@@ -55,18 +57,19 @@ class DrainSetReadersTripwireTest {
     @Test
     void drainNodes_isCarriedByThePingRecordAndReadByTheCollectorOnly() {
         assertThat(occurrences("drainNodes")).containsOnly(Map.entry("ClusterSyncCollector.java", 4),
-                                                           Map.entry("ClusterSyncMessage.java", 6));
+                                                           Map.entry("ClusterSyncMessage.java", 8));
     }
 
     /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the drain port and the
-    /// observer tick (DA:297, :345), the sink's pending and in-flight reads (FDS). `DeparturePushRun.drainTargets` is a
+    /// observer tick (DA:297, :345), the sink's pending and in-flight reads (FDS). G34 m1/m2: the broadcast reads the supplier once
+    /// into `targets`, for the leader's own observer feed and for the per-recipient view filter (CSX 7 became 8). `DeparturePushRun.drainTargets` is a
     /// different, private method of the DHT that shares the name; it is counted here so the pin names it.
     @Test
     void drainTargets_isReadByTheStampTheSinkAndTheWiringOnly() {
         assertThat(occurrences("drainTargets")).containsOnly(Map.entry("ClusterSyncAssembly.java", 1),
-                                                             Map.entry("ClusterSyncContext.java", 7),
+                                                             Map.entry("ClusterSyncContext.java", 8),
                                                              Map.entry("DeparturePushRun.java", 6),
-                                                             Map.entry("DrainAssembly.java", 2),
+                                                             Map.entry("DrainAssembly.java", 1),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }
@@ -81,6 +84,15 @@ class DrainSetReadersTripwireTest {
                                                                      Map.entry("MembershipAssembly.java", 3),
                                                                      Map.entry("TopologyAssembly.java", 2),
                                                                      Map.entry("TopologyDrains.java", 5));
+    }
+
+    /// P10b: exactly the collector's ping handler and the leader's stamp offer a view to the holder (r3:201-206, a pinned limit: the
+    /// records are public, so this is a source scan, not an impossibility), and the leader's own observer tick is gone (r3:197-199).
+    @Test
+    void exactlyTheCollectorAndTheStampOffer_andTheLeaderTickIsGone() {
+        assertThat(scan(OFFER_TO_HOLDER)).containsOnly(Map.entry("ClusterSyncCollector.java", 1),
+                                                       Map.entry("ClusterSyncContext.java", 1));
+        assertThat(occurrences("leaderOnlyDrainRecordTick")).isEmpty();
     }
 
     /// The control: the scan reads real files and a name no file holds comes back empty, so the "none" pin below can fail.
@@ -102,7 +114,10 @@ class DrainSetReadersTripwireTest {
     }
 
     private static Map<String, Integer> occurrences(String token) {
-        var pattern = Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(token) + "(?![A-Za-z0-9_])");
+        return scan(Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(token) + "(?![A-Za-z0-9_])"));
+    }
+
+    private static Map<String, Integer> scan(Pattern pattern) {
         var counts = new TreeMap<String, Integer>();
 
         for (var module : MODULES) {

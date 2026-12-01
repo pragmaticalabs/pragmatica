@@ -3383,10 +3383,8 @@ public interface AetherNode extends ManageableNode {
                                                                   nodeReportedStateHolder,
                                                                   drainProcedure,
                                                                   alertManager,
-                                                                  isLeaderSupplier,
                                                                   drainCommandRegistry,
                                                                   operatorWarningSink,
-                                                                  periodicTasks::defer,
                                                                   kvStore,
                                                                   pongSignalFan);
         var quorumLossDrain = DrainAssembly.quorumLossDrain(quorumLossInputs);

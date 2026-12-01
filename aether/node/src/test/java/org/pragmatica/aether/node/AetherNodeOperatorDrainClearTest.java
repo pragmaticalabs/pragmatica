@@ -178,7 +178,9 @@ class AetherNodeOperatorDrainClearTest {
         assertThat(code).containsOnlyOnce("nodeReadyAgain(metricsCollector::reportedStates).or(nodeUntracked(membershipFsm))");
         assertThat(code).containsOnlyOnce("holdsDeadLife=nodeHoldsDeadLife(membershipFsm);");
         assertThat(code).containsOnlyOnce("setDrainSetObserver(drainSetObserver(alertManager,config.self(),drainEnded,holdsDeadLife))");
-        assertThat(code).containsOnlyOnce("drainCommandRegistry::drainTargets,drainSetObserver(alertManager,config.self(),drainEnded,holdsDeadLife));");
+        // #3413 P10b: the leader's own-registry tick is gone; the observer is fed by the ping handler only (the line above is its one wiring).
+        assertThat(code).doesNotContain("leaderOnlyDrainRecordTick");
+        assertThat(code).doesNotContain("drainCommandRegistry::drainTargets,drainSetObserver(");
         assertThat(code).containsOnlyOnce("topologyDrains.sink(fsmDrainRequested(membershipFsmRef)),");
         assertThat(code).containsOnlyOnce("topologyDrains::clear,");
     }

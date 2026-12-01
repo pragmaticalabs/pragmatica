@@ -105,8 +105,8 @@ class ClusterDirectoryTripwireTest {
 
     @Test
     void clusterSyncMessages_carryTheDirectoryAsTheirLastTwoComponents() {
-        assertThat(componentNames(ClusterSyncPing.class)).as("TW-O17 flipped in W2: the directory pair and payload are the LAST two components of the ping (never mid-record)")
-                                                          .endsWith("carriesAuthority", "observedDirectoryGeneration", "directory");
+        assertThat(componentNames(ClusterSyncPing.class)).as("TW-O17 flipped in W2: the directory pair and payload stay adjacent at the tail of the ping, followed only by the final drainView (#3413 P10b appended it; never mid-record)")
+                                                          .endsWith("carriesAuthority", "observedDirectoryGeneration", "directory", "drainView");
         assertThat(componentNames(ClusterSyncPong.class)).as("TW-O17 flipped in W2: the same two components follow the pong's readyCandidate and end it (#3413 P6 removed the held report that #3345 appended)")
                                                           .endsWith("readyCandidate", "observedDirectoryGeneration", "directory");
     }
