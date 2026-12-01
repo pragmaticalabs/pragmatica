@@ -723,6 +723,25 @@ class NodeLifecycleRoutesSliceFloorTest {
         assertThat(warning.message()).contains("drain", SLICE_A);
     }
 
+    /// Production order of the forced notice: the notice is built while the ACCEPT is still in flight, and the production port's `pending` is the
+    /// COMMITTED ledger (`DrainAssembly#drainPort`: `writer::queuedTargets`), which does not hold the target yet. The breach is therefore judged
+    /// against `counted - pending - {target}`: were the target left in, its own ACTIVE instance would count as capacity and a forced breach
+    /// would be reported as no breach at all. The sink here answers success without registering the target, as the committed ledger does at that moment.
+    @Test
+    void force_whenThePortsPendingDoesNotYetHoldTheTarget_stillWarnsOfTheBreach() {
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        var port = NodeLifecycleRoutes.DrainPort.registry(_ -> Promise.unitPromise(), () -> Set.copyOf(pendingDrains));
+
+        var forced = routesOver(port).drainNodeForTest(node(2).id(), true).await();
+
+        assertThat(forced.isSuccess()).as("control: the forced drain is admitted: " + forced).isTrue();
+        assertThat(pendingDrains).as("control: the target is not in the port's pending, as in the committed ledger").doesNotContain(node(2));
+        assertThat(awaitWarnings(1)).hasSize(1);
+        assertThat(warnings.getFirst().code()).isEqualTo(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
+        assertThat(warnings.getFirst().message()).contains("drain", SLICE_A);
+    }
+
     /// Audit: a forced breach names the principal that forced it, taken from the request's bound security context.
     @Test
     void forcedBreach_warningNamesThePrincipalWhoForcedIt() throws Exception {

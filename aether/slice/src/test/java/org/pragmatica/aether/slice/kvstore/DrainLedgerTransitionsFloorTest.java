@@ -155,6 +155,17 @@ class DrainLedgerTransitionsFloorTest {
         assertThat(refusal.message()).contains(SLICE_A.asString()).contains(SLICE_B.asString());
     }
 
+    /// The refusal's text is what the operator reads and what the CLI quotes (`ScriptedDrainHttp` carries the same sentence): it names the
+    /// target, says the floor is the cause, and counts ACTIVE instances against `minAvailable`. A reworded text is a changed answer.
+    @Test
+    void floor_refusalMessage_isTheSentenceTheOperatorReads() {
+        var breaching = floor(hosting(SLICE_A, 2, Set.of(A, B), Set.of(A)));
+        var refusal = (FloorNotHeld) refusalOf(run(Option.none(), accept(A, 11L, TargetRole.WORKER, breaching)));
+
+        assertThat(refusal.message()).isEqualTo("Draining node node-1 would breach the slice floor: org.example:slice-a:1.0.0"
+                                                + " with 0 ACTIVE instance(s), below its minAvailable 2");
+    }
+
     /// The floor binds a core too, and the budget is judged first: a core target the budget refuses is a BudgetNotHeld whatever the floor says.
     @Test
     void floor_bindsACore_andTheBudgetIsJudgedFirst() {
