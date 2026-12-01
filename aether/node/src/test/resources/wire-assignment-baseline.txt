@@ -21,7 +21,7 @@
 # no skip metadata, so an old reader desynchronises rather than ignoring the change).
 # Rename only, same type and position = byte-neutral, pinned so a same-typed name swap is
 # visible in this diff. See WireAssignmentTripwireTest for the derivation from the generator.
-GENERATION 20
+GENERATION 21
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.process TerminationRetirement compares epoch and process of the record -> compares the epoch only (same epoch, other process: ends -> removes)
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.state TerminationRetirement removes an ADMITTED or UNKNOWN record at the epoch first read (retry: ends) -> waits on ADMITTED, ends on UNKNOWN
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.epoch TerminationRetirement goes on when the record is gone and the directive is unchanged -> ends, an absent record counting as epoch 0
@@ -317,7 +317,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DhtPartitionOwnershipValue
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationChangeValue (version:long,replicationFactor:int,confirmationFactor:int,floorWriteQuorum:int,floorReadQuorum:int,sourceReplicationFactor:int,stage:org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationStage,since:long,overdue:boolean)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DhtReplicationReportValue (appliedVersion:long,caughtUpVersion:long,replica:boolean)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DirectiveReceiptValue (role:java.lang.String)
-SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DrainLedger (queue:java.util.List<org.pragmatica.consensus.drain.OpenDrain>,ends:java.util.List<org.pragmatica.consensus.drain.DrainEnd>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$DrainLedger (queue:java.util.List<org.pragmatica.consensus.drain.OpenDrain>,ends:java.util.List<org.pragmatica.consensus.drain.DrainEnd>,endedAttempts:java.util.List<org.pragmatica.consensus.drain.EndedAttempt>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EndpointValue (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EntityArcWaiverValue (childLife:long,waiverCase:org.pragmatica.aether.slice.kvstore.AetherValue$EntityArcWaiverValue$WaiverCase,discarded:java.util.List<java.lang.String>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$EntityFoldCheckpointValue (throughOffset:long,blockIdHex:java.lang.String,timestamp:long)
@@ -465,6 +465,7 @@ SHAPE org.pragmatica.consensus.StateMachine$Batch$Id (id:java.lang.String)
 SHAPE org.pragmatica.consensus.drain.AcceptId (msb:long,lsb:long)
 SHAPE org.pragmatica.consensus.drain.DrainEnd (target:org.pragmatica.consensus.NodeId,acceptId:org.pragmatica.consensus.drain.AcceptId,processToken:long,cause:org.pragmatica.consensus.drain.EndCause,authorized:boolean)
 SHAPE org.pragmatica.consensus.drain.DrainView (revision:long,queue:java.util.List<org.pragmatica.consensus.drain.OpenDrain>,ends:java.util.List<org.pragmatica.consensus.drain.DrainEnd>)
+SHAPE org.pragmatica.consensus.drain.EndedAttempt (target:org.pragmatica.consensus.NodeId,acceptId:org.pragmatica.consensus.drain.AcceptId)
 SHAPE org.pragmatica.consensus.drain.OpenDrain (target:org.pragmatica.consensus.NodeId,acceptId:org.pragmatica.consensus.drain.AcceptId,processToken:long,origin:org.pragmatica.consensus.drain.Origin,started:boolean,reported:org.pragmatica.lang.Option<org.pragmatica.consensus.drain.ReportedInstance>)
 SHAPE org.pragmatica.consensus.drain.ReportedInstance (kind:java.lang.String,id:java.lang.String)
 SHAPE org.pragmatica.consensus.net.NetworkMessage$DiscoverNodes (self:org.pragmatica.consensus.NodeId)
@@ -983,6 +984,7 @@ TAG  org.pragmatica.consensus.drain.AcceptId 2969
 TAG  org.pragmatica.consensus.drain.DrainEnd 2964
 TAG  org.pragmatica.consensus.drain.DrainView 2967
 TAG  org.pragmatica.consensus.drain.EndCause 2965
+TAG  org.pragmatica.consensus.drain.EndedAttempt 2974
 TAG  org.pragmatica.consensus.drain.OpenDrain 2963
 TAG  org.pragmatica.consensus.drain.Origin 2966
 TAG  org.pragmatica.consensus.drain.ReportedInstance 2968
