@@ -8,11 +8,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -31,7 +29,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.FloorNotHeld;
-import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -51,12 +48,15 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 
-/// #3413 P11a: the slice rows the drain floor reads are wired in production order, on a booted node. Two holders feed two rosters:
-///  - the topology assembly's roster reads its rows through the `sliceRowsRef` that `AetherNode` sets once the deployment wiring exists
-///    (`CoreRetirementCallSiteTest` pins that the roster reads the holder; this pins that the node sets it, to the node's own source);
-///  - the quorum-loss unit's roster, which backs the operator's drain port, is handed `deploymentWiring.sliceRows()` at assembly: an
-///    operator drain of the only ACTIVE host of a slice must be refused for the floor, not admitted because the roster saw no rows.
-/// The refusal is read after an admitted control drain on the same node, so it is the floor's and not a missing authority's.
+/// #3413 P11a: the slice rows the operator's drain floor reads are wired in production order, on a booted node: the quorum-loss unit's
+/// roster, which backs the operator's drain port, is handed `deploymentWiring.sliceRows()` at assembly, so an operator drain of the only
+/// ACTIVE host of a slice must be refused for the floor, not admitted because the roster saw no rows. The refusal is read after an admitted
+/// control drain on the same node, so it is the floor's and not a missing authority's.
+///
+/// GAP (a04, CTO ruling 2026-12-01: no production seam added only to kill a mutant): the topology assembly's roster reads its rows through
+/// `AetherNode`'s `sliceRowsRef.set(deploymentWiring.sliceRows())`. `CoreRetirementCallSiteTest` pins that the roster reads the holder; no
+/// test boots a node and drives the manager's drain (the only path that reads the holder) through to the ledger, because the manager's
+/// sink is built inside `TopologyAssembly` and no existing production accessor exposes it.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DrainSliceRowsWiringBootTest {
     private static final TimeSpan START_BOUND = timeSpan(30).seconds();
@@ -69,7 +69,6 @@ class DrainSliceRowsWiringBootTest {
     private AetherNode node;
     private NodeId self;
     private AssemblyObserver.QuorumLoss quorumLoss;
-    private AtomicReference<SliceRowSource> sliceRowsRef;
 
     @BeforeAll
     void boot() throws IOException {
@@ -81,7 +80,6 @@ class DrainSliceRowsWiringBootTest {
                              .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                              .unwrap();
             quorumLoss = capture.quorumLoss();
-            sliceRowsRef = capture.sliceRows();
         }
         node.start()
             .await(START_BOUND)
@@ -102,19 +100,6 @@ class DrainSliceRowsWiringBootTest {
 
         ConfigService.clear();
         ResourceProvider.clear();
-    }
-
-    @Test
-    @Timeout(value = 120, unit = SECONDS)
-    void topologyRostersSliceRowsHolder_isSetToTheNodesOwnSource() {
-        assertThat(sliceRowsRef).as("the topology assembly's holder was observed").isNotNull();
-        assertThat(sliceRowsRef.get()).as("AetherNode set the holder once the deployment wiring existed").isNotNull();
-
-        var seen = new ArrayList<NodeId>();
-
-        sliceRowsRef.get().forEachRow(node.kvStore(), (host, artifact, state) -> seen.add(host));
-
-        assertThat(seen).as("the holder's source reads this node's own KV-Store rows").contains(SOLE_HOST);
     }
 
     @Test
