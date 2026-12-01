@@ -143,7 +143,9 @@ class DrainLedgerG40MarkerTest {
                                        marked.queue(),
                                        marked.ends()).plannedGone(A, TOKEN_A)).as("plannedGone after the marker")
                   .isTrue();
-        assertThat(step(Option.none(), Option.option(settled))).as("setup: the completed ledger commits").isTrue();
+        assertThat(step(Option.none(), Option.option(open))).as("setup: the open ledger commits").isTrue();
+        assertThat(step(Option.option(open), Option.option(started))).as("setup: the started ledger commits").isTrue();
+        assertThat(step(Option.option(started), Option.option(settled))).as("setup: the completed ledger commits").isTrue();
         assertThat(step(Option.option(settled),
                         Option.option(marked))).as("the marker step commits through the fence")
                   .isTrue();
