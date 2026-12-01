@@ -59,7 +59,7 @@ class DrainLedgerTransitionsTest {
                                    token,
                                    Origin.OPERATOR,
                                    started,
-                                   Option.none());
+                                   Option.none(), 0L);
     }
 
     private static DrainEnd ended(NodeId target, EndCause cause) {
@@ -67,7 +67,7 @@ class DrainLedgerTransitionsTest {
                                  AcceptId.acceptId(UUID.randomUUID()),
                                  1L,
                                  cause,
-                                 false);
+                                 false, 0L);
     }
 
     private static DrainLedger ledger(List<OpenDrain> queue, List<DrainEnd> ends) {
@@ -81,7 +81,7 @@ class DrainLedgerTransitionsTest {
                                    token,
                                    origin,
                                    false,
-                                   Option.none());
+                                   Option.none(), 0L);
     }
 
     private static DrainLedger startedAThenB() {
@@ -95,11 +95,11 @@ class DrainLedgerTransitionsTest {
                                    AcceptId.acceptId(UUID.randomUUID()),
                                    role,
                                    budget,
-                                   Floor.none());
+                                   Floor.none(), 0L);
     }
 
     private static Input.Accept acceptOf(NodeId target, AcceptId id) {
-        return Input.Accept.accept(target, TOKEN_A, Origin.MANAGER, id, TargetRole.WORKER, ALL_THREE, Floor.none());
+        return Input.Accept.accept(target, TOKEN_A, Origin.MANAGER, id, TargetRole.WORKER, ALL_THREE, Floor.none(), 0L);
     }
 
     private static Result<Transition> run(DrainLedger expected, Input input) {
@@ -215,7 +215,7 @@ class DrainLedgerTransitionsTest {
                                               entry.acceptId(),
                                               TargetRole.CORE,
                                               ALL_THREE,
-                                              Floor.none());
+                                              Floor.none(), 0L);
 
         assertThat(refusedWith(run(expected, otherOrigin),
                                Refusal.DuplicateOpenEntry.class)).as("another origin")
@@ -233,7 +233,7 @@ class DrainLedgerTransitionsTest {
                                    entry.acceptId(),
                                    TargetRole.CORE,
                                    ALL_THREE,
-                                   Floor.none());
+                                   Floor.none(), 0L);
     }
 
     @Test

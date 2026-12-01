@@ -155,23 +155,23 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                      .collect(Collectors.toUnmodifiableSet());
     }
 
-    /// The edge into DEAD ended the life of `node` that reached `incarnation` (G41): the mirror drops the entry unless it is pinned at a later
-    /// incarnation, and the ledger ENDS the target's entry, whatever its origin and started state ([#gone]). The ledger step is the authority; the
-    /// mirror clear stays until the registry is deleted. Strategy: design-out for a node that holds no committed authority (every node's
-    /// membership state machine sees the edge, only the authority holder commits, so the others' `NotActive` is not a failure); any other
-    /// failure is logged and not retried: the entry then ends at nothing else, a named P11c gap (the edge is not replayed to a later leader).
+    /// The edge into DEAD ended the life of `node` that reached `incarnation` (G41.1): the mirror drops the entry unless it is pinned at a later
+    /// incarnation, and the ledger ENDS the target's entry of that life or an earlier one, whatever its origin and started state ([#gone]); an entry
+    /// of a later life is not this edge's and stays. The ledger step is the authority; the mirror clear stays until the registry is deleted. Strategy:
+    /// design-out for a node that holds no committed authority (every node's membership state machine sees the edge, only the authority holder commits,
+    /// so the others' `NotActive` is not a failure); any other failure is logged and not retried: the entry then ends at nothing else, a named P11c
+    /// gap (the edge is not replayed to a later leader).
     @Contract
     public void clearEndedLife(NodeId node, long incarnation) {
         registry.clearEndedLife(node, incarnation);
-        gone(node).onFailure(cause -> afterEdge("DEAD", node, cause));
+        gone(node, incarnation).onFailure(cause -> afterEdge("DEAD", node, cause));
     }
 
-    /// The edge out of DEAD re-admitted `node` at `incarnation` (as [#clearEndedLife]): the mirror drops an entry pinned earlier, and the ledger
-    /// lifts the terminal fact of the target ([#revived]) so the same process can be drained again.
+    /// The edge out of DEAD re-admitted `node` at `incarnation` (as [#clearEndedLife]): the mirror drops an entry pinned earlier. The ledger has
+    /// nothing to undo: a terminal fact ended a life, and the re-admitted life is a later one, which no earlier life's fact blocks (G41.1).
     @Contract
     public void clearPriorLives(NodeId node, long incarnation) {
         registry.clearPriorLives(node, incarnation);
-        revived(node).onFailure(cause -> afterEdge("revival", node, cause));
     }
 
     @Contract
@@ -190,23 +190,19 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 Supplier<Budget> budget,
                                 Supplier<Floor> floor) {
         var token = tokens.tokenOf(target);
+        var life = registry.incarnationOf(target);
 
         return token == 0L
                ? Failure.NoBootToken.FACTORY.apply(target).promise()
                : attempt(target,
-                         () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get(), floor.get()),
+                         () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get(), floor.get(), life),
                          1);
     }
 
-    /// The terminal fact of `target` (G41, its DEAD edge): ENDS its entry of any origin and started state, and records the fact so no later ACCEPT
-    /// of the same process opens an entry. Nothing to end is an answer, not a failure.
-    public Promise<Unit> gone(NodeId target) {
-        return attempt(target, () -> Input.Gone.gone(target), 1);
-    }
-
-    /// The edge out of DEAD (G41): lifts the terminal fact [#gone] recorded for `target`.
-    public Promise<Unit> revived(NodeId target) {
-        return attempt(target, () -> Input.Revived.revived(target), 1);
+    /// The terminal fact of the life `incarnation` of `target` (G41.1, its DEAD edge): ENDS its entry of that life or an earlier one, any origin and
+    /// started state, and records the fact so no later ACCEPT for that life or an earlier one opens an entry. Nothing to end is an answer, not a failure.
+    public Promise<Unit> gone(NodeId target, long incarnation) {
+        return attempt(target, () -> Input.Gone.gone(target, incarnation), 1);
     }
 
     /// END the unstarted entry of `target`; `kind` tells the operator-attention path why. A fact kind names no attempt.
@@ -257,15 +253,16 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         };
     }
 
-    /// The transition function decided the step changes nothing. Only an END, a terminal fact or the lifting of one (G41) can end that way with a success: the read the step ran on holds
+    /// The transition function decided the step changes nothing. Only an END or a terminal fact (G41) can end that way with a success: the read the step ran on holds
     /// no open entry the END concerns, so there is nothing to end (G37 section 6, b2: the answer is a function of that read and the END, no
     /// later read; an END(id) whose id no end of the target records is not this case, it commits an end naming id, G39.2a; a started entry the END concerns is not "nothing to end" and fails). Any other input has no answer without a committed
-    /// step, so it fails closed.
+    /// step, so it fails closed. A terminal fact that ends nothing answers success WITHOUT a mirror write (G41.1): it names one life, the ledger it
+    /// read holds no entry of that life or earlier, so the registry's pins of that life are already cleared by the edge's own mirror clear, and a
+    /// projection of the stored ledger onto the registry would be judged against no life at all and could wipe the pin of a newer one.
     private Promise<Unit> decidedWithoutCommit(Option<DrainLedger> expected, Input step) {
         return switch (step) {
             case Input.End end when unended(expected, end) -> answered(end.target());
-            case Input.Gone gone -> answered(gone.target());
-            case Input.Revived revived -> answered(revived.target());
+            case Input.Gone _ -> Promise.unitPromise();
             default -> unheld(expected, step).promise();
         };
     }

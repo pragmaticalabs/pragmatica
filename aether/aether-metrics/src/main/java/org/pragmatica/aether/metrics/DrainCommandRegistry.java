@@ -161,6 +161,14 @@ public final class DrainCommandRegistry {
         clearIf(node, pin -> pin.incarnation() < incarnation);
     }
 
+    /// The life of `node` a drain requested now is for: the incarnation the pin of that drain would record, read from the same [DrainSubject], so the
+    /// ledger entry and the registry pin of one drain carry the same life (G41.1). 0 is unknown.
+    public long incarnationOf(NodeId node) {
+        return subject.get()
+                      .incarnation()
+                      .applyAsLong(node);
+    }
+
     /// The pin of `node`'s current entry, if any; the operator's when both requesters hold one.
     public Option<DrainPin> pinOf(NodeId node) {
         return Option.option(node).flatMap(this::firstPin);
@@ -193,7 +201,7 @@ public final class DrainCommandRegistry {
     private DrainPin newPin(NodeId node) {
         return DrainPin.drainPin(DrainId.drainId(node, sequence.incrementAndGet()),
                                  subject.get().process().applyAsLong(node),
-                                 subject.get().incarnation().applyAsLong(node));
+                                 incarnationOf(node));
     }
 
     private void releaseSlot(Slot slot, DrainId id) {

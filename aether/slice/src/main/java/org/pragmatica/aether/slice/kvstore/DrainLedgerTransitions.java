@@ -195,21 +195,25 @@ public interface DrainLedgerTransitions {
     sealed interface Input {
         NodeId target();
 
+        /// ACCEPT of a drain of `target`. `incarnation` is the life of `target` the request is for (G41.1): the membership view's incarnation at
+        /// admission, the one the registry pins a drain with; the entry it opens carries it. 0 is unknown.
         record Accept(NodeId target,
                       long processToken,
                       Origin origin,
                       AcceptId acceptId,
                       TargetRole role,
                       Budget budget,
-                      Floor floor) implements Input {
+                      Floor floor,
+                      long incarnation) implements Input {
             public static Accept accept(NodeId target,
                                         long processToken,
                                         Origin origin,
                                         AcceptId acceptId,
                                         TargetRole role,
                                         Budget budget,
-                                        Floor floor) {
-                return new Accept(target, processToken, origin, acceptId, role, budget, floor);
+                                        Floor floor,
+                                        long incarnation) {
+                return new Accept(target, processToken, origin, acceptId, role, budget, floor, incarnation);
             }
         }
 
@@ -252,20 +256,13 @@ public interface DrainLedgerTransitions {
             }
         }
 
-        /// G41 E6: a terminal fact of `target` (its DEAD edge; DEPARTED and IDENTITY_REMOVED when their edges exist). It ends the target's entry
-        /// whatever its origin and started state, as TERMINATED (the instance is gone), and the end record stays so that no later ACCEPT of the
-        /// same process opens an entry for the dead target.
-        record Gone(NodeId target) implements Input {
-            public static Gone gone(NodeId target) {
-                return new Gone(target);
-            }
-        }
-
-        /// G41 E7: the edge out of DEAD: the same process of `target` is back, so the terminal fact [Gone] recorded is lifted and the node can be
-        /// drained again. A target with no TERMINATED end is unchanged.
-        record Revived(NodeId target) implements Input {
-            public static Revived revived(NodeId target) {
-                return new Revived(target);
+        /// G41.1 E6: a terminal fact of the life `incarnation` of `target` (its DEAD edge; DEPARTED and IDENTITY_REMOVED when their edges exist). It
+        /// ends the target's entry of that life or an earlier one, whatever its origin and started state, as TERMINATED (the instance is gone), and
+        /// the end record carries the life, so that no later ACCEPT for that life or an earlier one opens an entry for the dead target. An entry of a
+        /// later life is not this fact's and stays. A later life is never blocked by this fact, so nothing lifts it.
+        record Gone(NodeId target, long incarnation) implements Input {
+            public static Gone gone(NodeId target, long incarnation) {
+                return new Gone(target, incarnation);
             }
         }
 
@@ -327,9 +324,9 @@ public interface DrainLedgerTransitions {
                                                                                 AttemptEnded::new);
         }
 
-        /// The ledger records the terminal fact of `target` (G41: its entry ended at the DEAD edge) and the request names the same process (a token
-        /// that is not KNOWN_DIFFERENT): no entry opens for a node that is gone, which no one could end. A request for a node whose process has
-        /// been replaced (another token) or revived ([Input.Revived]) is not refused.
+        /// The ledger records the terminal fact of `target` (G41: its entry ended at the DEAD edge) for a life at or above the request's
+        /// ([Input.Accept#incarnation]): no entry opens for a life that is gone, which no one could end. A request for a later life is judged as if
+        /// no terminal fact existed (G41.1).
         record TargetGone(NodeId target, String message) implements Refusal {
             static final Fn1<TargetGone, NodeId> FACTORY = Causes.forOneValue("Node %s is gone: its drain entry ended at its terminal fact; the request is refused",
                                                                               TargetGone::new);
@@ -369,7 +366,6 @@ public interface DrainLedgerTransitions {
             case Input.Attested attested -> success(attest(ledgerOf(expected), attested));
             case Input.End end -> success(endUnstarted(ledgerOf(expected), end));
             case Input.Gone gone -> success(terminalFact(ledgerOf(expected), gone));
-            case Input.Revived revived -> success(revive(ledgerOf(expected), revived));
             case Input.Authorize authorize -> success(authorizeHead(ledgerOf(expected), authorize));
             case Input.TokenRetired retired -> success(retire(ledgerOf(expected), retired));
             case Input.NewProcess newProcess -> success(replaceProcess(ledgerOf(expected), newProcess));
@@ -428,7 +424,12 @@ public interface DrainLedgerTransitions {
     }
 
     private static DrainEnd endOf(OpenDrain entry, EndCause cause, boolean authorized) {
-        return DrainEnd.drainEnd(entry.target(), entry.acceptId(), entry.processToken(), cause, authorized);
+        return endAt(entry, cause, authorized, entry.incarnation());
+    }
+
+    /// The end of `entry` that names the life `incarnation` (the entry's own for every end but a terminal fact, which may name a later one).
+    private static DrainEnd endAt(OpenDrain entry, EndCause cause, boolean authorized, long incarnation) {
+        return DrainEnd.drainEnd(entry.target(), entry.acceptId(), entry.processToken(), cause, authorized, incarnation);
     }
 
     private static Transition dequeue(DrainLedger ledger, DrainEnd end) {
@@ -495,7 +496,8 @@ public interface DrainLedgerTransitions {
                                           adoptedToken(head, authorize.incarnation()),
                                           head.origin(),
                                           true,
-                                          authorize.reported());
+                                          authorize.reported(),
+                                          head.incarnation());
         var queue = Stream.concat(Stream.of(started),
                                   ledger.queue().stream().skip(1)).toList();
 
@@ -577,30 +579,18 @@ public interface DrainLedgerTransitions {
                                      entry -> cancelled(ledger, entry));
     }
 
-    /// G41 E6: the target's terminal fact ends its entry, any origin, started or not. `authorized` is the entry's own `started`, so the end is
-    /// the (started, TERMINATED, authorized) or (unstarted, TERMINATED, unauthorized) row of [DrainEndTable]. No entry: nothing to end, and
-    /// no record (an end names an entry that left, [AetherValue.DrainLedger#admits]).
+    /// G41.1 E6: the terminal fact of life L ends the target's entry of life L or earlier, any origin, started or not. `authorized` is the entry's
+    /// own `started`, so the end is the (started, TERMINATED, authorized) or (unstarted, TERMINATED, unauthorized) row of [DrainEndTable], and it
+    /// names L. An entry of a later life, or no entry: nothing to end, and no record (an end names an entry that left,
+    /// [AetherValue.DrainLedger#admits]).
     private static Transition terminalFact(DrainLedger ledger, Input.Gone gone) {
-        return entryOf(ledger, gone.target()).fold(DrainLedgerTransitions::stay,
+        return entryOf(ledger, gone.target()).filter(entry -> entry.incarnation() <= gone.incarnation())
+                                             .fold(DrainLedgerTransitions::stay,
                                                    entry -> dequeue(ledger,
-                                                                    endOf(entry, EndCause.TERMINATED, entry.started())));
-    }
-
-    /// G41 E7: lifts the target's TERMINATED end; the only step that removes an end ([AetherValue.DrainLedger#admits] clause 2).
-    private static Transition revive(DrainLedger ledger, Input.Revived revived) {
-        return terminalEnd(ledger, revived.target()).fold(DrainLedgerTransitions::stay,
-                                                          end -> Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
-                                                                                                              endsWithout(ledger,
-                                                                                                                          end.target()),
-                                                                                                              ledger.endedAttempts()),
-                                                                                      List.of()));
-    }
-
-    private static List<DrainEnd> endsWithout(DrainLedger ledger, NodeId target) {
-        return ledger.ends()
-                     .stream()
-                     .filter(earlier -> endsOther(target, earlier))
-                     .toList();
+                                                                    endAt(entry,
+                                                                          EndCause.TERMINATED,
+                                                                          entry.started(),
+                                                                          gone.incarnation())));
     }
 
     private static Option<DrainEnd> terminalEnd(DrainLedger ledger, NodeId target) {
@@ -666,7 +656,8 @@ public interface DrainLedgerTransitions {
                : afterMarker(ledger, accept);
     }
 
-    /// G41: no entry opens for a target past its terminal fact; a token KNOWN_DIFFERENT from the recorded end's is another process, which is admitted.
+    /// G41.1: no entry opens for a life at or below the latest terminal fact recorded for the target; a request for a later life is judged as if
+    /// none existed.
     private static Result<Transition> afterMarker(DrainLedger ledger, Input.Accept accept) {
         return pastTerminalFact(ledger, accept)
                ? Refusal.TargetGone.FACTORY.apply(accept.target()).result()
@@ -676,8 +667,7 @@ public interface DrainLedgerTransitions {
 
     private static boolean pastTerminalFact(DrainLedger ledger, Input.Accept accept) {
         return terminalEnd(ledger,
-                           accept.target()).filter(end -> TokenCompare.compare(end.processToken(),
-                                                                               accept.processToken()) != TokenCompare.KNOWN_DIFFERENT)
+                           accept.target()).filter(end -> accept.incarnation() <= end.incarnation())
                           .isPresent();
     }
 
@@ -754,7 +744,8 @@ public interface DrainLedgerTransitions {
                                    accept.processToken(),
                                    accept.origin(),
                                    false,
-                                   none());
+                                   none(),
+                                   accept.incarnation());
     }
 
     private static Transition appended(DrainLedger ledger, Input.Accept accept, Option<OpenDrain> superseded) {

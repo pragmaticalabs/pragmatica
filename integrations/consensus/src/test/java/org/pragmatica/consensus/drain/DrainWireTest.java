@@ -49,7 +49,7 @@ class DrainWireTest {
     @Test
     void drainView_roundTripsWithEveryFieldOfItsEntries() {
         var instance = ReportedInstance.reportedInstance("aws", "i-1").unwrap();
-        var started = OpenDrain.openDrain(A, open(A, 7, true).acceptId(), 7, Origin.MANAGER, true, Option.some(instance));
+        var started = OpenDrain.openDrain(A, open(A, 7, true).acceptId(), 7, Origin.MANAGER, true, Option.some(instance), 0L);
         var original = view(42, List.of(started, open(B, 0, false)),
                             List.of(end(A, 3, EndCause.ATTESTED, true), end(B, 9, EndCause.COMPLETED, false)));
 

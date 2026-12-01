@@ -93,7 +93,7 @@ class DrainTargetGoneRedsTest {
                                                                   TOKEN,
                                                                   Origin.OPERATOR,
                                                                   true,
-                                                                  Option.none())));
+                                                                  Option.none(), 0L)));
         edge("Departing", "Dead");
         assertThat(queueTargets(h.ledger())).as("iv: the DEAD edge must END a started entry").isEmpty();
         assertThat(h.ledger().map(DrainLedger::ends).or(List.of())).as("iv: one end, TERMINATED, authorized")

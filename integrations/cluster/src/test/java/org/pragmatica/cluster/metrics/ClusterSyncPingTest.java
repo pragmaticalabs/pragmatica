@@ -143,7 +143,7 @@ class ClusterSyncPingTest {
     @Test
     void codecRoundTrip_drainView_preservedAcrossSerialization() {
         var codec = pingCodec();
-        var open = OpenDrain.openDrain(PEER_B, AcceptId.acceptId(UUID.randomUUID()), 3L, Origin.OPERATOR, true, Option.none());
+        var open = OpenDrain.openDrain(PEER_B, AcceptId.acceptId(UUID.randomUUID()), 3L, Origin.OPERATOR, true, Option.none(), 0L);
         var view = DrainView.drainView(41L, List.of(open), List.of());
         var original = new ClusterSyncPing(SENDER,
                                            Map.of(),

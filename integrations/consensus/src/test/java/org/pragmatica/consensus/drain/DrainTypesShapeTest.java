@@ -30,7 +30,7 @@ class DrainTypesShapeTest {
         var instance = ReportedInstance.reportedInstance("aws", "i-1").unwrap();
 
         assertThat(open(A, 7, true).reported()).isEqualTo(Option.none());
-        assertThat(OpenDrain.openDrain(A, open(A, 7, true).acceptId(), 7, Origin.MANAGER, true, Option.some(instance)).reported())
+        assertThat(OpenDrain.openDrain(A, open(A, 7, true).acceptId(), 7, Origin.MANAGER, true, Option.some(instance), 0L).reported())
             .isEqualTo(Option.some(instance));
     }
 

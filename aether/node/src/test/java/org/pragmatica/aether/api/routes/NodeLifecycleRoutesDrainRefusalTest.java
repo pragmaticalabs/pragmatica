@@ -119,7 +119,7 @@ class NodeLifecycleRoutesDrainRefusalTest {
                                                                        AcceptId.acceptId(UUID.randomUUID()),
                                                                        TargetRole.CORE,
                                                                        Budget.budget(voters, Set.of()),
-                                                                       Floor.none()))
+                                                                       Floor.none(), 0L))
                                               .fold(cause -> cause, _ -> Causes.cause("admitted"));
 
         assertThat(refusal).isInstanceOf(BudgetNotHeld.class);

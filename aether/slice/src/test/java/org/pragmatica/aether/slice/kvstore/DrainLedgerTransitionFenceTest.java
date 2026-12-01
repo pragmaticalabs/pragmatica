@@ -93,7 +93,7 @@ class DrainLedgerTransitionFenceTest {
     }
 
     private static OpenDrain entry(NodeId target, AcceptId acceptId, boolean started) {
-        return OpenDrain.openDrain(target, acceptId, 7L, Origin.OPERATOR, started, Option.none());
+        return OpenDrain.openDrain(target, acceptId, 7L, Origin.OPERATOR, started, Option.none(), 0L);
     }
 
     private static OpenDrain head(boolean started) {
@@ -105,7 +105,7 @@ class DrainLedgerTransitionFenceTest {
     }
 
     private static DrainEnd endOfHead(EndCause cause, boolean authorized) {
-        return DrainEnd.drainEnd(HEAD, HEAD_ACCEPT, 7L, cause, authorized);
+        return DrainEnd.drainEnd(HEAD, HEAD_ACCEPT, 7L, cause, authorized, 0L);
     }
 
     private static DrainLedger ledger(List<OpenDrain> queue, List<DrainEnd> ends) {
@@ -114,7 +114,7 @@ class DrainLedgerTransitionFenceTest {
 
     /// A first ledger by the production step (G36: a first write is the step from EMPTY and carries no ends).
     private static DrainLedger productionAccept() {
-        var accept = Input.Accept.accept(HEAD, 7L, Origin.OPERATOR, HEAD_ACCEPT, TargetRole.WORKER, Budget.budget(Set.of(), Set.of()), Floor.none());
+        var accept = Input.Accept.accept(HEAD, 7L, Origin.OPERATOR, HEAD_ACCEPT, TargetRole.WORKER, Budget.budget(Set.of(), Set.of()), Floor.none(), 0L);
 
         return ((Transition.Next) DrainLedgerTransitions.apply(Option.none(), accept).unwrap()).next();
     }
@@ -184,7 +184,7 @@ class DrainLedgerTransitionFenceTest {
     @Test
     void leaderTransaction_replacement_withAnEndForAnotherTarget_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true), other()), List.of()));
-        var strangersEnd = DrainEnd.drainEnd(OTHER, OTHER_ACCEPT, 7L, EndCause.COMPLETED, false);
+        var strangersEnd = DrainEnd.drainEnd(OTHER, OTHER_ACCEPT, 7L, EndCause.COMPLETED, false, 0L);
 
         assertThat(replace(committed,
                            ledger(List.of(),
@@ -196,7 +196,7 @@ class DrainLedgerTransitionFenceTest {
     @Test
     void leaderTransaction_replacement_withAnEndOfAnotherAccept_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true)), List.of()));
-        var otherAccept = DrainEnd.drainEnd(HEAD, OTHER_ACCEPT, 7L, EndCause.COMPLETED, true);
+        var otherAccept = DrainEnd.drainEnd(HEAD, OTHER_ACCEPT, 7L, EndCause.COMPLETED, true, 0L);
 
         assertThat(replace(committed,
                            ledger(List.of(),
@@ -209,7 +209,7 @@ class DrainLedgerTransitionFenceTest {
     @Test
     void leaderTransaction_replacement_withAnEndOfTheHeadsAcceptNamingAnotherTarget_isRefused() {
         var committed = commitInitial(ledger(List.of(head(true)), List.of()));
-        var otherTarget = DrainEnd.drainEnd(OTHER, HEAD_ACCEPT, 7L, EndCause.COMPLETED, true);
+        var otherTarget = DrainEnd.drainEnd(OTHER, HEAD_ACCEPT, 7L, EndCause.COMPLETED, true, 0L);
 
         assertThat(replace(committed,
                            ledger(List.of(),

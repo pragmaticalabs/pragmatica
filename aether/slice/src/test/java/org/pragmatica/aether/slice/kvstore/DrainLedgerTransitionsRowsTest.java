@@ -68,7 +68,7 @@ class DrainLedgerTransitionsRowsTest {
                                    token,
                                    Origin.OPERATOR,
                                    started,
-                                   reported);
+                                   reported, 0L);
     }
 
     private static OpenDrain unstarted(NodeId target, long token) {
@@ -288,7 +288,7 @@ class DrainLedgerTransitionsRowsTest {
                                         AcceptId.acceptId(UUID.randomUUID()),
                                         TargetRole.CORE,
                                         ROOMY,
-                                        Floor.none());
+                                        Floor.none(), 0L);
 
         // G37: an ACCEPT against another process's started entry is refused (never answered success); it changes nothing
         assertThat(run(startedAThenB(), stale).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance, _ -> false)).isTrue();
@@ -332,7 +332,7 @@ class DrainLedgerTransitionsRowsTest {
                                    token,
                                    origin,
                                    false,
-                                   Option.none());
+                                   Option.none(), 0L);
     }
 
     @Test
@@ -454,7 +454,7 @@ class DrainLedgerTransitionsRowsTest {
                                            AcceptId.acceptId(UUID.randomUUID()),
                                            TargetRole.CORE,
                                            ROOMY,
-                                           Floor.none())).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance,
+                                           Floor.none(), 0L)).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance,
                                                                _ -> false)).isTrue();
         inert.add(authorize(A, T1));
         inert.add(Input.TokenRetired.tokenRetired(A, T1));
@@ -490,7 +490,7 @@ class DrainLedgerTransitionsRowsTest {
                                           AcceptId.acceptId(UUID.randomUUID()),
                                           role,
                                           ROOMY,
-                                          Floor.none());
+                                          Floor.none(), 0L);
             case 1, 2 -> Input.Authorize.authorize(target,
                                                    token,
                                                    random.nextInt(5) == 0,

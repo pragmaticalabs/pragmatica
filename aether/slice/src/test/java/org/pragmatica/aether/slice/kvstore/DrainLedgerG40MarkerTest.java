@@ -82,7 +82,7 @@ class DrainLedgerG40MarkerTest {
     }
 
     private static Input.Accept acceptOf(NodeId target, long token, AcceptId id) {
-        return Input.Accept.accept(target, token, Origin.OPERATOR, id, TargetRole.WORKER, NO_BUDGET, Floor.none());
+        return Input.Accept.accept(target, token, Origin.OPERATOR, id, TargetRole.WORKER, NO_BUDGET, Floor.none(), 0L);
     }
 
     private boolean step(Option<Object> expected, Option<Object> replacement) {

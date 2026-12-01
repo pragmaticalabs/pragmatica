@@ -177,14 +177,14 @@ final class DrainE4World {
 
     /// The ledger holds `other` as the started head (a token, a reported pair) and A behind it, open and unstarted: a started entry exists, but not A's.
     void otherStartedHeadAheadOfA(NodeId other) {
-        var ahead = OpenDrain.openDrain(other, AcceptId.acceptId(new UUID(1L, 3L)), T0, Origin.OPERATOR, true, Option.some(reported(KIND, ID)));
+        var ahead = OpenDrain.openDrain(other, AcceptId.acceptId(new UUID(1L, 3L)), T0, Origin.OPERATOR, true, Option.some(reported(KIND, ID)), 0L);
 
         ledger.set(Option.some(DrainLedger.drainLedger(List.of(ahead, entry(T0, false, Option.none())), List.of())));
     }
 
     /// The ledger holds A as the started head with the given pair and an unstarted entry of B, with no pair, behind it (the head is the FIRST entry).
     void startedHeadWithAnUnstartedEntryBehind(long token, String kind, String id) {
-        var behind = OpenDrain.openDrain(B, AcceptId.acceptId(new UUID(1L, 4L)), T0, Origin.OPERATOR, false, Option.none());
+        var behind = OpenDrain.openDrain(B, AcceptId.acceptId(new UUID(1L, 4L)), T0, Origin.OPERATOR, false, Option.none(), 0L);
 
         ledger.set(Option.some(DrainLedger.drainLedger(List.of(entry(token, true, Option.some(reported(kind, id))), behind), List.of())));
     }
@@ -390,7 +390,7 @@ final class DrainE4World {
     // ---- doubles ----
 
     private OpenDrain entry(long token, boolean started, Option<ReportedInstance> reported) {
-        return OpenDrain.openDrain(A, AcceptId.acceptId(new UUID(1L, 2L)), token, Origin.OPERATOR, started, reported);
+        return OpenDrain.openDrain(A, AcceptId.acceptId(new UUID(1L, 2L)), token, Origin.OPERATOR, started, reported, 0L);
     }
 
     private Promise<Unit> record(Input input) {

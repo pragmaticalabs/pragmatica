@@ -21,11 +21,11 @@ final class DrainFixtures {
     }
 
     static OpenDrain open(NodeId target, long token, boolean started) {
-        return OpenDrain.openDrain(target, acceptIdOf(target), token, Origin.OPERATOR, started, Option.none());
+        return OpenDrain.openDrain(target, acceptIdOf(target), token, Origin.OPERATOR, started, Option.none(), 0L);
     }
 
     static DrainEnd end(NodeId target, long token, EndCause cause, boolean authorized) {
-        return DrainEnd.drainEnd(target, acceptIdOf(target), token, cause, authorized);
+        return DrainEnd.drainEnd(target, acceptIdOf(target), token, cause, authorized, 0L);
     }
 
     static DrainView view(long revision, List<OpenDrain> queue, List<DrainEnd> ends) {

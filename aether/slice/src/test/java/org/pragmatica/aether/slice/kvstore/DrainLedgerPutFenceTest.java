@@ -78,7 +78,7 @@ class DrainLedgerPutFenceTest {
                                        0L,
                                        Origin.OPERATOR,
                                        started,
-                                       Option.none());
+                                       Option.none(), 0L);
 
         return new DrainLedger(List.of(open), List.of(), List.of());
     }

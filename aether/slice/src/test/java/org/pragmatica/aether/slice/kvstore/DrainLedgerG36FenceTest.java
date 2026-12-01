@@ -83,7 +83,7 @@ class DrainLedgerG36FenceTest {
     }
 
     private static DrainLedger accepted(Option<DrainLedger> from, NodeId target, long token, AcceptId acceptId) {
-        return produce(from, Input.Accept.accept(target, token, Origin.OPERATOR, acceptId, TargetRole.WORKER, NO_BUDGET, Floor.none()));
+        return produce(from, Input.Accept.accept(target, token, Origin.OPERATOR, acceptId, TargetRole.WORKER, NO_BUDGET, Floor.none(), 0L));
     }
 
     private static DrainLedger started(DrainLedger from, NodeId target, long token) {
@@ -214,7 +214,7 @@ class DrainLedgerG36FenceTest {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
         var ended = next(open, cancelled(open, A));
         var original = ended.ends().getFirst();
-        var changed = DrainEnd.drainEnd(original.target(), original.acceptId(), original.processToken(), EndCause.TERMINATED, original.authorized());
+        var changed = DrainEnd.drainEnd(original.target(), original.acceptId(), original.processToken(), EndCause.TERMINATED, original.authorized(), original.incarnation());
 
         assertThat(original.cause()).as("setup: the production end is CANCELLED").isEqualTo(EndCause.CANCELLED);
         assertThat(replace(ended, DrainLedger.drainLedger(List.of(), List.of(changed)))).as("CANCELLED rewritten to TERMINATED").isFalse();
@@ -225,7 +225,7 @@ class DrainLedgerG36FenceTest {
     @Test
     void clause3_anEndForAnIdentityOfNoEntry_isRefused() {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
-        var stray = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.COMPLETED, false);
+        var stray = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.COMPLETED, false, 0L);
 
         assertThat(replace(open, DrainLedger.drainLedger(open.queue(), List.of(stray)))).as("a stray end, queue unchanged").isFalse();
         assertThat(stored()).isSameAs(open);
@@ -236,7 +236,7 @@ class DrainLedgerG36FenceTest {
     void clause3_anEndNamingAnEntryThatStays_isRefused() {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
         var entry = open.queue().getFirst();
-        var premature = DrainEnd.drainEnd(entry.target(), entry.acceptId(), entry.processToken(), EndCause.CANCELLED, false);
+        var premature = DrainEnd.drainEnd(entry.target(), entry.acceptId(), entry.processToken(), EndCause.CANCELLED, false, 0L);
 
         assertThat(replace(open, DrainLedger.drainLedger(open.queue(), List.of(premature)))).as("entry stays, end appended").isFalse();
     }
@@ -246,7 +246,7 @@ class DrainLedgerG36FenceTest {
     void clause3_anExtraEndBesideALegalOne_isRefused() {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
         var legal = cancelled(open, A).ends().getFirst();
-        var stray = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.COMPLETED, false);
+        var stray = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.COMPLETED, false, 0L);
 
         assertThat(replace(open, DrainLedger.drainLedger(List.of(), List.of(legal, stray)))).as("legal end plus a stray one").isFalse();
     }
@@ -256,7 +256,7 @@ class DrainLedgerG36FenceTest {
     /// the empty ledger has no entry for it to close. attack4 pins the UNKNOWN end; this one is the case a table-only first-write check admits.
     @Test
     void firstWrite_carryingARowShapedEnd_isRefused() {
-        var end = DrainEnd.drainEnd(A, AcceptId.acceptId(UUID.randomUUID()), TOKEN_A, EndCause.COMPLETED, true);
+        var end = DrainEnd.drainEnd(A, AcceptId.acceptId(UUID.randomUUID()), TOKEN_A, EndCause.COMPLETED, true, 0L);
 
         assertThat(firstWrite(DrainLedger.drainLedger(List.of(), List.of(end)))).as("a first write with a row-shaped end").isFalse();
         assertThat(stored()).as("nothing committed").isNull();
@@ -266,7 +266,7 @@ class DrainLedgerG36FenceTest {
     @Test
     void firstWrite_carryingAnEndBesideAnOpenEntry_isRefused() {
         var open = accepted(Option.none(), A, TOKEN_A);
-        var end = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.CANCELLED, false);
+        var end = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.CANCELLED, false, 0L);
 
         assertThat(firstWrite(DrainLedger.drainLedger(open.queue(), List.of(end)))).as("first write: open entry plus an end").isFalse();
     }
@@ -316,8 +316,8 @@ class DrainLedgerG36FenceTest {
     @Test
     void control_firstLedger_everyProductionInput_carriesNoEnds() {
         var reported = ReportedInstance.reportedInstance("pod", "p-1").unwrap();
-        var inputs = List.<Input> of(Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, NO_BUDGET, Floor.none()),
-                                     Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.CORE, Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE)), Floor.none()),
+        var inputs = List.<Input> of(Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, NO_BUDGET, Floor.none(), 0L),
+                                     Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.CORE, Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE)), Floor.none(), 0L),
                                      Input.Settled.settled(A, TOKEN_A),
                                      Input.Attested.attested(A),
                                      Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID())),

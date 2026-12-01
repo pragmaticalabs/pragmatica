@@ -57,7 +57,7 @@ class DrainLedgerTransitionsFloorTest {
                                    AcceptId.acceptId(UUID.randomUUID()),
                                    role,
                                    BUDGET_HOLDS,
-                                   floor);
+                                   floor, 0L);
     }
 
     private static Result<Transition> run(Option<DrainLedger> expected, Input input) {
@@ -116,7 +116,7 @@ class DrainLedgerTransitionsFloorTest {
                                                                           11L,
                                                                           Origin.OPERATOR,
                                                                           true,
-                                                                          Option.none())),
+                                                                          Option.none(), 0L)),
                                               List.of());
 
         assertThat(refusalOf(run(Option.some(started), accept(B, 22L, TargetRole.WORKER, lastTwo)))).isInstanceOf(FloorNotHeld.class);
@@ -176,7 +176,7 @@ class DrainLedgerTransitionsFloorTest {
                                              AcceptId.acceptId(UUID.randomUUID()),
                                              TargetRole.CORE,
                                              Budget.budget(Set.of(A, B, C), Set.of(A)),
-                                             breaching);
+                                             breaching, 0L);
 
         assertThat(refusalOf(run(Option.none(), accept(A, 11L, TargetRole.CORE, breaching)))).isInstanceOf(FloorNotHeld.class);
         assertThat(refusalOf(run(Option.none(), noMajority))).isInstanceOf(BudgetNotHeld.class);
@@ -203,6 +203,6 @@ class DrainLedgerTransitionsFloorTest {
                                    AcceptId.acceptId(UUID.randomUUID()),
                                    TargetRole.WORKER,
                                    budget,
-                                   floor);
+                                   floor, 0L);
     }
 }

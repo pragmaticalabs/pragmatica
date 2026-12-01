@@ -34,7 +34,6 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.DrainEnd;
-import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
@@ -1860,9 +1859,9 @@ public sealed interface AetherValue {
         /// #3413 P5c, G36: the ONE admission function. This ledger N is a legal step from `previous` P (the empty ledger for a first write) iff
         /// (1) every entry of P, by identity (target, acceptId), either stays in N's queue without losing `started`, or has left and has a
         /// new end naming that identity (INV-L2 admits at most one per target) whose (started, cause, authorized) is a row of [DrainEndTable#ADMISSIBLE]; (2) no end of P is
-        /// removed or changed, except that a target's new end replaces its earlier one (INV-L2 allows one end per target) and that a TERMINATED end (a target's terminal fact, G41) may be
-        /// lifted by the edge out of DEAD; (3) every new end
-        /// closes an entry of P that has left. A first write therefore carries no ends. (4) (G40) the ended-attempt markers: every marker of N not in P names a target for which
+        /// removed or changed, except that a target's new end replaces its earlier one (INV-L2 allows one end per target); (3) every new end
+        /// closes an entry of P that has left and names a life at or above that entry's (G41.1: an end, a terminal fact included, is about ONE life
+        /// of the node, (target, incarnation), and ends only an entry opened against that life or an earlier one). A first write therefore carries no ends. (4) (G40) the ended-attempt markers: every marker of N not in P names a target for which
         /// neither P nor N holds an entry with that AcceptId (an END found nothing to end); every marker of P is in N, unless a new marker of the same target replaces it
         /// (one per target); and a step that adds a marker leaves `ends` untouched, so the marker is never an end and no other step removes it.
         public boolean admits(DrainLedger previous) {
@@ -1924,14 +1923,14 @@ public sealed interface AetherValue {
         }
 
         private boolean keepsOrReplaces(DrainEnd end, List<DrainEnd> added) {
-            return ends.contains(end) || end.cause() == EndCause.TERMINATED || added.stream()
+            return ends.contains(end) || added.stream()
                                                                                     .anyMatch(next -> next.target()
                                                                                                           .equals(end.target()));
         }
 
         private boolean closesLeaver(DrainEnd end, DrainLedger previous) {
             return previous.queue.stream()
-                                 .anyMatch(entry -> names(end, entry) && !holds(entry));
+                                 .anyMatch(entry -> names(end, entry) && !holds(entry) && end.incarnation() >= entry.incarnation());
         }
 
         private static boolean sameEntry(OpenDrain left, OpenDrain right) {

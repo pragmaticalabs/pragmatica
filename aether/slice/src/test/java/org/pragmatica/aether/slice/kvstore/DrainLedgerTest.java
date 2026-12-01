@@ -35,7 +35,7 @@ class DrainLedgerTest {
                                    0L,
                                    Origin.OPERATOR,
                                    started,
-                                   Option.none());
+                                   Option.none(), 0L);
     }
 
     private static DrainEnd end(NodeId target) {
@@ -43,7 +43,7 @@ class DrainLedgerTest {
                                  AcceptId.acceptId(UUID.randomUUID()),
                                  0L,
                                  EndCause.COMPLETED,
-                                 true);
+                                 true, 0L);
     }
 
     @Test

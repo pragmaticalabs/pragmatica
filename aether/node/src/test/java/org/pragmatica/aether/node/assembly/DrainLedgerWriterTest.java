@@ -115,7 +115,7 @@ class DrainLedgerWriterTest {
                                    token,
                                    Origin.OPERATOR,
                                    false,
-                                   none());
+                                   none(), 0L);
     }
 
     private static OpenDrain openBy(NodeId target, long token, Origin origin, boolean started) {
@@ -126,7 +126,7 @@ class DrainLedgerWriterTest {
                                    started,
                                    started
                                    ? some(ReportedInstance.reportedInstance("aws", "i-1").unwrap())
-                                   : none());
+                                   : none(), 0L);
     }
 
     private static Option<Cause> failureOf(Result<Unit> result) {

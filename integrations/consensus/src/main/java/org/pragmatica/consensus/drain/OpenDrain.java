@@ -14,19 +14,23 @@ import org.pragmatica.serialization.Codec;
 /// - `origin` — the route the entry entered by.
 /// - `started` — the head's drain was authorized to run.
 /// - `reported` — the instance pair the authorizing pong carried; none until then, or when the process reported none.
+/// - `incarnation` — the life of `target` (the membership view's incarnation) the entry was opened against, fixed at ACCEPT; 0 means unknown.
+///   A terminal fact of life L ends only an entry of life L or earlier.
 @Codec
 public record OpenDrain(NodeId target,
                         AcceptId acceptId,
                         long processToken,
                         Origin origin,
                         boolean started,
-                        Option<ReportedInstance> reported) {
+                        Option<ReportedInstance> reported,
+                        long incarnation) {
     public static OpenDrain openDrain(NodeId target,
                                       AcceptId acceptId,
                                       long processToken,
                                       Origin origin,
                                       boolean started,
-                                      Option<ReportedInstance> reported) {
-        return new OpenDrain(target, acceptId, processToken, origin, started, reported);
+                                      Option<ReportedInstance> reported,
+                                      long incarnation) {
+        return new OpenDrain(target, acceptId, processToken, origin, started, reported, incarnation);
     }
 }

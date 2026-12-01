@@ -58,11 +58,11 @@ class DrainLedgerFenceAttackV1Test {
     }
 
     private static OpenDrain entry(AcceptId acceptId, boolean started) {
-        return OpenDrain.openDrain(HEAD, acceptId, 7L, Origin.OPERATOR, started, Option.none());
+        return OpenDrain.openDrain(HEAD, acceptId, 7L, Origin.OPERATOR, started, Option.none(), 0L);
     }
 
     private static DrainEnd end(AcceptId acceptId, EndCause cause, boolean authorized) {
-        return DrainEnd.drainEnd(HEAD, acceptId, 7L, cause, authorized);
+        return DrainEnd.drainEnd(HEAD, acceptId, 7L, cause, authorized, 0L);
     }
 
     private static DrainLedger ledger(List<OpenDrain> queue, List<DrainEnd> ends) {

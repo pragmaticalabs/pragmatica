@@ -154,7 +154,7 @@ class LedgerIssuerRedsTest {
     }
 
     private static OpenDrain started(OpenDrain entry) {
-        return OpenDrain.openDrain(entry.target(), entry.acceptId(), entry.processToken(), entry.origin(), true, entry.reported());
+        return OpenDrain.openDrain(entry.target(), entry.acceptId(), entry.processToken(), entry.origin(), true, entry.reported(), entry.incarnation());
     }
 
     // ---- r3 section 4 (6): a cancel racing an authorize ----

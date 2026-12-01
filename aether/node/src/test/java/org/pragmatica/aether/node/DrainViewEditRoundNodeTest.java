@@ -222,7 +222,7 @@ class DrainViewEditRoundNodeTest {
     }
 
     private static OpenDrain open(NodeId target) {
-        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), 0L, Origin.OPERATOR, false, Option.none());
+        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), 0L, Origin.OPERATOR, false, Option.none(), 0L);
     }
 
     private static String readFile(Path path) {
