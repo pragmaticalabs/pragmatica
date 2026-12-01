@@ -61,10 +61,8 @@ public interface JoinGenerationGuard {
     /// 16: #3389 (`AppBlueprintValue` gained `declaredRoutes`).
     /// 17: #3828 (semantic: `TerminationRetirement` judges `NodeDepartureValue` and `ActivationDirectiveValue` by one epoch comparison; four `SEMANTIC` baseline lines).
     /// 18: #3885 M1 (`KVCommand.RefusalKind` gained `GUARD`, `EPOCH`, `SCOPE` and `SPECIAL` before `UNKNOWN`; `UNKNOWN`'s ordinal moved from 6 to 10).
-    /// 19: #3413 P6 (the hold wire left: `ClusterSyncPong` lost its `heldReport` component, `HeldReport` and `HeldEnd` left the wire baseline, tags 2960 and 2961 retired).
-    /// 20: #3413 P10b (`ClusterSyncPing` gained the `drainView` component; an older node decodes the new ping one component short).
-    /// 21: #3413 G40 (`DrainLedger` gained the `endedAttempts` component and the `EndedAttempt` type; an older node decodes the new ledger one component short).
-    int WIRE_GENERATION = 21;
+    /// 19: #3413, ONE bump for the integration branch (G42, one wire bump per release-branch PR): P6 (the hold wire left: `ClusterSyncPong` lost its `heldReport` component, `HeldReport` and `HeldEnd` left the wire baseline, tags 2960 and 2961 retired); P10b (`ClusterSyncPing` gained the `drainView` component); G40 (`DrainLedger` gained the `endedAttempts` component and the `EndedAttempt` type). An older node decodes the new ping and ledger one component short.
+    int WIRE_GENERATION = 19;
     /// Bound on waiting for core members to handshake [guess: taste; a constant, not configuration].
     TimeSpan JOIN_GENERATION_WAIT = TimeSpan.timeSpan(10).seconds();
     /// Handshake poll cadence while waiting.

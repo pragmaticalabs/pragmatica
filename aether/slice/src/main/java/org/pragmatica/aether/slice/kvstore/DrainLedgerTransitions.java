@@ -252,6 +252,23 @@ public interface DrainLedgerTransitions {
             }
         }
 
+        /// G41 E6: a terminal fact of `target` (its DEAD edge; DEPARTED and IDENTITY_REMOVED when their edges exist). It ends the target's entry
+        /// whatever its origin and started state, as TERMINATED (the instance is gone), and the end record stays so that no later ACCEPT of the
+        /// same process opens an entry for the dead target.
+        record Gone(NodeId target) implements Input {
+            public static Gone gone(NodeId target) {
+                return new Gone(target);
+            }
+        }
+
+        /// G41 E7: the edge out of DEAD: the same process of `target` is back, so the terminal fact [Gone] recorded is lifted and the node can be
+        /// drained again. A target with no TERMINATED end is unchanged.
+        record Revived(NodeId target) implements Input {
+            public static Revived revived(NodeId target) {
+                return new Revived(target);
+            }
+        }
+
         /// AUTHORIZE: the leader's pong ingest saw the head's own process report `incarnation` (the pong's raw value) in a lifecycle state
         /// whose `isDraining()` is `draining`, naming `reported` (empty when the pong reports no instance).
         record Authorize(NodeId target, long incarnation, boolean draining, Option<ReportedInstance> reported) implements Input {
@@ -310,6 +327,14 @@ public interface DrainLedgerTransitions {
                                                                                 AttemptEnded::new);
         }
 
+        /// The ledger records the terminal fact of `target` (G41: its entry ended at the DEAD edge) and the request names the same process (a token
+        /// that is not KNOWN_DIFFERENT): no entry opens for a node that is gone, which no one could end. A request for a node whose process has
+        /// been replaced (another token) or revived ([Input.Revived]) is not refused.
+        record TargetGone(NodeId target, String message) implements Refusal {
+            static final Fn1<TargetGone, NodeId> FACTORY = Causes.forOneValue("Node %s is gone: its drain entry ended at its terminal fact; the request is refused",
+                                                                              TargetGone::new);
+        }
+
         /// Accepting a drain of core node `target` would leave fewer counted voters than a majority.
         record BudgetNotHeld(NodeId target, String message) implements Refusal {
             /// The message opens with the phrase `aether cluster destroy` matches in the route's 409 (`ClusterDestroyCommand`).
@@ -343,6 +368,8 @@ public interface DrainLedgerTransitions {
             case Input.Settled settled -> success(settle(ledgerOf(expected), settled));
             case Input.Attested attested -> success(attest(ledgerOf(expected), attested));
             case Input.End end -> success(endUnstarted(ledgerOf(expected), end));
+            case Input.Gone gone -> success(terminalFact(ledgerOf(expected), gone));
+            case Input.Revived revived -> success(revive(ledgerOf(expected), revived));
             case Input.Authorize authorize -> success(authorizeHead(ledgerOf(expected), authorize));
             case Input.TokenRetired retired -> success(retire(ledgerOf(expected), retired));
             case Input.NewProcess newProcess -> success(replaceProcess(ledgerOf(expected), newProcess));
@@ -550,6 +577,39 @@ public interface DrainLedgerTransitions {
                                      entry -> cancelled(ledger, entry));
     }
 
+    /// G41 E6: the target's terminal fact ends its entry, any origin, started or not. `authorized` is the entry's own `started`, so the end is
+    /// the (started, TERMINATED, authorized) or (unstarted, TERMINATED, unauthorized) row of [DrainEndTable]. No entry: nothing to end, and
+    /// no record (an end names an entry that left, [AetherValue.DrainLedger#admits]).
+    private static Transition terminalFact(DrainLedger ledger, Input.Gone gone) {
+        return entryOf(ledger, gone.target()).fold(DrainLedgerTransitions::stay,
+                                                   entry -> dequeue(ledger,
+                                                                    endOf(entry, EndCause.TERMINATED, entry.started())));
+    }
+
+    /// G41 E7: lifts the target's TERMINATED end; the only step that removes an end ([AetherValue.DrainLedger#admits] clause 2).
+    private static Transition revive(DrainLedger ledger, Input.Revived revived) {
+        return terminalEnd(ledger, revived.target()).fold(DrainLedgerTransitions::stay,
+                                                          end -> Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
+                                                                                                              endsWithout(ledger,
+                                                                                                                          end.target()),
+                                                                                                              ledger.endedAttempts()),
+                                                                                      List.of()));
+    }
+
+    private static List<DrainEnd> endsWithout(DrainLedger ledger, NodeId target) {
+        return ledger.ends()
+                     .stream()
+                     .filter(earlier -> endsOther(target, earlier))
+                     .toList();
+    }
+
+    private static Option<DrainEnd> terminalEnd(DrainLedger ledger, NodeId target) {
+        return Option.from(ledger.ends()
+                                 .stream()
+                                 .filter(end -> !endsOther(target, end) && end.cause() == EndCause.TERMINATED)
+                                 .findFirst());
+    }
+
     /// An END that found no entry to end (G39.2a, G40): when it names an attempt that no open entry carries and the target's marker does not
     /// already name, the ledger COMMITS the marker `endedAttempts` of the target naming that AcceptId, so a later ACCEPT of the same attempt is
     /// refused inside the step ([#acceptEntry]) instead of opening an entry no attempt can end. The marker is not an end: no entry left, so
@@ -603,8 +663,22 @@ public interface DrainLedgerTransitions {
     private static Result<Transition> acceptEntry(DrainLedger ledger, Input.Accept accept) {
         return markerNames(ledger, accept.target(), accept.acceptId())
                ? Refusal.AttemptEnded.FACTORY.apply(accept.target()).result()
+               : afterMarker(ledger, accept);
+    }
+
+    /// G41: no entry opens for a target past its terminal fact; a token KNOWN_DIFFERENT from the recorded end's is another process, which is admitted.
+    private static Result<Transition> afterMarker(DrainLedger ledger, Input.Accept accept) {
+        return pastTerminalFact(ledger, accept)
+               ? Refusal.TargetGone.FACTORY.apply(accept.target()).result()
                : entryOf(ledger, accept.target()).fold(() -> admit(ledger, accept, none()),
                                                        existing -> againstExisting(ledger, accept, existing));
+    }
+
+    private static boolean pastTerminalFact(DrainLedger ledger, Input.Accept accept) {
+        return terminalEnd(ledger,
+                           accept.target()).filter(end -> TokenCompare.compare(end.processToken(),
+                                                                               accept.processToken()) != TokenCompare.KNOWN_DIFFERENT)
+                          .isPresent();
     }
 
     /// The admission over an open entry of the target (G37, decided here, inside the committed step, so it is linearised with any END): the

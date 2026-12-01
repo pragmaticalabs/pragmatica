@@ -40,6 +40,9 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 
 /// The one writer of the drain ledger (#3413 P11a, G24.1 and G24.4). A step is [DrainLedger#apply] over the ledger READ from the store on
 /// each attempt, committed as one leader transaction through the cluster apply seam, whose mutation comes from [DrainLedger#commitMutation]
@@ -72,6 +75,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
                                 BootTokens tokens,
                                 DrainCommandRegistry registry) {
+    private static final Logger log = LoggerFactory.getLogger(DrainLedgerWriter.class);
     static final int MAX_ATTEMPTS = 5;
 
     /// Why a request did not commit. The transition function's own refusals pass through unchanged.
@@ -151,17 +155,30 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                      .collect(Collectors.toUnmodifiableSet());
     }
 
-    /// The edge into DEAD ended the life of `node` that reached `incarnation` (G24.3: the DEAD-edge clear stays here until P11c moves it
-    /// to an END of the ledger entry): the mirror drops the entry unless it is pinned at a later incarnation.
+    /// The edge into DEAD ended the life of `node` that reached `incarnation` (G41): the mirror drops the entry unless it is pinned at a later
+    /// incarnation, and the ledger ENDS the target's entry, whatever its origin and started state ([#gone]). The ledger step is the authority; the
+    /// mirror clear stays until the registry is deleted. Strategy: design-out for a node that holds no committed authority (every node's
+    /// membership state machine sees the edge, only the authority holder commits, so the others' `NotActive` is not a failure); any other
+    /// failure is logged and not retried: the entry then ends at nothing else, a named P11c gap (the edge is not replayed to a later leader).
     @Contract
     public void clearEndedLife(NodeId node, long incarnation) {
         registry.clearEndedLife(node, incarnation);
+        gone(node).onFailure(cause -> afterEdge("DEAD", node, cause));
     }
 
-    /// The edge out of DEAD re-admitted `node` at `incarnation` (G24.3, as [#clearEndedLife]): the mirror drops an entry pinned earlier.
+    /// The edge out of DEAD re-admitted `node` at `incarnation` (as [#clearEndedLife]): the mirror drops an entry pinned earlier, and the ledger
+    /// lifts the terminal fact of the target ([#revived]) so the same process can be drained again.
     @Contract
     public void clearPriorLives(NodeId node, long incarnation) {
         registry.clearPriorLives(node, incarnation);
+        revived(node).onFailure(cause -> afterEdge("revival", node, cause));
+    }
+
+    @Contract
+    private static void afterEdge(String edge, NodeId node, Cause cause) {
+        if (cause != Failure.NotActive.NOT_ACTIVE) {
+            log.warn("The ledger step for the {} edge of {} did not commit: {}", edge, node, cause.message());
+        }
     }
 
     /// ACCEPT `target` (r5 section 2.1). `budget` and `floor` are read on every attempt: a re-run after a lost race judges the current
@@ -179,6 +196,17 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                : attempt(target,
                          () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get(), floor.get()),
                          1);
+    }
+
+    /// The terminal fact of `target` (G41, its DEAD edge): ENDS its entry of any origin and started state, and records the fact so no later ACCEPT
+    /// of the same process opens an entry. Nothing to end is an answer, not a failure.
+    public Promise<Unit> gone(NodeId target) {
+        return attempt(target, () -> Input.Gone.gone(target), 1);
+    }
+
+    /// The edge out of DEAD (G41): lifts the terminal fact [#gone] recorded for `target`.
+    public Promise<Unit> revived(NodeId target) {
+        return attempt(target, () -> Input.Revived.revived(target), 1);
     }
 
     /// END the unstarted entry of `target`; `kind` tells the operator-attention path why. A fact kind names no attempt.
@@ -229,13 +257,15 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         };
     }
 
-    /// The transition function decided the step changes nothing. Only an END can end that way with a success: the read the step ran on holds
+    /// The transition function decided the step changes nothing. Only an END, a terminal fact or the lifting of one (G41) can end that way with a success: the read the step ran on holds
     /// no open entry the END concerns, so there is nothing to end (G37 section 6, b2: the answer is a function of that read and the END, no
     /// later read; an END(id) whose id no end of the target records is not this case, it commits an end naming id, G39.2a; a started entry the END concerns is not "nothing to end" and fails). Any other input has no answer without a committed
     /// step, so it fails closed.
     private Promise<Unit> decidedWithoutCommit(Option<DrainLedger> expected, Input step) {
         return switch (step) {
             case Input.End end when unended(expected, end) -> answered(end.target());
+            case Input.Gone gone -> answered(gone.target());
+            case Input.Revived revived -> answered(revived.target());
             default -> unheld(expected, step).promise();
         };
     }

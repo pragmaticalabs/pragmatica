@@ -40,12 +40,19 @@ class DrainTargetGoneRedsTest {
 
     private Result<Unit> accept(Origin origin, AcceptId attempt) {
         return h.writer()
-                .accept(A, origin, attempt, TargetRole.WORKER, () -> Budget.budget(Set.of(A), Set.of(A)), Floor::none)
+                .accept(A,
+                        origin,
+                        attempt,
+                        TargetRole.WORKER,
+                        () -> Budget.budget(Set.of(A),
+                                            Set.of(A)),
+                        Floor::none)
                 .await();
     }
 
     private void edge(String from, String to) {
-        DrainAssembly.clearOperatorDrainOnDeath(h.writer(), new MembershipTransitionRecord(A, from, to, "test", 1L, "core", 0L));
+        DrainAssembly.clearOperatorDrainOnDeath(h.writer(),
+                                                new MembershipTransitionRecord(A, from, to, "test", 1L, "core", 0L));
     }
 
     private void admittedAndDrained(Origin origin) {
@@ -55,7 +62,9 @@ class DrainTargetGoneRedsTest {
     }
 
     private static String refusalName(Result<Unit> result) {
-        return result.fold(cause -> cause.getClass().getSimpleName(), _ -> "accepted");
+        return result.fold(cause -> cause.getClass()
+                                         .getSimpleName(),
+                           _ -> "accepted");
     }
 
     /// (i) Red when: an operator drain of X is open and X reaches DEAD: nothing ends the entry (DrainLedgerWriter clearEndedLife is a mirror clear).
@@ -63,7 +72,6 @@ class DrainTargetGoneRedsTest {
     void i_operatorEntry_endsAtTheTargetsDeadEdge() {
         admittedAndDrained(Origin.OPERATOR);
         edge("Departing", "Dead");
-
         assertThat(queueTargets(h.ledger())).as("i: the DEAD edge must END the operator entry").isEmpty();
     }
 
@@ -72,7 +80,6 @@ class DrainTargetGoneRedsTest {
     void iControl_aNonTerminalEdge_keepsTheEntry() {
         admittedAndDrained(Origin.OPERATOR);
         edge("Member", "Departing");
-
         assertThat(queueTargets(h.ledger())).containsExactly(A);
     }
 
@@ -80,16 +87,21 @@ class DrainTargetGoneRedsTest {
     @Test
     void iv_startedEntry_endsAtDeadWithTheAuthorizedRow() {
         h.admitted(A, TOKEN);
-        h.commit(Option.none(), LedgerIssuerHarness.ledgerOf(OpenDrain.openDrain(A, freshAttempt(), TOKEN, Origin.OPERATOR, true, Option.none())));
+        h.commit(Option.none(),
+                 LedgerIssuerHarness.ledgerOf(OpenDrain.openDrain(A,
+                                                                  freshAttempt(),
+                                                                  TOKEN,
+                                                                  Origin.OPERATOR,
+                                                                  true,
+                                                                  Option.none())));
         edge("Departing", "Dead");
-
         assertThat(queueTargets(h.ledger())).as("iv: the DEAD edge must END a started entry").isEmpty();
         assertThat(h.ledger().map(DrainLedger::ends).or(List.of())).as("iv: one end, TERMINATED, authorized")
-                                                                     .singleElement()
-                                                                     .satisfies(end -> {
-                                                                         assertThat(end.cause()).isEqualTo(EndCause.TERMINATED);
-                                                                         assertThat(end.authorized()).isTrue();
-                                                                     });
+                  .singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.cause()).isEqualTo(EndCause.TERMINATED);
+                                 assertThat(end.authorized()).isTrue();
+                             });
     }
 
     /// (ii) order 1, red when: the operator entry is open, X dies, then the replacement's REPLACED request (a manager ACCEPT) arrives: no entry
@@ -101,7 +113,8 @@ class DrainTargetGoneRedsTest {
         var answer = accept(Origin.MANAGER, freshAttempt());
 
         assertThat(queueTargets(h.ledger())).as("ii/1: no entry open after DEAD then the REPLACED request").isEmpty();
-        assertThat(refusalName(answer)).as("ii/1: the request is refused for the target being gone").isEqualTo("TargetGone");
+        assertThat(refusalName(answer)).as("ii/1: the request is refused for the target being gone")
+                  .isEqualTo("TargetGone");
     }
 
     /// (ii) order 2, red when: the manager's REPLACED request lands first (its entry is open), then X dies: the DEAD edge ends the manager's entry too.
@@ -109,7 +122,6 @@ class DrainTargetGoneRedsTest {
     void ii_replacedRequestThenDead_leavesNoOpenEntry() {
         admittedAndDrained(Origin.MANAGER);
         edge("Departing", "Dead");
-
         assertThat(queueTargets(h.ledger())).as("ii/2: no entry open after the REPLACED request then DEAD").isEmpty();
     }
 
@@ -118,15 +130,15 @@ class DrainTargetGoneRedsTest {
     void iii_acceptAfterDead_isRefusedTargetGone() {
         admittedAndDrained(Origin.OPERATOR);
         edge("Departing", "Dead");
-
-        assertThat(refusalName(accept(Origin.OPERATOR, freshAttempt()))).as("iii: ACCEPT after X's DEAD end").isEqualTo("TargetGone");
+        assertThat(refusalName(accept(Origin.OPERATOR,
+                                      freshAttempt()))).as("iii: ACCEPT after X's DEAD end")
+                  .isEqualTo("TargetGone");
     }
 
     /// Control: no terminal fact, an ACCEPT of a drained-free X is accepted.
     @Test
     void iiiControl_acceptWithNoTerminalFact_isAccepted() {
         h.admitted(A, TOKEN);
-
         assertThat(refusalName(accept(Origin.MANAGER, freshAttempt()))).isEqualTo("accepted");
     }
 
@@ -136,7 +148,8 @@ class DrainTargetGoneRedsTest {
         admittedAndDrained(Origin.OPERATOR);
         edge("Departing", "Dead");
         edge("Dead", "Member");
-
-        assertThat(refusalName(accept(Origin.OPERATOR, freshAttempt()))).as("revival: X is drainable again").isEqualTo("accepted");
+        assertThat(refusalName(accept(Origin.OPERATOR,
+                                      freshAttempt()))).as("revival: X is drainable again")
+                  .isEqualTo("accepted");
     }
 }
