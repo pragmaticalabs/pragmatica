@@ -195,7 +195,14 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         return token == 0L
                ? Failure.NoBootToken.FACTORY.apply(target).promise()
                : attempt(target,
-                         () -> Input.Accept.accept(target, token, origin, acceptId, role, budget.get(), floor.get(), life),
+                         () -> Input.Accept.accept(target,
+                                                   token,
+                                                   origin,
+                                                   acceptId,
+                                                   role,
+                                                   budget.get(),
+                                                   floor.get(),
+                                                   life),
                          1);
     }
 

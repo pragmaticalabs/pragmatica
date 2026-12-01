@@ -584,13 +584,14 @@ public interface DrainLedgerTransitions {
     /// names L. An entry of a later life, or no entry: nothing to end, and no record (an end names an entry that left,
     /// [AetherValue.DrainLedger#admits]).
     private static Transition terminalFact(DrainLedger ledger, Input.Gone gone) {
-        return entryOf(ledger, gone.target()).filter(entry -> entry.incarnation() <= gone.incarnation())
-                                             .fold(DrainLedgerTransitions::stay,
-                                                   entry -> dequeue(ledger,
-                                                                    endAt(entry,
-                                                                          EndCause.TERMINATED,
-                                                                          entry.started(),
-                                                                          gone.incarnation())));
+        return entryOf(ledger,
+                       gone.target()).filter(entry -> entry.incarnation() <= gone.incarnation())
+                      .fold(DrainLedgerTransitions::stay,
+                            entry -> dequeue(ledger,
+                                             endAt(entry,
+                                                   EndCause.TERMINATED,
+                                                   entry.started(),
+                                                   gone.incarnation())));
     }
 
     private static Option<DrainEnd> terminalEnd(DrainLedger ledger, NodeId target) {

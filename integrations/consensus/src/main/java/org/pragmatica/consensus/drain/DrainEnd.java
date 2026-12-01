@@ -13,7 +13,12 @@ import org.pragmatica.serialization.Codec;
 /// - `incarnation` — the life of `target` this end is about: the life of the entry it closes, or for a terminal fact (TERMINATED) the life the
 ///   fact names, never below the entry's. An ACCEPT is refused for a target only when its life is at or below this one. 0 means unknown.
 @Codec
-public record DrainEnd(NodeId target, AcceptId acceptId, long processToken, EndCause cause, boolean authorized, long incarnation) {
+public record DrainEnd(NodeId target,
+                       AcceptId acceptId,
+                       long processToken,
+                       EndCause cause,
+                       boolean authorized,
+                       long incarnation) {
     public static DrainEnd drainEnd(NodeId target,
                                     AcceptId acceptId,
                                     long processToken,

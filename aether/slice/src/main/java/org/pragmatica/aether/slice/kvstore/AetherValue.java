@@ -1924,13 +1924,15 @@ public sealed interface AetherValue {
 
         private boolean keepsOrReplaces(DrainEnd end, List<DrainEnd> added) {
             return ends.contains(end) || added.stream()
-                                                                                    .anyMatch(next -> next.target()
-                                                                                                          .equals(end.target()));
+                                              .anyMatch(next -> next.target()
+                                                                    .equals(end.target()));
         }
 
         private boolean closesLeaver(DrainEnd end, DrainLedger previous) {
             return previous.queue.stream()
-                                 .anyMatch(entry -> names(end, entry) && !holds(entry) && end.incarnation() >= entry.incarnation());
+                                 .anyMatch(entry -> names(end, entry)
+                                                    && !holds(entry)
+                                                    && end.incarnation() >= entry.incarnation());
         }
 
         private static boolean sameEntry(OpenDrain left, OpenDrain right) {
