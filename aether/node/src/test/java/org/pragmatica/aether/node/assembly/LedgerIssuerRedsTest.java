@@ -167,7 +167,7 @@ class LedgerIssuerRedsTest {
         var h = new LedgerIssuerHarness();
         var topology = h.topologyDrains();
         var unstarted = managersAThenB(h, topology);
-        var authorized = ledgerOf(started(unstarted.queue().getFirst()), open(B, 8L, false));
+        var authorized = ledgerOf(started(unstarted.queue().getFirst()), unstarted.queue().get(1));
 
         h.beforeNextLedgerCommit(() -> assertThat(h.commit(Option.option(unstarted), authorized)).as("the competing AUTHORIZE commits first").isTrue());
 
@@ -187,7 +187,7 @@ class LedgerIssuerRedsTest {
         topology.clear(A);
 
         assertThat(queueTargets(h.ledger())).as("A left the queue").containsExactly(B);
-        assertThat(h.commit(Option.option(unstarted), ledgerOf(started(unstarted.queue().getFirst()), open(B, 8L, false))))
+        assertThat(h.commit(Option.option(unstarted), ledgerOf(started(unstarted.queue().getFirst()), unstarted.queue().get(1))))
                 .as("an AUTHORIZE built on the pre-clear ledger is refused EXPECTED").isFalse();
         assertThat(h.ledger().unwrap().ends()).as("the clear is recorded as CANCELLED, not authorized")
                                               .anySatisfy(end -> {

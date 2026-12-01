@@ -21,6 +21,7 @@ import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.EndCause;
+import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.drain.ReportedInstance;
@@ -306,7 +307,11 @@ class DrainLedgerTransitionsTest {
         var current = ledger(List.of(), List.of());
 
         for (var index = 1; index <= 4; index++) {
-            current = nextOf(run(current, accept(NodeId.nodeId("worker-" + index).unwrap(), 50L + index, TargetRole.WORKER, budget)));
+            current = nextOf(run(current,
+                                 accept(NodeId.nodeId("worker-" + index).unwrap(),
+                                        50L + index,
+                                        TargetRole.WORKER,
+                                        budget)));
         }
 
         assertThat(current.queue()).hasSize(4);
@@ -405,9 +410,12 @@ class DrainLedgerTransitionsTest {
     @Test
     void end_ofAnUnstartedEntry_dequeuesCancelled_forEveryKind() {
         for (var kind : EndKind.values()) {
-            var entryB = openBy(B, TOKEN_B, kind.withdrawnBy().or(Origin.OPERATOR));
+            var entryB = openBy(B,
+                                TOKEN_B,
+                                kind.withdrawnBy().or(Origin.OPERATOR));
             var expected = ledger(List.of(open(A, TOKEN_A, true), entryB), List.of());
-            var result = run(expected, Input.End.end(B, kind, entryB.acceptId()));
+            var result = run(expected,
+                             Input.End.end(B, kind, entryB.acceptId()));
 
             assertThat(nextOf(result).queue()).as("kind %s", kind).extracting(OpenDrain::target).containsExactly(A);
             assertThat(endsAfter(result, expected)).as("kind %s", kind)
@@ -432,25 +440,24 @@ class DrainLedgerTransitionsTest {
         assertThat(isUnchanged(run(startedAThenB(), Input.End.end(C, EndKind.DEAD)))).isTrue();
     }
 
-    /// G39.2a: an END(id) that finds nothing commits an end of the target naming id; the same END again changes nothing; an END naming another
-    /// id replaces the marker (INV-L2: one end per target).
+    /// G39.2a, G40: an END(id) that finds nothing records the marker of the target naming id (in `endedAttempts`, never in `ends`); the same END
+    /// again changes nothing; an END naming another id replaces the marker (one marker per target).
     @Test
-    void end_namingAnAttemptNoEntryCarries_commitsAnEndNamingIt_onceAndPerTarget() {
+    void end_namingAnAttemptNoEntryCarries_recordsAMarkerOnce_perTarget_andNoEnd() {
         var id = AcceptId.acceptId(UUID.randomUUID());
         var other = AcceptId.acceptId(UUID.randomUUID());
         var expected = startedAThenB();
         var first = run(expected, Input.End.end(C, EndKind.CLEARED, id));
 
         assertThat(nextOf(first).queue()).as("the queue is untouched").isEqualTo(expected.queue());
-        assertThat(endsAfter(first, expected)).singleElement().satisfies(end -> {
-            assertThat(end.target()).isEqualTo(C);
-            assertThat(end.acceptId()).isEqualTo(id);
-            assertThat(end.cause()).isEqualTo(EndCause.CANCELLED);
-            assertThat(end.authorized()).isFalse();
-        });
-        assertThat(isUnchanged(run(nextOf(first), Input.End.end(C, EndKind.CLEARED, id)))).as("the same END again").isTrue();
-        assertThat(nextOf(run(nextOf(first), Input.End.end(C, EndKind.CLEARED, other))).ends()).as("another id replaces the marker")
-                  .extracting(DrainEnd::acceptId).containsExactly(other);
+        assertThat(nextOf(first).ends()).as("the marker is not an end").isEqualTo(expected.ends());
+        assertThat(nextOf(first).endedAttempts()).containsExactly(EndedAttempt.endedAttempt(C, id));
+        assertThat(isUnchanged(run(nextOf(first),
+                                   Input.End.end(C, EndKind.CLEARED, id)))).as("the same END again")
+                  .isTrue();
+        assertThat(nextOf(run(nextOf(first),
+                              Input.End.end(C, EndKind.CLEARED, other))).endedAttempts()).as("another id replaces the marker")
+                  .containsExactly(EndedAttempt.endedAttempt(C, other));
     }
 
     /// G39.2a: an END naming the attempt of the target's open entry is not "nothing to end": a started entry stays (E1, E4, E5 only), and no
@@ -459,32 +466,49 @@ class DrainLedgerTransitionsTest {
     void end_namingTheAttemptOfAStartedEntry_isUnchanged_andWritesNoMarker() {
         var expected = startedAThenB();
 
-        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.DEAD, expected.queue().getFirst().acceptId())))).isTrue();
+        assertThat(isUnchanged(run(expected,
+                                   Input.End.end(A,
+                                                 EndKind.DEAD,
+                                                 expected.queue().getFirst().acceptId())))).isTrue();
     }
 
-    /// G39.2a: an ACCEPT whose AcceptId the target's end names is refused inside the step; another id is accepted.
+    /// G39.2a, G40: an ACCEPT whose AcceptId the target's marker names is refused inside the step; another id is accepted.
     @Test
     void accept_ofAnAttemptTheTargetsEndNames_isRefused_andOfAnotherAttemptIsAccepted() {
         var id = AcceptId.acceptId(UUID.randomUUID());
-        var ended = nextOf(run(ledger(List.of(), List.of()), Input.End.end(C, EndKind.CLEARED, id)));
+        var ended = nextOf(run(ledger(List.of(), List.of()),
+                               Input.End.end(C, EndKind.CLEARED, id)));
 
-        assertThat(refusedWith(run(ended, acceptOf(C, id)), Refusal.AttemptEnded.class)).as("the late ACCEPT(id)").isTrue();
-        assertThat(nextOf(run(ended, acceptOf(C, AcceptId.acceptId(UUID.randomUUID())))).queue()).as("another attempt").extracting(OpenDrain::target)
+        assertThat(refusedWith(run(ended,
+                                   acceptOf(C, id)),
+                               Refusal.AttemptEnded.class)).as("the late ACCEPT(id)")
+                  .isTrue();
+        assertThat(nextOf(run(ended,
+                              acceptOf(C,
+                                       AcceptId.acceptId(UUID.randomUUID())))).queue()).as("another attempt")
+                  .extracting(OpenDrain::target)
                   .containsExactly(C);
     }
 
-    /// G39.2b tripwire (ENABLED, asserts today's behaviour): a G39.2a marker END over a target's COMPLETED end (built through the production
-    /// SETTLED transition) loses the planned-gone fact: `DrainView.plannedGone` flips true -> false. No main caller reads it yet.
+    /// G39.2b, resolved by G40: a marker END over a target's COMPLETED end (built through the production SETTLED transition) leaves `ends` as
+    /// they were, so `DrainView.plannedGone` stays true. Also pinned in the fence order by `DrainLedgerG40MarkerTest`.
     @Test
-    void g392b_markerOverACompletedEnd_leavesPlannedGoneFalse_untilTheCallerDecidesG392b() {
+    void markerOverACompletedEnd_leavesEndsUntouched_andPlannedGoneStaysTrue() {
         var settled = nextOf(run(startedAThenB(), Input.Settled.settled(A, TOKEN_A)));
-        var marked = nextOf(run(settled, Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID()))));
+        var marked = nextOf(run(settled,
+                                Input.End.end(A,
+                                              EndKind.CLEARED,
+                                              AcceptId.acceptId(UUID.randomUUID()))));
 
-        assertThat(DrainView.drainView(1L, settled.queue(), settled.ends()).plannedGone(A, TOKEN_A)).as("control: the COMPLETED end alone is planned-gone")
+        assertThat(marked.ends()).as("ends unchanged by the marker step").isEqualTo(settled.ends());
+        assertThat(DrainView.drainView(1L,
+                                       settled.queue(),
+                                       settled.ends()).plannedGone(A, TOKEN_A)).as("control: the COMPLETED end alone is planned-gone")
                   .isTrue();
-        assertThat(DrainView.drainView(2L, marked.queue(), marked.ends()).plannedGone(A, TOKEN_A))
-                  .as("plannedGone now has a caller or the marker changed: decide G39.2b (keep the COMPLETED fact beside the marker) and replace this tripwire with the real assertion")
-                  .isFalse();
+        assertThat(DrainView.drainView(2L,
+                                       marked.queue(),
+                                       marked.ends()).plannedGone(A, TOKEN_A)).as("planned-gone survives the marker")
+                  .isTrue();
     }
 
     @Test

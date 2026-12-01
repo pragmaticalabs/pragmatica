@@ -16,6 +16,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndCause;
+import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.drain.ReportedInstance;
@@ -335,7 +336,7 @@ public interface DrainLedgerTransitions {
     }
 
     /// The one transition function of the ledger. Reads only its arguments and builds a ledger only by removing entries, appending an
-    /// unstarted one and replacing an end, so INV-L2 holds for every result. `expected` absent is the empty ledger.
+    /// unstarted one, replacing an end and replacing an ended-attempt marker, so INV-L2 holds for every result. `expected` absent is the empty ledger.
     static Result<Transition> apply(Option<DrainLedger> expected, Input input) {
         return switch (input) {
             case Input.Accept accept -> acceptEntry(ledgerOf(expected), accept);
@@ -355,7 +356,7 @@ public interface DrainLedgerTransitions {
     }
 
     private static DrainLedger emptyLedger() {
-        return DrainLedger.drainLedger(List.of(), List.of());
+        return DrainLedger.drainLedger(List.of(), List.of(), List.of());
     }
 
     private static Transition stay() {
@@ -404,7 +405,9 @@ public interface DrainLedgerTransitions {
     }
 
     private static Transition dequeue(DrainLedger ledger, DrainEnd end) {
-        return Transition.Next.next(DrainLedger.drainLedger(queueWithout(ledger, end.target()), endsWith(ledger, end)),
+        return Transition.Next.next(DrainLedger.drainLedger(queueWithout(ledger, end.target()),
+                                                            endsWith(ledger, end),
+                                                            ledger.endedAttempts()),
                                     List.of());
     }
 
@@ -469,7 +472,7 @@ public interface DrainLedgerTransitions {
         var queue = Stream.concat(Stream.of(started),
                                   ledger.queue().stream().skip(1)).toList();
 
-        return Transition.Next.next(DrainLedger.drainLedger(queue, ledger.ends()),
+        return Transition.Next.next(DrainLedger.drainLedger(queue, ledger.ends(), ledger.endedAttempts()),
                                     List.of());
     }
 
@@ -547,12 +550,12 @@ public interface DrainLedgerTransitions {
                                      entry -> cancelled(ledger, entry));
     }
 
-    /// An END that found no entry to end (G39.2a): when it names an attempt that no open entry carries and no end of the target records,
-    /// the ledger COMMITS an end of the target naming that AcceptId, so a later ACCEPT of the same attempt is refused inside the step
-    /// ([#acceptEntry]) instead of opening an entry no attempt can end. One slot per target (INV-L2) suffices while at most one attempt per
+    /// An END that found no entry to end (G39.2a, G40): when it names an attempt that no open entry carries and the target's marker does not
+    /// already name, the ledger COMMITS the marker `endedAttempts` of the target naming that AcceptId, so a later ACCEPT of the same attempt is
+    /// refused inside the step ([#acceptEntry]) instead of opening an entry no attempt can end. The marker is not an end: no entry left, so
+    /// `ends` (and with it the planned-gone fact of a COMPLETED end) is untouched. One slot per target suffices while at most one attempt per
     /// target has an unknown-outcome ACCEPT (G39.1 keeps an attempt owned until a committed outcome); a second one, concurrent with the
-    /// first, would replace its marker. The marker replaces the target's earlier end record, a COMPLETED one included (the planned-gone
-    /// fact of that earlier end is lost); its token is 0, unknown.
+    /// first, would replace its marker, and no other step removes a marker.
     private static Transition endNamed(DrainLedger ledger, Input.End end) {
         return end.attempt()
                   .filter(attempt -> unnamed(ledger,
@@ -567,26 +570,30 @@ public interface DrainLedgerTransitions {
     private static boolean unnamed(DrainLedger ledger, NodeId target, AcceptId attempt) {
         return entryOf(ledger, target).filter(entry -> entry.acceptId()
                                                             .equals(attempt))
-                      .isEmpty() && !endNames(ledger, target, attempt);
+                      .isEmpty() && !markerNames(ledger, target, attempt);
     }
 
-    private static boolean endNames(DrainLedger ledger, NodeId target, AcceptId attempt) {
-        return ledger.ends()
-                     .stream()
-                     .anyMatch(end -> end.target()
-                                         .equals(target) && end.acceptId()
-                                                               .equals(attempt));
+    private static boolean markerNames(DrainLedger ledger, NodeId target, AcceptId attempt) {
+        return ledger.endedAttempts()
+                     .contains(EndedAttempt.endedAttempt(target, attempt));
     }
 
     private static Transition endMarker(DrainLedger ledger, NodeId target, AcceptId attempt) {
         return Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
-                                                            endsWith(ledger,
-                                                                     DrainEnd.drainEnd(target,
-                                                                                       attempt,
-                                                                                       0L,
-                                                                                       EndCause.CANCELLED,
-                                                                                       false))),
+                                                            ledger.ends(),
+                                                            markersWith(ledger,
+                                                                        EndedAttempt.endedAttempt(target, attempt))),
                                     List.of());
+    }
+
+    /// A target carries at most one marker (INV-L2): the new marker of `marker.target()` replaces an earlier one.
+    private static List<EndedAttempt> markersWith(DrainLedger ledger, EndedAttempt marker) {
+        return Stream.concat(ledger.endedAttempts()
+                                   .stream()
+                                   .filter(earlier -> !earlier.target()
+                                                              .equals(marker.target())),
+                             Stream.of(marker))
+                     .toList();
     }
 
     private static Option<OpenDrain> unstartedEntryOf(DrainLedger ledger, NodeId target) {
@@ -594,7 +601,7 @@ public interface DrainLedgerTransitions {
     }
 
     private static Result<Transition> acceptEntry(DrainLedger ledger, Input.Accept accept) {
-        return endNames(ledger, accept.target(), accept.acceptId())
+        return markerNames(ledger, accept.target(), accept.acceptId())
                ? Refusal.AttemptEnded.FACTORY.apply(accept.target()).result()
                : entryOf(ledger, accept.target()).fold(() -> admit(ledger, accept, none()),
                                                        existing -> againstExisting(ledger, accept, existing));
@@ -682,7 +689,10 @@ public interface DrainLedgerTransitions {
                                   Stream.of(unstartedEntry(accept)))
                           .toList();
 
-        return Transition.Next.next(DrainLedger.drainLedger(queue, endsAfterSupersede(ledger, superseded)), List.of());
+        return Transition.Next.next(DrainLedger.drainLedger(queue,
+                                                            endsAfterSupersede(ledger, superseded),
+                                                            ledger.endedAttempts()),
+                                    List.of());
     }
 
     private static List<DrainEnd> endsAfterSupersede(DrainLedger ledger, Option<OpenDrain> superseded) {

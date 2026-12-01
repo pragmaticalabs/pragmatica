@@ -173,7 +173,7 @@ class JoinGenerationGuardTest {
                .onFailure(cause -> assertThat(cause).isEqualTo(new ConsensusError.WireGenerationRefused(B, 1, 2)));
     }
 
-    /// Pin: the generation is bumped to 20 by #3413 P10b (`ClusterSyncPing` gained the `drainView` component, so an older node decodes the new ping one component short). 19 was #3413 P6 (the hold wire left: `ClusterSyncPong` lost its `heldReport` component, so an older node decodes the
+    /// Pin: the generation is bumped to 21 by #3413 G40 (`DrainLedger` gained the `endedAttempts` component, so an older node decodes the new ledger one component short). 20 was #3413 P10b (`ClusterSyncPing` gained the `drainView` component, so an older node decodes the new ping one component short). 19 was #3413 P6 (the hold wire left: `ClusterSyncPong` lost its `heldReport` component, so an older node decodes the
     /// new pong one component short; `HeldReport` and `HeldEnd` left the baseline). 18 was #3885 M1 (`RefusalKind` gained `GUARD`, `EPOCH`, `SCOPE` and `SPECIAL` before `UNKNOWN`, whose ordinal moved from 6 to 10, so
     /// an older node decodes a refusal kind wrongly). 17 was #3828 (a semantic break: `TerminationRetirement` judges the departure record and the directive it
     /// first read by one comparison of epochs, so a gen-16 and a gen-17 leader end or remove differently over the same stored values; no TAG,
@@ -188,8 +188,8 @@ class JoinGenerationGuardTest {
     /// an older node decodes the new shape's extra field as a malformed refusal). 9 was #3458 M-1b (the `cause` slot); 8 was #3530 (four dead key types
     /// left the wire baseline); 7 was #3334 S1a-1a (assignment flag day). A literal, so a revert to 19 goes red.
     @Test
-    void thisBinarysGeneration_isTwentyAfterTheDrainViewOnThePing() {
-        assertThat(JoinGenerationGuard.WIRE_GENERATION).isEqualTo(20);
+    void thisBinarysGeneration_isTwentyOneAfterTheEndedAttemptsOnTheLedger() {
+        assertThat(JoinGenerationGuard.WIRE_GENERATION).isEqualTo(21);
     }
 
     @Test

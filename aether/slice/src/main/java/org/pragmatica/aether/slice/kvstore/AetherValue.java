@@ -1806,12 +1806,13 @@ public sealed interface AetherValue {
     record DeploymentEngineValue(DeploymentEngine engine, NodeId mintedBy, long mintedAt) implements AetherValue, LeaderAuthorized {}
 
     /// #3413: the ONE drain ledger of the cluster, under [AetherKey.DrainLedgerKey]. `queue` is the open drains in drain order (the head is
-    /// `queue.getFirst()`); `ends` records the entries that left it. A `List`, never a map: the order is part of the value and travels in its
+    /// `queue.getFirst()`); `ends` records the entries that left it, and nothing else; `endedAttempts` (#3413 G40) records, per target, the one attempt an END named
+    /// while no entry carried it, so a late ACCEPT of that attempt is refused. A `List`, never a map: the order is part of the value and travels in its
     /// encoding. [LeaderAuthorized]: a bare `Put` over a committed ledger is dropped and a bare `Remove` refused, so only a leader transaction
     /// writes it (the key's own marker closes the same gap while no ledger exists).
     ///
     /// INV-L2, enforced by the compact constructor so that no writer and no decoding replica can hold a ledger that breaks it: a target is named
-    /// at most once in `queue`, at most once in `ends`, and only the head may be `started`. The constructor throws on a violation (a construction
+    /// at most once in `queue`, at most once in `ends`, at most once in `endedAttempts`, and only the head may be `started`. The constructor throws on a violation (a construction
     /// invariant of a value type, ruled in the #3413 design): the one transition function checks before it constructs, so it never triggers it.
     record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends, List<EndedAttempt> endedAttempts) implements AetherValue, LeaderAuthorized, TransitionFenced {
         @SuppressWarnings("JBCT-EX-01") public DrainLedger {
@@ -1859,16 +1860,41 @@ public sealed interface AetherValue {
         /// (1) every entry of P, by identity (target, acceptId), either stays in N's queue without losing `started`, or has left and has a
         /// new end naming that identity (INV-L2 admits at most one per target) whose (started, cause, authorized) is a row of [DrainEndTable#ADMISSIBLE]; (2) no end of P is
         /// removed or changed, except that a target's new end replaces its earlier one (INV-L2 allows one end per target); (3) every new end
-        /// closes an entry of P that has left. A first write therefore carries no ends.
+        /// closes an entry of P that has left. A first write therefore carries no ends. (4) (G40) the ended-attempt markers: every marker of N not in P names a target for which
+        /// neither P nor N holds an entry with that AcceptId (an END found nothing to end); every marker of P is in N, unless a new marker of the same target replaces it
+        /// (one per target); and a step that adds a marker leaves `ends` untouched, so the marker is never an end and no other step removes it.
         public boolean admits(DrainLedger previous) {
             var added = ends.stream().filter(end -> !previous.ends.contains(end)).toList();
+            var marked = endedAttempts.stream().filter(marker -> !previous.endedAttempts.contains(marker)).toList();
 
             return previous.queue.stream()
                                  .allMatch(entry -> stepsLegally(entry, added))
                    && previous.ends.stream()
                                    .allMatch(end -> keepsOrReplaces(end, added))
                    && added.stream()
-                           .allMatch(end -> closesLeaver(end, previous));
+                           .allMatch(end -> closesLeaver(end, previous))
+                   && marked.stream()
+                            .allMatch(marker -> namesNoEntry(marker, previous))
+                   && previous.endedAttempts.stream()
+                                            .allMatch(marker -> keepsOrReplaces(marker, marked))
+                   && (marked.isEmpty() || ends.equals(previous.ends));
+        }
+
+        private boolean namesNoEntry(EndedAttempt marker, DrainLedger previous) {
+            return ! carries(previous.queue, marker) && !carries(queue, marker);
+        }
+
+        private static boolean carries(List<OpenDrain> entries, EndedAttempt marker) {
+            return entries.stream()
+                          .anyMatch(entry -> entry.target()
+                                                  .equals(marker.target()) && entry.acceptId()
+                                                                                   .equals(marker.acceptId()));
+        }
+
+        private boolean keepsOrReplaces(EndedAttempt marker, List<EndedAttempt> marked) {
+            return endedAttempts.contains(marker) || marked.stream()
+                                                           .anyMatch(next -> next.target()
+                                                                                 .equals(marker.target()));
         }
 
         private boolean stepsLegally(OpenDrain entry, List<DrainEnd> added) {
