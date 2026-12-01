@@ -3,11 +3,13 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.consensus.NodeId;
@@ -87,15 +89,105 @@ public interface DrainLedgerTransitions {
         }
     }
 
+    /// The leader's slice reads at submit time (#1720's floor, moved into the ledger's one admission by #3413 P11a B5): the members the FSM
+    /// counts and, per hosted slice, its `minAvailable` with the nodes that hold a live and an ACTIVE instance of it. A value captured at read,
+    /// not a committed key. [#none] answers every slice as held: a forced request, or a target that has already left the membership.
+    record Floor(Set<NodeId> counted, List<Hosting> hostings) {
+        public Floor {
+            counted = Set.copyOf(counted);
+            hostings = List.copyOf(hostings);
+        }
+
+        public static Floor floor(Set<NodeId> counted, List<Hosting> hostings) {
+            return new Floor(counted, hostings);
+        }
+
+        public static Floor none() {
+            return floor(Set.of(), List.of());
+        }
+
+        /// Every slice `target` hosts that draining it would leave below its `minAvailable`, sorted by artifact, with
+        /// `remaining = counted - targets(queue) - {target}`: a drain already in the ledger is not capacity (the automatic drain's rule).
+        public List<Breach> breaches(Set<NodeId> queuedTargets, NodeId target) {
+            return breachesAmong(counted.stream()
+                                        .filter(not(queuedTargets::contains))
+                                        .filter(not(target::equals))
+                                        .collect(Collectors.toSet()),
+                                 target);
+        }
+
+        /// The same test over an explicit `remaining` set: only ACTIVE instances on `remaining` count, so an instance still loading is not
+        /// availability.
+        public List<Breach> breachesAmong(Set<NodeId> remaining, NodeId target) {
+            return hostings.stream()
+                           .filter(hosting -> hosting.hosts()
+                                                     .contains(target))
+                           .sorted(Comparator.comparing(hosting -> hosting.artifact()
+                                                                          .asString()))
+                           .flatMap(hosting -> hosting.breachIn(remaining)
+                                                      .stream())
+                           .toList();
+        }
+    }
+
+    /// One slice as the floor reads it: `hosts` hold a live placement of `artifact`, `active` the ACTIVE ones among them.
+    record Hosting(Artifact artifact, int minAvailable, Set<NodeId> hosts, Set<NodeId> active) {
+        public Hosting {
+            hosts = Set.copyOf(hosts);
+            active = Set.copyOf(active);
+        }
+
+        public static Hosting hosting(Artifact artifact, int minAvailable, Set<NodeId> hosts, Set<NodeId> active) {
+            return new Hosting(artifact, minAvailable, hosts, active);
+        }
+
+        Option<Breach> breachIn(Set<NodeId> remaining) {
+            return remainingActive(remaining) >= minAvailable
+                   ? none()
+                   : some(Breach.breach(artifact, remainingActive(remaining), minAvailable));
+        }
+
+        private long remainingActive(Set<NodeId> remaining) {
+            return active.stream()
+                         .filter(remaining::contains)
+                         .count();
+        }
+    }
+
+    /// `artifact` would be left with `remainingActive` ACTIVE instances, below its `minAvailable`.
+    record Breach(Artifact artifact, long remainingActive, int minAvailable) {
+        public static Breach breach(Artifact artifact, long remainingActive, int minAvailable) {
+            return new Breach(artifact, remainingActive, minAvailable);
+        }
+
+        public String describe() {
+            return artifact.asString()
+                 + " with " + remainingActive
+                 + " ACTIVE instance(s), below its minAvailable " + minAvailable;
+        }
+    }
+
     /// Why an END ends an unstarted entry. The end is recorded as CANCELLED whatever the kind; the kind tells the writer whether to raise
     /// the operator-attention `DRAIN_DROPPED`.
+    ///
+    /// A fact kind (DEPARTED, DEAD, IDENTITY_REMOVED, INCARNATION_CHANGED) is a fact about the node and ends an unstarted entry of any origin.
+    /// A withdrawal kind is an issuer taking back its own request, so [#withdrawnBy] names that issuer and the END ends only an entry of that
+    /// origin (G27: the manager's clear never ends an operator's drain of the same node, #2315). REPLACEMENT_ENDED is a fact kind until the
+    /// REPLACEMENT caller exists (B5); `EndKindNoCallerScanTest` goes red when one is added, and B5 then classifies it.
     enum EndKind {
         CLEARED,
         REPLACEMENT_ENDED,
         DEPARTED,
         DEAD,
         IDENTITY_REMOVED,
-        INCARNATION_CHANGED
+        INCARNATION_CHANGED;
+        /// The only origin whose entry this kind may end; empty for a fact kind. No default: a new kind must be classified to compile.
+        public Option<Origin> withdrawnBy() {
+            return switch (this) {
+                case CLEARED -> some(Origin.MANAGER);
+                case REPLACEMENT_ENDED, DEPARTED, DEAD, IDENTITY_REMOVED, INCARNATION_CHANGED -> none();
+            };
+        }
     }
 
     /// The inputs of [#apply] (r5 section 2.1).
@@ -107,14 +199,16 @@ public interface DrainLedgerTransitions {
                       Origin origin,
                       AcceptId acceptId,
                       TargetRole role,
-                      Budget budget) implements Input {
+                      Budget budget,
+                      Floor floor) implements Input {
             public static Accept accept(NodeId target,
                                         long processToken,
                                         Origin origin,
                                         AcceptId acceptId,
                                         TargetRole role,
-                                        Budget budget) {
-                return new Accept(target, processToken, origin, acceptId, role, budget);
+                                        Budget budget,
+                                        Floor floor) {
+                return new Accept(target, processToken, origin, acceptId, role, budget, floor);
             }
         }
 
@@ -132,10 +226,28 @@ public interface DrainLedgerTransitions {
             }
         }
 
-        /// Every other end of an unstarted entry.
-        record End(NodeId target, EndKind kind) implements Input {
+        /// Every other end of an unstarted entry. A withdrawal kind ends an entry only when `attempt` names the attempt that opened it
+        /// (G35 E1: an end is scoped to its own attempt); a fact kind names none.
+        record End(NodeId target, EndKind kind, Option<AcceptId> attempt) implements Input {
             public static End end(NodeId target, EndKind kind) {
-                return new End(target, kind);
+                return new End(target, kind, none());
+            }
+
+            public static End end(NodeId target, EndKind kind, AcceptId attempt) {
+                return new End(target, kind, some(attempt));
+            }
+
+            /// Whether this end concerns `entry`: a fact kind any entry, a withdrawal kind only the entry of its issuer's origin that the
+            /// named attempt opened. The one predicate the transition and the writer's hold check share.
+            public boolean concerns(OpenDrain entry) {
+                return kind.withdrawnBy()
+                           .map(origin -> origin == entry.origin() && opened(entry))
+                           .or(true);
+            }
+
+            private boolean opened(OpenDrain entry) {
+                return attempt.map(entry.acceptId()::equals)
+                              .or(false);
             }
         }
 
@@ -183,16 +295,42 @@ public interface DrainLedgerTransitions {
 
     /// An ACCEPT the ledger refuses: the writer re-reads the ledger and decides again.
     sealed interface Refusal extends Cause {
-        /// `target` already has an open entry whose token is the same or unknown.
+        /// `target` already has an open entry the request may not take: another attempt's (an unequal AcceptId), or one whose token is unknown, or a
+        /// started entry of another process. A replay (an equal AcceptId, a known equal token) is not refused.
         record DuplicateOpenEntry(NodeId target, String message) implements Refusal {
             static final Fn1<DuplicateOpenEntry, NodeId> FACTORY = Causes.forOneValue("Node %s already has an open drain entry",
                                                                                       DuplicateOpenEntry::new);
         }
 
+        /// The ledger already records an end of `target` that names the request's AcceptId (G39.2a): that attempt was ended, so a late ACCEPT
+        /// of it (a final ApplyTimeout answered before it committed) must not open an entry no attempt can end.
+        record AttemptEnded(NodeId target, String message) implements Refusal {
+            static final Fn1<AttemptEnded, NodeId> FACTORY = Causes.forOneValue("Node %s: the drain attempt was already ended",
+                                                                                AttemptEnded::new);
+        }
+
         /// Accepting a drain of core node `target` would leave fewer counted voters than a majority.
         record BudgetNotHeld(NodeId target, String message) implements Refusal {
-            static final Fn1<BudgetNotHeld, NodeId> FACTORY = Causes.forOneValue("Draining core node %s would leave less than a voter majority",
-                                                                                 BudgetNotHeld::new);
+            /// The message opens with the phrase `aether cluster destroy` matches in the route's 409 (`ClusterDestroyCommand`).
+            static final Fn1<BudgetNotHeld, NodeId> FACTORY = target -> new BudgetNotHeld(target,
+                                                                                          "Disruption budget exceeded: draining " + target.id()
+                                                                                         + " would leave less than a voter majority of cores (role=core; worker drains bypass this guard)");
+        }
+
+        /// Accepting a drain of `target` together with the ledger's open entries would take a slice it hosts below its floor.
+        record FloorNotHeld(NodeId target, List<Breach> breaches, String message) implements Refusal {
+            public FloorNotHeld {
+                breaches = List.copyOf(breaches);
+            }
+
+            public static FloorNotHeld floorNotHeld(NodeId target, List<Breach> breaches) {
+                return new FloorNotHeld(target,
+                                        breaches,
+                                        "Draining node " + target.id()
+                                       + " would breach the slice floor: " + breaches.stream()
+                                                                                     .map(Breach::describe)
+                                                                                     .collect(Collectors.joining("; ")));
+            }
         }
     }
 
@@ -401,10 +539,54 @@ public interface DrainLedgerTransitions {
                     .isPresent();
     }
 
-    /// END: only an unstarted entry; a started one leaves only through E1, E4 or E5.
+    /// END: only an unstarted entry; a started one leaves only through E1, E4 or E5. A withdrawal kind ends only its issuer's entry (G27) that the named attempt opened (G35 E1).
     private static Transition endUnstarted(DrainLedger ledger, Input.End end) {
-        return unstartedEntryOf(ledger, end.target()).fold(DrainLedgerTransitions::stay,
-                                                           entry -> cancelled(ledger, entry));
+        return unstartedEntryOf(ledger,
+                                end.target()).filter(end::concerns)
+                               .fold(() -> endNamed(ledger, end),
+                                     entry -> cancelled(ledger, entry));
+    }
+
+    /// An END that found no entry to end (G39.2a): when it names an attempt that no open entry carries and no end of the target records,
+    /// the ledger COMMITS an end of the target naming that AcceptId, so a later ACCEPT of the same attempt is refused inside the step
+    /// ([#acceptEntry]) instead of opening an entry no attempt can end. One slot per target (INV-L2) suffices while at most one attempt per
+    /// target has an unknown-outcome ACCEPT (G39.1 keeps an attempt owned until a committed outcome); a second one, concurrent with the
+    /// first, would replace its marker. The marker replaces the target's earlier end record, a COMPLETED one included (the planned-gone
+    /// fact of that earlier end is lost); its token is 0, unknown.
+    private static Transition endNamed(DrainLedger ledger, Input.End end) {
+        return end.attempt()
+                  .filter(attempt -> unnamed(ledger,
+                                             end.target(),
+                                             attempt))
+                  .fold(DrainLedgerTransitions::stay,
+                        attempt -> endMarker(ledger,
+                                             end.target(),
+                                             attempt));
+    }
+
+    private static boolean unnamed(DrainLedger ledger, NodeId target, AcceptId attempt) {
+        return entryOf(ledger, target).filter(entry -> entry.acceptId()
+                                                            .equals(attempt))
+                      .isEmpty() && !endNames(ledger, target, attempt);
+    }
+
+    private static boolean endNames(DrainLedger ledger, NodeId target, AcceptId attempt) {
+        return ledger.ends()
+                     .stream()
+                     .anyMatch(end -> end.target()
+                                         .equals(target) && end.acceptId()
+                                                               .equals(attempt));
+    }
+
+    private static Transition endMarker(DrainLedger ledger, NodeId target, AcceptId attempt) {
+        return Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
+                                                            endsWith(ledger,
+                                                                     DrainEnd.drainEnd(target,
+                                                                                       attempt,
+                                                                                       0L,
+                                                                                       EndCause.CANCELLED,
+                                                                                       false))),
+                                    List.of());
     }
 
     private static Option<OpenDrain> unstartedEntryOf(DrainLedger ledger, NodeId target) {
@@ -412,25 +594,64 @@ public interface DrainLedgerTransitions {
     }
 
     private static Result<Transition> acceptEntry(DrainLedger ledger, Input.Accept accept) {
-        return entryOf(ledger, accept.target()).fold(() -> admit(ledger, accept, none()),
-                                                     existing -> againstExisting(ledger, accept, existing));
+        return endNames(ledger, accept.target(), accept.acceptId())
+               ? Refusal.AttemptEnded.FACTORY.apply(accept.target()).result()
+               : entryOf(ledger, accept.target()).fold(() -> admit(ledger, accept, none()),
+                                                       existing -> againstExisting(ledger, accept, existing));
     }
 
-    /// The fence over `queue`: a same or UNKNOWN token is a duplicate; a KNOWN_DIFFERENT token supersedes an unstarted entry and leaves a
-    /// started one to the E-rows.
+    /// The admission over an open entry of the target (G37, decided here, inside the committed step, so it is linearised with any END): the
+    /// REQUEST'S ATTEMPT is the identity. An entry with an EQUAL AcceptId, a KNOWN_EQUAL token (the authorization) and the same origin is the
+    /// same attempt asking again: a replay, committed as the ledger unchanged, so its answer rests on a compare-and-set over the entry it
+    /// found (an END that commits in between makes the commit lose and the step re-run over the ledger without the entry). Any other open
+    /// entry is another attempt's and is refused, never answered success: the one exception is the token fence, a KNOWN_DIFFERENT token
+    /// against an unstarted entry, which is another process of the target and supersedes it.
     private static Result<Transition> againstExisting(DrainLedger ledger, Input.Accept accept, OpenDrain existing) {
         return switch (TokenCompare.compare(existing.processToken(), accept.processToken())) {
-            case KNOWN_EQUAL, UNKNOWN -> Refusal.DuplicateOpenEntry.FACTORY.apply(accept.target()).result();
+            case KNOWN_EQUAL -> sameAttempt(existing, accept)
+                                ? success(replayed(ledger))
+                                : duplicate(accept);
+            case UNKNOWN -> duplicate(accept);
             case KNOWN_DIFFERENT -> existing.started()
-                                    ? success(stay())
+                                    ? duplicate(accept)
                                     : admit(ledger, accept, some(existing));
         };
     }
 
+    private static Result<Transition> duplicate(Input.Accept accept) {
+        return Refusal.DuplicateOpenEntry.FACTORY.apply(accept.target()).result();
+    }
+
+    private static boolean sameAttempt(OpenDrain existing, Input.Accept accept) {
+        return existing.acceptId()
+                       .equals(accept.acceptId()) && existing.origin() == accept.origin();
+    }
+
+    /// The replay's step: the ledger as it is, committed over the entry it was decided on.
+    private static Transition replayed(DrainLedger ledger) {
+        return Transition.Next.next(ledger, List.of());
+    }
+
     private static Result<Transition> admit(DrainLedger ledger, Input.Accept accept, Option<OpenDrain> superseded) {
         return budgetHolds(ledger, accept)
-               ? success(appended(ledger, accept, superseded))
+               ? admitUnderFloor(ledger, accept, superseded)
                : Refusal.BudgetNotHeld.FACTORY.apply(accept.target()).result();
+    }
+
+    /// The floor is judged against the ledger's open entries in the same step as the budget: the one place an admission is serialised.
+    private static Result<Transition> admitUnderFloor(DrainLedger ledger,
+                                                      Input.Accept accept,
+                                                      Option<OpenDrain> superseded) {
+        return floorRefusal(ledger, accept).fold(() -> success(appended(ledger, accept, superseded)),
+                                                 refusal -> refusal.result());
+    }
+
+    private static Option<Refusal.FloorNotHeld> floorRefusal(DrainLedger ledger, Input.Accept accept) {
+        return Option.option(accept.floor().breaches(queuedTargets(ledger),
+                                                     accept.target()))
+                     .filter(not(List::isEmpty))
+                     .map(breaches -> Refusal.FloorNotHeld.floorNotHeld(accept.target(),
+                                                                        breaches));
     }
 
     private static boolean budgetHolds(DrainLedger ledger, Input.Accept accept) {

@@ -60,30 +60,33 @@ class DrainSetReadersTripwireTest {
                                                            Map.entry("ClusterSyncMessage.java", 8));
     }
 
-    /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the drain port and the
-    /// observer tick (DA:297, :345), the sink's pending and in-flight reads (FDS). G34 m1/m2: the broadcast reads the supplier once
-    /// into `targets`, for the leader's own observer feed and for the per-recipient view filter (CSX 7 became 8). `DeparturePushRun.drainTargets` is a
+    /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the sink's pending and in-flight
+    /// reads (FDS). G34 m1/m2: the broadcast reads the supplier once into `targets`, for the leader's own observer feed and for the
+    /// per-recipient view filter (CSX 7 became 8). #3413 P11a B3: the drain port's pending read left this set, it reads the committed
+    /// ledger's open entries (`DrainLedgerWriter#queuedTargets`) and no longer the registry; with the observer tick gone (P10b), `DrainAssembly`
+    /// names `drainTargets` no longer (2 became 0). `DeparturePushRun.drainTargets` is a
     /// different, private method of the DHT that shares the name; it is counted here so the pin names it.
     @Test
     void drainTargets_isReadByTheStampTheSinkAndTheWiringOnly() {
         assertThat(occurrences("drainTargets")).containsOnly(Map.entry("ClusterSyncAssembly.java", 1),
                                                              Map.entry("ClusterSyncContext.java", 8),
                                                              Map.entry("DeparturePushRun.java", 6),
-                                                             Map.entry("DrainAssembly.java", 1),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }
 
-    /// Every main-source file that names the registry type: its owner, the four assembly units that thread it and the
-    /// topology manager's drain adapter (CSA, DA, MA, TA, TD).
+    /// Every main-source file that names the registry type: its owner, the ledger writer (the registry's only writer, #3413 P11a B3+B6;
+    /// `DrainRegistrySingleWriterScanTest` pins the calls) and the three assembly units that thread it (CSA, DA, MA). The topology
+    /// manager's drain adapter no longer names it: it writes the ledger through the writer. The writer names it 8 times in code (import,
+    /// record component, factory parameter, `mirrorAs`, two `requesterOf` return types, the two `Requester` constants of G37's projection);
+    /// the pin read 6 and was stale from G37 (f0a78a8e97) on: the count is 8 at 22368d2e42 too, so G39 did not move it.
     @Test
-    void drainCommandRegistry_isNamedByItsOwnerAndTheAssemblyUnitsOnly() {
+    void drainCommandRegistry_isNamedByItsOwnerTheLedgerWriterAndTheAssemblyUnitsOnly() {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
-                                                                     Map.entry("DrainAssembly.java", 5),
+                                                                     Map.entry("DrainAssembly.java", 2),
                                                                      Map.entry("DrainCommandRegistry.java", 4),
-                                                                     Map.entry("MembershipAssembly.java", 3),
-                                                                     Map.entry("TopologyAssembly.java", 2),
-                                                                     Map.entry("TopologyDrains.java", 5));
+                                                                     Map.entry("DrainLedgerWriter.java", 8),
+                                                                     Map.entry("MembershipAssembly.java", 2));
     }
 
     /// P10b: exactly the collector's ping handler and the leader's stamp offer a view to the holder (r3:201-206, a pinned limit: the

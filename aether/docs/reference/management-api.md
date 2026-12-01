@@ -4877,15 +4877,16 @@ Get membership + readiness for a specific node.
 Begin draining a node. The leader delivers a `DRAIN` command on the leader↔node heartbeat; the node self-drains (finishes in-flight requests) and reports `DRAINING` on its heartbeat. The CDM evacuates slices respecting the disruption budget. No node-state KV write happens on this path.
 
 **Disruption-budget guard — core-scoped, workers bypass entirely.** Workers carry no consensus weight, so the guard applies only to CORE targets: draining a core is refused with `409 Conflict` when it would leave fewer than `coreCount / 2 + 1` core-scoped nodes operational, where `coreCount` and the post-drain count are both computed from `MembershipFsm.coreCountedMembers()` (never from raw presence, which would count workers alongside cores). A **worker** target bypasses this guard entirely rather than being checked against a narrowed worker-only threshold — there is no worker-capacity floor. If operational continuity for workers is ever needed, that is a distinct feature with its own semantics, not an implicit side effect of the core-quorum guard.
-`[mechanism: role resolved via MembershipFsm.memberDescriptor + ActivationDirective override (label-first, directive-overrides), quorum arithmetic in NodeLifecycleRoutes.checkDisruptionBudget]`
+`[mechanism: role resolved via MembershipFsm.memberDescriptor + ActivationDirective override (label-first, directive-overrides), quorum arithmetic in DrainLedgerTransitions.admit (budgetHolds), judged in the ledger writer against the open entries; the role rule is DrainRoster.roleOf]`
+
+When no installed voter authority is available, a core target is refused with `409 Conflict` like any other budget refusal (no voter majority exists to keep); this was a `503` before the budget moved into the drain ledger (#3413 P11a B5).
 
 Which guard applied — and why — is always visible in `message`, both on success and (implicitly, via `detail`) on rejection, rather than left for the operator to infer from silence:
-- `"...core-guard skipped (role=worker)"` — the target is a worker; the guard did not run.
-- `"...core-guard applied (role=core, available=<n>, min=<m>)"` — the target is core; the guard ran and passed.
+- `"...admitted by the drain ledger: disruption budget and slice floor held"` — the drain ledger's one admission judged the request (the budget for a core target, which a worker target bypasses; the slice floor unless `force`) against its open entries and accepted it. The note no longer carries the counts (`available`, `min`): the ledger answers with a refusal or an acceptance, and a refusal names its numbers in `detail`.
 
 **Recovery when a core drain is rejected:** wait for an in-flight core drain to finish departing (it stops counting once membership no longer reports it), or grow core capacity, then retry. There is no override flag for this guard — `force` (below) overrides only the slice floor.
 
-**Slice `minAvailable` floor (#1720).** Independently of the budget above, and for workers as well as cores (slices run on workers), a drain is refused with `409 Conflict` when it would leave a slice the target hosts below its `minAvailable` ACTIVE instances on the remaining nodes. The remaining nodes are the cluster's counted members minus the leader's pending drains minus the target, the same rule the automatic drain (leader reconciler) applies. The refusal names every such slice and its counts. Admission is serialised against concurrent operator drains, so two requests cannot both pass against one pending-drains snapshot. Add the query parameter `force=true` (`aether nodes drain <id> --override-floor`) to override: the drain is admitted and an `OPERATOR_WARNING` event with code `slice-floor-breached-by-force` (subject: the node, message: each breached slice and its counts) is raised, so a forced breach is never silent. A REFUSED drain raises `slice-floor-drain-refused` once per target (on entering refusal), and the next admission of that target raises its recovery event `slice-floor-drain-admitted` (severity `INFO`). `aether cluster destroy` passes `force` on every drain and shutdown, because destroying a cluster takes every slice below its floor by definition.
+**Slice `minAvailable` floor (#1720).** Independently of the budget above, and for workers as well as cores (slices run on workers), a drain is refused with `409 Conflict` when it would leave a slice the target hosts below its `minAvailable` ACTIVE instances on the remaining nodes. The remaining nodes are the cluster's counted members minus the leader's pending drains minus the target, the same rule the automatic drain (leader reconciler) applies. The refusal names every such slice and its counts. Admission is serialised against concurrent operator drains by the drain ledger's one admission (`DrainLedgerTransitions.admit`, applied in ledger order on every replica), so two requests cannot both pass against one pending-drains snapshot, whichever leader issued them: the later in ledger order is refused with the slice-floor `409`. Add the query parameter `force=true` (`aether nodes drain <id> --override-floor`) to override: the drain is admitted and an `OPERATOR_WARNING` event with code `slice-floor-breached-by-force` (subject: the node, message: each breached slice and its counts) is raised, so a forced breach is never silent. A REFUSED drain raises `slice-floor-drain-refused` once per target (on entering refusal), and the next admission of that target raises its recovery event `slice-floor-drain-admitted` (severity `INFO`). `aether cluster destroy` passes `force` on every drain and shutdown, because destroying a cluster takes every slice below its floor by definition.
 
 **The current leader is not drained (#3348).** A drain whose target is the current leader, or the node that is handling the request, is refused with `409 Conflict`. Every request for this route is forwarded to the node the receiver believes is the leader, so the handling node is the leader or a node just elected that has not yet applied its own election; both are refused. The decision uses only state the node holds, runs before any readiness lookup, budget read or dispatch, and nothing is commanded. The product has no leadership step-down command: stop the leader's process from outside the cluster (the service manager or the container runtime), the cluster elects another leader, then drain the node once it is no longer the leader. `shutdown` of the leader is refused the same way (see `POST /api/v1/nodes/shutdown/{id}`). When no leader is known and the target is another node, the leader rule does not apply and the target is answered as any target is (`404 Node lifecycle not found` if it has no reported state).
 
@@ -4915,7 +4916,7 @@ Which guard applied — and why — is always visible in `message`, both on succ
   "success": true,
   "nodeId": "node-1",
   "state": "DRAINING",
-  "message": "Drain command enqueued; target will self-drain via heartbeat DRAIN command (core-guard applied (role=core, available=3, min=3))"
+  "message": "Drain command enqueued; target will self-drain via heartbeat DRAIN command (admitted by the drain ledger: disruption budget and slice floor held)"
 }
 ```
 
@@ -4925,7 +4926,7 @@ Which guard applied — and why — is always visible in `message`, both on succ
   "success": true,
   "nodeId": "worker-2",
   "state": "DRAINING",
-  "message": "Drain command enqueued; target will self-drain via heartbeat DRAIN command (core-guard skipped (role=worker))"
+  "message": "Drain command enqueued; target will self-drain via heartbeat DRAIN command (admitted by the drain ledger: disruption budget and slice floor held)"
 }
 ```
 
@@ -4935,7 +4936,7 @@ Which guard applied — and why — is always visible in `message`, both on succ
   "type": "about:blank",
   "title": "Conflict",
   "status": 409,
-  "detail": "Disruption budget exceeded: draining node-3 would leave 2 core-scoped operational nodes, minimum is 3 (role=core; worker drains bypass this guard)"
+  "detail": "Disruption budget exceeded: draining node-3 would leave less than a voter majority of cores (role=core; worker drains bypass this guard)"
 }
 ```
 

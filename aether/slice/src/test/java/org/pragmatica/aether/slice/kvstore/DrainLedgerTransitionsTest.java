@@ -11,6 +11,7 @@ import java.util.UUID;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
@@ -18,6 +19,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
@@ -71,6 +73,16 @@ class DrainLedgerTransitionsTest {
         return DrainLedger.drainLedger(queue, ends);
     }
 
+    /// An unstarted entry of `origin`: a withdrawal kind ends only an entry of its issuer's origin (G27).
+    private static OpenDrain openBy(NodeId target, long token, Origin origin) {
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   token,
+                                   origin,
+                                   false,
+                                   Option.none());
+    }
+
     private static DrainLedger startedAThenB() {
         return ledger(List.of(open(A, TOKEN_A, true), open(B, TOKEN_B, false)), List.of());
     }
@@ -81,7 +93,12 @@ class DrainLedgerTransitionsTest {
                                    Origin.OPERATOR,
                                    AcceptId.acceptId(UUID.randomUUID()),
                                    role,
-                                   budget);
+                                   budget,
+                                   Floor.none());
+    }
+
+    private static Input.Accept acceptOf(NodeId target, AcceptId id) {
+        return Input.Accept.accept(target, TOKEN_A, Origin.MANAGER, id, TargetRole.WORKER, ALL_THREE, Floor.none());
     }
 
     private static Result<Transition> run(DrainLedger expected, Input input) {
@@ -165,11 +182,57 @@ class DrainLedgerTransitionsTest {
                              });
     }
 
+    /// G37 (premise changed: the ACCEPT used to stay, and the writer answered it from its read): a started entry of another process is another
+    /// attempt's, and the request is refused, never answered success.
     @Test
-    void accept_withAKnownDifferentToken_onAStartedEntry_isUnchanged() {
+    void accept_withAKnownDifferentToken_onAStartedEntry_isRefused() {
         var expected = startedAThenB();
+        var result = run(expected, accept(A, OTHER, TargetRole.CORE, ALL_THREE));
 
-        assertThat(isUnchanged(run(expected, accept(A, OTHER, TargetRole.CORE, ALL_THREE)))).isTrue();
+        assertThat(refusedWith(result, Refusal.DuplicateOpenEntry.class)).isTrue();
+    }
+
+    /// G37: the same attempt asking again (an equal AcceptId, a known equal token, the same origin) is a replay: a step that commits the ledger
+    /// as it is, so its answer rests on a compare-and-set over the entry it found.
+    @Test
+    void accept_withTheEqualAcceptId_ofAnOpenEntry_isAReplay_theLedgerUnchanged() {
+        var entry = open(A, TOKEN_A, false);
+        var expected = ledger(List.of(entry), List.of());
+        var result = run(expected, acceptOf(entry, TOKEN_A));
+
+        assertThat(nextOf(result)).isEqualTo(expected);
+    }
+
+    /// G37: the equal AcceptId does not replay when the token or the origin differs (the token is the authorization, the origin the issuer).
+    @Test
+    void accept_withTheEqualAcceptId_butAnotherOriginOrAnUnknownToken_isRefused() {
+        var entry = open(A, TOKEN_A, false);
+        var expected = ledger(List.of(entry), List.of());
+        var otherOrigin = Input.Accept.accept(A,
+                                              TOKEN_A,
+                                              Origin.MANAGER,
+                                              entry.acceptId(),
+                                              TargetRole.CORE,
+                                              ALL_THREE,
+                                              Floor.none());
+
+        assertThat(refusedWith(run(expected, otherOrigin),
+                               Refusal.DuplicateOpenEntry.class)).as("another origin")
+                  .isTrue();
+        assertThat(refusedWith(run(expected,
+                                   acceptOf(entry, 0L)),
+                               Refusal.DuplicateOpenEntry.class)).as("an unknown token")
+                  .isTrue();
+    }
+
+    private static Input.Accept acceptOf(OpenDrain entry, long token) {
+        return Input.Accept.accept(entry.target(),
+                                   token,
+                                   entry.origin(),
+                                   entry.acceptId(),
+                                   TargetRole.CORE,
+                                   ALL_THREE,
+                                   Floor.none());
     }
 
     @Test
@@ -209,6 +272,45 @@ class DrainLedgerTransitionsTest {
 
         assertThat(nextOf(worker).queue()).extracting(OpenDrain::target).containsExactly(B, W);
         assertThat(core.isFailure()).isTrue();
+    }
+
+    /// G30 F3: no installed voters is no electorate to protect, and the budget fails closed (the route's former 409 with missing authority).
+    /// The control, the same target under an installed electorate, is accepted.
+    @Test
+    void accept_ofACoreTarget_withNoInstalledVoters_isRefused_andWithThemIsAccepted() {
+        var noElectorate = Budget.budget(Set.of(), Set.of(A, B, C));
+        var refused = DrainLedgerTransitions.apply(Option.none(), accept(C, 33L, TargetRole.CORE, noElectorate));
+        var held = DrainLedgerTransitions.apply(Option.none(), accept(C, 33L, TargetRole.CORE, ALL_THREE));
+
+        assertThat(refusedWith(refused, Refusal.BudgetNotHeld.class)).isTrue();
+        assertThat(nextOf(held).queue()).hasSize(1);
+    }
+
+    /// A queued worker carries no consensus weight, so it does not deflate a core's budget; a queued core does (the control).
+    @Test
+    void accept_ofACoreTarget_isNotDeflatedByAQueuedWorker() {
+        var queuedWorker = ledger(List.of(open(W, 44L, false)), List.of());
+        var queuedCore = ledger(List.of(open(B, TOKEN_B, false)), List.of());
+        var core = accept(C, 33L, TargetRole.CORE, ALL_THREE);
+
+        assertThat(nextOf(run(queuedWorker, core)).queue()).extracting(OpenDrain::target).containsExactly(W, C);
+        assertThat(refusedWith(run(queuedCore, core), Refusal.BudgetNotHeld.class)).isTrue();
+    }
+
+    /// The reported repro: on five cores and four workers, accepting every worker in turn never trips the budget, and the queued workers
+    /// leave the first core's drain admitted.
+    @Test
+    void accept_ofSequentialWorkers_neverTripsTheBudget_onFiveCoresAndFourWorkers() {
+        var cores = Set.of(A, B, C, D, E);
+        var budget = Budget.budget(cores, cores);
+        var current = ledger(List.of(), List.of());
+
+        for (var index = 1; index <= 4; index++) {
+            current = nextOf(run(current, accept(NodeId.nodeId("worker-" + index).unwrap(), 50L + index, TargetRole.WORKER, budget)));
+        }
+
+        assertThat(current.queue()).hasSize(4);
+        assertThat(nextOf(run(current, accept(A, 33L, TargetRole.CORE, budget))).queue()).hasSize(5);
     }
 
     // ---- E1 SETTLED
@@ -303,8 +405,9 @@ class DrainLedgerTransitionsTest {
     @Test
     void end_ofAnUnstartedEntry_dequeuesCancelled_forEveryKind() {
         for (var kind : EndKind.values()) {
-            var expected = startedAThenB();
-            var result = run(expected, Input.End.end(B, kind));
+            var entryB = openBy(B, TOKEN_B, kind.withdrawnBy().or(Origin.OPERATOR));
+            var expected = ledger(List.of(open(A, TOKEN_A, true), entryB), List.of());
+            var result = run(expected, Input.End.end(B, kind, entryB.acceptId()));
 
             assertThat(nextOf(result).queue()).as("kind %s", kind).extracting(OpenDrain::target).containsExactly(A);
             assertThat(endsAfter(result, expected)).as("kind %s", kind)
@@ -327,6 +430,61 @@ class DrainLedgerTransitionsTest {
     @Test
     void end_ofAbsentTarget_isUnchanged() {
         assertThat(isUnchanged(run(startedAThenB(), Input.End.end(C, EndKind.DEAD)))).isTrue();
+    }
+
+    /// G39.2a: an END(id) that finds nothing commits an end of the target naming id; the same END again changes nothing; an END naming another
+    /// id replaces the marker (INV-L2: one end per target).
+    @Test
+    void end_namingAnAttemptNoEntryCarries_commitsAnEndNamingIt_onceAndPerTarget() {
+        var id = AcceptId.acceptId(UUID.randomUUID());
+        var other = AcceptId.acceptId(UUID.randomUUID());
+        var expected = startedAThenB();
+        var first = run(expected, Input.End.end(C, EndKind.CLEARED, id));
+
+        assertThat(nextOf(first).queue()).as("the queue is untouched").isEqualTo(expected.queue());
+        assertThat(endsAfter(first, expected)).singleElement().satisfies(end -> {
+            assertThat(end.target()).isEqualTo(C);
+            assertThat(end.acceptId()).isEqualTo(id);
+            assertThat(end.cause()).isEqualTo(EndCause.CANCELLED);
+            assertThat(end.authorized()).isFalse();
+        });
+        assertThat(isUnchanged(run(nextOf(first), Input.End.end(C, EndKind.CLEARED, id)))).as("the same END again").isTrue();
+        assertThat(nextOf(run(nextOf(first), Input.End.end(C, EndKind.CLEARED, other))).ends()).as("another id replaces the marker")
+                  .extracting(DrainEnd::acceptId).containsExactly(other);
+    }
+
+    /// G39.2a: an END naming the attempt of the target's open entry is not "nothing to end": a started entry stays (E1, E4, E5 only), and no
+    /// marker is written over it.
+    @Test
+    void end_namingTheAttemptOfAStartedEntry_isUnchanged_andWritesNoMarker() {
+        var expected = startedAThenB();
+
+        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.DEAD, expected.queue().getFirst().acceptId())))).isTrue();
+    }
+
+    /// G39.2a: an ACCEPT whose AcceptId the target's end names is refused inside the step; another id is accepted.
+    @Test
+    void accept_ofAnAttemptTheTargetsEndNames_isRefused_andOfAnotherAttemptIsAccepted() {
+        var id = AcceptId.acceptId(UUID.randomUUID());
+        var ended = nextOf(run(ledger(List.of(), List.of()), Input.End.end(C, EndKind.CLEARED, id)));
+
+        assertThat(refusedWith(run(ended, acceptOf(C, id)), Refusal.AttemptEnded.class)).as("the late ACCEPT(id)").isTrue();
+        assertThat(nextOf(run(ended, acceptOf(C, AcceptId.acceptId(UUID.randomUUID())))).queue()).as("another attempt").extracting(OpenDrain::target)
+                  .containsExactly(C);
+    }
+
+    /// G39.2b tripwire (ENABLED, asserts today's behaviour): a G39.2a marker END over a target's COMPLETED end (built through the production
+    /// SETTLED transition) loses the planned-gone fact: `DrainView.plannedGone` flips true -> false. No main caller reads it yet.
+    @Test
+    void g392b_markerOverACompletedEnd_leavesPlannedGoneFalse_untilTheCallerDecidesG392b() {
+        var settled = nextOf(run(startedAThenB(), Input.Settled.settled(A, TOKEN_A)));
+        var marked = nextOf(run(settled, Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID()))));
+
+        assertThat(DrainView.drainView(1L, settled.queue(), settled.ends()).plannedGone(A, TOKEN_A)).as("control: the COMPLETED end alone is planned-gone")
+                  .isTrue();
+        assertThat(DrainView.drainView(2L, marked.queue(), marked.ends()).plannedGone(A, TOKEN_A))
+                  .as("plannedGone now has a caller or the marker changed: decide G39.2b (keep the COMPLETED fact beside the marker) and replace this tripwire with the real assertion")
+                  .isFalse();
     }
 
     @Test

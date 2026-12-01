@@ -161,6 +161,7 @@ import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.aether.stream.segment.SegmentSealer;
 import org.pragmatica.aether.slice.dependency.SliceRegistry;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.stream.KvBackedStreamRegistry;
 import org.pragmatica.aether.slice.stream.StreamRegistryHolderReconciler;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamPartitionOwnershipKey;
@@ -234,6 +235,7 @@ import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.aether.node.assembly.DrainAssembly;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
 import org.pragmatica.aether.node.assembly.SwimAssembly;
 import org.pragmatica.aether.node.assembly.StorageAssembly;
 import org.pragmatica.aether.node.assembly.TopologyAssembly;
@@ -2774,6 +2776,21 @@ public interface AetherNode extends ManageableNode {
         var scheduledTaskDrainHookRef = drain.scheduledTaskDrainHookRef();
         var drainProcedure = drain.drainProcedure();
         var communityDrain = drain.communityDrain();
+        // #3413 P11a: ONE boot-token registry per process (shared below by SWIM and the QUIC transport) and ONE drain ledger writer, the only
+        // writer of the ledger and of the registry mirror. Built before the topology manager, which drains through it.
+        var bootTokens = BootTokens.bootTokens(bootToken);
+        var drainLedgerWriter = DrainLedgerWriter.drainLedgerWriter(() -> kvStore.getTyped(DrainLedgerKey.INSTANCE,
+                                                                                           AetherValue.DrainLedger.class),
+                                                                    () -> DrainAssembly.committedCoreAuthority(kvStore.getTyped(LeaderKey.INSTANCE,
+                                                                                                                                LeaderValue.class),
+                                                                                                               config.self(),
+                                                                                                               clusterNode.leaderManager()::isLeader,
+                                                                                                               clusterNode::isActive),
+                                                                    clusterCommandApplier,
+                                                                    bootTokens,
+                                                                    drainCommandRegistry);
+        // The slice rows come from the deployment wiring, built after the topology manager the drain ledger's floor reads them for.
+        var sliceRowsRef = new AtomicReference<SliceRowSource>();
         var topologyManagerOut = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,
                                                                                                              kvStore,
                                                                                                              clusterNode,
@@ -2784,10 +2801,11 @@ public interface AetherNode extends ManageableNode {
                                                                                                              nodeReplacements,
                                                                                                              metricsCollector,
                                                                                                              isLeaderSupplier,
-                                                                                                             drainCommandRegistry,
+                                                                                                             drainLedgerWriter,
                                                                                                              clusterConfigReader,
                                                                                                              clusterCommandApplier,
                                                                                                              leaderAwareSnapshotSource,
+                                                                                                             sliceRowsRef,
                                                                                                              periodicTasks::defer));
         var effectivePhaseSupplier = topologyManagerOut.effectivePhaseSupplier();
         var swimHealthDetectorHolder = topologyManagerOut.swimHealthDetectorHolder();
@@ -2854,7 +2872,6 @@ public interface AetherNode extends ManageableNode {
         topologyManagerOut.stuckSyncingVoters().operatorWarnings(operatorWarningSink);
         // Phase-3 design 8: the deployment engine this node runs. ONE boot-token registry per process (shared below by SWIM and the QUIC
         // transport), read by the FSM2 routes at delivery; the engine marker guard; and the one place every engine-dependent hook is bound.
-        var bootTokens = BootTokens.bootTokens(bootToken);
         var deploymentMeters = new CompositeMeterRegistry();
         // Delta 7: ONE admission seam, the deployment engine's only reader of the boot-token registry and of membership's incarnations.
         // Membership is assembled later, so its incarnations are bound through the holder; nothing reads them before it is set
@@ -2868,6 +2885,9 @@ public interface AetherNode extends ManageableNode {
                                                                  deploymentMeters,
                                                                  operatorWarningSink,
                                                                  identityRefusedExit);
+
+        sliceRowsRef.set(deploymentWiring.sliceRows());
+        AssemblyObserver.sliceRows(sliceRowsRef);
         // #1564 / #1617 (R10): deploy warnings are raised through this node's operator-warning sink.
         var blueprintService = BlueprintService.blueprintService(clusterNode,
                                                                  kvStore,
@@ -3320,7 +3340,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                        hlcClock,
                                                                                                                        snapshotSource,
                                                                                                                        metricsCollector,
-                                                                                                                       drainCommandRegistry,
+                                                                                                                       drainLedgerWriter,
                                                                                                                        metricsScheduler,
                                                                                                                        coreAdmission,
                                                                                                                        alertManager,
@@ -3384,8 +3404,10 @@ public interface AetherNode extends ManageableNode {
                                                                   drainProcedure,
                                                                   alertManager,
                                                                   drainCommandRegistry,
+                                                                  drainLedgerWriter,
                                                                   operatorWarningSink,
                                                                   kvStore,
+                                                                  deploymentWiring.sliceRows(),
                                                                   pongSignalFan);
         var quorumLossDrain = DrainAssembly.quorumLossDrain(quorumLossInputs);
 

@@ -242,7 +242,7 @@ public sealed interface MembershipAssembly {
                                    HlcClock hlcClock,
                                    GenerationSnapshotSource snapshotSource,
                                    ClusterSyncCollector metricsCollector,
-                                   DrainCommandRegistry drainCommandRegistry,
+                                   DrainLedgerWriter drainLedgerWriter,
                                    ClusterSyncScheduler metricsScheduler,
                                    CoreAdmission coreAdmission,
                                    AlertManager alertManager,
@@ -269,7 +269,7 @@ public sealed interface MembershipAssembly {
         var hlcClock = in.hlcClock();
         var snapshotSource = in.snapshotSource();
         var metricsCollector = in.metricsCollector();
-        var drainCommandRegistry = in.drainCommandRegistry();
+        var drainLedgerWriter = in.drainLedgerWriter();
         var metricsScheduler = in.metricsScheduler();
         var coreAdmission = in.coreAdmission();
         var alertManager = in.alertManager();
@@ -303,7 +303,7 @@ public sealed interface MembershipAssembly {
             // Here and not on the DEAD-edge listener, which a wiring pin keeps to the unconditional callback.
             closeSliceFloorRefusalOnDeath(managementServerRef, record);
             // #2063: the drain episode ended (node died, was refuted back to MEMBER, or rejoined); its operator drain entry must not outlive it.
-            clearOperatorDrainOnDeath(drainCommandRegistry, record);
+            clearOperatorDrainOnDeath(drainLedgerWriter, record);
         });
         // Wave-4 (cluster-topology-overhaul, #245): the MembershipDeltaProjector is the SOLE
         // emitter of MembershipDecision, fed by the FSM's own JOINED/REMOVED delta edge —

@@ -116,6 +116,20 @@ public final class DrainCommandRegistry {
                      .map(DrainPin::id);
     }
 
+    /// Makes the entries of `node` exactly the projection of one committed ledger entry (#3413 P11a G37): the live entry of `requester` when
+    /// the ledger holds an open entry of that origin, none when it holds no open entry. It is a full replace of the node's slots, so the
+    /// result is a function of its two arguments alone: the other requester's entry and a released one are dropped, the requester's own live
+    /// pin is kept (its id and boot token stay) and a missing one is created. The live pin is made before any other slot is dropped, so the
+    /// lock-free readers never see the node absent in between. The one caller is the drain ledger writer.
+    @Contract
+    public synchronized void project(NodeId node, Option<Requester> requester) {
+        var kept = requester.map(asked -> Slot.slot(node, asked));
+
+        kept.onPresent(this::pinDrain);
+        Slot.slotsOf(node).stream().filter(slot -> kept.filter(slot::equals)
+                                                       .isEmpty()).forEach(pins::remove);
+    }
+
     /// Clear the drain named by `id`. A no-op unless `id` is the id of one of the node's current entries: the completion of an
     /// earlier drain, or of another requester's drain, never removes a later one.
     @Contract

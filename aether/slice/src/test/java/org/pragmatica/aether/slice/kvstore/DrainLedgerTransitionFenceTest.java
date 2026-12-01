@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
@@ -113,14 +114,15 @@ class DrainLedgerTransitionFenceTest {
 
     /// A first ledger by the production step (G36: a first write is the step from EMPTY and carries no ends).
     private static DrainLedger productionAccept() {
-        var accept = Input.Accept.accept(HEAD, 7L, Origin.OPERATOR, HEAD_ACCEPT, TargetRole.WORKER, Budget.budget(Set.of(), Set.of()));
+        var accept = Input.Accept.accept(HEAD, 7L, Origin.OPERATOR, HEAD_ACCEPT, TargetRole.WORKER, Budget.budget(Set.of(), Set.of()), Floor.none());
 
         return ((Transition.Next) DrainLedgerTransitions.apply(Option.none(), accept).unwrap()).next();
     }
 
-    /// The production END of the unstarted entry of `from`: an empty queue and one end.
+    /// The production END of the unstarted entry of `from`: an empty queue and one end. DEAD is a fact kind (it ends an entry of any origin; P11a G35 E1
+    /// scopes the CLEARED withdrawal to the MANAGER's entry, and this fixture accepts as the OPERATOR).
     private static DrainLedger productionEnd(DrainLedger from) {
-        var end = Input.End.end(HEAD, EndKind.CLEARED);
+        var end = Input.End.end(HEAD, EndKind.DEAD);
 
         return ((Transition.Next) DrainLedgerTransitions.apply(Option.option(from), end).unwrap()).next();
     }

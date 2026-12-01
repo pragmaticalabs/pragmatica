@@ -11,6 +11,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
@@ -82,15 +83,17 @@ class DrainLedgerG36FenceTest {
     }
 
     private static DrainLedger accepted(Option<DrainLedger> from, NodeId target, long token, AcceptId acceptId) {
-        return produce(from, Input.Accept.accept(target, token, Origin.OPERATOR, acceptId, TargetRole.WORKER, NO_BUDGET));
+        return produce(from, Input.Accept.accept(target, token, Origin.OPERATOR, acceptId, TargetRole.WORKER, NO_BUDGET, Floor.none()));
     }
 
     private static DrainLedger started(DrainLedger from, NodeId target, long token) {
         return produce(Option.option(from), Input.Authorize.authorize(target, token, false, Option.none()));
     }
 
+    /// G35 E1 (P11a): a CLEARED withdrawal ends only the MANAGER's entry of the attempt it names, and these fixtures accept as the OPERATOR.
+    /// DEAD is a fact kind: it ends an unstarted entry of any origin and records the same CANCELLED end.
     private static DrainLedger cancelled(DrainLedger from, NodeId target) {
-        return produce(Option.option(from), Input.End.end(target, EndKind.CLEARED));
+        return produce(Option.option(from), Input.End.end(target, EndKind.DEAD));
     }
 
     private static DrainLedger settled(DrainLedger from, NodeId target, long token) {
@@ -313,11 +316,11 @@ class DrainLedgerG36FenceTest {
     @Test
     void control_firstLedger_everyProductionInput_carriesNoEnds() {
         var reported = ReportedInstance.reportedInstance("pod", "p-1").unwrap();
-        var inputs = List.<Input> of(Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, NO_BUDGET),
-                                     Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.CORE, Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE))),
+        var inputs = List.<Input> of(Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, NO_BUDGET, Floor.none()),
+                                     Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.CORE, Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE)), Floor.none()),
                                      Input.Settled.settled(A, TOKEN_A),
                                      Input.Attested.attested(A),
-                                     Input.End.end(A, EndKind.CLEARED),
+                                     Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID())),
                                      Input.Authorize.authorize(A, TOKEN_A, false, Option.none()),
                                      Input.TokenRetired.tokenRetired(A, TOKEN_A),
                                      Input.NewProcess.newProcess(A, TOKEN_B),

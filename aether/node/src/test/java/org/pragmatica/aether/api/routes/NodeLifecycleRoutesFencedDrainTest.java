@@ -5,6 +5,7 @@
 package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
+import java.util.UUID;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,7 @@ import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.NodeReplacementWiring;
 import org.pragmatica.aether.node.NodeReplacementWiring.DrainOutcome;
+import org.pragmatica.aether.node.assembly.RouteJudgingPort;
 import org.pragmatica.aether.node.assembly.ScriptedFencedDrain;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -65,6 +67,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -153,40 +156,12 @@ class NodeLifecycleRoutesFencedDrainTest {
     }
 
     // ---- TB2: the #1720 floor with the first witness in flight ----
-
-    /// Slice A, floor 2, on node-1..3. The first drain's witness is in flight and nothing is registered; draining node-2 would leave A on
-    /// node-3 only, so it is refused 409 by the floor reading the in-flight target as pending. A recording of the intent only in the
-    /// accepted continuation would let both pass.
-    @Test
-    void floor_holdsWithTheFirstWitnessInFlight_aSecondDrainIsRefused() {
-        host(slice("a", 3, 2), node(1), node(2), node(3));
-        var first = routes.drainNodeForTest(node(1).id());
-
-        assertThat(first.isResolved()).as("the first drain waits for its witness").isFalse();
-        assertThat(assembled.port().pending()).as("the in-flight target is pending before any registry write").containsExactly(node(1));
-        assertThat(registry).isEmpty();
-
-        assertFloorRefusal(routes.drainNodeForTest(node(2).id()));
-        assertThat(scripted.submitted()).as("the refused request submitted no witness").isEqualTo(1);
-        assertThat(registry).isEmpty();
-
-        scripted.accept(0);
-        assertThat(first.await(SETTLE).isSuccess()).isTrue();
-        assertThat(registry).containsExactly(node(1));
-        assertFloorRefusal(routes.drainNodeForTest(node(2).id()));
-        assertThat(scripted.submitted()).isEqualTo(1);
-    }
-
-    @Test
-    void floor_holdsWithTheFirstWitnessInFlight_aShutdownIsRefusedToo() {
-        host(slice("a", 3, 2), node(1), node(2), node(3));
-        var first = routes.drainNodeForTest(node(1).id());
-
-        assertThat(first.isResolved()).isFalse();
-        assertFloorRefusal(routes.shutdownNodeForTest(node(2).id()));
-        assertThat(scripted.submitted()).isEqualTo(1);
-        assertThat(registry).isEmpty();
-    }
+    //
+    // #3413 P11a B7: the floor is the ledger's admission (B5), not the route's, so what judged here moved: "the in-flight first drain counts
+    // as pending for the floor" is DrainLedgerTransitionsFloorTest#floor_twoAcceptsOfTheLastTwoInstancesOfAFloorOneSlice_theSecondIsRefusedInLedgerOrder
+    // (the second in ledger order is refused; control floor_countsAStartedHeadAsOpen), the refusal on the floor and on the budget after pending
+    // named the target is #floor_bindsACore_andTheBudgetIsJudgedFirst and DrainLedgerTransitionsTest#accept_ofACoreTarget_whoseBudgetDoesNotHold_
+    // isRefused_andWhenItHoldsIsAccepted, and the route's shutdown refusal on the floor is NodeLifecycleRoutesSliceFloorTest#shutdown_wouldLeaveSliceBelowItsFloor_isRefused409.
 
     /// The control: at the floor with nothing in flight, the drain is admitted and submits its witness.
     @Test
@@ -341,32 +316,6 @@ class NodeLifecycleRoutesFencedDrainTest {
         assertThat(registry).containsExactly(node(1));
     }
 
-    /// The same read order, and the full admission refuses on the floor: it is `blocked`, and no witness was submitted.
-    @Test
-    void replacementDrain_inFlightEmptyAfterPendingNamedTheTarget_theFloorStillApplies() {
-        host(slice("a", 2, 2), node(1), node(2));
-        var flipping = routesOver(portNamingTheTargetOnce(Set.of(node(1)), Set.of()));
-
-        var answered = NodeReplacementWiring.drainOutcomeOf(flipping.admitReplacementDrain(node(1))).await(SETTLE).unwrap();
-
-        assertThat(answered.accepted()).isFalse();
-        assertThat(answered.blockedBy()).contains(SLICE_A);
-        assertThat(scripted.submitted()).isZero();
-    }
-
-    /// The same read order, and the full admission refuses on the disruption budget: pending names two other cores, so draining
-    /// node-1 would leave 2 of 5 cores (minimum 3).
-    @Test
-    void replacementDrain_inFlightEmptyAfterPendingNamedTheTarget_theBudgetStillApplies() {
-        var flipping = routesOver(portNamingTheTargetOnce(Set.of(node(1)), Set.of(node(2), node(3))));
-
-        var answered = NodeReplacementWiring.drainOutcomeOf(flipping.admitReplacementDrain(node(1))).await(SETTLE).unwrap();
-
-        assertThat(answered.accepted()).isFalse();
-        assertThat(answered.refusedFor()).contains("Disruption budget exceeded");
-        assertThat(scripted.submitted()).isZero();
-    }
-
     // ---- #3780 edit round ----
 
     /// A5: a replacement that joined another caller's witness is refused with the same `HttpError` an opened one gets (R-B2-1): the
@@ -486,16 +435,17 @@ class NodeLifecycleRoutesFencedDrainTest {
         var a = slice("a", 2, 2);
 
         host(a, node(1), node(2));
-        assertFloorRefusal(routes.drainNodeForTest(node(1).id()));
+        var judging = routesOver(judged());
+        assertFloorRefusal(judging.drainNodeForTest(node(1).id()));
         host(a, node(3));
-        var refused = routes.drainNodeForTest(node(1).id());
+        var refused = judging.drainNodeForTest(node(1).id());
 
         scripted.refuse(0, NotLeader.notLeader());
         assertRefusal(refused, NotLeader.notLeader(), HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(warningCodesAfterFlush()).as("a refused drain raises no recovery warning").doesNotContain(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
 
         awaitNoneInFlight(node(1));
-        var retried = routes.drainNodeForTest(node(1).id());
+        var retried = judging.drainNodeForTest(node(1).id());
 
         scripted.accept(1);
         assertThat(retried.await(SETTLE).isSuccess()).isTrue();
@@ -597,6 +547,11 @@ class NodeLifecycleRoutesFencedDrainTest {
     private static DrainGate gateThatWritesNothing() {
         return new DrainGate() {
             @Override
+            public AcceptId attempt() {
+                return AcceptId.acceptId(new UUID(0L, 0L));
+            }
+
+            @Override
             public boolean runIfOwned(Runnable write) {
                 return false;
             }
@@ -617,6 +572,12 @@ class NodeLifecycleRoutesFencedDrainTest {
                                               : later;
 
         return NodeLifecycleRoutes.DrainPort.registry(assembled.port()::request, pending, assembled.port()::inFlight);
+    }
+
+    /// The scripted witness port behind the ledger's judgment (budget, role and floor), as the writer fronts the commit: a refusal on the floor
+    /// never reaches the witness, an admitted request submits one.
+    private NodeLifecycleRoutes.DrainPort judged() {
+        return RouteJudgingPort.before(assembled.port(), NodeLifecycleRoutesFencedDrainTest::presentMembers, () -> fsm, kvStore);
     }
 
     private NodeLifecycleRoutes routesOver(NodeLifecycleRoutes.DrainPort port) {

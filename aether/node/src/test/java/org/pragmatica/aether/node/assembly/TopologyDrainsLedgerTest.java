@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node.assembly;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.openBy;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.awaitility.Awaitility.await;
+
+
+/// #3413 P11a B3+B6: the topology manager's drains over the real writer. The request is the ledger's ACCEPT (origin MANAGER) and the clear is
+/// its END CLEARED; a clear that does not commit is absorbed (FER, degrade forward: the entry stays and ends at its own next END), and this
+/// class pins that absorbed behaviour, because a comment in `TopologyDrains#clear` never fails when violated.
+class TopologyDrainsLedgerTest {
+    private static final long TOKEN = 7L;
+    private static final NodeId WORKER_1 = NodeId.nodeId("worker-1").unwrap();
+    private static final NodeId WORKER_2 = NodeId.nodeId("worker-2").unwrap();
+
+    @Test
+    void request_thenClear_commitsTheAcceptAndTheEnd() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        h.admitted(A, TOKEN);
+        var accepted = topology.request(A, freshAttempt()).await(BOUND);
+
+        assertThat(accepted.isSuccess()).as("the ACCEPT commits: %s", accepted).isTrue();
+        assertThat(queueTargets(h.ledger())).as("the accepted entry is queued").containsExactly(A);
+        topology.clear(A);
+        assertThat(queueTargets(h.ledger())).as("END CLEARED removed the entry").isEmpty();
+        assertThat(h.registry.isDrainRequested(A)).as("the registry mirror follows the ledger").isFalse();
+    }
+
+    /// The ACCEPT commits through the fixture's store; every later transaction (the END) fails at the apply seam.
+    @Test
+    void clear_whoseEndFailsToCommit_doesNotThrow_andLeavesTheLedgerAsItWas() {
+        var h = new LedgerIssuerHarness();
+        var failures = new AtomicInteger();
+        var acceptCommitted = new AtomicBoolean();
+        var writer = DrainLedgerWriter.drainLedgerWriter(h::ledger,
+                                                         () -> Option.some(LEADER),
+                                                         commands -> acceptCommitted.getAndSet(true)
+                                                                     ? countedFailure(failures)
+                                                                     : h.applier().apply(commands),
+                                                         h.tokens,
+                                                         h.registry);
+        var topology = h.topologyDrainsOver(writer);
+
+        h.admitted(A, TOKEN);
+        assertThat(topology.request(A,
+                                    freshAttempt()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed")
+                  .isTrue();
+        assertThatCode(() -> topology.clear(A)).as("a failed END is absorbed").doesNotThrowAnyException();
+        assertThat(failures.get()).as("instrument: the END reached the apply seam and failed there").isPositive();
+        assertThat(writer.queuedTargets()).as("the committed ledger still names A").containsExactly(A);
+    }
+
+    /// G35 E1: the clear names the attempt it asked for; a clear of a target no attempt asked for ends nothing, whoever's entry is open.
+    @Test
+    void clear_ofATargetNoAttemptAskedFor_endsNothing() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the entry is committed").isTrue();
+        topology.clear(A);
+
+        assertThat(queueTargets(h.ledger())).as("an entry no attempt of this manager opened stays").containsExactly(A);
+    }
+
+    /// G35 E1 under G37: an attempt asks for an entry another issuer's attempt opened (not this manager's) and is refused; the refused attempt is
+    /// no owner of that entry (G39 clause 3: a refused request records nothing), so its clear ends nothing.
+    @Test
+    void clear_ofALaterAttemptThatWasRefused_leavesTheEarlierAttemptsEntry() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        h.admitted(A, TOKEN);
+        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the earlier attempt's entry is committed").isTrue();
+        assertThat(topology.request(A,
+                                    freshAttempt()).await(BOUND).isFailure()).as("instrument: the later attempt is refused")
+                  .isTrue();
+        topology.clear(A);
+
+        assertThat(queueTargets(h.ledger())).as("the refused attempt's clear left the earlier attempt's entry").containsExactly(A);
+    }
+
+    /// G35 E1: the clear of one target ends the entries the attempts asked for THAT target, and no other target's. Two attempts hold two entries; the
+    /// clear of one leaves the other. Red when: the clear matches every held attempt.
+    @Test
+    void clear_ofOneTarget_leavesTheEntryOfAnotherTargetsAttempt() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        asWorker(h, WORKER_1);
+        asWorker(h, WORKER_2);
+        assertThat(topology.request(WORKER_1, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the first ACCEPT committed").isTrue();
+        assertThat(topology.request(WORKER_2, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the second ACCEPT committed").isTrue();
+        topology.clear(WORKER_1);
+
+        assertThat(queueTargets(h.ledger())).as("only the cleared target's entry ended").containsExactly(WORKER_2);
+    }
+
+    /// G39 clause 3: a refused ACCEPT records nothing, so the attempt is not held. A held attempt that never settles would stay for the life of the
+    /// process, one per refused request. The held set is read where it lives; the committed attempt is the positive control (it is held until its clear).
+    /// Red when: a refused attempt stays held.
+    @Test
+    void request_whichTheLedgerRefuses_isNotHeld_andACommittedOneIsHeldUntilItsClear() throws Exception {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        h.admitted(A, TOKEN);
+        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.OPERATOR)))).as("instrument: another origin's entry is committed").isTrue();
+        assertThat(topology.request(A, freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT is refused").isTrue();
+        assertThat(heldAttempts(topology)).as("a refused ACCEPT is forgotten").isZero();
+
+        asWorker(h, WORKER_1);
+        assertThat(topology.request(WORKER_1, freshAttempt()).await(BOUND).isSuccess()).as("instrument: this ACCEPT committed").isTrue();
+        assertThat(heldAttempts(topology)).as("control: a committed ACCEPT is held").isEqualTo(1);
+        topology.clear(WORKER_1);
+        assertThat(heldAttempts(topology)).as("control: its END leaves it").isZero();
+    }
+
+    /// G39: an END the ledger did not answer (here: no result under the transaction's id) is issued again after the retry delay, so the entry
+    /// still ends. Red when: an unanswered END is treated as refused and the attempt leaves with the entry in the ledger.
+    @Test
+    void clear_whoseEndGetsNoResult_isIssuedAgain_andTheEntryEnds() {
+        var h = new LedgerIssuerHarness();
+        var calls = new AtomicInteger();
+        var writer = DrainLedgerWriter.drainLedgerWriter(h::ledger,
+                                                         () -> Option.some(LEADER),
+                                                         commands -> calls.incrementAndGet() == 2
+                                                                     ? Promise.success(List.<Object> of())
+                                                                     : h.applier().apply(commands),
+                                                         h.tokens,
+                                                         h.registry);
+        var topology = h.topologyDrainsOver(writer);
+
+        h.admitted(A, TOKEN);
+        assertThat(topology.request(A, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        topology.clear(A);
+
+        assertThat(calls.get()).as("instrument: the first END reached the apply seam and got no result").isEqualTo(2);
+        assertThat(queueTargets(h.ledger())).as("instrument: the unanswered END did not commit").containsExactly(A);
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the END was issued again").isEmpty());
+    }
+
+    private static void asWorker(LedgerIssuerHarness h, NodeId node) {
+        h.admitted(node, TOKEN);
+        h.labelled(node, "worker");
+    }
+
+    private static int heldAttempts(TopologyDrains topology) throws Exception {
+        var field = TopologyDrains.class.getDeclaredField("held");
+
+        field.setAccessible(true);
+        return ((Map<?, ?>) field.get(topology)).size();
+    }
+
+    private static Promise<List<Object>> countedFailure(AtomicInteger attempts) {
+        attempts.incrementAndGet();
+
+        return Causes.cause("apply failed").promise();
+    }
+}

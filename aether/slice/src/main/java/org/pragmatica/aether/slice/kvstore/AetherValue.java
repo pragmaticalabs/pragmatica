@@ -38,6 +38,7 @@ import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.EpochBearing;
 import org.pragmatica.cluster.state.kvstore.GrowOnlyMergeable;
 import org.pragmatica.cluster.state.kvstore.HolderBound;
@@ -1910,6 +1911,15 @@ public sealed interface AetherValue {
         @Override
         public boolean admitsRemoval() {
             return queue.isEmpty();
+        }
+
+        /// The ONE builder of a ledger mutation (G24.1): the commit of `next` over `expected` (absent when no ledger is committed), keyed on
+        /// [AetherKey.DrainLedgerKey]. The writer takes its commit from here and never constructs a `Mutation` on the ledger key itself.
+        public static KVCommand.Mutation<AetherKey, AetherValue> commitMutation(Option<DrainLedger> expected,
+                                                                                DrainLedger next) {
+            return new KVCommand.Mutation<>(AetherKey.DrainLedgerKey.INSTANCE,
+                                            expected.map(AetherValue.class::cast),
+                                            Option.<AetherValue> some(next));
         }
 
         @SuppressWarnings("JBCT-EX-01")

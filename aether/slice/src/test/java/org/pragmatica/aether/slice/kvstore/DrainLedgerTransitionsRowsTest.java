@@ -12,6 +12,7 @@ import java.util.UUID;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
@@ -286,9 +287,11 @@ class DrainLedgerTransitionsRowsTest {
                                         Origin.OPERATOR,
                                         AcceptId.acceptId(UUID.randomUUID()),
                                         TargetRole.CORE,
-                                        ROOMY);
+                                        ROOMY,
+                                        Floor.none());
 
-        assertThat(isUnchanged(run(startedAThenB(), stale))).isTrue();
+        // G37: an ACCEPT against another process's started entry is refused (never answered success); it changes nothing
+        assertThat(run(startedAThenB(), stale).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance, _ -> false)).isTrue();
         var control = nextOf(run(ledger(unstarted(A, T1), unstarted(B, T2)), stale));
 
         assertThat(endOf(control, A).cause()).isEqualTo(EndCause.SUPERSEDED);
@@ -320,6 +323,75 @@ class DrainLedgerTransitionsRowsTest {
         assertThat(next.queue()).isEmpty();
         assertEnded(next, A, EndCause.CANCELLED, false);
         assertThat(isUnchanged(run(startedAThenB(), Input.End.end(A, EndKind.INCARNATION_CHANGED)))).isTrue();
+    }
+
+    // ---- G27: a withdrawal END ends only its issuer's entry (#2315: the manager's clear never ends an operator's drain)
+    private static OpenDrain unstartedBy(NodeId target, long token, Origin origin) {
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   token,
+                                   origin,
+                                   false,
+                                   Option.none());
+    }
+
+    @Test
+    void g27_clearedFromTheManager_leavesAnOperatorsUnstartedEntryOpen() {
+        var expected = ledger(unstartedBy(A, T1, Origin.OPERATOR));
+
+        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.CLEARED)))).isTrue();
+    }
+
+    @Test
+    void g27_clearedFromTheManager_endsTheManagersOwnUnstartedEntry() {
+        var entry = unstartedBy(A, T1, Origin.MANAGER);
+        var expected = ledger(entry);
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.CLEARED, entry.acceptId()))), A, EndCause.CANCELLED, false);
+    }
+
+    /// G35 E1: an end names the attempt it ends; the manager's entry another attempt opened stays.
+    @Test
+    void g35_clearedNamingAnotherAttempt_leavesTheManagersUnstartedEntryOpen() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+        var another = AcceptId.acceptId(UUID.randomUUID());
+
+        var result = run(expected, Input.End.end(A, EndKind.CLEARED, another));
+
+        // G39.2a: the END of another attempt finds nothing to end and records an end naming that attempt; the manager's entry stays queued
+        assertThat(queueTargets(nextOf(result))).containsExactly(A);
+        assertThat(nextOf(result).queue()).isEqualTo(expected.queue());
+    }
+
+    /// G35 E1: a withdrawal that names no attempt ends nothing.
+    @Test
+    void g35_clearedNamingNoAttempt_leavesTheManagersUnstartedEntryOpen() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+
+        assertThat(isUnchanged(run(expected, Input.End.end(A, EndKind.CLEARED)))).isTrue();
+    }
+
+    /// G35 E1: a fact kind is a fact about the node, whichever attempt opened the entry.
+    @Test
+    void g35_aFactKindNamingAnotherAttempt_stillEndsTheEntry() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+        var another = AcceptId.acceptId(UUID.randomUUID());
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEAD, another))), A, EndCause.CANCELLED, false);
+    }
+
+    @Test
+    void g27_aFactKind_endsAnOperatorsUnstartedEntry() {
+        var expected = ledger(unstartedBy(A, T1, Origin.OPERATOR));
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEPARTED))), A, EndCause.CANCELLED, false);
+    }
+
+    @Test
+    void g27_aFactKind_endsTheManagersUnstartedEntryToo() {
+        var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
+
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEPARTED))), A, EndCause.CANCELLED, false);
     }
 
     // ---- E3 IDENTITY_REMOVED
@@ -374,12 +446,16 @@ class DrainLedgerTransitionsRowsTest {
         var expected = startedAThenB();
         var inert = new ArrayList<Input>();
 
-        inert.add(Input.Accept.accept(A,
-                                      T0,
-                                      Origin.OPERATOR,
-                                      AcceptId.acceptId(UUID.randomUUID()),
-                                      TargetRole.CORE,
-                                      ROOMY));
+        // G37: an ACCEPT against the started entry is refused (never answered success), so it moves nothing either
+        assertThat(run(expected,
+                       Input.Accept.accept(A,
+                                           T0,
+                                           Origin.OPERATOR,
+                                           AcceptId.acceptId(UUID.randomUUID()),
+                                           TargetRole.CORE,
+                                           ROOMY,
+                                           Floor.none())).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance,
+                                                               _ -> false)).isTrue();
         inert.add(authorize(A, T1));
         inert.add(Input.TokenRetired.tokenRetired(A, T1));
         inert.add(Input.NewProcess.newProcess(A, T0));
@@ -413,7 +489,8 @@ class DrainLedgerTransitionsRowsTest {
                                           Origin.OPERATOR,
                                           AcceptId.acceptId(UUID.randomUUID()),
                                           role,
-                                          ROOMY);
+                                          ROOMY,
+                                          Floor.none());
             case 1, 2 -> Input.Authorize.authorize(target,
                                                    token,
                                                    random.nextInt(5) == 0,

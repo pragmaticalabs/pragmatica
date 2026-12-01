@@ -4,13 +4,16 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Contract;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -21,16 +24,18 @@ import org.slf4j.LoggerFactory;
 public interface DrainSink {
     /// Requests a drain of `target`; `gate` runs once, in the continuation, before the write.
     Promise<Unit> request(NodeId target, DrainGate gate);
-    /// The request already in flight for `target`, if any. Its promise succeeds only if the target is registered after every joined
-    /// gate ran, fails with [FenceFailure.AttemptCancelled] if a gate ran and nothing is registered, and fails with the witness's
-    /// cause on a refused witness.
-    Option<Promise<Unit>> inFlight(NodeId target);
 
     /// The attempt that requested the drain of `target` is over, and the command is not: the sink forgets what it held for the
     /// attempt (#2315). Called when an attempt ends without a clear of the command (a failed request, an eviction at its gate); the
     /// sink that holds nothing keeps the default. A clear of the command ends the attempt through `drainCommandClear` instead.
     @Contract
     default void release(NodeId target) {}
+
+    /// The attempt `attempt` that requested the drain of `target` ended leaving its command in the ledger to the node's DEAD edge, by design
+    /// (an eviction, #3413 G39): the sink forgets the attempt and ends nothing. An attempt that fails, or whose command is cleared, is not
+    /// handed over: the sink that holds its id ends the entry it may have opened. The sink that holds nothing keeps the default.
+    @Contract
+    default void handOver(NodeId target, AcceptId attempt) {}
 
     /// A sink that runs the whole request on the calling thread: it reads [DrainGate#ownerMonitorHeld] at entry and fails with
     /// [FenceFailure.CalledUnderOwnerMonitor], logged at ERROR with the target, if it answers `true`. Otherwise it adds the target
@@ -54,17 +59,58 @@ public interface DrainSink {
                        : drainIfOwned(registryAdd, fsmCall, target, gate);
             }
 
-            @Override
-            public Option<Promise<Unit>> inFlight(NodeId target) {
-                return Option.none();
-            }
-
             @Contract
             @Override
             public void release(NodeId target) {
                 registryRelease.accept(target);
             }
         };
+    }
+
+    /// A sink whose write is the ledger's ACCEPT (#3413 P11a): it reads [DrainGate#ownerMonitorHeld] at entry and fails with
+    /// [FenceFailure.CalledUnderOwnerMonitor] as [#synchronous] does. Otherwise it submits `accept` under [DrainGate#runIfOwned], naming the
+    /// attempt the gate belongs to ([DrainGate#attempt], G37: the sink never mints one, so a retry through the same gate is the same attempt);
+    /// when the gate ran, the answer is the ACCEPT's own, and `fsmCall` runs only once the ACCEPT is committed (ledger first, then the membership state machine). A
+    /// refused or failed ACCEPT fails the request and never reaches `fsmCall`; when the gate did not run it fails with
+    /// [FenceFailure.AttemptCancelled]. It keeps no request in flight and no attempt to release: an accepted entry leaves the ledger by its own END, and the holder of the attempts named by `accept` is told of an attempt that leaves the entry to the DEAD edge through `handedOver`.
+    static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept, Consumer<NodeId> fsmCall) {
+        return acknowledging(accept, fsmCall, DrainSink::handsOverNothing);
+    }
+
+    @Contract
+    private static void handsOverNothing(NodeId target, AcceptId attempt) {}
+
+    /// [#acknowledging(BiFunction, Consumer)] whose [#handOver] calls `handedOver`: the holder of the attempts `accept` asked for.
+    static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
+                                   Consumer<NodeId> fsmCall,
+                                   BiConsumer<NodeId, AcceptId> handedOver) {
+        return new DrainSink() {
+            @Override
+            public Promise<Unit> request(NodeId target, DrainGate gate) {
+                return gate.ownerMonitorHeld()
+                       ? refuseUnderOwnerMonitor(target)
+                       : acceptIfOwned(accept, fsmCall, target, gate);
+            }
+
+            @Contract
+            @Override
+            public void handOver(NodeId target, AcceptId attempt) {
+                handedOver.accept(target, attempt);
+            }
+        };
+    }
+
+    private static Promise<Unit> acceptIfOwned(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
+                                               Consumer<NodeId> fsmCall,
+                                               NodeId target,
+                                               DrainGate gate) {
+        var submitted = new AtomicReference<Promise<Unit>>();
+
+        return gate.runIfOwned(() -> submitted.set(accept.apply(target,
+                                                                gate.attempt())
+                                                         .onSuccess(_ -> fsmCall.accept(target))))
+               ? submitted.get()
+               : AttemptCancelled.attemptCancelled().promise();
     }
 
     private static Promise<Unit> refuseUnderOwnerMonitor(NodeId target) {
