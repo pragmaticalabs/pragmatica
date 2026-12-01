@@ -38,6 +38,10 @@ sealed interface FsmItem<I, K> {
     /// burst is empty.
     record Install<I, K>(long revision) implements FsmItem<I, K> {}
 
+    /// The paced recovery of a failed step (#3886): the consumer re-derives the FSM's model from the committed store. Enqueued by the interpreter's own
+    /// clock one recovery period after a step failed, never by a producer.
+    record Recover<I, K>() implements FsmItem<I, K> {}
+
     /// The `Close` of the interpreter: cancel timers, stop the consumer (design 7, item 22).
     record Close<I, K>(CountDownLatch done) implements FsmItem<I, K> {}
 }

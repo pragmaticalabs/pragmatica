@@ -31,16 +31,33 @@ sealed interface Lifecycle {
     /// Dormant to Active: a new incarnation, the snapshot taken as the model, then the Rebuild in the spec's order:
     /// 1 self-ready, 2 drop stale deferrals, 3 N0, 4 reconcile every own pair, 5 reactivate the suspended.
     static Transition established(NodeFsm fsm, NodeFsmModel model, RebuildSnapshot snapshot) {
-        var entered = model.withActive(true,
-                                       model.incarnation() + 1L)
-                           .withSnapshot(snapshot)
-                           .withInstances(seed(model, snapshot));
-        var ready = Transition.transition(entered).emit(NodeFsmEffect.selfReady());
-        var pruned = dropStaleDeferrals(ready);
+        var ready = Transition.transition(entered(model, snapshot)).emit(NodeFsmEffect.selfReady());
+
+        return reactivateSuspended(fsm, reconciled(fsm, ready));
+    }
+
+    /// The recovery of a failed step (#3886): the Active model is re-derived from the store in place, by the same steps 2 to 4 as the entry. It is
+    /// no quorum event: nothing is suspended (`disappeared` is not stepped), self-ready is not signalled again, and `reactivateSuspended` has
+    /// nothing to do (an Active model suspends nothing). The carry of `seed` keeps every serving flag, so an instance the store still shows
+    /// serving is reconciled to no op and its routes stay published; only a pair whose store state differs is driven (invariant N).
+    static Transition rederived(NodeFsm fsm, NodeFsmModel model, RebuildSnapshot snapshot) {
+        return reconciled(fsm, Transition.transition(entered(model, snapshot)));
+    }
+
+    private static NodeFsmModel entered(NodeFsmModel model, RebuildSnapshot snapshot) {
+        return model.withActive(true,
+                                model.incarnation() + 1L)
+                    .withSnapshot(snapshot)
+                    .withInstances(seed(model, snapshot));
+    }
+
+    /// Steps 2 to 4 of the Rebuild: drop stale deferrals, re-arm escalations, N0, reconcile every own pair.
+    private static Transition reconciled(NodeFsm fsm, Transition t) {
+        var pruned = dropStaleDeferrals(t);
         var rearmed = rearmEscalations(fsm, pruned);
         var swept = staleRowSweep(fsm, rearmed);
 
-        return reactivateSuspended(fsm, reconcileAll(fsm, swept));
+        return reconcileAll(fsm, swept);
     }
 
     /// The records of the new incarnation: desired and observed from the snapshot; what survives a quorum cycle (a park, a

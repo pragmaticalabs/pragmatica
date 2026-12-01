@@ -7,6 +7,8 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,7 +97,7 @@ class LeaderChangeEngineStopGateTest {
         var harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness("leader-change-engine-stop-gate",
                                                                                     fsm -> context(fsm, router).dormant());
         var ctx = ((LeaderElectionState) harness.state()).ctx();
-        manager = new FsmBackedLeaderManager(ctx.fsm(), ctx, false);
+        manager = LeaderInboundForTest.manager(ctx, false);
         manager.installReactExecutor(executor);
         harness.dispatch(new ClusterFsmEvent.QuorumEstablished());
         drain();
@@ -168,9 +170,9 @@ class LeaderChangeEngineStopGateTest {
                                          LONG,
                                          LONG,
                                          LONG,
-                                         LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          () -> true,
                                          Option::none,
                                          LONG,

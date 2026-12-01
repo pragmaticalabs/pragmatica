@@ -6,6 +6,8 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -319,7 +321,7 @@ class ReadmittedVoterAdoptedSequenceTest {
     private void passiveCoreThatPulledNothing() {
         harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("readmitted-voter-adopted-sequence",
                                                                                 fsm -> context(fsm).dormant());
-        manager = new FsmBackedLeaderManager(ctx().fsm(), ctx(), false);
+        manager = LeaderInboundForTest.manager(ctx(), false);
         manager.installVoterConfiguration(voters(1, CORES));
         assertThat(harness.state()).as("instrument: the core outside the voter set is Passive")
                   .isInstanceOf(LeaderElectionState.Passive.class);
@@ -341,7 +343,7 @@ class ReadmittedVoterAdoptedSequenceTest {
     private void passiveCoreThatPulledTheNewerLeader() {
         harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("readmitted-voter-adopted-sequence",
                                                                                 fsm -> context(fsm).dormant());
-        manager = new FsmBackedLeaderManager(ctx().fsm(), ctx(), false);
+        manager = LeaderInboundForTest.manager(ctx(), false);
         manager.installVoterConfiguration(voters(1, CORES));
         assertThat(harness.state()).as("instrument: the core outside the voter set is Passive")
                   .isInstanceOf(LeaderElectionState.Passive.class);
@@ -391,9 +393,9 @@ class ReadmittedVoterAdoptedSequenceTest {
                                          LONG,
                                          LONG,
                                          LONG,
-                                         LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          consensusReady::get,
                                          kvLeader::get,
                                          LONG,

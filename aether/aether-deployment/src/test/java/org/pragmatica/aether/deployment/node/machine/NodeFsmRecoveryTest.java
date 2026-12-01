@@ -281,7 +281,8 @@ class NodeFsmRecoveryTest {
             for (var input : List.<NodeFsmInput>of(new NodeFsmInput.DesiredPut(ARTIFACT, desired),
                                                    new NodeFsmInput.ConfigChanged("a.b"),
                                                    new NodeFsmInput.TimerFired(stale),
-                                                   new NodeFsmInput.QuorumDisappeared())) {
+                                                   new NodeFsmInput.QuorumDisappeared(),
+                                                   new NodeFsmInput.Rederive(h.snapshot()))) {
                 assertThat(counted(h.fsm.step(h.model, input), input)).as("Dormant " + input.getClass().getSimpleName()).isEqualTo("dropped");
             }
 
@@ -294,6 +295,7 @@ class NodeFsmRecoveryTest {
                                                 new NodeFsmInput.RoutingPut(ARTIFACT_B.base(), ARTIFACT_B.version(), ARTIFACT_B.version()),
                                                 new NodeFsmInput.RoutingRemove(ARTIFACT_B.base()),
                                                 new NodeFsmInput.ConfigChanged("a.b"),
+                                                new NodeFsmInput.Rederive(h.snapshot()),
                                                 new NodeFsmInput.ObservedRemove(PEER, ARTIFACT_B));
 
             for (var input : applied) {

@@ -17,8 +17,10 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
-import org.pragmatica.consensus.leader.fsm.LeaderElectionState;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
+import org.pragmatica.consensus.leader.fsm.LeaderView;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
 import org.pragmatica.consensus.topology.TransportObservation;
@@ -26,6 +28,7 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
 import org.pragmatica.consensus.topology.TransportView;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -40,6 +43,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeader;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.followsLeader;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.isLeaderSuspected;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.stateDescription;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.AWAIT;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.awaitTrue;
@@ -74,6 +80,7 @@ class PeerObservationOrderTransportTest {
     private final AtomicBoolean joinHandled = new AtomicBoolean();
     private final AtomicBoolean joinOutlivedTheGate = new AtomicBoolean();
     private FsmBackedLeaderManager manager;
+    private LeaderView view;
 
     @AfterEach
     void tearDown() {
@@ -120,7 +127,22 @@ class PeerObservationOrderTransportTest {
 
     private FsmBackedLeaderManager followerRoutedFrom(MessageRouter.MutableRouter router) {
         LeaderManager.LeaderProposalHandler handler = (candidate, viewSequence) -> Promise.success(Unit.unit());
-        var built = (FsmBackedLeaderManager) LeaderManager.leaderManager(FOLLOWER, router, handler, ALL);
+        var wiring = LeaderElectionFsm.leaderElectionFsm(FOLLOWER,
+                                                          Option.some(handler),
+                                                          ALL,
+                                                          router,
+                                                          LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
+                                                          LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
+                                                          LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
+                                                          LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                          LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+                                                          LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER,
+                                                          LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
+        var runtime = wiring.start();
+        var inbound = runtime.inbound();
+        var built = FsmBackedLeaderManager.fsmBackedLeaderManager(wiring, false);
+
+        view = runtime.view();
 
         // Registered BEFORE the manager's route, so it runs first on the routing thread (CopyOnWriteArrayList order).
         router.addRoute(PeerJoined.class, (Consumer<PeerJoined>) this::holdTheLeaderJoin);
@@ -131,25 +153,25 @@ class PeerObservationOrderTransportTest {
         router.addRoute(PeerJoined.class, (Consumer<PeerJoined>) joined -> joinHandled.compareAndSet(false, joined.nodeId().equals(LEADER)));
         router.addRoute(PeerDisconnected.class, (Consumer<PeerDisconnected>) _ -> evictionHandled.countDown());
         router.addRoute(Send.class, (Consumer<Send>) _ -> {});
-        built.context().enablePreVote(LONG);
-        built.fsm().dispatch(new ClusterFsmEvent.QuorumEstablished());
-        built.fsm().dispatch(new ClusterFsmEvent.NodeAdded(FOLLOWER, ALL, 1L));
-        built.fsm().dispatch(new ConsensusReady());
-        commitLeader(built.context(), built.fsm()::dispatch, LEADER, 1L);
+        wiring.enablePreVote(LONG);
+        inbound.submit(new ClusterFsmEvent.QuorumEstablished());
+        inbound.submit(new ClusterFsmEvent.NodeAdded(FOLLOWER, ALL, 1L));
+        inbound.submit(new ConsensusReady());
+        commitLeader(view, inbound, LEADER, 1L);
 
         return built;
     }
 
     private boolean suspectsTheLeader() {
-        return manager.fsm().current() instanceof LeaderElectionState.Led led && led.isLeaderSuspected();
+        return isLeaderSuspected(view);
     }
 
     private boolean followsTheLeader() {
-        return manager.fsm().current() instanceof LeaderElectionState.Led led && led.leader().equals(LEADER);
+        return followsLeader(view, LEADER);
     }
 
     private String followerState() {
-        return "follower FSM " + manager.fsm().current() + ", follower topology " + manager.context().currentTopology();
+        return "follower FSM " + stateDescription(view) + ", follower topology " + view.currentTopology();
     }
 
     @Test
@@ -174,7 +196,7 @@ class PeerObservationOrderTransportTest {
         awaitTrue(joinHandled::get, AWAIT, () -> "the held join reached the manager after the eviction; " + followerState());
 
         assertThat(joinOutlivedTheGate.get()).as("the join was released by the test, not by the gate's timeout").isFalse();
-        assertThat(manager.context().currentTopology()).as("the late join's older view does not restore the evicted leader").doesNotContain(LEADER);
+        assertThat(view.currentTopology()).as("the late join's older view does not restore the evicted leader").doesNotContain(LEADER);
         assertThat(suspectsTheLeader()).as("the eviction wins: the follower still suspects the leader; " + followerState()).isTrue();
         assertThat(followsTheLeader()).as("control: pre-vote holds the follower in Led while it asks").isTrue();
     }
@@ -205,7 +227,7 @@ class PeerObservationOrderTransportTest {
         awaitTrue(joinHandled::get, AWAIT, () -> "the held join reached the manager after the eviction; " + followerState());
 
         assertThat(joinOutlivedTheGate.get()).as("the join was released by the test, not by the gate's timeout").isFalse();
-        assertThat(manager.context().currentTopology()).as("the join's older view does not restore the evicted leader").doesNotContain(LEADER);
+        assertThat(view.currentTopology()).as("the join's older view does not restore the evicted leader").doesNotContain(LEADER);
         assertThat(suspectsTheLeader()).as("the eviction wins: the follower still suspects the leader; " + followerState()).isTrue();
     }
 

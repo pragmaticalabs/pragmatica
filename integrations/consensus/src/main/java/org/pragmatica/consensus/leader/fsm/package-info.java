@@ -17,7 +17,7 @@
 /// KV pull `E_Pull` or, in local mode, its own tick; the waiting states' KV pulls, at entry, on the poll and at the
 /// grace timeout, are `V_Grace`; every pull reads a local KV replica equal to the committed record; a local-mode pull is not modelled: `Init` leaves
 /// `kv` empty and `Commit` needs a cluster, so no local run reads a record, while the code's pull admits a record only
-/// for a leader in the stored view (`adoptLocalCommit`) and records the record's own sequence as the adopted one, which
+/// for a leader in the stored view (`adoptsInElection`) and records the record's own sequence as the adopted one, which
 /// only rises; `LeaderKvFollowUpTest` carries that path, #3588 F1); the electing
 /// states' hold of a leader (an election from a waiting state drops the leader the context carries: `ReElecting`'s
 /// entry clears it, `Electing`, entered only by a node never `Led`, keeps one a passive pull adopted); the grace timer's re-arm while KV sync is pending (the timeout may fire at any time, or
@@ -36,6 +36,8 @@
 /// difference is a `Led` holding a FIX-1 out-of-view leader (`cluster` mode) across the sequence bump, which is benign
 /// for `VotingInView`; a view whose content differs is dispatched to the FSM and modelled as `V_View`); and,
 /// without the fix `serial`, every handler but the push's admission stays one atomic step.
+/// A timer, completion, follow-up or event is ADMITTED into the order only through its episode's handle, and only while
+/// that episode is current (#3846, INV-E), so an action is enabled by `st` alone.
 ///
 /// ```tla LeaderAdmission:head
 /// EXTENDS Naturals, FiniteSets
@@ -161,7 +163,8 @@
 ///                          \/ path = "push" /\ ~Fix("pushinview")
 ///                          \/ path = "pull" /\ ~Fix("pullinview")
 ///
-/// \* LeaderManager.onLeaderCommitted: observeViewSequence, then the dispatch; the record leaves the in-flight set.
+/// \* LeaderManager.onLeaderCommitted: observeViewSequence, then the dispatch (a push arm observes the carried sequence again,
+/// \* #3846 S9: max-merge); the record leaves the in-flight set.
 /// PushStep(r) == /\ r \in pend
 ///                /\ pend' = pend \ {r}
 ///                /\ obsSeq' = Max(obsSeq, r[2])

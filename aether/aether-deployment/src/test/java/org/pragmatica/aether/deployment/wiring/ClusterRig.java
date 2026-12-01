@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
@@ -20,9 +21,11 @@ import org.pragmatica.aether.deployment.cluster.fsm2.AbsenceBounds;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterFsm;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.Settings;
+import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -71,10 +74,26 @@ final class ClusterRig implements AutoCloseable {
     volatile Seams supplied;
     /// The seams the model held at the end of its last `Rebuild` step.
     volatile Seams atRebuild;
+    /// The model at the end of the last `Rebuild` step that left the FSM Active (#3886: what a recovery's `Rebuild` derived, before anything later heals it).
+    volatile ClusterModel modelAtRebuild;
     /// The DEAD set the next `Rebuild` reads from local membership; the default is empty.
     volatile ClusterInput.DeadSet dead = ClusterInput.DeadSet.NONE;
     /// The next snapshot read fails once: the `Rebuild` of that activation is lost, and the FSM rests in `Rebuilding`.
     volatile boolean failNextSnapshot;
+    /// #3886: that many further snapshot reads throw after `failNextSnapshot` was spent (the recovery's own read failing while Rebuilding).
+    volatile int failMoreSnapshots;
+    /// #3886 M1: the next `ClusterFsm.step` throws at its first line (the clock read), once. The kept state is what a throw anywhere in a step leaves: the step's copy is discarded.
+    private final AtomicBoolean failNextStep = new AtomicBoolean();
+    /// #3886 M2: the n-th effect handed to the sink from now on throws, once (0: disarmed): the step that produced it has already committed its state, and the
+    /// rest of its effects are dropped.
+    private final AtomicInteger sinkCountdown = new AtomicInteger();
+    /// #3886 M2, a poison step: every `Metric` of this name handed to the sink throws, until [#unpoison()] (empty: none).
+    private volatile String poisonedMetric = "";
+    /// #3886: arms `sinkCountdown` with `failSinkAt` when the step of this input has finished, so the n-th sink effect of the step queued behind it throws.
+    private volatile String failSinkAfter = "";
+    private volatile int failSinkAt;
+    /// #3886: arms `failNextStep` when the step of this input has finished, so the step queued behind it is the one that throws.
+    private volatile String failStepAfter = "";
 
     ClusterRig() {
         this(FsmRuntime.STOP_WAIT_MS);
@@ -82,8 +101,17 @@ final class ClusterRig implements AutoCloseable {
 
     /// `stopWaitMs` is the wait a `close()` gives a consumer that is inside an input (design 7).
     ClusterRig(long stopWaitMs) {
-        var settings = Settings.settings(SELF, DeploymentAtomicity.ALL_OR_NOTHING, Set.of(), bounds());
-        var fsm = ClusterFsm.clusterFsm(settings, () -> START_WALL + clock.nowMs, () -> START_MONO + clock.nowMs * 1_000_000L);
+        this(stopWaitMs, Timing.DEFAULT);
+    }
+
+    /// A rig whose FSM runs on `timing` (the tick is `timeouts.deployment.reconciliation_interval` in production, `Fsm2System`).
+    ClusterRig(Timing timing) {
+        this(FsmRuntime.STOP_WAIT_MS, timing);
+    }
+
+    private ClusterRig(long stopWaitMs, Timing timing) {
+        var settings = Settings.settings(SELF, DeploymentAtomicity.ALL_OR_NOTHING, Set.of(), bounds()).withTiming(timing);
+        var fsm = ClusterFsm.clusterFsm(settings, this::wallMs, () -> START_MONO + clock.nowMs * 1_000_000L);
         var submitter = Submitter.submitter(() -> cluster, Submitter.CommittedReader.committedReader(store));
 
         interpreter = ClusterFsmInterpreter.clusterFsmInterpreter(new ClusterFsmInterpreter.Parts(fsm,
@@ -93,7 +121,7 @@ final class ClusterRig implements AutoCloseable {
                                                                                                   Map::of,
                                                                                                   () -> dead,
                                                                                                   clock,
-                                                                                                  sunk::add,
+                                                                                                  this::sink,
                                                                                                   this::stepped),
                                                                   stopWaitMs);
         router.addRoute(KVStoreNotification.ValuePut.class, this::onPut);
@@ -117,10 +145,35 @@ final class ClusterRig implements AutoCloseable {
                             .unwrap();
     }
 
+    private long wallMs() {
+        if (failNextStep.compareAndSet(true, false)) {
+            throw new IllegalStateException("injected: the step throws (#3886)");
+        }
+
+        return START_WALL + clock.nowMs;
+    }
+
+    private void sink(ClusterEffect effect) {
+        if (sinkCountdown.get() > 0 && sinkCountdown.decrementAndGet() == 0) {
+            throw new IllegalStateException("injected: the sink throws (#3886)");
+        }
+
+        if (effect instanceof ClusterEffect.Metric metric && metric.name().equals(poisonedMetric)) {
+            throw new IllegalStateException("injected: a poison step, the sink throws on " + poisonedMetric + " (#3886)");
+        }
+
+        sunk.add(effect);
+    }
+
     private Seams seams() {
         snapshots.incrementAndGet();
         if (failNextSnapshot) {
             failNextSnapshot = false;
+            throw new IllegalStateException("snapshot unavailable");
+        }
+
+        if (failMoreSnapshots > 0) {
+            failMoreSnapshots--;
             throw new IllegalStateException("snapshot unavailable");
         }
 
@@ -132,8 +185,19 @@ final class ClusterRig implements AutoCloseable {
     private void stepped(String fsm, String input, long nanos) {
         stepThreads.add(Thread.currentThread().getName());
         stepped.add(input);
+        if (input.equals(failSinkAfter)) {
+            failSinkAfter = "";
+            sinkCountdown.set(failSinkAt);
+        }
+
+        if (input.equals(failStepAfter)) {
+            failStepAfter = "";
+            failNextStep.set(true);
+        }
+
         if (input.equals("Rebuild") && interpreter.state() instanceof ClusterState.Active active) {
             atRebuild = active.model().seams();
+            modelAtRebuild = active.model();
         }
 
         if (input.equals(gatedInput)) {
@@ -176,10 +240,59 @@ final class ClusterRig implements AutoCloseable {
         gate.countDown();
     }
 
+    /// #3886 M1: the step queued behind the next finished `input` step throws (arm it before the input that leads to it).
+    ClusterRig failStepAfter(String input) {
+        failStepAfter = input;
+
+        return this;
+    }
+
+    /// #3886 M1: the next step throws.
+    ClusterRig failNextStep() {
+        failNextStep.set(true);
+
+        return this;
+    }
+
+    /// #3886 M2: the next effect of the next step throws in the sink, after the step committed its state.
+    ClusterRig failNextSink() {
+        sinkCountdown.set(1);
+
+        return this;
+    }
+
+    /// #3886 M2: the `n`-th effect the sink receives from the step queued behind the next finished `input` step throws (arm it before the input that leads to it).
+    ClusterRig failSinkAfter(String input, int n) {
+        failSinkAt = n;
+        failSinkAfter = input;
+
+        return this;
+    }
+
+    /// #3886 M2, poison: every `Metric` named `name` throws in the sink until [#unpoison()].
+    ClusterRig poison(String name) {
+        poisonedMetric = name;
+
+        return this;
+    }
+
+    ClusterRig unpoison() {
+        poisonedMetric = "";
+
+        return this;
+    }
+
     ClusterRig activate() {
         interpreter.activate();
 
         return settle();
+    }
+
+    /// #3886: activates WITHOUT the settle barrier. The barrier is a step of its own and would be the step an armed `failStepAfter` throws in.
+    ClusterRig activateUnsettled() {
+        interpreter.activate();
+
+        return this;
     }
 
     /// A target of `instances` for `artifact`: the leader places goals for it.

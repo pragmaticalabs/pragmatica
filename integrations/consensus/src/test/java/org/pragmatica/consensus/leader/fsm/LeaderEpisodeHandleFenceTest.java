@@ -1,0 +1,327 @@
+/*
+ *  Copyright (c) 2020-2025 Sergiy Yevtushenko.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ */
+package org.pragmatica.consensus.leader.fsm;
+
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.fsm.ClusterFsmEvent;
+import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
+import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.statemachine.Fsm;
+import org.pragmatica.statemachine.FsmTestHarness;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+import static org.pragmatica.lang.utils.OwnerLifetime.ownerLifetime;
+
+/// #3846 round 2: the findings of v3855c (C1-C4) and the stale handle, as deterministic behaviour rows (latches, no
+/// sleeps). INVARIANT under test: FSM code reaches the serial executor, `Fsm.dispatch` from outside the
+/// current dispatch frame only through a handle of the episode it was given at entry, and that call takes effect only if
+/// the episode is still current when it runs; a refusal is a no-op a test observes.
+///
+/// Each finding is ONE scenario method that returns what happened, and one real row reads it. Lane A wrote the rows with
+/// the API of 2867082201 (`serially(inbound, task)`, `serializedFor(owner|identity, task)`, `ctx.followUp`); the SCENARIO
+/// (who calls, from which thread, in which episode) is unchanged, only the call spelling moved to the handle API: a
+/// receiver ([LeaderElectionContext.EpisodeHandle], [LeaderInbound]) instead of an argument. Where a
+/// finding's old spelling no longer exists (`serially(null, ...)`, `serializedFor(ctx.current(), ...)`), the compile rows
+/// of `LeaderEpisodeEntryPathTest` pin its absence and the row here pins the nearest spelling that still compiles.
+/// A13 (#3846 L3b) deleted the pre-vote's own identity (`Suspicion`) and `EpisodeHandle#serialized`: C4's route (a null
+/// suspicion) went with the first, and the handle rows read a handle through [#actsOnTheDrainer] instead of a callback.
+class LeaderEpisodeHandleFenceTest {
+    private static final NodeId SELF = new NodeId("node-1");
+    private static final NodeId PEER = new NodeId("node-2");
+    private static final NodeId PEER_B = new NodeId("node-3");
+    private static final List<NodeId> CORES = List.of(SELF, PEER, PEER_B);
+    private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
+    private static final long FOREIGN_WITHIN_SECONDS = 10;
+
+    private FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness;
+    private LeaderElectionContext ctx;
+    private final AtomicReference<RuntimeException> foreignRefusal = new AtomicReference<>();
+    private LeaderElectionContext.EpisodeHandle exitedHandle;
+
+    @AfterEach
+    void stopTimersAndRestoreLog() {
+        if (harness != null) {
+            OnDrainer.dispatch(ctx, new ClusterFsmEvent.Shutdown());
+        }
+    }
+
+    // ---- C1: a foreign thread changes the FSM state through dispatch ----
+    @Test
+    void c1_foreignDispatch_isRefused() {
+        assertThat(foreignDispatchMovedTheFsm()).as("a foreign thread changed the FSM state through dispatch (C1)")
+                                                .isFalse();
+        assertThat(ctx.confinementBreachesForTest()).as("the refusal is a counted, named check, not an event the state ignored")
+                                                    .isPositive();
+    }
+
+    /// Instrument for C1: the event the foreign thread sends does move the exited FSM when it arrives the production way,
+    /// so a "no change" in the real row comes from the refusal and not from an event the state ignores.
+    @Test
+    void c1_control_theEventMovesTheExitedFsm_onTheDrainer() {
+        var exited = exitQuorum();
+
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        assertThat(harness.state()).as("instrument: QuorumEstablished moves the exited state").isNotSameAs(exited);
+    }
+
+    private boolean foreignDispatchMovedTheFsm() {
+        var exited = exitQuorum();
+        var exitedEpisode = exitedHandle;
+
+        onForeignThread(() -> exitedEpisode.dispatch(new ClusterFsmEvent.QuorumEstablished()));
+        OnDrainer.drained(ctx);
+
+        return harness.state() != exited;
+    }
+
+    // ---- C2: null stands in for the capability ----
+    /// The inbound receiver is handed out once, to the code that builds the context; a claim made after that is refused,
+    /// so FSM code that reaches `LeaderInbound.leaderInbound` cannot run a task through it.
+    @Test
+    void c2_aLaterClaimOfTheInboundReceiver_isRefused() {
+        assertThat(laterClaimTaskRan()).as("a receiver claimed after the builder's ran a task (C2)").isFalse();
+        assertThat(ctx.refusedInboundForTest()).as("the refusal is counted: a named check")
+                                               .isPositive();
+    }
+
+    private boolean laterClaimTaskRan() {
+        var ran = new AtomicInteger();
+
+        start();
+        inbound(ctx);
+        onForeignThread(() -> LeaderInbound.leaderInbound(ctx)
+                                 .serially(ran::incrementAndGet));
+        OnDrainer.drained(ctx);
+
+        return ran.get() > 0;
+    }
+
+    // ---- C3: identity laundered through ctx.current() ----
+    /// Episode N's callback holds N's handle only (the state exposes no way to read another episode's); used in N+1 it
+    /// is refused, from a foreign thread as from the drainer.
+    @Test
+    void c3_launderedIdentity_isRefused() {
+        assertThat(launderedTaskRanInTheNextEpisode())
+            .as("a callback of episode N armed a task through N's handle, and it ran in episode N+1 (C3)")
+            .isFalse();
+    }
+
+    private boolean launderedTaskRanInTheNextEpisode() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        var episodeOne = harness.state();
+        var handleOne = handleOfTheCurrentEntry();
+
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumDisappeared());
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        assertThat(harness.state()).as("instrument: episode N+1 is a different entry").isNotSameAs(episodeOne);
+        onForeignThread(() -> handleOne.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
+
+        return actsOnTheDrainer(handleOne);
+    }
+
+    // ---- stale handle: a handle of N, used after the same record is re-entered as N+1, is refused ----
+    @Test
+    void staleHandle_ofEntryN_usedInEntryNPlusOne_isRefused() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        var saved = harness.state();
+        var staleHandle = handleOfTheCurrentEntry();
+
+        OnDrainer.run(ctx, () -> harness.reenter(saved));
+        assertThat(harness.state()).as("instrument: the same record, a new entry").isSameAs(saved);
+        var freshHandle = handleOfTheCurrentEntry();
+
+        assertThat(actsOnTheDrainer(staleHandle)).as("a handle of entry N acted in entry N+1").isFalse();
+        assertThat(actsOnTheDrainer(freshHandle)).as("instrument: a handle taken in the new entry acts").isTrue();
+    }
+
+    // ---- the run-time enforcer: a handle's liveness is its entry's IDENTITY (round-2 invariant, enforcer 2) ----
+    // Liveness is two conjuncts, each pinned alone: the entry's lifetime has not ended, AND it is the very lifetime the Fsm
+    // holds as the current entry. The Fsm ends a lifetime only in the CAS winner's `advanced`, so through production alone
+    // the two never disagree on the drainer; these rows build the disagreement the way the receiver is specified (a
+    // lifetime handed to `entryEpisode`), so a check that kept only one conjunct, or compared the state, goes red.
+    @Test
+    void handle_ofTheLiveCurrentEntry_acts() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+
+        assertThat(actsOnTheDrainer(handleOfTheCurrentEntry())).as("instrument: the live current entry acts").isTrue();
+    }
+
+    @Test
+    void handle_ofAnEndedLifetime_thatIsStillTheFsmsEntry_isRefused() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        var lifetime = harness.fsm()
+                              .entered()
+                              .lifetime();
+        var handle = ctx.entryEpisode(lifetime);
+
+        lifetime.end();
+        assertThat(actsOnTheDrainer(handle)).as("a handle over an ended lifetime acted although the Fsm still holds it").isFalse();
+    }
+
+    @Test
+    void handle_ofAUnendedLifetime_thatIsNotTheFsmsEntry_isRefused() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+
+        assertThat(actsOnTheDrainer(ctx.entryEpisode(ownerLifetime()))).as("a handle over a lifetime the Fsm does not hold acted (identity not compared)")
+                                                                          .isFalse();
+    }
+
+    @Test
+    void entryEpisode_ofAMissingLifetime_isRefusedByANamedCheck() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        assertThat(actsOnTheDrainer(ctx.entryEpisode(null))).as("a missing lifetime acted").isFalse();
+        assertThat(ctx.refusedNullIdentitiesForTest()).as("the refusal is the named, counted check").isEqualTo(1);
+    }
+
+    // ---- dispatch: both conjuncts of its guard ----
+    @Test
+    void dispatch_ofTheLiveCurrentEntry_fromAForeignThread_isRefused() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        var before = harness.state();
+        var live = handleOfTheCurrentEntry();
+
+        onForeignThread(() -> live.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
+        OnDrainer.drained(ctx);
+        assertThat(harness.state()).as("a foreign thread moved the FSM through a LIVE handle").isSameAs(before);
+        assertThat(ctx.confinementBreachesForTest()).as("refused by the confinement check").isPositive();
+    }
+
+    @Test
+    void dispatch_ofAnExitedEntry_onTheDrainer_isRefused() {
+        var exited = exitQuorum();
+        var staleHandle = exitedHandle;
+
+        OnDrainer.run(ctx, () -> staleHandle.dispatch(new ClusterFsmEvent.QuorumEstablished()));
+        assertThat(harness.state()).as("a stale handle moved the FSM on the drainer (refused by the Fsm start check)").isSameAs(exited);
+    }
+
+    // ---- the inbound boundary's stop reaches the FSM in order ----
+    @Test
+    void managerStop_shutsTheFsmDownThroughTheInbound() {
+        start();
+        var manager = LeaderInboundForTest.manager(ctx, false);
+
+        manager.stop();
+        assertThat(harness.state()).as("stop() did not deliver Shutdown through the inbound").isSameAs(ctx.stopped());
+        harness = null;
+    }
+
+    // ---- fixture ----
+    /// The probe of a handle (it replaces the run-time `serialized` callback this row used before A13 deleted it): one
+    /// `QuorumDisappeared` through the handle on the drainer. The state it is read in (`QuorumWaiting`) leaves for `QuorumLost`
+    /// on that event, so a moved FSM is a handle that acted and an unmoved one a refusal.
+    private boolean actsOnTheDrainer(LeaderElectionContext.EpisodeHandle handle) {
+        var before = harness.state();
+
+        OnDrainer.run(ctx, () -> handle.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
+
+        return harness.state() != before;
+    }
+
+    private LeaderElectionState exitQuorum() {
+        start();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
+        exitedHandle = handleOfTheCurrentEntry();
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumDisappeared());
+
+        return harness.state();
+    }
+
+    /// The handle the current state received at its entry ([LeaderElectionState#onEntered]), rebuilt over the lifetime the
+    /// Fsm holds for it: the same identity the state's own handle carries.
+    private LeaderElectionContext.EpisodeHandle handleOfTheCurrentEntry() {
+        return ctx.entryEpisode(harness.fsm()
+                                       .entered()
+                                       .lifetime());
+    }
+
+    private void start() {
+        harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("episode-handle-fence", this::contextOver);
+        ctx = harness.state()
+                     .ctx();
+    }
+
+    private LeaderElectionState contextOver(Fsm<LeaderElectionState, ClusterFsmEvent> fsm) {
+        Option<LeaderProposalHandler> noHandler = Option.none();
+        var built = new LeaderElectionContext(fsm,
+                                              SELF,
+                                              noHandler,
+                                              CORES,
+                                              MessageRouter.mutable(),
+                                              LONG,
+                                              LONG,
+                                              TimeSpan.timeSpan(0)
+                                                      .millis(),
+                                              LONG,
+                                              LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                              () -> 0.0,
+                                              LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+                                              () -> false,
+                                              Option::<LeaderCommitted> none,
+                                              LONG,
+                                              LONG,
+                                              LONG,
+                                              _ -> true,
+                                              LONG);
+
+        built.installKvSyncPending(() -> false);
+
+        return built.dormant();
+    }
+
+    /// Runs `body` on a thread that holds no dispatch frame and no drainer, and returns after it finished (a latch, bounded:
+    /// never a sleep). A throw of `body` is the refusal's shape and is not the observation: the tests read the FSM.
+    private void onForeignThread(Runnable body) {
+        var finished = new CountDownLatch(1);
+        var thread = new Thread(() -> runThenFinish(body, finished, foreignRefusal), "foreign-callback");
+
+        thread.start();
+        awaitFinished(finished);
+    }
+
+    private static void runThenFinish(Runnable body, CountDownLatch finished, AtomicReference<RuntimeException> refusal) {
+        try {
+            body.run();
+        } catch (RuntimeException thrown) {
+            // the refusal of a fenced path may throw; the row observes the FSM, not the throw
+            refusal.set(thrown);
+        } finally {
+            finished.countDown();
+        }
+    }
+
+    private static void awaitFinished(CountDownLatch finished) {
+        try {
+            assertThat(finished.await(FOREIGN_WITHIN_SECONDS, TimeUnit.SECONDS)).as("the foreign thread did not finish")
+                                                                                .isTrue();
+        } catch (InterruptedException e) {
+            Thread.currentThread()
+                  .interrupt();
+            throw new AssertionError("interrupted while waiting for the foreign thread", e);
+        }
+    }
+}

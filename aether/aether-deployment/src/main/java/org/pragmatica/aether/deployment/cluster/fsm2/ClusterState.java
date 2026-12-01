@@ -18,9 +18,18 @@ public sealed interface ClusterState {
     /// The number of the last incarnation, so a fresh Active entry gets a fresh number (R-3.1.3).
     record Dormant(long lastIncarnation) implements ClusterState {}
 
-    record Rebuilding(long incarnation, List<ClusterInput> held) implements ClusterState {
+    record Rebuilding(long incarnation, List<Held> held) implements ClusterState {
         public Rebuilding {
             held = List.copyOf(held);
+        }
+    }
+
+    /// An input held while Rebuilding, with the revision it was read at (`ClusterFsm.NO_REVISION` for a fact of the world that has none).
+    record Held(ClusterInput input, long revision) {
+        /// Whether the snapshot read at `snapshotRevision` does not already contain this input. An input or a snapshot without a revision cannot be
+        /// judged, so the input is replayed.
+        public boolean newerThan(long snapshotRevision) {
+            return revision == ClusterFsm.NO_REVISION || snapshotRevision == ClusterFsm.NO_REVISION || revision > snapshotRevision;
         }
     }
 

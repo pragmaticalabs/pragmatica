@@ -216,10 +216,11 @@ class StateLifetimeOvertakeTest {
 
         begin.goTo.set(winner);
         var fsm = Fsm.fsm("loser", begin);
+        var beginEntry = fsm.entered();
 
         fsm.dispatch(Ev.GO);
         var winnerLife = fsm.entered().lifetime();
-        var advanced = fsm.tryAdvance(begin, loserTarget, () -> {});
+        var advanced = fsm.tryAdvance(beginEntry, loserTarget, () -> {});
 
         assertThat(advanced).as("precondition: the stale expectation loses the CAS").isFalse();
         assertThat(winnerLife.isEnded()).as("a CAS loss ends no lifetime: the winner's state is still current").isFalse();
@@ -251,7 +252,7 @@ class StateLifetimeOvertakeTest {
     }
 
     private static void decideAgainThenStop(Fsm<St, Ev> fsm) {
-        fsm.followUp(Ev.AGAIN);
-        fsm.followUp(Ev.STOP);
+        fsm.dispatch(Ev.AGAIN);
+        fsm.dispatch(Ev.STOP);
     }
 }

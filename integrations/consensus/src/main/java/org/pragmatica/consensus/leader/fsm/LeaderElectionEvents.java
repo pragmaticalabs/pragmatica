@@ -6,8 +6,12 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import java.util.function.Supplier;
+
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
+import org.pragmatica.consensus.topology.TransportView;
+import org.pragmatica.lang.Option;
 
 
 /// Leader-election domain events layered on top of [`ClusterFsmEvent`]. The FSM's event type is
@@ -58,22 +62,39 @@ public final class LeaderElectionEvents {
     public record ConsensusReady() implements ClusterFsmEvent {}
 
     /// Periodic tick driving leader-proposal submission while in an election state.
-    public record ElectionTick() implements ClusterFsmEvent {}
+    record ElectionTick() implements ClusterFsmEvent {}
+
+    /// The waiting poll of `QuorumWaiting` (A10, #3846): the step its periodic timer makes. The arm runs the poll's
+    /// body (KV pull and consensus-readiness check) only while the entry that armed the timer is current.
+    record PollDue() implements ClusterFsmEvent {}
+
+    /// The peer-observation timer of `Electing` / `ReElecting` (A10, #3846): the step its periodic timer makes. The arm
+    /// pulls the committed record the election admits only while the entry that armed the timer is current.
+    record ObservationDue() implements ClusterFsmEvent {}
+
+    /// The leader-acting lease check of a follower `Led` tenure (A10, #3846): the step its periodic timer makes. The arm
+    /// runs the lease check only while the tenure that armed the timer is current.
+    record LeaseCheckDue() implements ClusterFsmEvent {}
+
+    /// The view re-assertion of the node's own lifetime (A11, #3846): the step its one-shot timer makes, bound to no
+    /// entry (origin none: no state owns this source). It carries the supplier the removal that armed it read, never the
+    /// view: the step reads the transport's CURRENT view when it runs, not the view at arm time.
+    record ViewReassertDue(Supplier<Option<TransportView>> view) implements ClusterFsmEvent {}
 
     /// Outcome of a submitted proposal. `success=true` means the proposal Promise resolved
     /// (submitted to consensus, not yet necessarily committed); `success=false` means it failed
     /// or timed out.
-    public record ProposalSettled(NodeId candidate, boolean success, String detail) implements ClusterFsmEvent {}
+    record ProposalSettled(NodeId candidate, boolean success, String detail) implements ClusterFsmEvent {}
 
     /// Fired by [`LeaderElectionState.AwaitingKvSync`] when its grace timer elapses without
     /// observing a committed leader via the KV-sync push notification path. Triggers the
     /// fall-through transition into `Electing` / `ReElecting` so a genuinely fresh cluster
     /// (no leader committed anywhere) can elect one.
-    public record KvSyncGraceTimeout() implements ClusterFsmEvent {}
+    record KvSyncGraceTimeout() implements ClusterFsmEvent {}
 
     /// Fired by [`LeaderElectionState.Led`]'s lease timer when the believed leader's
     /// leader-stamped `ClusterSync` ping has been silent for
-    /// [`LeaderElectionContext#LEADER_SILENCE_THRESHOLD_INTERVALS`] consecutive lease-check
+    /// [`LeaderElectionDefaults#LEADER_SILENCE_THRESHOLD_INTERVALS`] consecutive lease-check
     /// intervals. Drives `Led → ReElecting` (through the leader pre-vote when it is enabled, #1748: a
     /// follower whose own ping view is the only one that went silent keeps the leader), providing the recovery edge that was previously
     /// absent when a believed leader stays SWIM-alive but never re-commits its leadership (the
@@ -81,13 +102,21 @@ public final class LeaderElectionEvents {
     /// re-election never fires off `NodeGone`). `silentLeader` is the leader the lease tracked —
     /// carried so a stale `LeaderSilent` from a prior tenure (leader already swapped) is
     /// discarded rather than triggering a spurious re-election.
-    public record LeaderSilent(NodeId silentLeader) implements ClusterFsmEvent {}
+    record LeaderSilent(NodeId silentLeader) implements ClusterFsmEvent {}
 
     /// Fired by [`LeaderPreVote`] when a majority of the electorate (the asker included) affirmatively doubts
     /// the leader a follower lost its own view of (#1748). Only then does [`LeaderElectionState.Led`] go to
     /// `ReElecting`. Carries the leader the round was about, so a verdict that outlives its tenure (leader
     /// swapped, follower left `Led`) is discarded rather than deposing the new leader.
-    public record LeaderDoubtConfirmed(NodeId leader) implements ClusterFsmEvent {}
+    record LeaderDoubtConfirmed(NodeId leader) implements ClusterFsmEvent {}
+
+    /// The round timer of the pre-vote (A13, #3846): the step the timer of a round makes. The arm refrains only while the
+    /// `Led` entry that armed the timer is current (the Fsm start check) and the round it names is still the one asking.
+    record PreVoteRoundDue(NodeId leader, long round) implements ClusterFsmEvent {}
+
+    /// The retry timer of the pre-vote (A13, #3846): the step the back-off timer makes. The arm opens the next round only
+    /// while the `Led` entry that armed the timer is current and the episode it names is still backing off.
+    record PreVoteRetryDue(NodeId leader, long round) implements ClusterFsmEvent {}
 
     /// A view-free removal of one peer from the stored topology (#3044): the observer saw `node` fail but carries no
     /// sequenced view, so it removes exactly that node and never adds one. It is not fenced and never stale; the
@@ -102,5 +131,5 @@ public final class LeaderElectionEvents {
     /// `Passive` drops the observed leader, every other state holds none and ignores it. Carries the leader the site
     /// checked, so a check that outlives its tenure (leader swapped meanwhile) is discarded rather than deposing the
     /// new leader.
-    public record LeaderOutOfView(NodeId leader) implements ClusterFsmEvent {}
+    record LeaderOutOfView(NodeId leader) implements ClusterFsmEvent {}
 }

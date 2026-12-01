@@ -7,6 +7,8 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -139,9 +141,9 @@ class LeaderPreVoteTest {
                                                     BASE_ELECTION,
                                                     PER_RANK,
                                                     LONG,
-                                                    LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                    LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                    LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER,
+                                                    LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                    LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                    LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                     () -> true,
                                                     Option::none,
                                                     LONG,
@@ -161,7 +163,7 @@ class LeaderPreVoteTest {
 
             router.addRoute(Send.class, (Consumer<Send>) send -> route(id, send));
 
-            return new Node(id, harness, ctx, new FsmBackedLeaderManager(harness.fsm(), ctx, false), proposals);
+            return new Node(id, harness, ctx, LeaderInboundForTest.manager(ctx, false), proposals);
         }
 
         private void wire(Node node) {
@@ -486,9 +488,9 @@ class LeaderPreVoteTest {
             router.addRoute(Send.class, (Consumer<Send>) requests::add);
             var h = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness("single-voter", fsm -> {
                 var ctx = new LeaderElectionContext(fsm, N3, Option.none(), List.of(N3, N1), router, RETRY, LONG, LONG, LONG,
-                                                    LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                    LeaderElectionContext.DEFAULT_JITTER_SOURCE,
-                                                    LeaderElectionContext.DEFAULT_RABIA_TERM_SUPPLIER, () -> true, Option::none,
+                                                    LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
+                                                    LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+                                                    LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER, () -> true, Option::none,
                                                     LONG, LONG, LONG, _ -> true, LONG);
 
                 ctx.enablePreVote(ROUND_TIMEOUT);

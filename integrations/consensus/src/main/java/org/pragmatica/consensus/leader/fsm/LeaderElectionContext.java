@@ -9,6 +9,7 @@ package org.pragmatica.consensus.leader.fsm;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,15 +26,21 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ViewReassertDue;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.utility.react.ReactExecutor;
 import org.pragmatica.statemachine.Fsm;
+import org.pragmatica.statemachine.TransitionRequest;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,117 +59,10 @@ import org.slf4j.LoggerFactory;
 ///
 /// Thread safety: atomic fields are thread-safe on their own. The context is referenced by all
 /// state instances for a given FSM; states mutate atomic fields directly inside their handlers.
-public final class LeaderElectionContext {
+final class LeaderElectionContext {
     private static final Logger log = LoggerFactory.getLogger(LeaderElectionContext.class);
-    public static final TimeSpan DEFAULT_PROPOSAL_RETRY_DELAY = TimeSpan.timeSpan(500).millis();
-    public static final TimeSpan DEFAULT_BASE_ELECTION_DELAY = TimeSpan.timeSpan(2).seconds();
-    public static final TimeSpan DEFAULT_PER_RANK_DELAY = TimeSpan.timeSpan(1).seconds();
-    /// Floor for leader-proposal completion. Must be >= RabiaNode.DEFAULT_PROPOSAL_TIMEOUT (8s)
-    /// so the election layer doesn't conclude "lost election" while Rabia is still resolving.
-    public static final TimeSpan DEFAULT_MIN_PROPOSAL_TIMEOUT = TimeSpan.timeSpan(10).seconds();
-    public static final int DEFAULT_STUCK_ELECTION_THRESHOLD = 10;
-    /// Bound on how long a view-free removal keeps a node out of the view while the transport still lists it (#3047).
-    /// A chosen value, not a measurement: the transport is re-read at most this long after any removal, so a node SWIM
-    /// wrongly removed is back within this bound. Only the removal that arms the re-read stands for the whole period; a
-    /// removal inside an armed window shares that re-read and stands for less, down to ~0.
-    public static final TimeSpan DEFAULT_REASSERT_PERIOD = TimeSpan.timeSpan(5).seconds();
-    /// Grace window after [`LeaderElectionState.QuorumWaiting`] before the FSM gives up on
-    /// observing a peer-committed leader and falls through to [`LeaderElectionState.Electing`] /
-    /// [`LeaderElectionState.ReElecting`]. Sized to absorb the typical KV-sync propagation
-    /// latency across a cold-booted cluster:
-    ///
-    ///   - QUIC reconnect window: ~1-2s under good conditions
-    ///   - Rabia engine activation + decision propagation: ~500ms-1s
-    ///   - KV-store snapshot apply + ValuePut notification dispatch: ~100-300ms
-    ///
-    /// 3s is the smallest value that consistently absorbs all three above on integration test
-    /// hardware while still bounding the worst-case "genuinely fresh cluster, all nodes proposing
-    /// in parallel" path so it doesn't sit idle waiting for an event that will never arrive.
-    /// Production callers can override via the full-arity factory; the default is intentionally
-    /// conservative so a misconfiguration doesn't introduce a deadlock-shaped bug.
-    public static final TimeSpan DEFAULT_KV_SYNC_GRACE_DELAY = TimeSpan.timeSpan(3).seconds();
     /// How many grace windows a pending sync may stretch the `AwaitingKvSync` wait to (#1803).
     static final long KV_SYNC_MAX_WAIT_GRACES = 10L;
-    /// Cadence for the independent peer-observation timer scheduled in
-    /// [`LeaderElectionState.Electing`] / [`LeaderElectionState.ReElecting`]. Names a real
-    /// architectural smell: `Electing.handle` previously conflated "drive my own proposal" with
-    /// "observe peers" — once `proposalInFlight=true` the FSM rescheduled neither
-    /// `ElectionTick` (the only carrier of `adoptLeaderFromKvIfPresent`) nor any other pull-side
-    /// check until the in-flight `proposalTimeout` fired. During that window the FSM was blind
-    /// to peer-committed leaders if the push notification was buffered (Rabia decisions held
-    /// during the Syncing window) or the listener was wired late. Result: a node that fell
-    /// through to `Electing` and submitted a self-proposal could sit ~`proposalTimeout`
-    /// (10s default) without observing a leader its peers had already committed.
-    ///
-    /// Decoupling peer-observation from proposal lifecycle: the new periodic timer calls
-    /// `adoptLeaderFromKvIfPresent` regardless of `proposalInFlight`. If KV records a leader
-    /// in topology, the helper synthesises a `LeaderCommitted`, the existing handler
-    /// transitions to `Led(thatLeader)`, and the in-flight proposal is preempted — its timeout
-    /// is cancelled in `Electing.onExit` / `ReElecting.onExit`.
-    ///
-    /// 500ms is the smallest cadence that doesn't measurably load the KV-store accessor while
-    /// keeping the worst-case observation latency well under any meaningful operator timeout.
-    public static final TimeSpan DEFAULT_PEER_OBSERVATION_INTERVAL = TimeSpan.timeSpan(500).millis();
-    /// Cadence at which [`LeaderElectionState.Led`] re-checks whether the believed leader's
-    /// leader-stamped `ClusterSync` ping is still fresh (the leader-acting lease). One check per
-    /// interval; [`#LEADER_SILENCE_THRESHOLD_INTERVALS`] consecutive silent checks trip a
-    /// `LeaderSilent` → `ReElecting`. 1s matches the typical leader ping cadence, so a check
-    /// roughly aligns with one expected ping arrival.
-    public static final TimeSpan DEFAULT_LEADER_LEASE_CHECK_INTERVAL = TimeSpan.timeSpan(1).seconds();
-    /// Tenure warm-up: initial delay before the FIRST lease check fires in
-    /// [`LeaderElectionState.Led`]. A freshly-elected leader must activate consensus, collect its
-    /// first pongs, broadcast its readiness view, and have each follower's
-    /// `FollowerReadinessCache` refresh before the lease can possibly observe a fresh leader-ping.
-    /// On a loaded host that whole pipeline can consume the entire lease budget
-    /// (`interval × threshold` ≈ 4s), so WITHOUT a warm-up the lease trips on EVERY new leader
-    /// before its first freshness signal arrives — perpetual re-election churn (observed on
-    /// Hetzner 02-chaos: 6-16 trips/node in 10 min, leader='' between tenures). The warm-up must
-    /// exceed the worst-case activation→first-broadcast→follower-cache-refresh pipeline on loaded
-    /// hosts; 15s is comfortably above it. The zero-leader wedge the lease guards against is
-    /// PERMANENT, so the extra +15s recovery latency is immaterial.
-    public static final TimeSpan DEFAULT_LEADER_LEASE_WARMUP = TimeSpan.timeSpan(15).seconds();
-    /// Number of CONSECUTIVE silent lease checks (no fresh ping from the believed leader) a
-    /// follower tolerates in [`LeaderElectionState.Led`] before declaring the leader silent and
-    /// re-electing. Tradeoff: too LOW and ordinary ping loss / GC pause / scheduling jitter on a
-    /// healthy leader triggers a spurious re-election (and the brief leaderless window + epoch bump
-    /// that comes with it); too HIGH and the cluster tolerates a genuinely wedged-but-SWIM-alive
-    /// leader for longer before self-healing. 4 (≈4s at the default 1s cadence) sits above
-    /// transient single-ping loss while keeping the worst-case zero-leader wedge bounded to a few
-    /// seconds. The believed leader's freshness predicate itself smooths sub-interval jitter (the
-    /// production wiring's `FollowerReadinessCache` already applies a 3-ping TTL), so this counter
-    /// only escalates on SUSTAINED silence.
-    public static final int LEADER_SILENCE_THRESHOLD_INTERVALS = 4;
-    /// Default leader-ping-freshness predicate — reports EVERY believed leader as fresh, so the
-    /// lease in [`LeaderElectionState.Led`] never trips. Lease-neutral: callers that do not wire a
-    /// real freshness signal (test stubs, local-election mode, legacy overloads) keep the prior
-    /// "stay in Led until NodeGone" behaviour unchanged. Production wiring (Aether's `AetherNode`)
-    /// injects a predicate backed by the follower's observed leader-ping freshness
-    /// (`ClusterSyncCollector`), so a believed leader that stops stamping pings trips the lease.
-    public static final Predicate<NodeId> DEFAULT_LEADER_PING_FRESH_FN = _ -> true;
-
-    /// Default jitter source — uniform random in [0.0, 0.5). Captured once per FSM so tests can
-    /// inject a deterministic alternative via the full-arity constructor.
-    public static final DoubleSupplier DEFAULT_JITTER_SOURCE = () -> ThreadLocalRandom.current().nextDouble(0.5);
-
-    /// Default rabia term supplier — returns 0 when not injected. Real consumers (Aether) inject
-    /// the cluster-side leader-term counter so [`LeaderManager#currentLeaderEpoch`] returns the
-    /// canonical epoch source.
-    public static final Supplier<Long> DEFAULT_RABIA_TERM_SUPPLIER = () -> 0L;
-    /// Default consensus-ready supplier — returns `false` when not injected. Production wiring
-    /// (Aether's `RabiaNode`) supplies the actual consensus-engine readiness accessor
-    /// (e.g. `RabiaEngine::isActive`); the FSM consults this supplier on entry to `QuorumWaiting`
-    /// to decide whether consensus is already ready, eliminating the need to buffer a
-    /// `ConsensusReady` event between FSM states.
-    public static final Supplier<Boolean> DEFAULT_CONSENSUS_READY_SUPPLIER = () -> false;
-    /// Default current-leader-from-KV supplier — returns `Option.none()` when not injected.
-    /// Production wiring reads `LeaderKey` from the cluster KV-Store
-    /// (`LeaderKey` read as the committed record, leader AND `viewSequence`, `LeaderCommitted`). The FSM consults this on
-    /// entry to `Electing` / `ReElecting` to short-circuit to `Led(thatLeader)` when consensus
-    /// has already committed a leader that this node missed via the notification path (e.g.
-    /// a snapshot-restored state didn't re-fire `KVStoreNotification.ValuePut<LeaderKey>` for
-    /// the current leader, OR a Decision arrived before the KV-store listener was wired).
-    /// KV is the cluster's source of truth — pulling complements the push-notification path.
-    public static final Supplier<Option<LeaderCommitted>> DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER = Option::none;
 
     private final NodeId self;
     private final Option<LeaderProposalHandler> proposalHandler;
@@ -239,13 +139,21 @@ public final class LeaderElectionContext {
     // factory. Replaces the global static FSM_REF.
     private final Fsm<LeaderElectionState, ClusterFsmEvent> fsm;
     /// The node's one serial executor (#3587): every leader-election event of this node enters the FSM through it.
-    private final SerialExecutor serial = SerialExecutor.serialExecutor();
+    final SerialExecutor serial = SerialExecutor.serialExecutor();
     /// Dispatches refused by [#dispatchConfined] because the caller was not on the serial drainer (#3605 round-4
     /// ruling). Counted because the refusal is otherwise easy to miss where it matters most: an unwrapped timer or
     /// promise callback throws on a scheduler thread, where the scheduler (SharedScheduler logs the throw at WARN and
     /// keeps the recurrence, `VirtualThreadScheduler` `runGuarded`) and Promise (which contains and logs callback
     /// throws) report it without the rule context; the ERROR line and the count carry the rule.
     private final AtomicLong confinementBreaches = new AtomicLong(0);
+    /// #3846 round 2: whether the one [LeaderInbound] was handed out ([LeaderInbound#leaderInbound]).
+    final AtomicBoolean inboundClaimed = new AtomicBoolean(false);
+    /// #3846 round 2: refusals of the run-time fence that no episode check counts: a missing (`null`) identity or entry
+    /// lifetime ([#handleOver]), a [LeaderInbound] that was never granted.
+    private final AtomicLong refusedNullIdentities = new AtomicLong(0);
+    private final AtomicLong refusedInbound = new AtomicLong(0);
+    /// The handle of the node's own lifetime, for the sources no state owns (the view re-assertion).
+    private final EpisodeHandle nodeLifetime = new EpisodeHandle(Option.none());
     private final AtomicReference<Option<NodeId>> currentLeader = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<NodeId>> lastAdoptedLeader = new AtomicReference<>(Option.none());
 
@@ -265,7 +173,9 @@ public final class LeaderElectionContext {
     private final AtomicReference<Option<Supplier<Option<TransportView>>>> transportView = new AtomicReference<>(Option.none());
 
     private final AtomicBoolean reassertionArmed = new AtomicBoolean(false);
-    private final AtomicReference<TimeSpan> reassertPeriod = new AtomicReference<>(DEFAULT_REASSERT_PERIOD);
+
+    private final AtomicReference<TimeSpan> reassertPeriod = new AtomicReference<>(LeaderElectionDefaults.DEFAULT_REASSERT_PERIOD);
+
     /// Leader pre-vote (#1748). Absent until [`#enablePreVote`]: without it a follower that loses the leader
     /// re-elects immediately, which is what local-election mode and the stubs that never wire a network need.
     private final AtomicReference<Option<LeaderPreVote>> preVote = new AtomicReference<>(Option.none());
@@ -284,7 +194,6 @@ public final class LeaderElectionContext {
     /// the fence reference. Updated only when a leader is actually adopted into `Led`.
     private final AtomicLong adoptedViewSequence = new AtomicLong(0);
     private final AtomicLong proposalEpoch = new AtomicLong(0);
-    private final AtomicLong quorumSequence = new AtomicLong(0);
 
     LeaderElectionContext(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
                           NodeId self,
@@ -306,10 +215,10 @@ public final class LeaderElectionContext {
              perRankDelay,
              proposalTimeout,
              stuckElectionThreshold,
-             DEFAULT_JITTER_SOURCE,
-             DEFAULT_RABIA_TERM_SUPPLIER,
-             DEFAULT_CONSENSUS_READY_SUPPLIER,
-             DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+             LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
+             LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+             LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+             LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Full-arity constructor that accepts an injectable [`DoubleSupplier`] jitter source — for
@@ -336,9 +245,9 @@ public final class LeaderElectionContext {
              proposalTimeout,
              stuckElectionThreshold,
              jitterSource,
-             DEFAULT_RABIA_TERM_SUPPLIER,
-             DEFAULT_CONSENSUS_READY_SUPPLIER,
-             DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+             LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
+             LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+             LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Full-arity constructor with jitter source and rabia-term supplier — uses the default
@@ -368,8 +277,8 @@ public final class LeaderElectionContext {
              stuckElectionThreshold,
              jitterSource,
              rabiaTermSupplier,
-             DEFAULT_CONSENSUS_READY_SUPPLIER,
-             DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+             LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
+             LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Constructor with rabia-term + consensus-readiness suppliers; defaults the KV-leader
@@ -401,7 +310,7 @@ public final class LeaderElectionContext {
              jitterSource,
              rabiaTermSupplier,
              consensusReadySupplier,
-             DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
+             LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
     /// Full-arity constructor with all injectable suppliers — production wiring (Aether's
@@ -441,14 +350,14 @@ public final class LeaderElectionContext {
              rabiaTermSupplier,
              consensusReadySupplier,
              currentLeaderFromKvSupplier,
-             DEFAULT_KV_SYNC_GRACE_DELAY);
+             LeaderElectionDefaults.DEFAULT_KV_SYNC_GRACE_DELAY);
     }
 
     /// Constructor adding the KvSync grace delay — the cold-boot self-proposal gate.
     /// Existing callers stay on the prior overload (which forwards
-    /// [`#DEFAULT_KV_SYNC_GRACE_DELAY`]); tests that need to drive the fall-through path
+    /// [`LeaderElectionDefaults#DEFAULT_KV_SYNC_GRACE_DELAY`]); tests that need to drive the fall-through path
     /// deterministically use this constructor with a short delay (e.g. 50ms). The peer
-    /// observation interval defaults to [`#DEFAULT_PEER_OBSERVATION_INTERVAL`]; tests that
+    /// observation interval defaults to [`LeaderElectionDefaults#DEFAULT_PEER_OBSERVATION_INTERVAL`]; tests that
     /// drive the observation path deterministically should call the next overload directly.
     LeaderElectionContext(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
                           NodeId self,
@@ -480,14 +389,14 @@ public final class LeaderElectionContext {
              consensusReadySupplier,
              currentLeaderFromKvSupplier,
              kvSyncGraceDelay,
-             DEFAULT_PEER_OBSERVATION_INTERVAL);
+             LeaderElectionDefaults.DEFAULT_PEER_OBSERVATION_INTERVAL);
     }
 
     /// Full-arity constructor adding the peer-observation interval — the independent
     /// observation cadence used by [`LeaderElectionState.Electing`] /
     /// [`LeaderElectionState.ReElecting`] to pull-check the KV-store leader without coupling
-    /// to the proposal lifecycle. Forwards [`#DEFAULT_LEADER_LEASE_CHECK_INTERVAL`] and the
-    /// lease-neutral [`#DEFAULT_LEADER_PING_FRESH_FN`] to the lease-aware overload below — callers
+    /// to the proposal lifecycle. Forwards [`LeaderElectionDefaults#DEFAULT_LEADER_LEASE_CHECK_INTERVAL`] and the
+    /// lease-neutral [`LeaderElectionDefaults#DEFAULT_LEADER_PING_FRESH_FN`] to the lease-aware overload below — callers
     /// that don't wire a leader-ping freshness signal keep the prior "stay in Led until NodeGone"
     /// behaviour. Tests that drive the observation path deterministically use this constructor with
     /// a short interval (e.g. 50ms).
@@ -523,14 +432,14 @@ public final class LeaderElectionContext {
              currentLeaderFromKvSupplier,
              kvSyncGraceDelay,
              peerObservationInterval,
-             DEFAULT_LEADER_LEASE_CHECK_INTERVAL,
-             DEFAULT_LEADER_PING_FRESH_FN);
+             LeaderElectionDefaults.DEFAULT_LEADER_LEASE_CHECK_INTERVAL,
+             LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
     }
 
     /// Full-arity constructor adding the leader-acting lease parameters — the lease-check cadence
     /// and the leader-ping freshness predicate consulted by [`LeaderElectionState.Led`]. A node in
     /// `Led(X)` where `X != self` re-checks `leaderPingFreshFn.test(X)` once per
-    /// `leaderLeaseCheckInterval`; [`#LEADER_SILENCE_THRESHOLD_INTERVALS`] consecutive silent
+    /// `leaderLeaseCheckInterval`; [`LeaderElectionDefaults#LEADER_SILENCE_THRESHOLD_INTERVALS`] consecutive silent
     /// checks dispatch a `LeaderSilent` → `ReElecting`. Production wiring (Aether's `AetherNode`)
     /// backs the predicate with the follower's observed leader-ping freshness
     /// (`ClusterSyncCollector`). Tests that drive the lease deterministically use this constructor
@@ -571,12 +480,12 @@ public final class LeaderElectionContext {
              peerObservationInterval,
              leaderLeaseCheckInterval,
              leaderPingFreshFn,
-             DEFAULT_LEADER_LEASE_WARMUP);
+             LeaderElectionDefaults.DEFAULT_LEADER_LEASE_WARMUP);
     }
 
     /// Full-arity constructor adding the lease tenure warm-up — the initial delay before the FIRST
     /// lease check fires after entering [`LeaderElectionState.Led`]. Defaults to
-    /// [`#DEFAULT_LEADER_LEASE_WARMUP`]; tests that drive the lease deterministically inject a
+    /// [`LeaderElectionDefaults#DEFAULT_LEADER_LEASE_WARMUP`]; tests that drive the lease deterministically inject a
     /// short warm-up (e.g. 30ms) so the lease can trip quickly without waiting the production 15s.
     LeaderElectionContext(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
                           NodeId self,
@@ -635,7 +544,8 @@ public final class LeaderElectionContext {
     }
 
     static TimeSpan proposalTimeoutFor(TimeSpan proposalRetryDelay) {
-        return TimeSpan.timeSpan(Math.max(proposalRetryDelay.millis() * 3L, DEFAULT_MIN_PROPOSAL_TIMEOUT.millis())).millis();
+        return TimeSpan.timeSpan(Math.max(proposalRetryDelay.millis() * 3L,
+                                          LeaderElectionDefaults.DEFAULT_MIN_PROPOSAL_TIMEOUT.millis())).millis();
     }
 
     // --- Configuration accessors ---
@@ -711,7 +621,7 @@ public final class LeaderElectionContext {
     }
 
     /// Grace window used by [`LeaderElectionState.AwaitingKvSync`]. Defaults to
-    /// [`#DEFAULT_KV_SYNC_GRACE_DELAY`]; tests inject shorter values to drive the timeout
+    /// [`LeaderElectionDefaults#DEFAULT_KV_SYNC_GRACE_DELAY`]; tests inject shorter values to drive the timeout
     /// fall-through deterministically.
     public TimeSpan kvSyncGraceDelay() {
         return kvSyncGraceDelay;
@@ -768,21 +678,21 @@ public final class LeaderElectionContext {
 
     /// Observation cadence for the independent peer-observation timer scheduled in
     /// [`LeaderElectionState.Electing`] / [`LeaderElectionState.ReElecting`]. Defaults to
-    /// [`#DEFAULT_PEER_OBSERVATION_INTERVAL`]; tests inject shorter values to drive the
+    /// [`LeaderElectionDefaults#DEFAULT_PEER_OBSERVATION_INTERVAL`]; tests inject shorter values to drive the
     /// observation path deterministically.
     public TimeSpan peerObservationInterval() {
         return peerObservationInterval;
     }
 
     /// Cadence for the leader-acting lease re-check in [`LeaderElectionState.Led`]. Defaults to
-    /// [`#DEFAULT_LEADER_LEASE_CHECK_INTERVAL`]; tests inject shorter values to drive the lease
+    /// [`LeaderElectionDefaults#DEFAULT_LEADER_LEASE_CHECK_INTERVAL`]; tests inject shorter values to drive the lease
     /// expiry deterministically.
     public TimeSpan leaderLeaseCheckInterval() {
         return leaderLeaseCheckInterval;
     }
 
     /// Tenure warm-up: initial delay before the FIRST lease check in [`LeaderElectionState.Led`].
-    /// Defaults to [`#DEFAULT_LEADER_LEASE_WARMUP`]; tests inject a short warm-up to drive the
+    /// Defaults to [`LeaderElectionDefaults#DEFAULT_LEADER_LEASE_WARMUP`]; tests inject a short warm-up to drive the
     /// lease deterministically without waiting the production 15s.
     public TimeSpan leaderLeaseWarmup() {
         return leaderLeaseWarmup;
@@ -791,8 +701,8 @@ public final class LeaderElectionContext {
     /// Predicate consulted by [`LeaderElectionState.Led`]'s lease timer: given the believed
     /// leader, returns `true` while its leader-stamped `ClusterSync` ping is still fresh. A node
     /// in `Led(X)` (X != self) that sees this return `false` for
-    /// [`#LEADER_SILENCE_THRESHOLD_INTERVALS`] consecutive checks dispatches a `LeaderSilent`.
-    /// Defaults to the lease-neutral [`#DEFAULT_LEADER_PING_FRESH_FN`].
+    /// [`LeaderElectionDefaults#LEADER_SILENCE_THRESHOLD_INTERVALS`] consecutive checks dispatches a `LeaderSilent`.
+    /// Defaults to the lease-neutral [`LeaderElectionDefaults#DEFAULT_LEADER_PING_FRESH_FN`].
     public Predicate<NodeId> leaderPingFreshFn() {
         return leaderPingFreshFn;
     }
@@ -885,20 +795,23 @@ public final class LeaderElectionContext {
 
     private void scheduleReassertion(Supplier<Option<TransportView>> view) {
         if (reassertionArmed.compareAndSet(false, true)) {
-            SharedScheduler.schedule(serialized(() -> reassert(view)), reassertPeriod.get());
+            nodeLifetime.schedule(new ViewReassertDue(view), reassertPeriod.get());
         }
     }
 
-    /// Disarms BEFORE it reads the transport, so a removal that lands after the read arms the next re-assertion. The
-    /// view goes through the FSM as a sequenced transport observation: the sequence fence admits it iff it is newer
-    /// than the stored view, and it never adds a node the transport does not list.
-    private void reassert(Supplier<Option<TransportView>> view) {
+    /// A11: the body of the view re-assertion, the step `ViewReassertDue` makes ([LeaderElectionState#handle], the one
+    /// site that dispatches it). Disarms BEFORE it reads the transport, so a removal that lands after the read arms the
+    /// next re-assertion. `view` is read now, on the drainer, so the step sees the transport's CURRENT view, not the view
+    /// at arm time. The view goes through the FSM as a sequenced transport observation: the sequence fence admits it iff
+    /// it is newer than the stored view, and it never adds a node the transport does not list.
+    @Contract
+    void reassertView(Supplier<Option<TransportView>> view) {
         reassertionArmed.set(false);
         view.get().onPresent(this::dispatchTransportView);
     }
 
     private void dispatchTransportView(TransportView view) {
-        submit(new ClusterFsmEvent.NodeAdded(self, view.topology(), view.sequence()));
+        nodeLifetime.dispatch(new ClusterFsmEvent.NodeAdded(self, view.topology(), view.sequence()));
     }
 
     private boolean applyTopology(List<NodeId> topology, long sequence) {
@@ -1087,10 +1000,6 @@ public final class LeaderElectionContext {
         return proposalEpoch.incrementAndGet();
     }
 
-    public AtomicLong quorumSequence() {
-        return quorumSequence;
-    }
-
     // --- Per-FSM state instances ---
     public LeaderElectionState.Dormant dormant() {
         return dormant;
@@ -1132,15 +1041,12 @@ public final class LeaderElectionContext {
         return stopped;
     }
 
-    public Fsm<LeaderElectionState, ClusterFsmEvent> fsm() {
-        return fsm;
-    }
-
-    /// #3587: run `task` in the node's one total order of leader-election events ([SerialExecutor#execute]). Every
-    /// `LeaderManager` entry point that reads or writes election state takes this path.
-    @Contract
-    public void serially(Runnable task) {
-        serial.execute(task);
+    /// The current state, read only (#3846, INV-E): public because reading changes nothing in the node's order. The FSM
+    /// itself is not exposed, because `Fsm#dispatch` reached from an async callback would enter the order without an
+    /// episode: a state moves the FSM only through the [EpisodeHandle] its own entry or request yielded
+    /// ([EpisodeHandle#dispatch]), which admits the event only while that episode is current.
+    public LeaderElectionState current() {
+        return fsm.current();
     }
 
     /// Test seam (#3605): the tasks queued in the node's serial executor and not yet started ([SerialExecutor#pendingForTest]).
@@ -1153,90 +1059,181 @@ public final class LeaderElectionContext {
         return confinementBreaches.get();
     }
 
-    /// #3587: `task` as a callback (a timer's, a listener's) that runs it in the node's one total order. The ONE path by
-    /// which a callback that runs off the drainer enters that order (#3605 round-3 ruling); a callback that dispatches
-    /// without it is refused by [#dispatchConfined] (round 4). Each `serialized(` site has a behaviour row in
-    /// `LeaderTimerSerialCensusTest`.
-    public Runnable serialized(Runnable task) {
-        return () -> serial.execute(task);
+    /// The one lifetime a missing entry is bound to ([#handleOver]): built and ended at class load, so every step
+    /// bound to it is refused at the [Fsm] start check (`!ENDED.isEnded()` is false) and `isCurrent()` is false.
+    private static final OwnerLifetime ENDED = endedLifetime();
+
+    private static OwnerLifetime endedLifetime() {
+        var lifetime = OwnerLifetime.ownerLifetime();
+
+        lifetime.end();
+
+        return lifetime;
     }
 
-    /// #3809: `task` as the tick of ONE episode of a state: [#serialized(Runnable)], and it runs only while `owner` is
-    /// still the FSM's current state. The episode is the state record's reference (`FsmState`: the reference identifies
-    /// the entry), so a tick whose timer fired before `owner` exited, and is queued behind the exit (and a re-entry that
-    /// allocated a new record), changes no state. GUARANTEE: a tick acts only on the episode that armed it. MECHANISM:
-    /// the check runs INSIDE the serial task, after every task queued ahead of the tick (the exit, the re-entry) ran, so
-    /// the read of the current state and the act on it are one task. ONE enforcer for every timer of a state record
-    /// (grace, poll, election, observation, lease, proposal timeout); `LeaderPreVote` keeps its own episode identity.
-    public Runnable serializedFor(LeaderElectionState owner, Runnable task) {
-        return serialized(() -> runIfCurrent(owner, task));
+    /// Whether `lifetime` is the lifetime of the Fsm's current entry and has not ended: the same test as the Fsm's start
+    /// check (`Fsm#isCurrent`), for an effect OUTSIDE the order ([EpisodeHandle#isCurrent]) that the start check cannot
+    /// cover. The entry's identity is compared, never a state object, so a record that is entered again is a different
+    /// episode.
+    private boolean isCurrentEntry(OwnerLifetime lifetime) {
+        return ! lifetime.isEnded() && Option.option(fsm.entered())
+                                             .map(Fsm.Entered::lifetime)
+                                             .filter(current -> current == lifetime)
+                                             .isPresent();
     }
 
-    private void runIfCurrent(LeaderElectionState owner, Runnable task) {
-        if (fsm.current() == owner) {
-            task.run();
-        } else {
-            log.debug("Dropping a tick of the exited {} episode: the FSM is in {}",
-                      owner.getClass().getSimpleName(),
-                      fsm.current().getClass().getSimpleName());
+    /// #3846 round 2, INV-E: the ONE way for FSM code to reach the serial executor, [Fsm#dispatch] from
+    /// outside the current dispatch frame, and the only value a state sends an event through. GUARANTEE: a call through
+    /// the handle takes effect only if its episode is still the current one when it runs; otherwise it is a no-op that the
+    /// Fsm reports as a stale step (`FsmObserver#onStaleStep`). MECHANISM: the handle is the
+    /// RECEIVER, never an argument, so a `null` cannot stand in for it; its constructor is private to this class, so code
+    /// of `leader.fsm` cannot build one; a state receives its own at entry ([LeaderElectionState#onEntered]) and keeps no
+    /// path to the executor or the Fsm besides it. Every event goes to the Fsm bound to the handle's origin
+    /// ([Fsm#dispatch(Option, Object)]): the Fsm's start check is the ONE liveness check of a dispatch, and it refuses a
+    /// step whose entry is no longer current. A handle holds only its origin: no entry's liveness is held in a second
+    /// value beside it.
+    public final class EpisodeHandle {
+        private final Option<OwnerLifetime> origin;
+
+        private EpisodeHandle(Option<OwnerLifetime> origin) {
+            this.origin = origin;
+        }
+
+        /// `event` after `delay`, as a step bound to this handle's origin, in the node's one total order: the [Fsm]
+        /// start check refuses it if the origin is no longer current when it runs.
+        /// @return the timer's future, for the owner to cancel on exit
+        public ScheduledFuture<?> schedule(ClusterFsmEvent event, TimeSpan delay) {
+            return SharedScheduler.schedule(() -> enqueue(event), delay);
+        }
+
+        /// `event` every `period`, as a step bound to this handle's origin, in the node's one total order: each firing is
+        /// one [#schedule]-shaped step, refused by the [Fsm] start check once the origin is no longer current.
+        /// @return the timer's future, for the owner to cancel on exit
+        public ScheduledFuture<?> scheduleAtFixedRate(ClusterFsmEvent event, TimeSpan period) {
+            return SharedScheduler.scheduleAtFixedRate(() -> enqueue(event), period);
+        }
+
+        /// As [#scheduleAtFixedRate(ClusterFsmEvent, TimeSpan)], with the first firing after `initialDelay`.
+        /// @return the timer's future, for the owner to cancel on exit
+        public ScheduledFuture<?> scheduleAtFixedRate(ClusterFsmEvent event, TimeSpan initialDelay, TimeSpan period) {
+            return SharedScheduler.scheduleAtFixedRate(() -> enqueue(event), initialDelay, period);
+        }
+
+        /// The event `toEvent` makes of `promise`'s result, as a step bound to this handle's origin, in the node's one
+        /// total order. The event is made on the completing thread; the step runs on the drainer.
+        @Contract
+        public <T> void onResult(Promise<T> promise, Fn1<ClusterFsmEvent, Result<T>> toEvent) {
+            promise.onResult(result -> enqueue(toEvent.apply(result)));
+        }
+
+        private void enqueue(ClusterFsmEvent event) {
+            serial.execute(() -> fsm.dispatch(origin, event));
+        }
+
+        /// #3846 INV-E: `event` into the FSM, in the node's one order, as a step bound to this handle's origin. The
+        /// receiver is the episode, never an argument: a state dispatches through the handle its own entry or request
+        /// yielded, so an event of a left episode is refused by the [Fsm] start check instead of reaching the state that
+        /// replaced it. A call from a thread that is not the drainer throws, as [#dispatchConfined] does.
+        @Contract
+        public void dispatch(ClusterFsmEvent event) {
+            dispatchConfined(origin, event);
+        }
+
+        /// Whether this handle's episode is current now: the check for an effect OUTSIDE the order (a proposal to the
+        /// consensus engine), which admission does not cover. Read it on the drainer, in the task that acts on it.
+        boolean isCurrent() {
+            return origin.fold(() -> true, LeaderElectionContext.this::isCurrentEntry);
         }
     }
 
-    /// As [#serialized(Runnable)] for a callback that receives a value (a promise completion's result or cause): the
-    /// value is captured on the completing thread and `callback` runs with it in the node's one total order.
-    public <T> Consumer<T> serialized(Consumer<T> callback) {
-        return value -> serial.execute(() -> callback.accept(value));
+    /// The handle of the entry whose lifetime the Fsm handed the entry hook; its origin is that lifetime. A missing
+    /// (`null`) lifetime is refused by [#handleOver]: the handle it yields is never live.
+    EpisodeHandle entryEpisode(OwnerLifetime lifetime) {
+        return handleOver(Option.option(lifetime).map(this::entryHandle));
     }
 
-    /// #3587: deliver `event` to the FSM in the node's one total order. Inside a task (a handler following up, a
-    /// callback already serialized) it is dispatched at once, as part of that task; from any other thread it is queued.
-    ///
-    /// Every leader event, a pushed commit and every view write alike, is delivered through here, so Passive's admission
-    /// check and its write are one task, atomic against every view write. Without it ("serial" dropped from `Fixed`) the
-    /// model splits the admission into `P_Check` and `P_Write` (`LeaderElectionState`), and the configs `interleave`,
-    /// `interleavelearns` and `interleavemono` fail; the Fixed twin `interleavefixed` passes with the same constants.
-    ///
-    /// ```tla LeaderAdmission:P_Push
-    /// \* Passive's one admission for a pushed commit (#3581), one atomic step with the fix "serial" (#3587, #3605).
-    /// P_Push(r) == /\ Fix("serial")
-    ///              /\ st = "passive"
-    ///              /\ PushStep(r)
-    ///              /\ IF Admits(r, "push", view)
-    ///                 THEN AdoptP(r) /\ suspect' = IF r[2] > adSeq THEN None ELSE suspect
-    ///                 ELSE UNCHANGED <<leader, adSeq, lastAd, suspect, taken>>
-    ///              /\ UNCHANGED <<st, view, vseq, kv, base, adm, env, hi, removed, cluster>>
-    /// ```
+    /// #3846 INV-E: the handle of the entry that `tx` was built for, for a handler to send its events through; its origin
+    /// is that entry's lifetime. A missing (`null`) request is refused by [#handleOver]. A request used outside its
+    /// dispatch frame throws at `tx.lifetime()` ([TransitionRequest#lifetime]) and yields nothing. The handle is dead once
+    /// its own transition leaves the entry, so a handler that keeps running after its transition dispatches nothing.
+    EpisodeHandle handlerEpisode(TransitionRequest<LeaderElectionState, ClusterFsmEvent> tx) {
+        return handleOver(Option.option(tx).map(request -> entryHandle(request.lifetime())));
+    }
+
+    private EpisodeHandle entryHandle(OwnerLifetime lifetime) {
+        return new EpisodeHandle(Option.some(lifetime));
+    }
+
+    /// A missing entry yields the handle that is never live and whose origin is the one ENDED lifetime.
+    private EpisodeHandle handleOver(Option<EpisodeHandle> built) {
+        return built.onEmpty(this::refuseNullIdentity)
+                    .or(this::neverHandle);
+    }
+
+    private EpisodeHandle neverHandle() {
+        return new EpisodeHandle(Option.some(ENDED));
+    }
+
     @Contract
-    public void submit(ClusterFsmEvent event) {
+    private void refuseNullIdentity() {
+        refusedNullIdentities.incrementAndGet();
+        log.error("Refused a missing episode identity: the handle built over it is never live");
+    }
+
+    @Contract
+    void refuseInbound(String operation) {
+        refusedInbound.incrementAndGet();
+        log.error("Refused inbound {}: this receiver was not granted, or the call is outside the node's order",
+                  operation);
+    }
+
+    @Contract
+    void submitInOrder(ClusterFsmEvent event) {
         if (serial.isConfined()) {
-            dispatchConfined(event);
+            dispatchConfined(Option.none(), event);
         } else {
-            serial.execute(() -> dispatchConfined(event));
+            serial.execute(() -> dispatchConfined(Option.none(), event));
         }
     }
 
-    /// #3605 round-4 ruling: the ONE FSM dispatch of leader code ([#submit], the stop, and `dispatchSelf` in the
-    /// states all go through it). GUARANTEE: no leader-code dispatch runs off the node's serial drainer; one that
+    /// Test seam (#3846 round 2): the missing identities and lifetimes [#handleOver] refused.
+    long refusedNullIdentitiesForTest() {
+        return refusedNullIdentities.get();
+    }
+
+    /// Test seam (#3846 round 2): the calls of a [LeaderInbound] that was not granted.
+    long refusedInboundForTest() {
+        return refusedInbound.get();
+    }
+
+    /// Test seam (#3846 A11): whether a view re-assertion is armed and has not run ([#reassertView] disarms it).
+    boolean reassertionArmedForTest() {
+        return reassertionArmed.get();
+    }
+
+    /// #3605 round-4 ruling: the ONE FSM dispatch of leader code. It is private (#3846): [LeaderInbound#submit], the stop and
+    /// [EpisodeHandle#dispatch] are its only callers, so no code of the package reaches it
+    /// without an episode or the inbound grant. GUARANTEE: no leader-code dispatch runs off the node's serial drainer; one that
     /// would is refused before it reaches the FSM. MECHANISM: the caller must be the drainer
     /// ([SerialExecutor#isConfined]); otherwise this logs the breach, counts it ([#confinementBreachesForTest]) and
     /// throws [IllegalStateException] naming the rule and the calling thread (its id, and its name when it has one:
     /// a virtual thread's name is empty). Confinement is enforced here, not counted in the source: an off-drainer
-    /// callback that dispatches without [#serialized] fails the first time it fires instead of racing the drainer. A
+    /// callback that dispatches off the drainer (not through a step or an inbound task) fails the first time it fires instead of racing the drainer. A
     /// refusal on a scheduler thread is logged by the scheduler and by Promise at WARN/ERROR without the rule context,
     /// so this ERROR line and the count are what carry the rule.
     @Contract
-    void dispatchConfined(ClusterFsmEvent event) {
+    private void dispatchConfined(Option<OwnerLifetime> origin, ClusterFsmEvent event) {
         if (!serial.isConfined()) {
             throw confinementBreach(event);
         }
 
-        fsm.dispatch(event);
+        fsm.dispatch(origin, event);
     }
 
     private IllegalStateException confinementBreach(ClusterFsmEvent event) {
         var message = "#3605 confinement rule: a leader FSM dispatch runs only on the node's serial drainer (a handler, "
-                    + "a ctx.serialized(...) callback, or a serially/submit task); refused " + event.getClass()
-                                                                                                    .getSimpleName()
+                    + "an episode-handle callback, or an inbound serially/submit task); refused " + event.getClass()
+                                                                                                         .getSimpleName()
                     + " dispatched from thread " + callingThread();
 
         confinementBreaches.incrementAndGet();
@@ -1255,31 +1252,12 @@ public final class LeaderElectionContext {
                : "#" + thread.threadId() + " '" + name + "'";
     }
 
-    /// #3587: the follow-up of the transition whose hook is running ([Fsm#followUp]): a hook never dispatches
-    /// (`FsmState`). The event is dispatched when the dispatch that ran the hook returns, after the transition's
-    /// observer callback, so it runs before the rest of that task and before any other event of the node. Every hook
-    /// runs inside a dispatch, and every dispatch inside a task, so the follow-up stays in the node's one order.
-    @Contract
-    public void followUp(ClusterFsmEvent event) {
-        fsm.followUp(event);
-    }
-
-    /// #3587: stop in order. GUARANTEE: no event reaches the FSM after the `Shutdown` task: every event submitted
-    /// before the stop is handled first, then `Shutdown`, then the executor rejects every later task
-    /// ([SerialExecutor#close]). It does NOT guarantee that `Shutdown` ran when this returns: called while another
-    /// thread drains, it queues the `Shutdown` task and returns before that task (and every event queued ahead of it)
-    /// has run ([SerialExecutor#execute] never waits). A caller that stops a collaborator right after this call may
-    /// still see election steps from the events queued ahead of `Shutdown`.
-    @Contract
-    public void stop() {
-        serial.execute(this::shutdownInOrder);
-    }
-
     /// The executor closes on every exit, a `Shutdown` dispatch that throws (a hook or a listener) included: otherwise
     /// the executor would stay open and keep running events after the stop.
-    private void shutdownInOrder() {
+    @Contract
+    void shutdownInOrder() {
         try {
-            dispatchConfined(new ClusterFsmEvent.Shutdown());
+            dispatchConfined(Option.none(), new ClusterFsmEvent.Shutdown());
         } finally {
             serial.close();
         }

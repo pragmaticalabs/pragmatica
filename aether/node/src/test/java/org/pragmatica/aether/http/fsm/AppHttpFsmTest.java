@@ -242,6 +242,30 @@ class AppHttpFsmTest {
         assertThat(routeReady.routes()).isSameAs(preSettledTable);
     }
 
+    /// #3846 D1: the transition action of Starting + H1Ready republishes `RouteTablePublished`, a dispatch made inside the
+    /// step. It is queued and runs after the target's hooks and the observer callback, so the observer sees Starting to
+    /// H1Only first, then H1Only to RouteReady, and the end state is RouteReady. Mutant: an in-step dispatch that runs at
+    /// once moves H1Only to RouteReady before the first transition's observer callback, and the order inverts.
+    @Test
+    void h1Ready_withARouteTable_observerSeesStartingToH1Only_beforeH1OnlyToRouteReady() {
+        var preSettledTable = preSettledRouteTable();
+        java.util.function.Supplier<RouteTable> routeSupplier = () -> preSettledTable;
+        var harness = newHarness(routeSupplier, () -> true);
+
+        harness.dispatch(new AppHttpEvents.StartRequested());
+        var afterStart = harness.transitions().size();
+        harness.dispatch(new AppHttpEvents.H1Ready(fakeHttpServer(8080)));
+
+        assertThat(harness.state()).isInstanceOf(AppHttpState.RouteReady.class);
+        var observed = harness.transitions().subList(afterStart, harness.transitions().size());
+
+        assertThat(observed).hasSize(2);
+        assertThat(observed.get(0).from()).isInstanceOf(AppHttpState.Starting.class);
+        assertThat(observed.get(0).to()).isInstanceOf(AppHttpState.H1Only.class);
+        assertThat(observed.get(1).from()).isInstanceOf(AppHttpState.H1Only.class);
+        assertThat(observed.get(1).to()).isInstanceOf(AppHttpState.RouteReady.class);
+    }
+
     @Test
     void h1Ready_coldStart_quorumNotEstablished_stopsAtH1OnlyAfterEmptyRepublish() {
         // When quorum is not yet established and routes are empty, the republish is a no-op:

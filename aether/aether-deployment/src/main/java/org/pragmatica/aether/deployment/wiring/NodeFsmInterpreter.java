@@ -18,10 +18,13 @@ import org.pragmatica.aether.deployment.node.machine.NodeFsm;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmModel;
+import org.pragmatica.aether.deployment.node.machine.RebuildSnapshot;
 import org.pragmatica.aether.deployment.node.machine.TimerId;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 
 
 /// The interpreter of the node FSM (phase-3 design 2, 3, 4): it steps inputs from one mailbox on one consumer thread and dispatches the
@@ -99,7 +102,7 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
         dispatch(transition.effects());
         parts.observer().stepped(FSM, inputName(input), System.nanoTime() - started);
 
-        return Unit.unit();
+        return stepCommitted(model.active());
     }
 
     @Override
@@ -109,11 +112,15 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
                : enter(reconcile);
     }
 
+    private KvSnapshotter.Cut<RebuildSnapshot> snapshotCut() {
+        return parts.snapshotter()
+                    .nodeSnapshot(parts.fsm().config().self(),
+                                  parts.tokenOf()::applyAsLong,
+                                  parts.loaded().get());
+    }
+
     private Unit enter(boolean reconcile) {
-        var cut = parts.snapshotter()
-                       .nodeSnapshot(parts.fsm().config().self(),
-                                     parts.tokenOf()::applyAsLong,
-                                     parts.loaded().get());
+        var cut = snapshotCut();
 
         snapshotTakenAt(cut.revision());
 
@@ -149,6 +156,48 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
     Promise<Unit> drained() {
         return parts.localOps()
                     .idle();
+    }
+
+    /// #3886: the operator event of a failed item (a catalogued warning through the same sink as the FSM's own `Warn`s).
+    @Override
+    Unit stepFailed(String input, Cause cause) {
+        parts.sink()
+             .accept(new NodeFsmEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
+                                            FSM,
+                                            "the " + input
+                                           + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+
+        return Unit.unit();
+    }
+
+    /// #3886: the node FSM's re-derivation is a transition of its own, `Rederive`: a fresh snapshot of the committed store replaces the Active model
+    /// in place (a new incarnation, chains and writes dropped, every own pair reconciled) with no quorum event, so no serving slice is suspended or
+    /// unpublished and no quorum metric is counted (R1, invariant N). Dormant holds nothing latched, and its entry is the level-heal driver's: it
+    /// re-derives nothing. Reports nothing either way (R4): the episode closes on a later successful step.
+    @Override
+    Unit rederive() {
+        return model.active()
+               ? rederivedSilently()
+               : Unit.unit();
+    }
+
+    private Unit rederivedSilently() {
+        var cut = snapshotCut();
+
+        snapshotTakenAt(cut.revision());
+
+        return step(new NodeFsmInput.Rederive(cut.snapshot()));
+    }
+
+    /// R4 (#3886): the episode closed, a step succeeded after the model was re-derived.
+    @Override
+    Unit episodeClosed() {
+        parts.sink()
+             .accept(new NodeFsmEffect.WarnResolved(OperatorWarningCode.DEPLOYMENT_FSM_STEP_RECOVERED.code(),
+                                                    FSM,
+                                                    "the model was re-derived from the committed store and a later step succeeded"));
+
+        return Unit.unit();
     }
 
     // -- effects -----------------------------------------------------------------------------------------------------

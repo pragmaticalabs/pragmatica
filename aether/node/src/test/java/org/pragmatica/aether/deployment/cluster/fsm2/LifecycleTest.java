@@ -111,6 +111,23 @@ class LifecycleTest {
         assertThat(schedules).hasSize(2);
     }
 
+    // #3886: the recovery of a failed step is a Rebuild while Active (FsmRuntime.handle -> ClusterFsmInterpreter#rederive). `DepartureFlow#rereadLater` and
+    // `Outbox#retryLater` read `timers.contains` to decide whether to arm a timer, and the Rebuild cancels every timer of the old model: an entry carried
+    // across would be an armed timer that no longer exists, and it would suppress the re-arm for good.
+    // Red when: the model a Rebuild builds while Active keeps an armed-timer entry of the old model.
+    @Test
+    void rebuildWhileActive_carriesNoArmedTimerOfTheOldModel() {
+        var h = active();
+        var stale = TimerId.timerId(TimerId.Kind.RECONCILE, "write-failed");
+
+        h.model().timers = h.model().timers.add(stale);
+        h.deliver(new ClusterInput.Rebuild(h.snapshot()));
+
+        assertThat(h.model().timers.toList()).as("only the new incarnation's own timers")
+                                             .containsExactlyInAnyOrder(TimerId.timerId(TimerId.Kind.POST_ACTIVATION),
+                                                                        TimerId.timerId(TimerId.Kind.TICK));
+    }
+
     // NT-91
     // Red when: when the committed leader is another node, the FSM resubmits anything, or does not enter WitnessStale.
     @Test

@@ -49,7 +49,7 @@ class LeaderElectionContextTest {
                                               LONG,
                                               LONG,
                                               LONG,
-                                              LeaderElectionContext.DEFAULT_STUCK_ELECTION_THRESHOLD);
+                                              LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD);
         return holder[0].dormant();
     }
 
