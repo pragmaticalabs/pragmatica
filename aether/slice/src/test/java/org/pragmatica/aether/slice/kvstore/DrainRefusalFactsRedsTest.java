@@ -16,6 +16,9 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.EndCause;
+import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
@@ -23,11 +26,15 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// Verifier probe v3413int4 (lane 1): each `probe_*` asserts what the rulings (G39.2a/G40, G41, G41.1) require; each `control_*` asserts the
-/// head's behaviour on the neighbouring input, so a red probe beside a green control is the finding, not a broken fixture.
-class DrainLedgerVerifierProbeTest {
+/// #3413 G44 lane A (reds first): refusal facts (a dead life, an ended attempt) are monotone values per target. Each `probe_*` asserts what the rulings
+/// (G39.2a/G40, G41, G41.1, G44) require and is RED on the head until lane B; each `control_*` asserts the head's behaviour on the neighbouring input, so a
+/// red probe beside a green control is the finding, not a broken fixture. The first four probes are the verifier's (v3413int4, F1, F2, F5, F6); the
+/// `probe_admits_*` and `probe_supersede_*` ones are the monotonicity inputs of G44 (a hand-built step that lowers a dead life or drops an ended attempt)
+/// and site W5 of s57/facts-i3413-g44a.md.
+class DrainRefusalFactsRedsTest {
     private static final NodeId A = NodeId.nodeId("core-3").unwrap();
     private static final long TOKEN = 11L;
+    private static final long OTHER_TOKEN = 12L;
     private static final Budget NO_BUDGET = Budget.budget(Set.of(), Set.of());
 
     private static AcceptId fresh() {
@@ -127,5 +134,77 @@ class DrainLedgerVerifierProbeTest {
         var completed = produce(Option.some(life3), Input.Settled.settled(A, TOKEN));
         assertThat(answerOf(Option.some(completed), acceptAt(2L))).as("ACCEPT of dead life 2 after life 3's COMPLETED end")
                                                                   .isInstanceOf(Refusal.TargetGone.class);
+    }
+
+    /// G44 (W5 of the facts file): a superseding ACCEPT writes its SUPERSEDED end through the one end slot, so it erases the dead life recorded there.
+    /// DEAD of life 2 records TERMINATED@2; an entry of life 3 opens, and an ACCEPT of life 3 with another known token supersedes it. Ruled (G44: no
+    /// transition lowers or drops a refusal fact): an ACCEPT of the dead life 2 is still TargetGone.
+    @Test
+    void probe_supersede_eraseTheDeadLife_acceptOfTheDeadLife_isTargetGone() {
+        var dead = produce(Option.some(produce(Option.none(), acceptAt(2L))), Input.Gone.gone(A, 2L));
+        var life3 = produce(Option.some(dead), acceptAt(3L));
+        var superseded = produce(Option.some(life3), Input.Accept.accept(A, OTHER_TOKEN, Origin.OPERATOR, fresh(), TargetRole.WORKER, NO_BUDGET, Floor.none(), 3L));
+        assertThat(answerOf(Option.some(superseded), acceptAt(2L))).as("ACCEPT of dead life 2 after an ACCEPT of life 3 superseded the entry of life 3")
+                                                                   .isInstanceOf(Refusal.TargetGone.class);
+    }
+
+    /// Control: the supersede itself is what the head does (one entry of the new token, the old one ended SUPERSEDED), so the probe above fails on the
+    /// dead life and not on a fixture that never superseded.
+    @Test
+    void control_supersede_replacesTheUnstartedEntry() {
+        var life3 = produce(Option.none(), acceptAt(3L));
+        var superseded = produce(Option.some(life3), Input.Accept.accept(A, OTHER_TOKEN, Origin.OPERATOR, fresh(), TargetRole.WORKER, NO_BUDGET, Floor.none(), 3L));
+        assertThat(superseded.queue()).hasSize(1);
+        assertThat(superseded.queue().getFirst().processToken()).isEqualTo(OTHER_TOKEN);
+        assertThat(superseded.ends()).extracting(DrainEnd::cause).containsExactly(EndCause.SUPERSEDED);
+    }
+
+    /// G44 (mono, dead life dropped): P holds the dead life 5 of the node (TERMINATED@5) and an open entry of life 6; N ends that entry COMPLETED, which
+    /// replaces the end slot, so the node's highest dead life is gone. Ruled: the one admission function refuses a step that drops a dead life.
+    @Test
+    void probe_admits_refusesDroppingADeadLife() {
+        var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(terminated(fresh(), 5L, true)));
+        var next = DrainLedger.drainLedger(List.of(), List.of(endOf(previous.queue().getFirst(), EndCause.COMPLETED, true, 6L)));
+        assertThat(next.admits(previous)).as("TERMINATED@5 replaced by a COMPLETED end of life 6").isFalse();
+    }
+
+    /// G44 (mono, dead life lowered): P holds TERMINATED@5 and an open unstarted entry of life 3; N ends that entry TERMINATED@4 (a terminal fact of life
+    /// 4 is at or above the entry's, so the entry-closing rule admits it), which lowers the node's highest dead life from 5 to 4.
+    @Test
+    void probe_admits_refusesLoweringADeadLife() {
+        var previous = DrainLedger.drainLedger(List.of(entryOf(3L, false)), List.of(terminated(fresh(), 5L, true)));
+        var next = DrainLedger.drainLedger(List.of(), List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, false, 4L)));
+        assertThat(next.admits(previous)).as("highest dead life 5 lowered to 4").isFalse();
+    }
+
+    /// Control for the two above: the same step with the dead life RAISED (TERMINATED@6 over TERMINATED@5) is admitted at the head and stays admitted.
+    @Test
+    void control_admits_acceptsRaisingTheDeadLife() {
+        var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(terminated(fresh(), 5L, true)));
+        var next = DrainLedger.drainLedger(List.of(), List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, true, 6L)));
+        assertThat(next.admits(previous)).as("highest dead life 5 raised to 6").isTrue();
+    }
+
+    /// G44 (mono, ended attempt dropped): P holds the marker of attempt a1; N holds only the marker of a second attempt a2 of the same target, which
+    /// replaces it. Ruled: the attempts ended for a target only grow, so the step is refused.
+    @Test
+    void probe_admits_refusesDroppingAnEndedAttempt() {
+        var first = EndedAttempt.endedAttempt(A, fresh());
+        var second = EndedAttempt.endedAttempt(A, fresh());
+        var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(first));
+        var next = DrainLedger.drainLedger(List.of(), List.of(), List.of(second));
+        assertThat(next.admits(previous)).as("marker of a1 replaced by the marker of a2").isFalse();
+    }
+
+    private static OpenDrain entryOf(long life, boolean started) {
+        return OpenDrain.openDrain(A, fresh(), TOKEN, Origin.OPERATOR, started, Option.none(), life);
+    }
+
+    private static DrainEnd terminated(AcceptId id, long life, boolean authorized) {
+        return DrainEnd.drainEnd(A, id, TOKEN, EndCause.TERMINATED, authorized, life);
+    }
+
+    private static DrainEnd endOf(OpenDrain entry, EndCause cause, boolean authorized, long life) {
+        return DrainEnd.drainEnd(entry.target(), entry.acceptId(), entry.processToken(), cause, authorized, life);
     }
 }

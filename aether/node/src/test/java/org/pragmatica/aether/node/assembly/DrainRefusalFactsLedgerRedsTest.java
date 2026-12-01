@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node.assembly;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+
+import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
+import org.pragmatica.aether.deployment.cluster.DrainReason;
+import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
+import org.pragmatica.aether.environment.AutoHealConfig;
+import org.pragmatica.aether.metrics.DrainPin;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.topology.TopologyConfig;
+import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.net.tcp.NodeAddress;
+
+import org.awaitility.core.ConditionTimeoutException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
+import static org.pragmatica.consensus.NodeId.nodeId;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+/// #3413 G44 lane A (reds first), the two inputs that need the production writer, registry and topology manager (the ledger-level ones are in
+/// `DrainRefusalFactsRedsTest`). Refusal facts are LEVEL, not edge (G44): F3 a target that is DEAD when a leader activates ends its open entry
+/// although no new DEAD edge reaches the new leader (the edge reached the old leader's writer with no authority, `NotActive`, and was swallowed);
+/// F4 the registry pin of a ledger entry is the ENTRY's life, never the node's current one. Driven in PRODUCTION ORDER over the one
+/// [LedgerIssuerHarness] ledger, as `DrainLeaderChangeRedsTest` is. Each red names its input; each control differs only by it.
+class DrainRefusalFactsLedgerRedsTest {
+    private static final NodeId SELF = nodeId("node-self").unwrap();
+    private static final NodeId TARGET = nodeId("node-d").unwrap();
+    private static final long TOKEN = 7L;
+    private static final Duration LONG_ENOUGH = Duration.ofSeconds(8);
+
+    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final AtomicReference<Option<LeaderValue>> oldAuthority = new AtomicReference<>(Option.some(LedgerIssuerHarness.LEADER));
+    private ClusterTopologyManager oldLeader;
+    private ClusterTopologyManager nextLeader;
+    private DrainLedgerWriter oldWriter;
+    private long targetLife;
+    private final AcceptId entryId = AcceptId.acceptId(UUID.randomUUID());
+
+    @AfterEach
+    void tearDown() {
+        if (oldLeader != null) {
+            oldLeader.deactivate();
+        }
+
+        if (nextLeader != null) {
+            nextLeader.deactivate();
+        }
+    }
+
+    /// F3 red when: the target dies while the old leader has lost its authority (the DEAD edge reaches its writer as `NotActive` and is dropped), and
+    /// the next leader activates over a target that is already DEAD with its entry open: no DEAD edge will reach it again. The terminal fact is a
+    /// level, so the activation must re-derive it from membership and end the entry (G44).
+    @Test
+    void probe_f3_leaderChangeWhileTheTargetIsDead_theNextLeaderEndsTheEntry() {
+        openedUnderTheOldLeader();
+        killedThenTargetDies();
+        nextLeader = leaderOf();
+
+        assertThat(queueTargets(h.ledger())).as("instrument: the entry is open when the next leader activates").containsExactly(TARGET);
+        assertThat(within(LONG_ENOUGH,
+                          () -> queueTargets(h.ledger()).isEmpty())).as("F3 (G44): the target is DEAD at the activation and its entry must end; ledger still holds "
+                                                                       + queueTargets(h.ledger()) + " after " + LONG_ENOUGH)
+                  .isTrue();
+    }
+
+    /// Control: the same death and the same next leader, with the DEAD edge delivered to the next leader's writer (what a leader that saw the edge
+    /// does today): the terminal fact ends the entry. Green before and after the fix.
+    @Test
+    void control_f3_theDeadEdgeReachesTheNextLeader_theEntryEnds() {
+        openedUnderTheOldLeader();
+        killedThenTargetDies();
+        nextLeader = leaderOf();
+        writerOf(() -> Option.some(LedgerIssuerHarness.LEADER)).clearEndedLife(TARGET, targetLife);
+
+        assertThat(within(LONG_ENOUGH,
+                          () -> queueTargets(h.ledger()).isEmpty())).as("control: the DEAD edge ended the entry, ledger holds " + queueTargets(h.ledger())).isTrue();
+    }
+
+    /// F4 red when: the ledger holds the entry of life L of A (committed under an earlier registry state), A is now at life L+1, and a replay of the
+    /// entry's own ACCEPT is answered, so the writer mirrors the entry onto the registry. The pin must record the ENTRY's life L (G41.1: registry and
+    /// ledger read the same (node, life)), not A's current life.
+    @Test
+    void probe_f4_mirrorOfAnEntryOfLifeL_pinsLifeL_whileTheNodeIsAtLifePlusOne() {
+        var life = entryOfTheCurrentLifeWithNoPin();
+
+        h.fsm.onSwimHealthy(A, life + 1);
+        assertThat(h.registry.incarnationOf(A)).as("instrument: A is now at life L+1").isEqualTo(life + 1);
+        assertThat(replayOfTheEntrysAccept().await(BOUND).isSuccess()).as("instrument: the replay was answered").isTrue();
+
+        assertThat(pinLife()).as("F4 (G44): the mirrored pin of the entry of life " + life + " carries the node's current life").isEqualTo(life);
+    }
+
+    /// Control: the same entry and replay while A is still at life L: the pin carries L. Green before and after the fix.
+    @Test
+    void control_f4_mirrorOfAnEntryOfLifeL_pinsLifeL_whileTheNodeIsAtLifeL() {
+        var life = entryOfTheCurrentLifeWithNoPin();
+
+        assertThat(replayOfTheEntrysAccept().await(BOUND).isSuccess()).as("instrument: the replay was answered").isTrue();
+
+        assertThat(pinLife()).as("control: the pin of the entry of life " + life).isEqualTo(life);
+    }
+
+    /// A is admitted at its first life, the ledger holds a MANAGER entry of that life (committed directly), and the registry holds no pin of A.
+    private long entryOfTheCurrentLifeWithNoPin() {
+        h.admitted(A, TOKEN);
+        var life = h.registry.incarnationOf(A);
+
+        assertThat(life).as("instrument: A has a life").isPositive();
+        assertThat(h.commit(Option.none(), ledgerOf(OpenDrain.openDrain(A, entryId, TOKEN, Origin.MANAGER, false, Option.none(), life))))
+                .as("instrument: the entry committed").isTrue();
+        assertThat(h.registry.pinOf(A).isPresent()).as("instrument: no pin of A yet").isFalse();
+
+        return life;
+    }
+
+    private Promise<Unit> replayOfTheEntrysAccept() {
+        return h.writer().accept(A,
+                                 Origin.MANAGER,
+                                 entryId,
+                                 TargetRole.WORKER,
+                                 () -> Budget.budget(Set.of(A, B, C), Set.of(A, B, C)),
+                                 Floor::none);
+    }
+
+    private long pinLife() {
+        return h.registry.pinOf(A).map(DrainPin::incarnation).or(-1L);
+    }
+
+    private void openedUnderTheOldLeader() {
+        h.admitted(TARGET, TOKEN);
+        targetLife = h.registry.incarnationOf(TARGET);
+        oldWriter = writerOf(oldAuthority::get);
+        oldLeader = manager(h.topologyDrainsOver(oldWriter));
+        activate(oldLeader);
+        assertThat(oldLeader.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND).isSuccess()).as("instrument: the manager's ACCEPT committed").isTrue();
+        assertThat(queueTargets(h.ledger())).as("instrument: the entry is open").containsExactly(TARGET);
+    }
+
+    /// The old leader loses its authority and is deactivated; the target then dies, and the edge reaches the old leader's writer, which holds no
+    /// authority (the production edge listener, [DrainAssembly#clearOperatorDrainOnDeath]).
+    private void killedThenTargetDies() {
+        oldAuthority.set(Option.none());
+        oldLeader.deactivate();
+        h.fsm.onTransition(record -> DrainAssembly.clearOperatorDrainOnDeath(oldWriter, record));
+        h.fsm.onSwimDeparted(TARGET, targetLife);
+        assertThat(h.fsm.memberStates()).as("instrument: the target is DEAD").containsEntry(TARGET, "Dead");
+        assertThat(queueTargets(h.ledger())).as("instrument: the edge ended nothing (no authority)").containsExactly(TARGET);
+    }
+
+    private ClusterTopologyManager leaderOf() {
+        var manager = manager(h.topologyDrainsOver(writerOf(() -> Option.some(LedgerIssuerHarness.LEADER))));
+
+        activate(manager);
+
+        return manager;
+    }
+
+    private void activate(ClusterTopologyManager manager) {
+        manager.setRetirementRefusal(_ -> Option.none());
+        manager.setDrainLedgerReader(h::ledger);
+        manager.activate();
+    }
+
+    private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority) {
+        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry);
+    }
+
+    private static boolean within(Duration window, BooleanSupplier condition) {
+        try {
+            await().atMost(window).until(condition::getAsBoolean);
+
+            return true;
+        } catch (ConditionTimeoutException _) {
+            return false;
+        }
+    }
+
+    private ClusterTopologyManager manager(TopologyDrains drains) {
+        var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
+        var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(), NodeAddress.nodeAddress("localhost", 5001).unwrap());
+        var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
+        var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
+        var observer = TopologyObserver.topologyObserver(config, DrainEntryOwnershipTest.quietRouter(), snapshots).unwrap();
+        var liveness = MembershipLiveness.membershipLiveness(Set::of, Set::of, _ -> false, _ -> false, Set::of, () -> 5, _ -> Option.none());
+
+        return ClusterTopologyManager.clusterTopologyManager(observer,
+                                                             new DrainEntryOwnershipTest.SwitchableLifecycle(new AtomicBoolean(false)),
+                                                             AutoHealConfig.DEFAULT,
+                                                             DeploymentMap.deploymentMap(),
+                                                             snapshots,
+                                                             DrainEntryOwnershipTest::clusterConfig,
+                                                             _ -> Promise.success(List.of()),
+                                                             () -> ClusterPhase.NORMAL,
+                                                             drains.sink(_ -> {}),
+                                                             drains::clear,
+                                                             Option::none,
+                                                             liveness);
+    }
+}
