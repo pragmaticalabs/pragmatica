@@ -2887,6 +2887,7 @@ public interface AetherNode extends ManageableNode {
                                                                  identityRefusedExit);
 
         sliceRowsRef.set(deploymentWiring.sliceRows());
+        AssemblyObserver.sliceRows(sliceRowsRef);
         // #1564 / #1617 (R10): deploy warnings are raised through this node's operator-warning sink.
         var blueprintService = BlueprintService.blueprintService(clusterNode,
                                                                  kvStore,
