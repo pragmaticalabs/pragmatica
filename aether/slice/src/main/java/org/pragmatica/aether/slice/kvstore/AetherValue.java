@@ -46,6 +46,7 @@ import org.pragmatica.cluster.state.kvstore.OwnerFenced;
 import org.pragmatica.cluster.state.kvstore.ScopedMonotonic;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorized;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthority;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
@@ -1810,7 +1811,7 @@ public sealed interface AetherValue {
     /// INV-L2, enforced by the compact constructor so that no writer and no decoding replica can hold a ledger that breaks it: a target is named
     /// at most once in `queue`, at most once in `ends`, and only the head may be `started`. The constructor throws on a violation (a construction
     /// invariant of a value type, ruled in the #3413 design): the one transition function checks before it constructs, so it never triggers it.
-    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends) implements AetherValue, LeaderAuthorized {
+    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends) implements AetherValue, LeaderAuthorized, TransitionFenced {
         @SuppressWarnings("JBCT-EX-01") public DrainLedger {
             queue = List.copyOf(queue);
             ends = List.copyOf(ends);
@@ -1830,6 +1831,85 @@ public sealed interface AetherValue {
         public static Result<DrainLedgerTransitions.Transition> apply(Option<DrainLedger> expected,
                                                                       DrainLedgerTransitions.Input input) {
             return DrainLedgerTransitions.apply(expected, input);
+        }
+
+        /// #3413 P5c, G36: the ledger a first write steps from.
+        private static final DrainLedger EMPTY = new DrainLedger(List.of(), List.of());
+
+        /// #3413 P5c, G36: [#admits] over the committed ledger, or over the empty one when none is committed. A committed value of another
+        /// type cannot sit under the ledger's key (the key is typed to it), so it is read as no ledger.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return admits(committed.filter(DrainLedger.class::isInstance).map(DrainLedger.class::cast).or(EMPTY));
+        }
+
+        /// #3413 P5c, G36: the ONE admission function. This ledger N is a legal step from `previous` P (the empty ledger for a first write) iff
+        /// (1) every entry of P, by identity (target, acceptId), either stays in N's queue without losing `started`, or has left and has a
+        /// new end naming that identity (INV-L2 admits at most one per target) whose (started, cause, authorized) is a row of [DrainEndTable#ADMISSIBLE]; (2) no end of P is
+        /// removed or changed, except that a target's new end replaces its earlier one (INV-L2 allows one end per target); (3) every new end
+        /// closes an entry of P that has left. A first write therefore carries no ends.
+        public boolean admits(DrainLedger previous) {
+            var added = ends.stream().filter(end -> !previous.ends.contains(end)).toList();
+
+            return previous.queue.stream()
+                                 .allMatch(entry -> stepsLegally(entry, added))
+                   && previous.ends.stream()
+                                   .allMatch(end -> keepsOrReplaces(end, added))
+                   && added.stream()
+                           .allMatch(end -> closesLeaver(end, previous));
+        }
+
+        private boolean stepsLegally(OpenDrain entry, List<DrainEnd> added) {
+            return holds(entry)
+                   ? !unstarts(entry)
+                   : endedLegally(entry, added);
+        }
+
+        private boolean holds(OpenDrain entry) {
+            return queue.stream()
+                        .anyMatch(held -> sameEntry(held, entry));
+        }
+
+        private boolean unstarts(OpenDrain entry) {
+            return entry.started()
+                   && queue.stream()
+                           .anyMatch(held -> sameEntry(held, entry) && !held.started());
+        }
+
+        private static boolean endedLegally(OpenDrain entry, List<DrainEnd> added) {
+            return added.stream()
+                        .anyMatch(end -> names(end, entry) && DrainEndTable.ADMISSIBLE.contains(DrainEndTable.Step.step(entry.started(),
+                                                                                                                        end.cause(),
+                                                                                                                        end.authorized())));
+        }
+
+        private boolean keepsOrReplaces(DrainEnd end, List<DrainEnd> added) {
+            return ends.contains(end) || added.stream()
+                                              .anyMatch(next -> next.target()
+                                                                    .equals(end.target()));
+        }
+
+        private boolean closesLeaver(DrainEnd end, DrainLedger previous) {
+            return previous.queue.stream()
+                                 .anyMatch(entry -> names(end, entry) && !holds(entry));
+        }
+
+        private static boolean sameEntry(OpenDrain left, OpenDrain right) {
+            return left.target()
+                       .equals(right.target()) && left.acceptId()
+                                                      .equals(right.acceptId());
+        }
+
+        private static boolean names(DrainEnd end, OpenDrain entry) {
+            return end.target()
+                      .equals(entry.target()) && end.acceptId()
+                                                    .equals(entry.acceptId());
+        }
+
+        /// #3413 P5c, G32: a ledger with an open entry is not removable, because every open entry would leave without an end.
+        @Override
+        public boolean admitsRemoval() {
+            return queue.isEmpty();
         }
 
         @SuppressWarnings("JBCT-EX-01")

@@ -739,9 +739,15 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                && mutation.replacement()
                           .fold(() -> !(mutation.key() instanceof RestoreAuthorityKey)
                                       && !(storage.get(mutation.key()) instanceof OwnerFenced<?, ?>)
+                                      && !removalBarred(mutation.key())
                                       && leaderMayRemove(mutation),
                                 value -> !staleWrite(mutation.key(),
                                                      value));
+    }
+
+    /// #3413 P5c (G32): the removal of a [TransitionFenced] value its own [TransitionFenced#admitsRemoval] bars; see that type.
+    private boolean removalBarred(K key) {
+        return storage.get(key) instanceof TransitionFenced committed && !committed.admitsRemoval();
     }
 
     /// A leader transaction's removal of a key that no [OwnerFenced] value or [RestoreAuthorityKey] bars: admitted for a [LeaderAuthorized] value or a
@@ -867,7 +873,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                : Option.none();
     }
 
-    /// The ten arms of [#staleWrite] that have no kind of their own.
+    /// The eleven arms of [#staleWrite] that have no kind of their own.
     private boolean otherArmRefuses(K key, Object incoming) {
         return dropsOwnerFence(key, incoming) || dropsLeaderAuthorization(key, incoming) || staleSuccessorWrite(key,
                                                                                                                 incoming) || regressiveWatermarkWrite(key,
@@ -877,7 +883,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                                                                                                                                                                                             incoming) || writesUnheld(key,
                                                                                                                                                                                                                                                                       incoming) || homelessRestoreAuthority(key,
                                                                                                                                                                                                                                                                                                             incoming) || unadmittedRestoreAuthority(key,
-                                                                                                                                                                                                                                                                                                                                                    incoming);
+                                                                                                                                                                                                                                                                                                                                                    incoming) || skipsAnIllegalStep(key,
+                                                                                                                                                                                                                                                                                                                                                                                    incoming);
     }
 
     /// Row 1 of [#putRefusal]: a [LeaderAuthorized] incoming or committed value, a [RestoreAuthorityKey], [LeaderAuthorizedKey] or [RetiredWithUnit] key. A plain
@@ -930,6 +937,11 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private static boolean heldBy(Object committed, String token) {
         return committed instanceof HolderFenced stored && stored.fenceHolder()
                                                                  .equals(token);
+    }
+
+    /// #3413 P5c (G10, G32, G36): a [TransitionFenced] write that is no legal step from the committed value, or from none; see that type.
+    private boolean skipsAnIllegalStep(K key, Object incoming) {
+        return incoming instanceof TransitionFenced in && !in.admitsFrom(Option.<Object> option(storage.get(key)));
     }
 
     /// #1278: a write that would replace the committed non-zero life of an [IncarnationFenced] value; see that type.
