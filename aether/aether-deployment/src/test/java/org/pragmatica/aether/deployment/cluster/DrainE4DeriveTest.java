@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.cluster;
+
+import org.pragmatica.aether.environment.InstanceStatus;
+import org.pragmatica.aether.environment.SourceName;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.deployment.cluster.DrainE4World.A;
+import static org.pragmatica.aether.deployment.cluster.DrainE4World.ID;
+import static org.pragmatica.aether.deployment.cluster.DrainE4World.KIND;
+import static org.pragmatica.aether.deployment.cluster.DrainE4World.T0;
+
+/// E4-1, the key derivation (#3413 P13a, lane A): `derive(t)` is total and yields `none`, with ZERO reads made, unless every clause holds. Reds:
+/// T2 (token 0), T3 (tenure 0), R15 rows 8, 9, 10 (a)/(b), 20, and the size red of E4-8.
+/// Source of every row: design-3413/frozen/E4-redesign-r2 memo :183-260 and redesign-r5 :756-781.
+class DrainE4DeriveTest {
+
+    private DrainE4World world;
+
+    @BeforeEach
+    void setUp() {
+        world = DrainE4World.drainE4World();
+    }
+
+    @AfterEach
+    void tearDown() {
+        world.ctm().deactivate();
+    }
+
+    // ---- control: a valid started head derives a key ----
+
+    @Test
+    void deriveKey_validStartedEntry_yieldsTheFiveComponentKey() {
+        world.activate();
+        world.startedHead(T0, KIND, ID);
+
+        var key = world.ctm().deriveKey(A);
+
+        assertThat(key.isPresent()).as("the control: a started entry with a token, a pair, a committed source and its kind derives").isTrue();
+        key.onPresent(k -> assertThat(k).isEqualTo(new ClusterTopologyManagerRecord.E4Key(world.ctm().drainTenure(),
+                                                                                           T0,
+                                                                                           SourceName.DEFAULT,
+                                                                                           KIND,
+                                                                                           ID)));
+        assertThat(world.reads()).as("deriving reads nothing").isEmpty();
+    }
+
+    // ---- the entry is the target's own ----
+
+    @Test
+    void deriveKey_aStartedEntryOfAnotherNodeAheadOfTheTarget_noneForTheTarget() {
+        world.activate();
+        world.otherStartedHeadAheadOfA(DrainE4World.B);
+
+        assertThat(world.ctm().deriveKey(DrainE4World.B).isPresent()).as("the control: the started head derives for itself").isTrue();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("A's own entry is unstarted: another node's started entry is not A's key").isFalse();
+    }
+
+    // ---- T2: token 0 ----
+
+    @Test
+    void deriveKey_startedEntryWithTokenZero_noneAndNoReadOrSubmitInTenTicks() {
+        world.activate();
+        world.startedHead(0L, KIND, ID);
+
+        world.ticks(10);
+
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("T2: a hand-built started entry with token 0 derives no key").isFalse();
+        assertThat(world.reads()).as("T2: zero instanceStatus calls").isEmpty();
+        assertThat(world.terminatedSubmits()).as("T2: zero TERMINATED submits").isEmpty();
+    }
+
+    // ---- T3: tenure 0 ----
+
+    @Test
+    void deriveKey_tenureZero_noneAndCallerIvInvokedDirectlyReadsNothing() {
+        world.startedHead(T0, KIND, ID);
+
+        world.tick();
+
+        assertThat(world.ctm().drainTenure()).as("T3: the manager was never activated").isZero();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("T3: tenure 0 derives no key").isFalse();
+        assertThat(world.reads()).as("T3: zero calls, caller (iv) invoked directly with the manager inactive").isEmpty();
+    }
+
+    // ---- rows 8, 9, 10, 20: the other clauses of E4-1 ----
+
+    @Test
+    void deriveKey_row8_committedSourceEmpty_noReadAtTheDefaultSource() {
+        world.activate();
+        world.startedHead(T0, KIND, ID);
+        world.committedSource(Option.none());
+
+        world.ticks(2);
+
+        assertThat(world.reads()).as("row 8: zero instanceStatus calls").isEmpty();
+        assertThat(world.ctm().deriveKey(A).isPresent()).isFalse();
+    }
+
+    @Test
+    void deriveKey_row9_reportedKindDiffersFromTheSourcesKind_noRead() {
+        world.activate();
+        world.startedHead(T0, "aws", ID);
+
+        world.ticks(2);
+
+        assertThat(world.reads()).as("row 9: zero calls, a host's cloud id under another source's kind").isEmpty();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("row 9: a kind that differs derives no key").isFalse();
+    }
+
+    @Test
+    void deriveKey_row10a_startedEntryWithoutReported_noRead() {
+        world.activate();
+        world.startedHeadWithoutPair();
+
+        world.ticks(2);
+
+        assertThat(world.reads()).as("row 10 (a): zero calls, an old-shape pong carries no pair").isEmpty();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("row 10 (a): no reported pair derives no key").isFalse();
+    }
+
+    @Test
+    void deriveKey_row10b_unstartedEntryCarryingReported_noRead() {
+        world.activate();
+        world.unstartedHeadWithPair();
+
+        world.ticks(2);
+
+        assertThat(world.reads()).as("row 10 (b): zero calls, an unstarted entry is not read").isEmpty();
+        assertThat(world.ctm().deriveKey(A).isPresent()).isFalse();
+    }
+
+    @Test
+    void deriveKey_row20_theSeamAnswersNoKindForTheSource_noRead() {
+        world.activate();
+        world.startedHead(T0, KIND, ID);
+        world.sourceKind(Causes.cause("no provider kind registered for the source").<String>result());
+
+        world.ticks(2);
+
+        assertThat(world.reads()).as("row 20: zero calls, an unknown kind is not a kind that differs").isEmpty();
+        assertThat(world.ctm().deriveKey(A).isPresent()).as("row 20: an unknown kind derives no key").isFalse();
+    }
+
+    // ---- the size red (E4-8) ----
+
+    @Test
+    void activate_withAReadInFlight_theSightingSetAndTheIssueMapAreBothEmpty() {
+        world.activate();
+        world.startedHead(T0, KIND, ID);
+        world.answerFound(InstanceStatus.RUNNING, false);
+        world.tick();
+        world.answerHeld();
+        world.heldTick();
+        assertThat(world.ctm().e4Sightings()).as("the control: the Found(running) tick wrote one sighting").hasSize(1);
+        assertThat(world.ctm().e4Issues()).as("the control: the held read left one marker for A").containsOnlyKeys(A);
+
+        world.reactivate();
+
+        assertThat(world.ctm().e4Sightings()).as("size red: activate clears the set before tenure.begin, with a read in flight").isEmpty();
+        assertThat(world.ctm().e4Issues()).as("size red (M4): activate clears the issue map before tenure.begin, with a read in flight").isEmpty();
+    }
+}

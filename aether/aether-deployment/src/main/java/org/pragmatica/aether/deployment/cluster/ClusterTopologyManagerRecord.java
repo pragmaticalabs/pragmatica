@@ -48,6 +48,7 @@ import org.pragmatica.aether.environment.ClusterSecretSource;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.EnvironmentError;
+import org.pragmatica.aether.environment.InstanceId;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
@@ -60,11 +61,15 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -80,6 +85,7 @@ import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -159,7 +165,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<TerminationRetirement> reapRetirement,
                                     AtomicReference<TerminationRetirement> forcedClearRetirement,
                                     AtomicBoolean sourceUnresolved,
-                                    ConcurrentMap<String, Set<ClusterTopologyManager.ScalingAsker>> heldScaling) implements ClusterTopologyManager {
+                                    ConcurrentMap<String, Set<ClusterTopologyManager.ScalingAsker>> heldScaling,
+                                    AtomicReference<Supplier<Option<DrainLedger>>> drainLedgerReader,
+                                    AtomicReference<Function<DrainLedgerTransitions.Input, Promise<Unit>>> drainLedgerSubmit,
+                                    AtomicReference<Option<MembershipLiveness.ProcessLiveness>> processLiveness,
+                                    Set<E4Key> e4Sightings,
+                                    ConcurrentMap<NodeId, E4Issue> e4Issues) implements ClusterTopologyManager {
     private static final Logger log = LoggerFactory.getLogger(ClusterTopologyManager.class);
     private static final int MINIMUM_CLUSTER_SIZE = 3;
     private static final int MAX_CONSECUTIVE_PROVISIONING_FAILURES = 3;
@@ -168,6 +179,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String CLEAR_HINT = "; after you have verified and terminated it, clear this warning cluster-wide with: aether cluster clear-unconfirmed {} --instance <provider-instance-id|unknown>";
 
     private static final String NO_RETIREMENT_CHECK = "no retirement check is wired";
+    /// E4's submit seam, unset: a submit fails loudly with this cause, never a no-op that reads as a commit (#3413 G3).
+    private static final Cause NO_LEDGER_WRITER = Causes.cause("no drain ledger writer is wired");
     /// #1804: a refused reap is re-evaluated once per provisioning window, for an hour at the default window —
     /// longer than the slowest voter handoff observed (14 min) with margin, bounded so a node that never becomes
     /// retirable ends in an operator-visible WARN rather than a forever-timer.
@@ -356,6 +369,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(TerminationRetirement.NONE),
                                                 new AtomicReference<>(TerminationRetirement.NONE),
                                                 new AtomicBoolean(false),
+                                                new ConcurrentHashMap<>(),
+                                                new AtomicReference<>(Option::none),
+                                                new AtomicReference<>(_ -> NO_LEDGER_WRITER.promise()),
+                                                new AtomicReference<>(Option.none()),
+                                                ConcurrentHashMap.newKeySet(),
                                                 new ConcurrentHashMap<>());
     }
 
@@ -412,6 +430,27 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         retirementRefusal.set(refusal);
 
         return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Override
+    public Unit setDrainLedgerReader(Supplier<Option<DrainLedger>> reader) {
+        drainLedgerReader.set(reader);
+
+        return unit();
+    }
+
+    @Override
+    public Unit setDrainLedgerSubmit(Function<DrainLedgerTransitions.Input, Promise<Unit>> submit) {
+        drainLedgerSubmit.set(submit);
+
+        return unit();
+    }
+
+    @Override
+    public Unit setProcessLiveness(MembershipLiveness.ProcessLiveness processLiveness) {
+        this.processLiveness.set(Option.some(processLiveness));
+
+        return unit();
     }
 
     @Override
@@ -3427,8 +3466,28 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                         // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two handlers are
                         // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
                         // the activation replay read the state they leave.
+                        .onResult(_ -> e4AfterReap(nodeId))
                         .onSuccess(_ -> reapConfirmed(nodeId))
                         .onFailure(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause));
+    }
+
+    /// E4 caller (iii) (#3413): the one hook at the end of `reapOf`'s chain, ahead of its two terminal handlers, so it fires for a confirmed reap, a
+    /// still-listed instance and a failed reap alike (the reap's own outcome is not an input to E4). It is the same step as the tick (caller (iv)):
+    /// [#e4Recheck] for the node, which reads only for a started head with a derived key. The step's own end is a detached terminal effect: a failed
+    /// submit is logged and the tick asks again.
+    @Contract
+    private void e4AfterReap(NodeId nodeId) {
+        e4Recheck(nodeId).onFailure(cause -> log.debug("E4: the read after the reap of {} failed: {}",
+                                                       nodeId.id(),
+                                                       cause.message()));
+    }
+
+    /// E4 caller (iv) (#3413 G31 F1): the re-check tick's own E4 step, the last act of [#recheckUnconfirmed], so every tick of the production timer (and
+    /// the adoption tick one millisecond after an activation, where a new leader reads at once) runs [#e4Recheck]. Like [#e4AfterReap] its end is a
+    /// detached terminal effect: a failed submit is logged and the next tick asks again.
+    @Contract
+    private void e4AfterTick() {
+        e4Recheck().onFailure(cause -> log.debug("E4: the tick's read failed: {}", cause.message()));
     }
 
     /// The node's reap is confirmed, but a later instance may carry its id without ever having joined (a replacement that booted under it,
@@ -3617,16 +3676,212 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return Promise.success(new ByIdRead.Skipped());
         }
 
-        return lifecycleManager.instanceStatus(new org.pragmatica.aether.environment.InstanceId(attested),
+        return readInstance(attested, source);
+    }
+
+    /// The by-id read of `id` at `source`, answered as what it showed: the instance, `NotFound` for the provider's not-found cause, `Failed` for any
+    /// other cause. Shared by the operator's clear (through [#readById], which skips the `unknown` attestation first) and by E4's read (#3413), which
+    /// reads a reported id as it is and never answers `Skipped`.
+    private Promise<ByIdRead> readInstance(String id, SourceName source) {
+        return lifecycleManager.instanceStatus(new InstanceId(id),
                                                source)
-                               .fold(result -> Promise.success(result.fold(cause -> byIdFailure(attested, cause),
+                               .fold(result -> Promise.success(result.fold(cause -> byIdFailure(id, cause),
                                                                            ByIdRead.Found::new)));
     }
 
     private static ByIdRead byIdFailure(String attested, Cause cause) {
-        return cause instanceof org.pragmatica.aether.environment.EnvironmentError.InstanceNotFound
+        return cause instanceof EnvironmentError.InstanceNotFound
                ? new ByIdRead.NotFound(attested)
                : new ByIdRead.Failed(attested, cause);
+    }
+
+    /// E4 (#3413), confirmed termination: the key a read of the entry's reported instance is made, answered and submitted under. Its five
+    /// components are the ones a sighting must match exactly (the epoch of the activation, the entry's process, the source, the kind and the id).
+    record E4Key(long epoch, long token, SourceName source, String kind, String id) {
+        static E4Key e4Key(long epoch, long token, SourceName source, String kind, String id) {
+            return new E4Key(epoch, token, source, kind, id);
+        }
+    }
+
+    /// E4 (#3413 G26 r2), the read marker: one object per issued read, written against the head by an atomic `compute` (e4Marked) and removed only as `remove(head, issue)`. It
+    /// is compared by identity (no `equals`), so a completion of an earlier issue never removes a later one; it carries the key the read was issued under.
+    static final class E4Issue {
+        private final E4Key key;
+
+        private E4Issue(E4Key key) {
+            this.key = key;
+        }
+
+        static E4Issue e4Issue(E4Key key) {
+            return new E4Issue(key);
+        }
+
+        E4Key key() {
+            return key;
+        }
+    }
+
+    /// The bound on one E4 by-id read (#3413 G26 r2 M1): a read that has not answered by then completes as a failed read, which removes its marker and
+    /// grants nothing, so the next tick issues one fresh read.
+    private static final TimeSpan E4_READ_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+
+    /// E4-1: the key for the open, started entry of `target`, or none (nothing read) when any clause fails. Total, and it reads nothing from a provider.
+    /// The clauses: a tenure is in force (`e != 0`); the ledger holds an entry of `target` that is started (only the head can be) with a process token
+    /// (`!= 0`) and a reported pair; the target's source is COMMITTED (never `sourceOf`'s DEFAULT fallback); and the source's kind is KNOWN and equals the
+    /// reported kind (a kind the seam cannot answer is not a kind that differs, so it derives nothing).
+    Option<E4Key> deriveKey(NodeId target) {
+        var epoch = tenure.current();
+
+        return epoch == 0
+               ? Option.none()
+               : deriveIn(epoch, target);
+    }
+
+    private Option<E4Key> deriveIn(long epoch, NodeId target) {
+        return startedEntry(target).flatMap(entry -> keyOf(epoch, entry));
+    }
+
+    private Option<OpenDrain> startedEntry(NodeId target) {
+        return drainLedgerReader.get()
+                                .get()
+                                .flatMap(ledger -> entryOf(ledger, target))
+                                .filter(ClusterTopologyManagerRecord::startedWithToken);
+    }
+
+    private static Option<OpenDrain> entryOf(DrainLedger ledger, NodeId target) {
+        return Option.from(ledger.queue().stream().filter(entry -> entry.target()
+                                                                        .equals(target)).findFirst());
+    }
+
+    private static boolean startedWithToken(OpenDrain entry) {
+        return entry.started() && entry.processToken() != 0;
+    }
+
+    private Option<E4Key> keyOf(long epoch, OpenDrain entry) {
+        return entry.reported()
+                    .flatMap(reported -> keyAtCommittedSource(epoch, entry, reported));
+    }
+
+    private Option<E4Key> keyAtCommittedSource(long epoch, OpenDrain entry, ReportedInstance reported) {
+        return lifecycleManager.committedSourceOf(entry.target())
+                               .filter(source -> lifecycleManager.providerKindOf(source)
+                                                                 .fold(_ -> false,
+                                                                       reported.kind()::equals))
+                               .map(source -> E4Key.e4Key(epoch,
+                                                          entry.processToken(),
+                                                          source,
+                                                          reported.kind(),
+                                                          reported.id()));
+    }
+
+    /// E4-3 to E4-7 for `target`, given the answer `read` to the read of `key` (the completion of an issued read, [#e4Completed]): answer (E4-3 sighting,
+    /// E4-4 grant), refuse while the entry's process is shown live (E4-5, `processLive` and no other liveness question; an unwired liveness refuses too, so
+    /// a grant is only ever delayed), derive again and require the same key (E4-6: a replaced entry, another tenure or another source ends the attempt),
+    /// and submit `Input.Terminated` (E4-7), at this ONE site. Every outcome but a failed submit completes with unit: no grant and a refusal are both
+    /// "nothing to do now".
+    Promise<Unit> e4Read(NodeId target, E4Key key, ByIdRead read) {
+        return Option.option(key)
+                     .filter(held -> e4Grants(held, read))
+                     .filter(granted -> processLiveness.get()
+                                                       .filter(live -> !live.processLive(target,
+                                                                                         granted.token()))
+                                                       .isPresent())
+                     .flatMap(granted -> deriveKey(target).filter(granted::equals))
+                     .fold(Promise::unitPromise,
+                           now -> ReportedInstance.reportedInstance(now.kind(),
+                                                                    now.id())
+                                                  .async()
+                                                  .flatMap(reported -> drainLedgerSubmit.get()
+                                                                                        .apply(DrainLedgerTransitions.Input.Terminated.terminated(target,
+                                                                                                                                                  now.token(),
+                                                                                                                                                  reported))));
+    }
+
+    /// E4-3 and E4-4 for the answer `read` to the read of `key`. A found instance is SIGHTED (`key` joins the sighting set, only while the tenure the
+    /// key was made in is still in force) and grants only when it is terminated AND powered off; a not-found grants only for a key that was sighted
+    /// (a wrong id answers not-found for any id, so a first not-found proves nothing); a failed read grants nothing. The write is the point of the
+    /// call, not a side effect to hide: the grant of a later read stands on it.
+    private boolean e4Grants(E4Key key, ByIdRead read) {
+        return switch (read) {
+            case ByIdRead.Found(var info) -> sightedTerminated(key, info);
+            case ByIdRead.NotFound _ -> e4Sightings.contains(key);
+            case ByIdRead.Failed _ -> false;
+            case ByIdRead.Skipped _ -> false;
+        };
+    }
+
+    private boolean sightedTerminated(E4Key key, InstanceInfo info) {
+        if (tenure.holds(key.epoch())) {
+            e4Sightings.add(key);
+        }
+
+        return info.status() instanceof InstanceStatus.Terminated && info.poweredOff();
+    }
+
+    /// Caller (iv): one step of the re-check tick, for the started head (#3413 G26 r2). The promise completes when the step is over (read, answer, any
+    /// submit), so a test drives a tick and awaits it. A head that is not E4-pending (no key) does nothing.
+    Promise<Unit> e4Recheck() {
+        return e4Head().fold(Promise::unitPromise, this::e4Recheck);
+    }
+
+    private Option<NodeId> e4Head() {
+        return drainLedgerReader.get()
+                                .get()
+                                .flatMap(ledger -> Option.from(ledger.queue().stream().findFirst()))
+                                .map(OpenDrain::target);
+    }
+
+    private Promise<Unit> e4Recheck(NodeId head) {
+        return deriveKey(head).fold(Promise::unitPromise, key -> e4Issue(head, key));
+    }
+
+    /// M1: the read is issued ONLY when the marker write itself took (see [#e4Marked]); a head that has a marker skips (M2), and so does a key whose
+    /// tenure is no longer in force (G31 R1).
+    private Promise<Unit> e4Issue(NodeId head, E4Key key) {
+        var issue = E4Issue.e4Issue(key);
+
+        return e4Marked(head, issue)
+               ? e4Issued(head, issue)
+               : Promise.unitPromise();
+    }
+
+    /// G31 R1: a marker is visible only in the tenure that issued it. The write is ONE atomic `compute` on the map that refuses a key made in a tenure
+    /// other than the current one (a tick derives its key, a deactivate and an activation pass, then the put arrives); [#deactivate] clears the map after
+    /// the tenure ends and [#activate] before the next begins, so a marker that took while its tenure was in force dies with it.
+    private boolean e4Marked(NodeId head, E4Issue issue) {
+        return e4Issues.compute(head, (_, held) -> e4Marker(held, issue)) == issue;
+    }
+
+    @NullReturn
+    private E4Issue e4Marker(E4Issue held, E4Issue issue) {
+        return Option.option(held)
+                     .orElse(() -> Option.some(issue).filter(fresh -> tenure.holds(fresh.key().epoch())))
+                     .or((E4Issue) null);
+    }
+
+    /// M1: the read and its named timeout are ONE first-wins promise (`timeout` fails the read's own promise, so a late answer of a timed-out read is
+    /// dropped by the promise itself), completed as [#e4Completed]: a found, a not-found, a failed read or the timeout (a failed read).
+    private Promise<Unit> e4Issued(NodeId head, E4Issue issue) {
+        var key = issue.key();
+
+        return readInstance(key.id(),
+                            key.source()).timeout(E4_READ_TIMEOUT)
+                           .fold(result -> e4Completed(head,
+                                                       issue,
+                                                       answered(key, result)));
+    }
+
+    /// The read's result as what it showed: the timeout (the only failure the read's promise can carry) is a failed read.
+    private static ByIdRead answered(E4Key key, Result<ByIdRead> result) {
+        return result.fold(cause -> byIdFailure(key.id(), cause), read -> read);
+    }
+
+    /// M3: a completion does `remove(head, issue)` FIRST, then E4-3 and E4-4. M5: when the marker is not this issue's (an earlier tenure's or a
+    /// timed-out read's completion, after the head was re-issued or cleared) the completion is a no-op.
+    private Promise<Unit> e4Completed(NodeId head, E4Issue issue, ByIdRead read) {
+        return e4Issues.remove(head, issue)
+               ? e4Read(head, issue.key(), read)
+               : Promise.unitPromise();
     }
 
     private static Promise<ProviderSeen> judge(NodeId nodeId,
@@ -3822,6 +4077,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         nodes.forEach(nodeId -> recheckMarked(epoch,
                                               nodeId,
                                               Option.option(persisted.get(nodeId))));
+        e4AfterTick();
     }
 
     private void recheckMarked(long epoch, NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
@@ -4410,6 +4666,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         if (tenure.current() != 0) {
             return;
         }
+        // E4 (#3413 G26 r2 M4): the sighting set and the read-marker map belong to one tenure, so both are cleared BEFORE the tenure is published; a
+        // read of the earlier tenure still in flight completes against a map that no longer holds its issue, which makes it a no-op (M5).
+        e4Sightings.clear();
+        e4Issues.clear();
         // The tenure is published by ONE write (begin), under this monitor: every deferred reap and replay read started under this
         // activation carries its epoch, and a re-check or resolution that finds another tenure drops out.
         var e = tenure.begin();
@@ -4506,6 +4766,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         heldScaling.clear();
         // The evidence a trigger of this activation recorded dies with its chains (dropped by the epoch check).
         reuseEvidence.clear();
+        // E4 (#3413 G31 R1/E43): a read marker is visible only in the tenure that issued it, so it ends with the tenure (the tenure has ended above,
+        // so a put that arrives later is refused by [#e4Marked]); a completion of a read issued under this tenure then finds no marker and runs nothing.
+        e4Issues.clear();
         inventoryWaitRef.set(null);
         workerTopologyPolling.cancel();
         unconfirmedRecheck.cancel();
