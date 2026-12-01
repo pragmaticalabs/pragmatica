@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import java.util.Set;
 import java.util.UUID;
+import java.util.List;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.BudgetNotHeld;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.FloorNotHeld;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
 import org.pragmatica.consensus.ConsensusError;
@@ -67,6 +69,9 @@ class NodeLifecycleRoutesDrainRefusalTest {
                                       HttpStatus.CONFLICT),
                          Arguments.of("OpenEntryOfAnotherOrigin",
                                       new OpenEntryOfAnotherOrigin(TARGET, "another origin"),
+                                      HttpStatus.CONFLICT),
+                         Arguments.of("FloorNotHeld",
+                                      FloorNotHeld.floorNotHeld(TARGET, List.of()),
                                       HttpStatus.CONFLICT),
                          Arguments.of("any other cause (default row)",
                                       Causes.cause("submit failed"),

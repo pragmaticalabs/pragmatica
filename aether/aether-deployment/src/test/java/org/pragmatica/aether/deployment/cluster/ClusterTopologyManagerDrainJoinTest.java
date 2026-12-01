@@ -459,6 +459,24 @@ class ClusterTopologyManagerDrainJoinTest {
         assertThat(sink.requests()).as("the retry did not open a new attempt").hasSize(2);
     }
 
+    /// G37: the attempt's one AcceptId is minted where the attempt is put and named by its gate on EVERY read, so a retry of the attempt (the second
+    /// request after an `ApplyTimeout`) carries the id of the first and the ledger recognises it as a replay. Red when: the gate mints an id per
+    /// read, or per request.
+    @Test
+    void tg37_theGateOfAnAttempt_namesTheSameIdOnEveryRead_andARetryCarriesIt() {
+        openEvictionWitness();
+
+        var first = sink.requests().get(0).gate();
+
+        assertThat(first.attempt()).as("one gate, one id on every read").isEqualTo(first.attempt());
+
+        sink.refuse(0, APPLY_TIMEOUT);
+        awaitRequests(2);
+
+        assertThat(sink.requests().get(1).gate().attempt()).as("the retry is the same attempt: it carries the first request's id")
+                                                           .isEqualTo(first.attempt());
+    }
+
     /// TB10: a drain of the leader's own id is refused before any round: the witness is never asked and nothing is recorded.
     @Test
     void tb10_selfDrainIsRefusedBeforeAnyRound() {

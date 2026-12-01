@@ -93,6 +93,22 @@ class DrainRosterRoleTest {
         assertThat(roster().roleOf(NodeId.nodeId("node-7").unwrap())).isEqualTo(TargetRole.CORE);
     }
 
+    /// The label rule is case-insensitive (`DrainRoster#isWorkerLabel`): an operator-typed `Worker` or `SPOT` is the same role as `worker`/`spot`.
+    /// Red when: the label is compared as written.
+    @Test
+    void roleOf_aLabelInAnyCase_isAWorker_andACoreInAnyCaseIsACore() {
+        var spot = NodeId.nodeId("node-6").unwrap();
+        var core = NodeId.nodeId("node-5").unwrap();
+
+        labelled(OTHER, "Worker");
+        labelled(spot, "SPOT");
+        labelled(core, "CORE");
+
+        assertThat(roster().roleOf(OTHER)).isEqualTo(TargetRole.WORKER);
+        assertThat(roster().roleOf(spot)).isEqualTo(TargetRole.WORKER);
+        assertThat(roster().roleOf(core)).as("control: a non-worker label in any case stays a CORE").isEqualTo(TargetRole.CORE);
+    }
+
     @Test
     void roleOf_anInstalledVoter_isACore_whateverItsLabelSays() {
         labelled(VOTER, "spot");

@@ -9,11 +9,16 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.deployment.cluster.DrainGate;
+import org.pragmatica.aether.metrics.DrainCommandRegistry.Requester;
+import org.pragmatica.aether.metrics.DrainId;
+import org.pragmatica.aether.metrics.DrainPin;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
@@ -33,6 +38,7 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -127,6 +133,66 @@ class DrainMirrorProjectionTest {
 
         assertThat(second.get()).as("instrument: the other attempt ran while the END was in flight").isNotNull();
         assertMirrorProjectsLedger(h);
+    }
+
+    /// The mirror is verified against a second read of the store and repeated while the store moved under it (G37 clause 2): the ACCEPT's
+    /// continuation projects the entry it read, the store then holds none (an END committed in between), and the registry must end holding
+    /// none. The ledger the writer reads is scripted by the registry's own state: the first read after the projection is the one that moved.
+    /// Red when: the verification read is dropped, so the registry keeps the entry the store no longer holds.
+    @Test
+    void mirror_whenTheStoreMovesUnderTheProjection_isRepeatedUntilItProjectsTheStoredLedger() {
+        var h = new LedgerIssuerHarness();
+        var moved = new AtomicBoolean();
+        var writer = DrainLedgerWriter.drainLedgerWriter(() -> movedAfterProjection(h, moved),
+                                                         () -> Option.some(LEADER),
+                                                         h.applier(),
+                                                         h.tokens,
+                                                         h.registry);
+
+        h.admitted(A, TOKEN);
+        var answer = writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+                           .await();
+
+        assertThat(answer.isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        assertThat(moved.get()).as("instrument: the store moved after the first projection").isTrue();
+        assertThat(h.registry.isDrainRequested(A)).as("the registry projects the stored ledger, which holds no entry").isFalse();
+    }
+
+    /// The requester the mirror projects is the origin of the stored entry: the manager's entry is the registry's MANAGER slot and the
+    /// operator's is its OPERATOR slot. The slot is read by asking for the same requester's drain, which joins a live slot (same id) and
+    /// opens a new one otherwise. Red when: the two origins are mapped to each other's slot.
+    @Test
+    void mirror_ofAnEntryOfEachOrigin_projectsThatOriginsRequesterSlot() {
+        var h = new LedgerIssuerHarness();
+        var writer = h.writer();
+
+        h.admitted(A, TOKEN);
+        h.admitted(B, TOKEN);
+        assertThat(writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+                         .await()
+                         .isSuccess()).as("instrument: the manager's ACCEPT committed").isTrue();
+        assertThat(writer.accept(B, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+                         .await()
+                         .isSuccess()).as("instrument: the operator's ACCEPT committed").isTrue();
+
+        assertThat(h.registry.requestDrain(A, Requester.MANAGER)).as("the manager's entry joined the MANAGER slot").isEqualTo(idOf(h, A));
+        assertThat(h.registry.requestDrain(B, Requester.OPERATOR)).as("the operator's entry joined the OPERATOR slot").isEqualTo(idOf(h, B));
+    }
+
+    private static Option<DrainId> idOf(LedgerIssuerHarness h, NodeId node) {
+        return h.registry.pinOf(node).map(DrainPin::id);
+    }
+
+    /// The store as the writer reads it, moved once: after the registry holds the entry (the projection ran) the stored ledger holds none.
+    private static Option<DrainLedger> movedAfterProjection(LedgerIssuerHarness h, AtomicBoolean moved) {
+        if (moved.get()) {
+            return Option.some(ledgerOf());
+        }
+        if (h.registry.isDrainRequested(A)) {
+            moved.set(true);
+            return Option.some(ledgerOf());
+        }
+        return h.ledger();
     }
 
     private static Budget budget() {
