@@ -37,6 +37,12 @@ public interface DrainSink {
     @Contract
     default void handOver(NodeId target, AcceptId attempt) {}
 
+    /// The manager's activation found the open entry of `target` in the committed ledger, opened by the attempt `attempt` of an earlier leader
+    /// (#3413 G43): the sink holds the attempt as its own, so the END it issues for the target names the entry's id. The sink that holds
+    /// nothing keeps the default.
+    @Contract
+    default void adopt(NodeId target, AcceptId attempt) {}
+
     /// A sink that runs the whole request on the calling thread: it reads [DrainGate#ownerMonitorHeld] at entry and fails with
     /// [FenceFailure.CalledUnderOwnerMonitor], logged at ERROR with the target, if it answers `true`. Otherwise it adds the target
     /// through `registryAdd` under [DrainGate#runIfOwned]; when the gate ran, it calls `fsmCall` and succeeds, else it fails with
@@ -84,6 +90,14 @@ public interface DrainSink {
     static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver) {
+        return acknowledging(accept, fsmCall, handedOver, DrainSink::handsOverNothing);
+    }
+
+    /// [#acknowledging(BiFunction, Consumer, BiConsumer)] whose [#adopt] calls `adopted`: the holder of the attempts `accept` asked for.
+    static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
+                                   Consumer<NodeId> fsmCall,
+                                   BiConsumer<NodeId, AcceptId> handedOver,
+                                   BiConsumer<NodeId, AcceptId> adopted) {
         return new DrainSink() {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
@@ -96,6 +110,12 @@ public interface DrainSink {
             @Override
             public void handOver(NodeId target, AcceptId attempt) {
                 handedOver.accept(target, attempt);
+            }
+
+            @Contract
+            @Override
+            public void adopt(NodeId target, AcceptId attempt) {
+                adopted.accept(target, attempt);
             }
         };
     }

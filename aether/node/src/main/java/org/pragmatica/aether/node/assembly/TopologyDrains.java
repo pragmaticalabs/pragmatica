@@ -44,6 +44,9 @@ import static org.pragmatica.lang.Promise.resolved;
 /// ACCEPT is in flight on this writer. The attempt that ends leaving its command ([DrainSink#handOver], an eviction) is the one exception: it
 /// leaves with no END, and the entry stays in the ledger until the node's DEAD edge ends it (P11c).
 ///
+/// A manager attempt is held by the manager role, not by the leader instance (G43): the next leader's activation derives the attempts from the
+/// committed ledger and tells this class through [DrainSink#adopt], and a deactivating leader issues no END.
+///
 /// An END that fails for a reason a re-run does not cure (the started entry is the protocol's now, no committed core authority) is the other
 /// exit: design-out, the entry is ended by the next END of the ledger (E1, E4, E5, the DEAD edge), never by this manager, and the failure is
 /// logged with its cause. [#RETRY_DELAY] is a marked guess: no measurement stands behind it.
@@ -59,6 +62,13 @@ final class TopologyDrains {
     private record Held(NodeId target, AcceptId attempt, AtomicInteger state) {
         static Held held(NodeId target, AcceptId attempt) {
             return new Held(target, attempt, new AtomicInteger());
+        }
+
+        /// An attempt the ledger already holds (a leader's before it): its ACCEPT is answered, nothing is in flight.
+        Held adopted() {
+            settle();
+
+            return this;
         }
 
         /// The ACCEPT answered; true when an END was asked for while it was in flight (the caller runs it now).
@@ -90,7 +100,7 @@ final class TopologyDrains {
     /// The sink the topology manager requests its drains through: the ledger's ACCEPT by [#request], then the membership state machine
     /// through `fsmCall`. One place binds the two, so the wiring is the one the tests drive.
     DrainSink sink(Consumer<NodeId> fsmCall) {
-        return DrainSink.acknowledging(this::request, fsmCall, this::handOver);
+        return DrainSink.acknowledging(this::request, fsmCall, this::handOver, this::adopt);
     }
 
     /// ACCEPT of `target` as the manager's drain of the attempt `attempt`; fails with the refusal that kept it from the ledger. The id is
@@ -125,6 +135,14 @@ final class TopologyDrains {
     @Contract
     private void handOver(NodeId target, AcceptId attempt) {
         held.remove(attempt);
+    }
+
+    /// The attempt `attempt` of an earlier leader opened the entry of `target`, and the manager's activation found it in the committed ledger
+    /// (G43): it is held as if asked here, so the clear of the target ends it by the entry's own id. An attempt already held keeps its state.
+    @Contract
+    private void adopt(NodeId target, AcceptId attempt) {
+        held.computeIfAbsent(attempt,
+                             id -> Held.held(target, id).adopted());
     }
 
     private Promise<Unit> answered(Held entry, Result<Unit> result) {

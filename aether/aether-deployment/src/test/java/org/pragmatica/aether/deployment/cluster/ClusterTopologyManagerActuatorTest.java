@@ -386,14 +386,14 @@ class ClusterTopologyManagerActuatorTest {
         manager.activate();
         manager.drainNode(PEER_D, DrainReason.JOIN_GRACE_REAP).await().unwrap();
         manager.deactivate();
-        assertThat(drainCommandClearCalls).containsExactly(PEER_D);
+        assertThat(drainCommandClearCalls).as("G43: a deactivating manager ends nothing").isEmpty();
         manager.activate();
         manager.drainNode(PEER_D, DrainReason.JOIN_GRACE_REAP).await().unwrap();
-        await().atMost(Duration.ofSeconds(5)).until(() -> drainCommandClearCalls.size() == 2);
+        await().atMost(Duration.ofSeconds(5)).until(() -> drainCommandClearCalls.size() == 1);
         settleFor(Duration.ofMillis(300));
-        assertThat(lifecycleManager.terminateCount.get()).isEqualTo(1);
+        assertThat(lifecycleManager.terminateCount.get()).as("the old activation's timer reaps nothing, the new drain's grace reaps once").isEqualTo(1);
         assertThat(drainCommandSinkCalls).containsExactly(PEER_D, PEER_D);
-        assertThat(drainCommandClearCalls).containsExactly(PEER_D, PEER_D);
+        assertThat(drainCommandClearCalls).as("the old activation's timer clears nothing, the new drain's grace clears once").containsExactly(PEER_D);
     }
 
     @Test
@@ -1405,8 +1405,9 @@ class ClusterTopologyManagerActuatorTest {
 
             shortGraceCtm.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             shortGraceCtm.deactivate();
-            awaitClearedExactlyOnce(PEER_D);
+            settleFor(Duration.ofMillis(600));
 
+            assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing, its grace finds no attempt").isEmpty();
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
 
@@ -1622,8 +1623,9 @@ class ClusterTopologyManagerActuatorTest {
             issuer.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             issuer.deactivate();
             newLeader.activate();
-            awaitClearedExactlyOnce(PEER_D);
+            settleFor(Duration.ofMillis(600));
 
+            assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing").isEmpty();
             assertThat(lifecycleManager.terminatedNodeIds()).as("a deposed issuer's backstop refused")
                                                             .isEmpty();
 
@@ -1749,8 +1751,9 @@ class ClusterTopologyManagerActuatorTest {
             issuer.deactivate();
             swimAliveNodes.set(SPARE_FIVE);
             fsm.onSwimDeparted(PEER_D, 2L);
-            awaitClearedExactlyOnce(PEER_D);
+            settleFor(Duration.ofMillis(1000));
 
+            assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing").isEmpty();
             assertThat(removedDelivered).as("arming: the REMOVED edge is still queued while non-quorate")
                                         .isEmpty();
             assertThat(lifecycleManager.terminatedNodeIds()).as("arming: the deposed issuer's backstop refused")
@@ -1791,10 +1794,10 @@ class ClusterTopologyManagerActuatorTest {
             successor.onMembershipDecision(MembershipDecision.nodeRemoved(PEER_D, List.of(SELF, PEER_A, PEER_B, PEER_C, PEER_E)));
             issuer.deactivate();
             successor.activate();
-            awaitClearedExactlyOnce(PEER_D);
             await().atMost(Duration.ofSeconds(10))
                    .until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D));
 
+            assertThat(drainCommandClearCalls).as("G43: the deposed issuer ends nothing").isEmpty();
             assertThat(lifecycleManager.terminatedNodeIds()).as("the successor's activation replay reaps the orphan exactly once")
                                                             .containsExactly(PEER_D);
         }

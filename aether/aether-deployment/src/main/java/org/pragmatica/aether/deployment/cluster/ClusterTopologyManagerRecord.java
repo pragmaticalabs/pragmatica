@@ -70,6 +70,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
@@ -4691,6 +4692,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // activation carries its epoch, and a re-check or resolution that finds another tenure drops out.
         var e = tenure.begin();
 
+        adoptManagerEntries(e);
         incarnations.clear();
         workerReconcileInFlight.set(false);
         workerReconcilePending.set(false);
@@ -4715,6 +4717,36 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         scheduleActivationReplay(e);
         // #689 — re-compare every retained provisioning intent against what membership holds now.
         rederiveRoleMismatches();
+    }
+
+    /// G43: a manager attempt is held by the manager ROLE, not by the leader instance. The next leader derives the attempts from the committed
+    /// ledger, the one source: every open entry of origin MANAGER, started or not, becomes a pending DRAIN attempt that carries the entry's own
+    /// AcceptId, so a `drainNode` of its target joins it (never a second attempt over the entry, refused `NotHeld`) and its grace END ends the
+    /// entry, as the issuer's would have. The ledger does not record a reason, so an adopted attempt has none: its grace expiry ends the entry
+    /// and reaps nothing (marked guess). The sink is told the id, so the END it issues names the entry's attempt. Called under the monitor.
+    @Contract
+    private void adoptManagerEntries(long e) {
+        drainLedgerReader.get()
+                         .get()
+                         .map(DrainLedger::queue)
+                         .or(List.of())
+                         .stream()
+                         .filter(entry -> entry.origin() == Origin.MANAGER)
+                         .forEach(entry -> adoptManagerEntry(entry, e));
+    }
+
+    @Contract
+    private void adoptManagerEntry(OpenDrain entry, long e) {
+        var attempt = DrainAttempt.drainAttempt(DrainAttempt.Kind.DRAIN,
+                                                Option.none(),
+                                                e,
+                                                drainSeq.incrementAndGet(),
+                                                entry.acceptId(),
+                                                Promise.success(unit()));
+
+        pendingDrains.put(entry.target(), attempt);
+        drainSink.adopt(entry.target(), entry.acceptId());
+        scheduleGraceTerminate(entry.target(), attempt.seq());
     }
 
     @Contract
@@ -4789,7 +4821,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         inventoryWaitRef.set(null);
         workerTopologyPolling.cancel();
         unconfirmedRecheck.cancel();
-        pendingDrains.keySet().forEach(drainCommandClear);
+        // G43: no END. A node that lost authority does not end entries (its END is refused `NotActive` anyway); the entries stay in the ledger
+        // and the next leader derives its held attempts from it at activation. Only this view's map is dropped.
         pendingDrains.clear();
         log.info("CTM: Deactivated");
     }

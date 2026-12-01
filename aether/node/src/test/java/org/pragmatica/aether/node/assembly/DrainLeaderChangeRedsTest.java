@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
@@ -161,7 +162,7 @@ class DrainLeaderChangeRedsTest {
         manager.activate();
     }
 
-    private DrainLedgerWriter writerOf(java.util.function.Supplier<Option<LeaderValue>> authority, AtomicInteger applies) {
+    private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority, AtomicInteger applies) {
         return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, counting(applies), h.tokens, h.registry);
     }
 
