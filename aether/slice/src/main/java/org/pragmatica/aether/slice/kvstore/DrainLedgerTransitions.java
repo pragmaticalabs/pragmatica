@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DeadLife;
 import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.EndedAttempt;
@@ -257,9 +258,10 @@ public interface DrainLedgerTransitions {
         }
 
         /// G41.1 E6: a terminal fact of the life `incarnation` of `target` (its DEAD edge; DEPARTED and IDENTITY_REMOVED when their edges exist). It
-        /// ends the target's entry of that life or an earlier one, whatever its origin and started state, as TERMINATED (the instance is gone), and
-        /// the end record carries the life, so that no later ACCEPT for that life or an earlier one opens an entry for the dead target. An entry of a
-        /// later life is not this fact's and stays. A later life is never blocked by this fact, so nothing lifts it.
+        /// records the dead life in the ledger (G44), whether or not an entry is open, so that no later ACCEPT for that life or an earlier one opens an entry
+        /// for the dead target, and ends the target's entry of that life or an earlier one, whatever its origin and started state, as TERMINATED (the instance
+        /// is gone). The recorded life only grows and no end replaces it. An entry of a later life is not this fact's and stays. A later life is never
+        /// blocked by this fact, so nothing lifts it.
         record Gone(NodeId target, long incarnation) implements Input {
             public static Gone gone(NodeId target, long incarnation) {
                 return new Gone(target, incarnation);
@@ -317,14 +319,14 @@ public interface DrainLedgerTransitions {
                                                                                       DuplicateOpenEntry::new);
         }
 
-        /// The ledger already records an end of `target` that names the request's AcceptId (G39.2a): that attempt was ended, so a late ACCEPT
+        /// The ledger already records an ended attempt of `target` that names the request's AcceptId (G39.2a, G40, G44): that attempt was ended, so a late ACCEPT
         /// of it (a final ApplyTimeout answered before it committed) must not open an entry no attempt can end.
         record AttemptEnded(NodeId target, String message) implements Refusal {
             static final Fn1<AttemptEnded, NodeId> FACTORY = Causes.forOneValue("Node %s: the drain attempt was already ended",
                                                                                 AttemptEnded::new);
         }
 
-        /// The ledger records the terminal fact of `target` (G41: its entry ended at the DEAD edge) for a life at or above the request's
+        /// The ledger records a dead life of `target` (G41, G44: its DEAD edge, with or without an open entry) at or above the request's
         /// ([Input.Accept#incarnation]): no entry opens for a life that is gone, which no one could end. A request for a later life is judged as if
         /// no terminal fact existed (G41.1).
         record TargetGone(NodeId target, String message) implements Refusal {
@@ -358,7 +360,7 @@ public interface DrainLedgerTransitions {
     }
 
     /// The one transition function of the ledger. Reads only its arguments and builds a ledger only by removing entries, appending an
-    /// unstarted one, replacing an end and replacing an ended-attempt marker, so INV-L2 holds for every result. `expected` absent is the empty ledger.
+    /// unstarted one, replacing an end, adding an ended attempt and raising a dead life (the refusal facts only grow, G44), so INV-L2 holds for every result. `expected` absent is the empty ledger.
     static Result<Transition> apply(Option<DrainLedger> expected, Input input) {
         return switch (input) {
             case Input.Accept accept -> acceptEntry(ledgerOf(expected), accept);
@@ -379,7 +381,7 @@ public interface DrainLedgerTransitions {
     }
 
     private static DrainLedger emptyLedger() {
-        return DrainLedger.drainLedger(List.of(), List.of(), List.of());
+        return DrainLedger.drainLedger(List.of(), List.of());
     }
 
     private static Transition stay() {
@@ -435,7 +437,8 @@ public interface DrainLedgerTransitions {
     private static Transition dequeue(DrainLedger ledger, DrainEnd end) {
         return Transition.Next.next(DrainLedger.drainLedger(queueWithout(ledger, end.target()),
                                                             endsWith(ledger, end),
-                                                            ledger.endedAttempts()),
+                                                            ledger.endedAttempts(),
+                                                            ledger.deadLives()),
                                     List.of());
     }
 
@@ -501,7 +504,7 @@ public interface DrainLedgerTransitions {
         var queue = Stream.concat(Stream.of(started),
                                   ledger.queue().stream().skip(1)).toList();
 
-        return Transition.Next.next(DrainLedger.drainLedger(queue, ledger.ends(), ledger.endedAttempts()),
+        return Transition.Next.next(DrainLedger.drainLedger(queue, ledger.ends(), ledger.endedAttempts(), ledger.deadLives()),
                                     List.of());
     }
 
@@ -579,34 +582,59 @@ public interface DrainLedgerTransitions {
                                      entry -> cancelled(ledger, entry));
     }
 
-    /// G41.1 E6: the terminal fact of life L ends the target's entry of life L or earlier, any origin, started or not. `authorized` is the entry's
-    /// own `started`, so the end is the (started, TERMINATED, authorized) or (unstarted, TERMINATED, unauthorized) row of [DrainEndTable], and it
-    /// names L. An entry of a later life, or no entry: nothing to end, and no record (an end names an entry that left,
-    /// [AetherValue.DrainLedger#admits]).
+    /// G41.1 E6, G44: the terminal fact of life L RECORDS the node's dead life L, whether or not an entry is open (the ledger's `deadLives`, a value
+    /// that only grows and that no end replaces), and ends the target's entry of life L or earlier, any origin, started or not. `authorized` is the
+    /// entry's own `started`, so the end is the (started, TERMINATED, authorized) or (unstarted, TERMINATED, unauthorized) row of [DrainEndTable],
+    /// and it names L. An entry of a later life stays. The step is unchanged only when the fact was already recorded and no entry is left to end.
     private static Transition terminalFact(DrainLedger ledger, Input.Gone gone) {
-        return entryOf(ledger,
+        return terminalFactOver(ledger, deadLifeRaised(ledger, gone), gone);
+    }
+
+    private static Transition terminalFactOver(DrainLedger before, DrainLedger recorded, Input.Gone gone) {
+        return entryOf(recorded,
                        gone.target()).filter(entry -> entry.incarnation() <= gone.incarnation())
-                      .fold(DrainLedgerTransitions::stay,
-                            entry -> dequeue(ledger,
+                      .fold(() -> changed(before, recorded),
+                            entry -> dequeue(recorded,
                                              endAt(entry,
                                                    EndCause.TERMINATED,
                                                    entry.started(),
                                                    gone.incarnation())));
     }
 
-    private static Option<DrainEnd> terminalEnd(DrainLedger ledger, NodeId target) {
-        return Option.from(ledger.ends()
-                                 .stream()
-                                 .filter(end -> !endsOther(target, end) && end.cause() == EndCause.TERMINATED)
-                                 .findFirst());
+    /// The highest dead life of the target only grows: a fact at or below the recorded one leaves the ledger as it is.
+    private static DrainLedger deadLifeRaised(DrainLedger ledger, Input.Gone gone) {
+        return ledger.deadAt(gone.target(),
+                             gone.incarnation())
+               ? ledger
+               : DrainLedger.drainLedger(ledger.queue(),
+                                         ledger.ends(),
+                                         ledger.endedAttempts(),
+                                         deadLivesWith(ledger,
+                                                       DeadLife.deadLife(gone.target(),
+                                                                         gone.incarnation())));
+    }
+
+    /// A target is named at most once in `deadLives` (INV-L2): the raised dead life of `dead.target()` replaces the lower one it raises.
+    private static List<DeadLife> deadLivesWith(DrainLedger ledger, DeadLife dead) {
+        return Stream.concat(ledger.deadLives()
+                                   .stream()
+                                   .filter(earlier -> !earlier.target()
+                                                              .equals(dead.target())),
+                             Stream.of(dead))
+                     .toList();
+    }
+
+    private static Transition changed(DrainLedger before, DrainLedger after) {
+        return after.equals(before)
+               ? stay()
+               : Transition.Next.next(after, List.of());
     }
 
     /// An END that found no entry to end (G39.2a, G40): when it names an attempt that no open entry carries and the target's marker does not
     /// already name, the ledger COMMITS the marker `endedAttempts` of the target naming that AcceptId, so a later ACCEPT of the same attempt is
     /// refused inside the step ([#acceptEntry]) instead of opening an entry no attempt can end. The marker is not an end: no entry left, so
-    /// `ends` (and with it the planned-gone fact of a COMPLETED end) is untouched. One slot per target suffices while at most one attempt per
-    /// target has an unknown-outcome ACCEPT (G39.1 keeps an attempt owned until a committed outcome); a second one, concurrent with the
-    /// first, would replace its marker, and no other step removes a marker.
+    /// `ends` (and with it the planned-gone fact of a COMPLETED end) is untouched. The ledger holds every attempt ended for the target (G44):
+    /// a second attempt's marker, concurrent with the first, is added beside it, and no step removes one.
     private static Transition endNamed(DrainLedger ledger, Input.End end) {
         return end.attempt()
                   .filter(attempt -> unnamed(ledger,
@@ -621,28 +649,22 @@ public interface DrainLedgerTransitions {
     private static boolean unnamed(DrainLedger ledger, NodeId target, AcceptId attempt) {
         return entryOf(ledger, target).filter(entry -> entry.acceptId()
                                                             .equals(attempt))
-                      .isEmpty() && !markerNames(ledger, target, attempt);
-    }
-
-    private static boolean markerNames(DrainLedger ledger, NodeId target, AcceptId attempt) {
-        return ledger.endedAttempts()
-                     .contains(EndedAttempt.endedAttempt(target, attempt));
+                      .isEmpty() && !ledger.endedAttempt(target, attempt);
     }
 
     private static Transition endMarker(DrainLedger ledger, NodeId target, AcceptId attempt) {
         return Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
                                                             ledger.ends(),
                                                             markersWith(ledger,
-                                                                        EndedAttempt.endedAttempt(target, attempt))),
+                                                                        EndedAttempt.endedAttempt(target, attempt)),
+                                                            ledger.deadLives()),
                                     List.of());
     }
 
-    /// A target carries at most one marker (INV-L2): the new marker of `marker.target()` replaces an earlier one.
+    /// The ended attempts only grow (G44): the new marker joins the earlier ones, and none is replaced or dropped.
     private static List<EndedAttempt> markersWith(DrainLedger ledger, EndedAttempt marker) {
         return Stream.concat(ledger.endedAttempts()
-                                   .stream()
-                                   .filter(earlier -> !earlier.target()
-                                                              .equals(marker.target())),
+                                   .stream(),
                              Stream.of(marker))
                      .toList();
     }
@@ -651,29 +673,25 @@ public interface DrainLedgerTransitions {
         return entryOf(ledger, target).filter(DrainLedgerTransitions::isUnstarted);
     }
 
+    /// G44: the refusals read the ledger's refusal facts through the two predicates [DrainLedger#admits] judges every entry by
+    /// ([DrainLedger#endedAttempt], [DrainLedger#deadAt]), so the ACCEPT's answer and the step's admission cannot disagree.
     private static Result<Transition> acceptEntry(DrainLedger ledger, Input.Accept accept) {
-        return markerNames(ledger, accept.target(), accept.acceptId())
+        return ledger.endedAttempt(accept.target(), accept.acceptId())
                ? Refusal.AttemptEnded.FACTORY.apply(accept.target()).result()
                : afterMarker(ledger, accept);
     }
 
-    /// G41.1: no entry opens for a life at or below the latest terminal fact recorded for the target; a request for a later life is judged as if
-    /// none existed.
+    /// G41.1, G44: no entry opens for a life at or below the highest dead life recorded for the target, whether or not an entry was open at the death; a
+    /// request for a later life is judged as if none existed.
     private static Result<Transition> afterMarker(DrainLedger ledger, Input.Accept accept) {
-        return pastTerminalFact(ledger, accept)
+        return ledger.deadAt(accept.target(), accept.incarnation())
                ? Refusal.TargetGone.FACTORY.apply(accept.target()).result()
                : entryOf(ledger, accept.target()).fold(() -> admit(ledger, accept, none()),
                                                        existing -> againstExisting(ledger, accept, existing));
     }
 
-    private static boolean pastTerminalFact(DrainLedger ledger, Input.Accept accept) {
-        return terminalEnd(ledger,
-                           accept.target()).filter(end -> accept.incarnation() <= end.incarnation())
-                          .isPresent();
-    }
-
     /// The admission over an open entry of the target (G37, decided here, inside the committed step, so it is linearised with any END): the
-    /// REQUEST'S ATTEMPT is the identity. An entry with an EQUAL AcceptId, a KNOWN_EQUAL token (the authorization) and the same origin is the
+    /// REQUEST'S ATTEMPT is the identity. An entry with an EQUAL AcceptId, a KNOWN_EQUAL token (the authorization), the same origin and the same life (G44) is the
     /// same attempt asking again: a replay, committed as the ledger unchanged, so its answer rests on a compare-and-set over the entry it
     /// found (an END that commits in between makes the commit lose and the step re-run over the ledger without the entry). Any other open
     /// entry is another attempt's and is refused, never answered success: the one exception is the token fence, a KNOWN_DIFFERENT token
@@ -696,7 +714,7 @@ public interface DrainLedgerTransitions {
 
     private static boolean sameAttempt(OpenDrain existing, Input.Accept accept) {
         return existing.acceptId()
-                       .equals(accept.acceptId()) && existing.origin() == accept.origin();
+                       .equals(accept.acceptId()) && existing.origin() == accept.origin() && existing.incarnation() == accept.incarnation();
     }
 
     /// The replay's step: the ledger as it is, committed over the entry it was decided on.
@@ -757,7 +775,8 @@ public interface DrainLedgerTransitions {
 
         return Transition.Next.next(DrainLedger.drainLedger(queue,
                                                             endsAfterSupersede(ledger, superseded),
-                                                            ledger.endedAttempts()),
+                                                            ledger.endedAttempts(),
+                                                            ledger.deadLives()),
                                     List.of());
     }
 

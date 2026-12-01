@@ -866,6 +866,8 @@ public interface SystemTags {
         pin(table, 2973, "org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger");
         // #3413 G40: the ended-attempt marker the ledger carries beside `ends`; the first spare of P5a's block (2975..2976 stay spare).
         pin(table, 2974, "org.pragmatica.consensus.drain.EndedAttempt");
+        // #3413 G44: the highest dead life of a node the ledger carries beside `ends` and `endedAttempts`; the second spare of P5a's block (2976 stays spare).
+        pin(table, 2975, "org.pragmatica.consensus.drain.DeadLife");
         // #834: SchemaVersionValue with `reachedBy`, and the reach enum: block 2984..2985 of wire-tag-allocations.md (RQ-TAGS-3; 2980..2983
         // belong to #2625); the range is reserved in wire-tag-ranges.txt first.
         pin(table, 2984, "org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue");

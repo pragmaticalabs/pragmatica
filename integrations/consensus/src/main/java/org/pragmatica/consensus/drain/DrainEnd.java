@@ -11,7 +11,8 @@ import org.pragmatica.serialization.Codec;
 ///
 /// - `authorized` — the entry was the started head at the dequeue; false for a drain that ran outside the queue's ordering.
 /// - `incarnation` — the life of `target` this end is about: the life of the entry it closes, or for a terminal fact (TERMINATED) the life the
-///   fact names, never below the entry's. An ACCEPT is refused for a target only when its life is at or below this one. 0 means unknown.
+///   fact names, never below the entry's. 0 means unknown. An end refuses nothing (#3413 G44): the highest dead life of the node is the ledger's
+///   [DeadLife], which no later end replaces.
 @Codec
 public record DrainEnd(NodeId target,
                        AcceptId acceptId,

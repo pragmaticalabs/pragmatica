@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DeadLife;
 import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.EndedAttempt;
@@ -159,29 +160,36 @@ class DrainRefusalFactsRedsTest {
         assertThat(superseded.ends()).extracting(DrainEnd::cause).containsExactly(EndCause.SUPERSEDED);
     }
 
-    /// G44 (mono, dead life dropped): P holds the dead life 5 of the node (TERMINATED@5) and an open entry of life 6; N ends that entry COMPLETED, which
-    /// replaces the end slot, so the node's highest dead life is gone. Ruled: the one admission function refuses a step that drops a dead life.
+    /// G44 (mono, dead life dropped): P holds the dead life 5 of the node and an open entry of life 6; N ends that entry COMPLETED and carries no dead
+    /// life, so the node's highest dead life is gone (the shape of the head's one-slot end, where a COMPLETED end replaced the TERMINATED fact). Ruled:
+    /// the one admission function refuses a step that drops a dead life.
     @Test
     void probe_admits_refusesDroppingADeadLife() {
-        var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(terminated(fresh(), 5L, true)));
+        var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(), List.of(), List.of(deadLife(5L)));
         var next = DrainLedger.drainLedger(List.of(), List.of(endOf(previous.queue().getFirst(), EndCause.COMPLETED, true, 6L)));
-        assertThat(next.admits(previous)).as("TERMINATED@5 replaced by a COMPLETED end of life 6").isFalse();
+        assertThat(next.admits(previous)).as("dead life 5 dropped by a COMPLETED end of life 6").isFalse();
     }
 
-    /// G44 (mono, dead life lowered): P holds TERMINATED@5 and an open unstarted entry of life 3; N ends that entry TERMINATED@4 (a terminal fact of life
-    /// 4 is at or above the entry's, so the entry-closing rule admits it), which lowers the node's highest dead life from 5 to 4.
+    /// G44 (mono, dead life lowered): P holds the dead life 5 and an open unstarted entry of life 3; N ends that entry TERMINATED@4 (a terminal fact of life
+    /// 4 is at or above the entry's, so the entry-closing rule admits it) and records the dead life 4, which lowers the node's highest dead life from 5 to 4.
     @Test
     void probe_admits_refusesLoweringADeadLife() {
-        var previous = DrainLedger.drainLedger(List.of(entryOf(3L, false)), List.of(terminated(fresh(), 5L, true)));
-        var next = DrainLedger.drainLedger(List.of(), List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, false, 4L)));
+        var previous = DrainLedger.drainLedger(List.of(entryOf(3L, false)), List.of(), List.of(), List.of(deadLife(5L)));
+        var next = DrainLedger.drainLedger(List.of(),
+                                           List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, false, 4L)),
+                                           List.of(),
+                                           List.of(deadLife(4L)));
         assertThat(next.admits(previous)).as("highest dead life 5 lowered to 4").isFalse();
     }
 
-    /// Control for the two above: the same step with the dead life RAISED (TERMINATED@6 over TERMINATED@5) is admitted at the head and stays admitted.
+    /// Control for the two above: the same step with the dead life RAISED (6 over 5) is admitted at the head and stays admitted.
     @Test
     void control_admits_acceptsRaisingTheDeadLife() {
-        var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(terminated(fresh(), 5L, true)));
-        var next = DrainLedger.drainLedger(List.of(), List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, true, 6L)));
+        var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(), List.of(), List.of(deadLife(5L)));
+        var next = DrainLedger.drainLedger(List.of(),
+                                           List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, true, 6L)),
+                                           List.of(),
+                                           List.of(deadLife(6L)));
         assertThat(next.admits(previous)).as("highest dead life 5 raised to 6").isTrue();
     }
 
@@ -200,8 +208,8 @@ class DrainRefusalFactsRedsTest {
         return OpenDrain.openDrain(A, fresh(), TOKEN, Origin.OPERATOR, started, Option.none(), life);
     }
 
-    private static DrainEnd terminated(AcceptId id, long life, boolean authorized) {
-        return DrainEnd.drainEnd(A, id, TOKEN, EndCause.TERMINATED, authorized, life);
+    private static DeadLife deadLife(long life) {
+        return DeadLife.deadLife(A, life);
     }
 
     private static DrainEnd endOf(OpenDrain entry, EndCause cause, boolean authorized, long life) {
