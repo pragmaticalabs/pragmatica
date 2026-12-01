@@ -233,9 +233,10 @@ class DrainLedgerWriterTest {
                   .satisfies(end -> assertThat(end.target()).isEqualTo(A));
     }
 
-    /// G39.2a: an END naming an attempt finds nothing to end and COMMITS an end of the target naming that attempt, so a late ACCEPT of it is refused.
+    /// G39.2a, G40: an END naming an attempt finds nothing to end and COMMITS the ended-attempt marker of the target naming that attempt (not an
+    /// end: `ends` is untouched), so a late ACCEPT of it is refused.
     @Test
-    void end_namingAnAttemptWithNoEntryForTheTarget_commitsAnEndNamingIt() {
+    void end_namingAnAttemptWithNoEntryForTheTarget_commitsTheMarkerNamingIt() {
         var fixture = new Fixture();
         var attempt = AcceptId.acceptId(UUID.randomUUID());
 
@@ -243,11 +244,12 @@ class DrainLedgerWriterTest {
         var result = fixture.writer().end(A, EndKind.CLEARED, attempt).await(BOUND);
 
         assertThat(result.isSuccess()).isTrue();
-        assertThat(fixture.commands).as("the end naming the attempt is a committed step").hasSize(1);
+        assertThat(fixture.commands).as("the marker naming the attempt is a committed step").hasSize(1);
         assertThat(fixture.committedReplacement(0).queue()).extracting(OpenDrain::target).containsExactly(B);
-        assertThat(fixture.committedReplacement(0).ends()).singleElement().satisfies(end -> {
-            assertThat(end.target()).isEqualTo(A);
-            assertThat(end.acceptId()).isEqualTo(attempt);
+        assertThat(fixture.committedReplacement(0).ends()).as("the marker is not an end").isEmpty();
+        assertThat(fixture.committedReplacement(0).endedAttempts()).singleElement().satisfies(marker -> {
+            assertThat(marker.target()).isEqualTo(A);
+            assertThat(marker.acceptId()).isEqualTo(attempt);
         });
     }
 
@@ -265,7 +267,7 @@ class DrainLedgerWriterTest {
 
     // ---- G37: the answer rests on a committed step (or an END with nothing to end); a replay is the same attempt's equal AcceptId, committed
     @Test
-    void g28_endCleared_twiceOnTheManagersEntry_theSecondSucceedsWithoutACommit() {
+    void g28_endCleared_twiceOnTheManagersEntry_theSecondSucceedsAndCommitsOnlyTheMarker() {
         var fixture = new Fixture();
 
         var entry = openBy(A, TOKEN_A, Origin.MANAGER, false);
@@ -279,7 +281,12 @@ class DrainLedgerWriterTest {
         assertThat(first.isSuccess()).isTrue();
         assertThat(second.isSuccess()).as("the retried clear reads no entry of the manager's: its request is not in the ledger")
                   .isTrue();
-        assertThat(fixture.commands).as("only the first clear commits").hasSize(1);
+        assertThat(fixture.commands).as("the first clear ends the entry; the replay finds no entry carrying the id and commits only its marker (G40)")
+                  .hasSize(2);
+        assertThat(fixture.committedReplacement(1).ends()).as("the replay's marker step leaves ends untouched")
+                  .isEqualTo(fixture.committedReplacement(0).ends());
+        assertThat(fixture.committedReplacement(1).endedAttempts()).singleElement()
+                  .satisfies(marker -> assertThat(marker.acceptId()).isEqualTo(entry.acceptId()));
     }
 
     @Test

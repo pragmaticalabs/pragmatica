@@ -262,7 +262,7 @@ class DrainOrphanEntryRedsTest {
         // the END is issued after the retry delay; it finds nothing to end and commits its marker (G39.2a). The premise is that END(id) has
         // ANSWERED: the seam seeing a second call only means the END was submitted, and landing the ACCEPT while the END is still in flight
         // lets the END end the entry afterwards (r5Control's order), so the ledger read below would race the END.
-        assertThat(within(LONG_ENOUGH, () -> endRecorded(worker))).as("instrument: END(id) answered, its marker is in the ledger").isTrue();
+        assertThat(within(LONG_ENOUGH, () -> markerRecorded(worker))).as("instrument: END(id) answered, its marker is in the ledger").isTrue();
         h.applier().apply(deferredCommands.get()).await(BOUND);
         assertThat(queueTargets(h.ledger())).as("r5 (G39.2a): the late ACCEPT(id) committed after END(id) answered; the ledger holds an entry no attempt can end")
                   .isEmpty();
@@ -353,12 +353,12 @@ class DrainOrphanEntryRedsTest {
                    .isSuccess();
     }
 
-    private boolean endRecorded(NodeId target) {
+    private boolean markerRecorded(NodeId target) {
         return h.ledger()
-                .map(ledger -> ledger.ends()
+                .map(ledger -> ledger.endedAttempts()
                                      .stream()
-                                     .anyMatch(end -> end.target()
-                                                         .equals(target)))
+                                     .anyMatch(marker -> marker.target()
+                                                               .equals(target)))
                 .or(false);
     }
 
