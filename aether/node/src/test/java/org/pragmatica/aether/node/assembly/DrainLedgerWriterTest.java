@@ -39,6 +39,7 @@ import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -239,7 +240,7 @@ class DrainLedgerWriterTest {
         var attempt = AcceptId.acceptId(UUID.randomUUID());
 
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
-        var result = fixture.writer().end(A, EndKind.CLEARED, attempt).await();
+        var result = fixture.writer().end(A, EndKind.CLEARED, attempt).await(BOUND);
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.commands).as("the end naming the attempt is a committed step").hasSize(1);
@@ -256,7 +257,7 @@ class DrainLedgerWriterTest {
         var fixture = new Fixture();
 
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
-        var result = fixture.writer().end(A, EndKind.DEAD).await();
+        var result = fixture.writer().end(A, EndKind.DEAD).await(BOUND);
 
         assertThat(result.isSuccess()).isTrue();
         assertThat(fixture.commands).as("a step that changes nothing commits nothing").isEmpty();

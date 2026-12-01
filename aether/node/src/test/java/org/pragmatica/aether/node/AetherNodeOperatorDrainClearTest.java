@@ -186,7 +186,7 @@ class AetherNodeOperatorDrainClearTest {
 
     /// The tests above hand-build transition records, so they cannot see which edges a real FSM emits. These drive a
     /// REAL [`MembershipFsm`] with the hook wired the way `AetherNode`'s `onTransition` listener wires it, and enter the
-    /// drain through `DrainAssembly.requestDrainThroughFsm`, the production sink (registry first, then the FSM).
+    /// drain through `MirrorWriters.requestThroughFsm`, which stands for the production sink of `DrainAssembly.drainPort` (the ledger's ACCEPT first, then the FSM).
     @Nested
     class DrivenThroughTheRealFsm {
         private static final TimeSpan FIRING_TIMEOUT = TimeSpan.timeSpan(80).millis();

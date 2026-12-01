@@ -21,6 +21,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 
@@ -52,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 class NodeLifecycleRoutesDrainBudgetTest {
 
     private static final int INTENDED_SIZE = 5;
+    private static final TimeSpan BOUND = TimeSpan.timeSpan(30).seconds();
 
     private final Set<NodeId> pendingDrains = new LinkedHashSet<>();
     private final List<String> routedEvents = new CopyOnWriteArrayList<>();
@@ -183,8 +185,8 @@ class NodeLifecycleRoutesDrainBudgetTest {
     void admittedAnswer_namesTheLedgersAdmission_forDrainAndShutdown() {
         var note = "admitted by the drain ledger: disruption budget and slice floor held";
 
-        assertThat(routes().drainNodeForTest(node(1).id()).await().unwrap().message()).as("drain").contains(note);
-        assertThat(routes().shutdownNodeForTest(node(2).id()).await().unwrap().message()).as("shutdown").contains(note);
+        assertThat(routes().drainNodeForTest(node(1).id()).await(BOUND).unwrap().message()).as("drain").contains(note);
+        assertThat(routes().shutdownNodeForTest(node(2).id()).await(BOUND).unwrap().message()).as("shutdown").contains(note);
     }
 
     @Test

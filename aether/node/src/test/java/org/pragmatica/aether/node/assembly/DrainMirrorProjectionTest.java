@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
@@ -77,7 +78,7 @@ class DrainMirrorProjectionTest {
         // still open and the mirror still shows it until the ACCEPT answers, then the END ends it.
         assertThat(queueTargets(h.ledger())).as("instrument: the END is deferred until the ACCEPT answers").containsExactly(A);
         held.resolve(Result.success(heldResults.get()));
-        assertThat(accepted.await().isSuccess()).as("instrument: the ACCEPT answered success").isTrue();
+        assertThat(accepted.await(BOUND).isSuccess()).as("instrument: the ACCEPT answered success").isTrue();
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("instrument: the END committed").isEmpty());
 
         assertThat(queueTargets(h.ledger())).as("control: the ledger holds no drain of A").isEmpty();
@@ -102,12 +103,15 @@ class DrainMirrorProjectionTest {
         h.admitted(A, TOKEN);
         h.admitted(B, TOKEN);
         var late = writer.accept(A, Origin.MANAGER, a1, TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none);
-        assertThat(writer.end(A, EndKind.CLEARED, a1).await().isSuccess()).as("instrument: the END of a1 committed").isTrue();
+        // the premise: the ACCEPT is applied in the store (its answer held) before the END; were it refused first, the END would be the held
+        // first commit and nothing would release it
+        assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT of a1 is applied in the store before its END").containsExactly(A);
+        assertThat(writer.end(A, EndKind.CLEARED, a1).await(BOUND).isSuccess()).as("instrument: the END of a1 committed").isTrue();
         assertThat(writer.accept(B, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
-                         .await()
+                         .await(BOUND)
                          .isSuccess()).as("instrument: B accepted").isTrue();
         held.resolve(Result.success(heldResults.get()));
-        late.await();
+        late.await(BOUND);
 
         assertMirrorProjectsLedger(h);
     }
@@ -121,15 +125,15 @@ class DrainMirrorProjectionTest {
         var second = new AtomicReference<Result<Unit>>();
 
         h.admitted(A, TOKEN);
-        writer.accept(A, Origin.MANAGER, a1, TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none).await();
+        writer.accept(A, Origin.MANAGER, a1, TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none).await(BOUND);
         h.beforeNextLedgerCommit(() -> second.set(writer.accept(A,
                                                                 Origin.MANAGER,
                                                                 AcceptId.acceptId(UUID.randomUUID()),
                                                                 TargetRole.WORKER,
                                                                 DrainMirrorProjectionTest::budget,
                                                                 Floor::none)
-                                                        .await()));
-        writer.end(A, EndKind.CLEARED, a1).await();
+                                                        .await(BOUND)));
+        writer.end(A, EndKind.CLEARED, a1).await(BOUND);
 
         assertThat(second.get()).as("instrument: the other attempt ran while the END was in flight").isNotNull();
         assertMirrorProjectsLedger(h);
@@ -151,7 +155,7 @@ class DrainMirrorProjectionTest {
 
         h.admitted(A, TOKEN);
         var answer = writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
-                           .await();
+                           .await(BOUND);
 
         assertThat(answer.isSuccess()).as("instrument: the ACCEPT committed").isTrue();
         assertThat(moved.get()).as("instrument: the store moved after the first projection").isTrue();
@@ -169,10 +173,10 @@ class DrainMirrorProjectionTest {
         h.admitted(A, TOKEN);
         h.admitted(B, TOKEN);
         assertThat(writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
-                         .await()
+                         .await(BOUND)
                          .isSuccess()).as("instrument: the manager's ACCEPT committed").isTrue();
         assertThat(writer.accept(B, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
-                         .await()
+                         .await(BOUND)
                          .isSuccess()).as("instrument: the operator's ACCEPT committed").isTrue();
 
         assertThat(h.registry.requestDrain(A, Requester.MANAGER)).as("the manager's entry joined the MANAGER slot").isEqualTo(idOf(h, A));
@@ -205,7 +209,7 @@ class DrainMirrorProjectionTest {
                                                      AtomicReference<List<Object>> heldResults,
                                                      List<KVCommand<AetherKey>> commands) {
         if (calls.getAndIncrement() == 0) {
-            heldResults.set(h.applier().apply(commands).await().unwrap());
+            heldResults.set(h.applier().apply(commands).await(BOUND).unwrap());
             return held;
         }
         return h.applier().apply(commands);

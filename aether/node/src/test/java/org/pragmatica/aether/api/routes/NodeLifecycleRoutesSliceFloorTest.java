@@ -78,6 +78,7 @@ class NodeLifecycleRoutesSliceFloorTest {
     private static final String SLICE_B = "org.example:b:1.0.0";
 
     private static final int INTENDED_SIZE = 5;
+    private static final TimeSpan BOUND = TimeSpan.timeSpan(30).seconds();
 
     private final List<OperatorWarning> warnings = new CopyOnWriteArrayList<>();
 
@@ -733,7 +734,7 @@ class NodeLifecycleRoutesSliceFloorTest {
         pendingDrains.add(node(1));
         var port = NodeLifecycleRoutes.DrainPort.registry(_ -> Promise.unitPromise(), () -> Set.copyOf(pendingDrains));
 
-        var forced = routesOver(port).drainNodeForTest(node(2).id(), true).await();
+        var forced = routesOver(port).drainNodeForTest(node(2).id(), true).await(BOUND);
 
         assertThat(forced.isSuccess()).as("control: the forced drain is admitted: " + forced).isTrue();
         assertThat(pendingDrains).as("control: the target is not in the port's pending, as in the committed ledger").doesNotContain(node(2));

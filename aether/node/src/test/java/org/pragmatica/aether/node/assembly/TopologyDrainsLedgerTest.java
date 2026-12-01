@@ -18,6 +18,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
@@ -43,7 +44,7 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrains();
 
         h.admitted(A, TOKEN);
-        var accepted = topology.request(A, freshAttempt()).await();
+        var accepted = topology.request(A, freshAttempt()).await(BOUND);
 
         assertThat(accepted.isSuccess()).as("the ACCEPT commits: %s", accepted).isTrue();
         assertThat(queueTargets(h.ledger())).as("the accepted entry is queued").containsExactly(A);
@@ -69,7 +70,7 @@ class TopologyDrainsLedgerTest {
 
         h.admitted(A, TOKEN);
         assertThat(topology.request(A,
-                                    freshAttempt()).await().isSuccess()).as("instrument: the ACCEPT committed")
+                                    freshAttempt()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed")
                   .isTrue();
         assertThatCode(() -> topology.clear(A)).as("a failed END is absorbed").doesNotThrowAnyException();
         assertThat(failures.get()).as("instrument: the END reached the apply seam and failed there").isPositive();
@@ -98,7 +99,7 @@ class TopologyDrainsLedgerTest {
         h.admitted(A, TOKEN);
         assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the earlier attempt's entry is committed").isTrue();
         assertThat(topology.request(A,
-                                    freshAttempt()).await().isFailure()).as("instrument: the later attempt is refused")
+                                    freshAttempt()).await(BOUND).isFailure()).as("instrument: the later attempt is refused")
                   .isTrue();
         topology.clear(A);
 
@@ -114,8 +115,8 @@ class TopologyDrainsLedgerTest {
 
         asWorker(h, WORKER_1);
         asWorker(h, WORKER_2);
-        assertThat(topology.request(WORKER_1, freshAttempt()).await().isSuccess()).as("instrument: the first ACCEPT committed").isTrue();
-        assertThat(topology.request(WORKER_2, freshAttempt()).await().isSuccess()).as("instrument: the second ACCEPT committed").isTrue();
+        assertThat(topology.request(WORKER_1, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the first ACCEPT committed").isTrue();
+        assertThat(topology.request(WORKER_2, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the second ACCEPT committed").isTrue();
         topology.clear(WORKER_1);
 
         assertThat(queueTargets(h.ledger())).as("only the cleared target's entry ended").containsExactly(WORKER_2);
@@ -131,11 +132,11 @@ class TopologyDrainsLedgerTest {
 
         h.admitted(A, TOKEN);
         assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.OPERATOR)))).as("instrument: another origin's entry is committed").isTrue();
-        assertThat(topology.request(A, freshAttempt()).await().isFailure()).as("instrument: the ACCEPT is refused").isTrue();
+        assertThat(topology.request(A, freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT is refused").isTrue();
         assertThat(heldAttempts(topology)).as("a refused ACCEPT is forgotten").isZero();
 
         asWorker(h, WORKER_1);
-        assertThat(topology.request(WORKER_1, freshAttempt()).await().isSuccess()).as("instrument: this ACCEPT committed").isTrue();
+        assertThat(topology.request(WORKER_1, freshAttempt()).await(BOUND).isSuccess()).as("instrument: this ACCEPT committed").isTrue();
         assertThat(heldAttempts(topology)).as("control: a committed ACCEPT is held").isEqualTo(1);
         topology.clear(WORKER_1);
         assertThat(heldAttempts(topology)).as("control: its END leaves it").isZero();
@@ -157,7 +158,7 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrainsOver(writer);
 
         h.admitted(A, TOKEN);
-        assertThat(topology.request(A, freshAttempt()).await().isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        assertThat(topology.request(A, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
         topology.clear(A);
 
         assertThat(calls.get()).as("instrument: the first END reached the apply seam and got no result").isEqualTo(2);

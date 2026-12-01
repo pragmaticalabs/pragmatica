@@ -47,6 +47,7 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -152,7 +153,7 @@ class TopologyDrainsAttemptEndTest {
             public Promise<Unit> request(NodeId target, DrainGate gate) {
                 drains.request(target,
                                gate.attempt())
-                      .await();
+                      .await(BOUND);
 
                 return Causes.cause("apply failed").promise();
             }

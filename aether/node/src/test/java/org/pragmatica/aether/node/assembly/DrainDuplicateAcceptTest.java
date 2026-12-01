@@ -13,6 +13,7 @@ import org.pragmatica.consensus.drain.OpenDrain;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,7 +32,7 @@ class DrainDuplicateAcceptTest {
         h.admitted(A, 7L);
         var first = operator.request(A).await();
         var entryAfterFirst = openEntries(h);
-        var second = manager.request(A, freshAttempt()).await();
+        var second = manager.request(A, freshAttempt()).await(BOUND);
 
         assertThat(first.isSuccess()).as("the first ACCEPT commits").isTrue();
         assertThat(entryAfterFirst).as("control: the first ACCEPT opened exactly one entry").hasSize(1);
@@ -50,7 +51,7 @@ class DrainDuplicateAcceptTest {
         h.admitted(A, 7L);
         var first = port.request(A).await();
         var entryAfterFirst = openEntries(h);
-        var anotherAttempt = port.request(A).await();
+        var anotherAttempt = port.request(A).await(BOUND);
 
         assertThat(first.isSuccess()).as("the first ACCEPT commits").isTrue();
         assertThat(entryAfterFirst).as("control: the first ACCEPT opened exactly one entry").hasSize(1);
@@ -61,9 +62,9 @@ class DrainDuplicateAcceptTest {
         other.admitted(A, 7L);
         var viaSink = other.topologyDrains().sink(_ -> {});
 
-        assertThat(viaSink.request(A, gate).await().isSuccess()).as("control: the attempt's first request commits")
+        assertThat(viaSink.request(A, gate).await(BOUND).isSuccess()).as("control: the attempt's first request commits")
                   .isTrue();
-        assertThat(viaSink.request(A, gate).await().isSuccess()).as("the same attempt's repeat is a replay").isTrue();
+        assertThat(viaSink.request(A, gate).await(BOUND).isSuccess()).as("the same attempt's repeat is a replay").isTrue();
         assertThat(openEntries(other)).as("one entry").hasSize(1);
     }
 

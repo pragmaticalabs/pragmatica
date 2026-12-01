@@ -52,6 +52,7 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -146,7 +147,7 @@ class DrainEntryOwnershipTest {
         var evictionsPin = pins();
 
         assertThat(evictionsPin).as("instrument: the eviction's command is set").hasSize(1);
-        assertThat(refusedAsAnotherAttempt(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await())).as("instrument: the DRAIN attempt is refused, the entry is the eviction's (G37)").isTrue();
+        assertThat(refusedAsAnotherAttempt(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND))).as("instrument: the DRAIN attempt is refused, the entry is the eviction's (G37)").isTrue();
         assertThat(pins()).as("instrument: the refused DRAIN attempt left the eviction's command as it was").isEqualTo(evictionsPin);
         assertThat(queueTargets(h.ledger())).as("instrument: one open ledger entry for the target").containsExactly(TARGET);
     }
@@ -255,7 +256,7 @@ class DrainEntryOwnershipTest {
         var failedAttemptsPin = pins();
 
         assertThat(failedAttemptsPin).as("instrument: the failed attempt left its command").hasSize(1);
-        assertThat(refusedAsAnotherAttempt(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await())).as("instrument: the second attempt is refused, the entry is the failed attempt's (G37)").isTrue();
+        assertThat(refusedAsAnotherAttempt(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND))).as("instrument: the second attempt is refused, the entry is the failed attempt's (G37)").isTrue();
         assertThat(pins()).as("instrument: the refused second attempt left the failed attempt's command as it was").isEqualTo(failedAttemptsPin);
         assertThat(queueTargets(h.ledger())).as("instrument: one open ledger entry for the target").containsExactly(TARGET);
         join();

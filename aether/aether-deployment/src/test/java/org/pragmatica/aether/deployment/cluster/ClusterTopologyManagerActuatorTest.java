@@ -1527,7 +1527,7 @@ class ClusterTopologyManagerActuatorTest {
     }
 
     /// The same grace path over REAL producers: a boot-seeded [MembershipFsm] whose DRAIN routing mirrors
-    /// `DrainAssembly.requestDrainThroughFsm`, read through its counted and tracked projections as
+    /// the sink of `DrainAssembly.drainPort`, read through its counted and tracked projections as
     /// `TopologyAssembly.drainGraceLiveness` reads them, and a synchronous `MembershipDeltaProjector` feeding
     /// `onMembershipDecision`. Raw SWIM liveness is the `swimAliveNodes` field, since no SWIM detector runs
     /// here. The FSM's own DEPARTING timeout (#1054) is set to an hour, so it cannot reap inside a test and mask

@@ -44,6 +44,7 @@ import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -91,7 +92,7 @@ class DrainOrphanEntryRedsTest {
     @Test
     void r1_finalApplyTimeoutOfACommittedAccept_thenANewDrainNode_iseventuallyAccepted() {
         start(AutoHealConfig.DEFAULT, committedThenTimedOut());
-        var first = ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await();
+        var first = ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND);
 
         assertThat(first.isFailure()).as("instrument: the first drainNode answered the ApplyTimeout").isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: the timed-out ACCEPT did commit").containsExactly(TARGET);
@@ -109,7 +110,7 @@ class DrainOrphanEntryRedsTest {
     @Test
     void r1Control_finalApplyTimeoutOfAnAcceptThatDidNotCommit_thenANewDrainNode_isAccepted() {
         start(AutoHealConfig.DEFAULT, timedOutBeforeCommit());
-        var first = ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await();
+        var first = ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND);
 
         assertThat(first.isFailure()).as("instrument: the first drainNode answered the ApplyTimeout").isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: the timed-out ACCEPT did not commit").isEmpty();
@@ -151,7 +152,7 @@ class DrainOrphanEntryRedsTest {
 
     private void acceptedAndExpired() {
         // the refusal is also asked when `drainNode` decides (the retirement table), so it is switched on only once the attempt is accepted
-        assertThat(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await().isSuccess()).as("instrument: the attempt was accepted")
+        assertThat(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND).isSuccess()).as("instrument: the attempt was accepted")
                   .isTrue();
         refuseReap.set(true);
         // the expiry is seen at its effect: the END the clear submits (a refusal asked by `drainNode` itself is not recorded)
@@ -179,8 +180,8 @@ class DrainOrphanEntryRedsTest {
                .untilAsserted(() -> assertThat(applyCalls.get()).as("r3 (G39 path 1 release rule): no END is submitted while the ACCEPT is unanswered; "
                                                                     + "the END runs after the ACCEPT answers, never in flight")
                                                                 .isEqualTo(1));
-        deferredAnswer.resolve(h.applier().apply(deferredCommands.get()).await());
-        drain.await();
+        deferredAnswer.resolve(h.applier().apply(deferredCommands.get()).await(BOUND));
+        drain.await(BOUND);
         assertThat(queueTargets(h.ledger())).as("r3 (G39 path 3): END(id) was answered by the cancel while ACCEPT(id) was in flight, "
                                                + "and ACCEPT(id) committed after it; the ledger holds an entry no attempt can end")
                   .isEmpty();
@@ -193,8 +194,8 @@ class DrainOrphanEntryRedsTest {
         var drain = ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND);
 
         await().atMost(Duration.ofSeconds(5)).until(() -> deferredCommands.get() != null);
-        deferredAnswer.resolve(h.applier().apply(deferredCommands.get()).await());
-        drain.await();
+        deferredAnswer.resolve(h.applier().apply(deferredCommands.get()).await(BOUND));
+        drain.await(BOUND);
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT committed before the cancel")
                   .containsExactly(TARGET);
         join();
@@ -213,9 +214,9 @@ class DrainOrphanEntryRedsTest {
         var refused = LedgerIssuerHarness.freshAttempt();
 
         h.admitted(worker, 7L);
-        assertThat(drains.request(worker, original).await().isSuccess()).as("instrument: the original attempt opened the entry")
+        assertThat(drains.request(worker, original).await(BOUND).isSuccess()).as("instrument: the original attempt opened the entry")
                   .isTrue();
-        assertThat(drains.request(worker, refused).await().isFailure()).as("instrument: the second attempt is refused")
+        assertThat(drains.request(worker, refused).await(BOUND).isFailure()).as("instrument: the second attempt is refused")
                   .isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: the refusal left the original entry")
                   .containsExactly(worker);
@@ -238,7 +239,7 @@ class DrainOrphanEntryRedsTest {
 
         h.admitted(worker, 7L);
         assertThat(drains.request(worker,
-                                  LedgerIssuerHarness.freshAttempt()).await().isSuccess()).as("instrument: the attempt opened the entry")
+                                  LedgerIssuerHarness.freshAttempt()).await(BOUND).isSuccess()).as("instrument: the attempt opened the entry")
                   .isTrue();
         drains.clear(worker);
         assertThat(queueTargets(h.ledger())).as("control: the clear ended the entry").isEmpty();
@@ -254,13 +255,13 @@ class DrainOrphanEntryRedsTest {
         var drains = lateAcceptDrains(worker);
         var attempt = LedgerIssuerHarness.freshAttempt();
 
-        assertThat(drains.request(worker, attempt).await().isFailure()).as("instrument: the ACCEPT answered the ApplyTimeout")
+        assertThat(drains.request(worker, attempt).await(BOUND).isFailure()).as("instrument: the ACCEPT answered the ApplyTimeout")
                   .isTrue();
         assertThat(deferredCommands.get()).as("instrument: the ACCEPT's transaction was submitted").isNotNull();
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT has not committed").isEmpty();
         // the END is issued after the retry delay; it commits a step (G39.2a), so the seam sees a second transaction
         within(Duration.ofSeconds(5), () -> applyCalls.get() >= 2);
-        h.applier().apply(deferredCommands.get()).await();
+        h.applier().apply(deferredCommands.get()).await(BOUND);
         assertThat(queueTargets(h.ledger())).as("r5 (G39.2a): the late ACCEPT(id) committed after END(id) answered; the ledger holds an entry no attempt can end")
                   .isEmpty();
     }
@@ -272,9 +273,9 @@ class DrainOrphanEntryRedsTest {
         var drains = lateAcceptDrains(worker);
 
         assertThat(drains.request(worker,
-                                  LedgerIssuerHarness.freshAttempt()).await().isFailure()).as("instrument: the ACCEPT answered the ApplyTimeout")
+                                  LedgerIssuerHarness.freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT answered the ApplyTimeout")
                   .isTrue();
-        h.applier().apply(deferredCommands.get()).await();
+        h.applier().apply(deferredCommands.get()).await(BOUND);
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT committed").containsExactly(worker);
         assertThat(within(LONG_ENOUGH,
                           () -> queueTargets(h.ledger()).isEmpty())).as("control: the END ended the committed entry, ledger holds " + queueTargets(h.ledger()))
@@ -344,7 +345,7 @@ class DrainOrphanEntryRedsTest {
     }
 
     private boolean acceptedNow(AtomicReference<Result<Unit>> last) {
-        last.set(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await());
+        last.set(ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND));
 
         return last.get()
                    .isSuccess();
@@ -379,7 +380,7 @@ class DrainOrphanEntryRedsTest {
     }
 
     private Promise<List<Object>> commitThenTimeOut(List<KVCommand<AetherKey>> commands) {
-        h.applier().apply(commands).await();
+        h.applier().apply(commands).await(BOUND);
 
         return new ConsensusError.ApplyTimeout(1000L).promise();
     }

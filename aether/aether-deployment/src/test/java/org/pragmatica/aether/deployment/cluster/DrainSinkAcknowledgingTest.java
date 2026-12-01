@@ -15,6 +15,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Timeout(20)
 class DrainSinkAcknowledgingTest {
     private static final NodeId TARGET = new NodeId("drained-node");
+    private static final TimeSpan BOUND = TimeSpan.timeSpan(10).seconds();
 
     private final List<NodeId> accepts = new ArrayList<>();
     private final List<NodeId> fsmCalls = new ArrayList<>();
@@ -72,7 +74,7 @@ class DrainSinkAcknowledgingTest {
     void d01_request_gateHoldingOwnerMonitor_failsWithCalledUnderOwnerMonitorAndSubmitsNoAccept() {
         var gate = new ScriptedGate(true, true);
 
-        var outcome = committedAccept().request(TARGET, gate).await();
+        var outcome = committedAccept().request(TARGET, gate).await(BOUND);
 
         assertThat(outcome.isFailure()).as("d01: a request made under the owner monitor is refused").isTrue();
         outcome.onFailure(cause -> assertThat(cause).isEqualTo(FenceFailure.CalledUnderOwnerMonitor.calledUnderOwnerMonitor(TARGET)));
@@ -85,7 +87,7 @@ class DrainSinkAcknowledgingTest {
     void d04_request_gateNotOwning_failsWithAttemptCancelledAndSubmitsNoAcceptAndCallsNoFsm() {
         var gate = new ScriptedGate(false, false);
 
-        var outcome = committedAccept().request(TARGET, gate).await();
+        var outcome = committedAccept().request(TARGET, gate).await(BOUND);
 
         assertThat(outcome.isFailure()).as("d04: a cancelled attempt does not answer success").isTrue();
         outcome.onFailure(cause -> assertThat(cause).isEqualTo(FenceFailure.AttemptCancelled.attemptCancelled()));
@@ -95,7 +97,7 @@ class DrainSinkAcknowledgingTest {
 
     @Test
     void request_committedAccept_callsTheFsmOnceAfterTheAccept() {
-        var outcome = committedAccept().request(TARGET, DrainGate.always()).await();
+        var outcome = committedAccept().request(TARGET, DrainGate.always()).await(BOUND);
 
         assertThat(outcome.isSuccess()).isTrue();
         assertThat(accepts).containsExactly(TARGET);
@@ -106,7 +108,7 @@ class DrainSinkAcknowledgingTest {
     void request_refusedAccept_failsAndNeverReachesTheFsm() {
         var refusal = Causes.cause("ledger refused");
         var sink = DrainSink.acknowledging((_, _) -> refusal.<Unit> promise(), fsmCalls::add);
-        var outcome = sink.request(TARGET, DrainGate.always()).await();
+        var outcome = sink.request(TARGET, DrainGate.always()).await(BOUND);
 
         assertThat(outcome.isFailure()).isTrue();
         outcome.onFailure(cause -> assertThat(cause).isSameAs(refusal));

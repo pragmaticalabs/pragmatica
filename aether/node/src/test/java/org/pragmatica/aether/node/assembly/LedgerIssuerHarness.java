@@ -34,6 +34,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -57,6 +58,8 @@ public final class LedgerIssuerHarness {
     static final NodeId B = NodeId.nodeId("core-3").unwrap();
     static final NodeId C = NodeId.nodeId("core-4").unwrap();
     static final LeaderValue LEADER = new LeaderValue(LEADER_ID, 5L);
+    /// The bound of every wait a test makes on an answer: a regression that never answers fails the wait with a message instead of hanging.
+    static final TimeSpan BOUND = TimeSpan.timeSpan(30).seconds();
 
     final KVStore<StructuredKey, Object> store;
     final BootTokens tokens = BootTokens.bootTokens(99L);

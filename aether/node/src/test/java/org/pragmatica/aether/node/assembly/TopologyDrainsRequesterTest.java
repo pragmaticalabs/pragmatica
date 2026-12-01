@@ -7,6 +7,7 @@ package org.pragmatica.aether.node.assembly;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.drain.Origin;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
@@ -27,7 +28,7 @@ class TopologyDrainsRequesterTest {
     void operatorDrain_requestedAfterTheManagersDrain_isRefused_andTheEntryStaysTheManagers() {
         h.admitted(A, TOKEN);
         assertThat(drains.request(A,
-                                  freshAttempt()).await().isSuccess()).as("instrument check: the manager's ACCEPT committed")
+                                  freshAttempt()).await(BOUND).isSuccess()).as("instrument check: the manager's ACCEPT committed")
                   .isTrue();
         var operators = h.port().request(A).await();
 
@@ -40,9 +41,9 @@ class TopologyDrainsRequesterTest {
     @Test
     void operatorDrain_requestedBeforeTheManagersDrain_survivesTheManagersRequestAndClear() {
         h.admitted(A, TOKEN);
-        assertThat(h.port().request(A).await().isSuccess()).as("instrument check: the operator's ACCEPT committed")
+        assertThat(h.port().request(A).await(BOUND).isSuccess()).as("instrument check: the operator's ACCEPT committed")
                   .isTrue();
-        var managers = drains.request(A, freshAttempt()).await();
+        var managers = drains.request(A, freshAttempt()).await(BOUND);
         drains.clear(A);
 
         assertThat(managers.isFailure()).as("the entry is the operator's: %s", managers).isTrue();
@@ -55,7 +56,7 @@ class TopologyDrainsRequesterTest {
     @Test
     void managersDrain_survivesTheOperatorsRefusedRequest_andItsOwnClearEndsIt() {
         h.admitted(A, TOKEN);
-        assertThat(drains.request(A, freshAttempt()).await().isSuccess()).isTrue();
+        assertThat(drains.request(A, freshAttempt()).await(BOUND).isSuccess()).isTrue();
         var before = h.ledger().unwrap();
 
         h.port().request(A).await();

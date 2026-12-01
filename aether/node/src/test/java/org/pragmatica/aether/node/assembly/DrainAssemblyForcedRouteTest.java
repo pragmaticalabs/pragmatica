@@ -23,6 +23,7 @@ import org.pragmatica.lang.Option;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -42,11 +43,11 @@ class DrainAssemblyForcedRouteTest {
         soleActiveHost(h);
         var port = DrainAssembly.drainPort(h.writer(), h.fsm, rosterWithSliceRows(h));
 
-        var plain = port.request(A).await();
+        var plain = port.request(A).await(BOUND);
 
         assertThat(plain.isFailure()).as("da02: the plain request is judged against the slice floor, was " + plain).isTrue();
         assertThat(queueTargets(h.ledger())).as("a refused request commits nothing").isEmpty();
-        var forced = port.requestForced(A).await();
+        var forced = port.requestForced(A).await(BOUND);
         assertThat(forced.isSuccess()).as("da02: the forced request takes the floor as held, was " + forced).isTrue();
         assertThat(queueTargets(h.ledger())).as("the forced request's entry is in the ledger").containsExactly(A);
     }

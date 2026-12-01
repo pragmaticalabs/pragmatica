@@ -18,6 +18,7 @@ import org.pragmatica.lang.Unit;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.freshAttempt;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
@@ -143,7 +144,7 @@ class LedgerIssuerRedsTest {
     private static DrainLedger managersAThenB(LedgerIssuerHarness h, TopologyDrains topology) {
         h.admitted(A, T_LEADER_VIEW);
         assertThat(topology.request(A,
-                                    freshAttempt()).await().isSuccess()).as("instrument: the manager's ACCEPT of A committed")
+                                    freshAttempt()).await(BOUND).isSuccess()).as("instrument: the manager's ACCEPT of A committed")
                   .isTrue();
         var onlyA = h.ledger().unwrap();
         var both = ledgerOf(onlyA.queue().getFirst(), open(B, 8L, false));
@@ -208,7 +209,7 @@ class LedgerIssuerRedsTest {
 
         var first = h.ledger().unwrap().queue().getFirst();
 
-        assertThat(h.port().request(A).await().isFailure()).as("another attempt's request is refused").isTrue();
+        assertThat(h.port().request(A).await(BOUND).isFailure()).as("another attempt's request is refused").isTrue();
         assertThat(queueTargets(h.ledger())).as("A is named once").containsExactly(A);
         assertThat(h.ledger().unwrap().queue().getFirst().acceptId()).as("the first accept's id stays").isEqualTo(first.acceptId());
     }
@@ -220,7 +221,7 @@ class LedgerIssuerRedsTest {
         var h = new LedgerIssuerHarness();
 
         h.admitted(A, T_LEADER_VIEW);
-        assertThat(h.topologyDrains().request(A, freshAttempt()).await().isSuccess()).isTrue();
+        assertThat(h.topologyDrains().request(A, freshAttempt()).await(BOUND).isSuccess()).isTrue();
         var first = h.ledger().unwrap().queue().getFirst();
 
         assertThat(h.port().request(A).await().isFailure()).as("the operator never believes the manager's entry is its own").isTrue();

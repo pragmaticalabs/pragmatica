@@ -6,7 +6,6 @@ package org.pragmatica.aether.node.assembly;
 
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -331,24 +330,6 @@ public sealed interface DrainAssembly {
                                                                      () -> Option.some(membershipFsm),
                                                                      in.kvStore(),
                                                                      () -> Option.some(in.sliceRows()))));
-    }
-
-    /// Operator/controller drain sink (M10, cluster-topology-overhaul Wave 7): every drain command is the drain ledger's ACCEPT
-    /// (#3413 P11a: the leader's cluster-sync ping carries it from the registry mirror the writer derives from the committed ledger; the
-    /// target self-drains via its `DrainProcedure`, unchanged) and, once the ACCEPT is committed, a `DrainRequested` event through the
-    /// authoritative `MembershipFsm` — the target transitions to DEPARTING (stops counting toward effective, H2 timeout terminalizes it
-    /// if it goes silent, higher-incarnation `SwimHealthy` recovers it mid-drain) instead of the drain bypassing the FSM entirely. A
-    /// refused ACCEPT fails the request and never reaches the FSM. The FSM holder is deref'd lazily: pre-FSM the ledger path alone
-    /// applies (boot window only).
-    static Promise<Unit> requestDrainThroughFsm(DrainLedgerWriter writer,
-                                                DrainRoster roster,
-                                                AtomicReference<MembershipFsm> membershipFsmRef,
-                                                NodeId target) {
-        return operatorAccept(writer,
-                              roster,
-                              target,
-                              AcceptId.acceptId(UUID.randomUUID()),
-                              roster::floorFor).onSuccess(_ -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target)));
     }
 
     /// The drain ledger's committed core authority (#3413 P11a): the committed LeaderKey, only while it names `self` AND this node's leader
