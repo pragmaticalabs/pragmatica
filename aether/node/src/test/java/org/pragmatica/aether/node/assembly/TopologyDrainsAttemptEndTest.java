@@ -101,14 +101,16 @@ class TopologyDrainsAttemptEndTest {
         return queueTargets(h.ledger()).contains(TARGET);
     }
 
-    /// Red when: deactivate clears the pending map without ending the manager's entries (END CLEARED) in the ledger.
+    /// G43. Red when: deactivate ends the manager's entries (END CLEARED) in the ledger. The entry is held by the manager role, so it stays
+    /// for the next leader's activation to adopt; a deactivating node has lost authority and its END would be refused anyway.
     @Test
-    void deactivate_withAPendingDrain_endsTheLedgerEntry() {
+    void deactivate_withAPendingDrain_leavesTheLedgerEntry() {
         start(AutoHealConfig.DEFAULT, productionSink());
         drainTheTarget();
         ctm.deactivate();
-        assertThat(ledgerNamesTheTarget()).as("deactivate left the entry in the ledger").isFalse();
-        assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isFalse();
+        assertThat(ledgerNamesTheTarget()).as("deactivate must leave the entry in the ledger").isTrue();
+        // the mirror is written in the continuation after the commit (G37), so a reader awaits it
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isTrue());
     }
 
     /// Red when: the cancel of a pending drain (the node joined again) removes the attempt and leaves its entry in the ledger.
