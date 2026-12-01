@@ -142,12 +142,15 @@ class DrainTargetGoneRedsTest {
         assertThat(refusalName(accept(Origin.MANAGER, freshAttempt()))).isEqualTo("accepted");
     }
 
-    /// Red when: X died (entry ended) and came back as the same process (the edge out of DEAD): the terminal fact is lifted and X can be drained again.
+    /// X died (entry ended) and came back as a LATER life (the edge out of DEAD at a higher incarnation): no terminal fact blocks it (G41.1: a
+    /// new life is never blocked by an old life's end, so there is nothing to lift) and X can be drained again.
     @Test
-    void revival_liftsTheTerminalFact() {
+    void revival_aLaterLifeIsDrainableAgain() {
         admittedAndDrained(Origin.OPERATOR);
         edge("Departing", "Dead");
-        edge("Dead", "Member");
+        h.fsm.onSwimHealthy(A, 2L);
+        DrainAssembly.clearOperatorDrainOnDeath(h.writer(),
+                                                new MembershipTransitionRecord(A, "Dead", "Member", "test", 2L, "core", 0L));
         assertThat(refusalName(accept(Origin.OPERATOR,
                                       freshAttempt()))).as("revival: X is drainable again")
                   .isEqualTo("accepted");
