@@ -8,10 +8,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.metrics.DrainSubject;
 import org.pragmatica.aether.node.assembly.DrainLedgerWriter.Failure;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -20,6 +22,8 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
@@ -27,6 +31,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.TransactionResult;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.drain.ReportedInstance;
@@ -264,6 +269,40 @@ class DrainLedgerWriterTest {
                                  assertThat(marker.target()).isEqualTo(A);
                                  assertThat(marker.acceptId()).isEqualTo(attempt);
                              });
+    }
+
+    /// G44.1a (m4 of the G44 proof): the life of the marker is the life the attempt's ACCEPT named, captured at the accept and carried by the END; a
+    /// re-admission between the ACCEPT and the END (the registry now reads life 3) must not move it. The marker of the life-2 attempt leaves with the
+    /// dead life 2, and the marker of the life-3 attempt that follows it stays.
+    @Test
+    void end_afterTheTargetWasReadmitted_recordsTheLifeTheAttemptWasAcceptedAt() {
+        var fixture = new Fixture();
+        var incarnation = new AtomicLong(2L);
+        var first = AcceptId.acceptId(UUID.randomUUID());
+        var second = AcceptId.acceptId(UUID.randomUUID());
+
+        fixture.registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> incarnation.get()));
+        var acceptedAt = fixture.writer().lifeOf(A);
+
+        incarnation.set(3L);
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        var ended = fixture.writer().end(A, EndKind.CLEARED, first, acceptedAt).await(BOUND);
+
+        assertThat(ended.isSuccess()).isTrue();
+        assertThat(acceptedAt).as("instrument: the ACCEPT read life 2").isEqualTo(2L);
+        assertThat(fixture.committedReplacement(0).endedAttempts()).singleElement()
+                  .satisfies(marker -> assertThat(marker.life()).as("the life of the ACCEPT, not the registry's current one").isEqualTo(2L));
+
+        fixture.ledger.set(some(fixture.committedReplacement(0)));
+        var endedAgain = fixture.writer().end(A, EndKind.CLEARED, second, fixture.writer().lifeOf(A)).await(BOUND);
+
+        assertThat(endedAgain.isSuccess()).isTrue();
+        var afterDead = DrainLedgerTransitions.apply(some(fixture.committedReplacement(1)), Input.Gone.gone(A, 2L))
+                                              .unwrap();
+
+        assertThat(((Transition.Next) afterDead).next().endedAttempts()).extracting(EndedAttempt::acceptId)
+                  .as("dead life 2 drops the life-2 marker; the life-3 attempt's marker stays")
+                  .containsExactly(second);
     }
 
     /// An END that names no attempt (a fact kind) finds nothing to end and has no id to record: it succeeds without a commit.

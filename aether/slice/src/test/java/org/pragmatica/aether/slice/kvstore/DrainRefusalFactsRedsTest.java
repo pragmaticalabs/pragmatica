@@ -287,6 +287,22 @@ class DrainRefusalFactsRedsTest {
         assertThat(after.admits(marked)).isTrue();
     }
 
+    /// G44.1 life scope (m1 of the G44 proof): a dead life subsumes only the markers of its own life or an earlier one. The marker of an attempt that
+    /// ACCEPTed at life 2 stays while the target's dead life is only 1 (a rule that ignores the life drops it, and a late ACCEPT of life 2 would then
+    /// be admitted twice); the dead life 2 drops it in the step that raises it.
+    @Test
+    void probe_g441_markerOfLife2_staysWhileOnlyLife1IsDead_andLeavesWithDeadLife2() {
+        var marked = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, fresh(), 2L));
+        var lowerDead = produce(Option.some(marked), Input.Gone.gone(A, 1L));
+
+        assertThat(lowerDead.endedAttempts()).as("the marker of life 2 survives the dead life 1").hasSize(1);
+        assertThat(lowerDead.deadLives()).as("instrument: the dead life 1 was committed").containsExactly(deadLife(1L));
+
+        var upperDead = produce(Option.some(lowerDead), Input.Gone.gone(A, 2L));
+
+        assertThat(upperDead.endedAttempts()).as("the dead life 2 subsumes the marker of life 2").isEmpty();
+    }
+
     /// G44.1 (b) tripwire (green today, must stay green): P holds the marker of an attempt whose life is NOT dead (no dead life of the node); N drops it.
     /// A removal is admitted only with its subsuming fact in N, and none is. Today the list never shrinks (`containsAll`), so this passes for the old
     /// reason; lane B must keep it passing for the new one (the marker's life above every dead life). Lane B: give the marker a life above the dead one.
