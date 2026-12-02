@@ -866,6 +866,32 @@ class DrainLedgerWriterTest {
         assertThat(within(LONG_ENOUGH, () -> !fixture.commands.isEmpty())).isTrue();
     }
 
+    /// Invariant 1, the join: a key already pending under the same stamp is joined, not attempted a second time (one retry chain per key and tenure).
+    /// Observed at the authority read, the first step of every attempt that reaches the submit: two feeds of the key read it once.
+    @Test
+    void invariant1_sameStampOfferingAPendingKey_joinsAndStartsNoSecondAttempt() {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var reads = new AtomicLong();
+        var writer = DrainLedgerWriter.drainLedgerWriter(fixture.ledger::get,
+                                                         () -> notActiveCounted(reads),
+                                                         fixture::submit,
+                                                         fixture.tokens,
+                                                         fixture.registry);
+        var tenure = writer.beginTenure();
+
+        writer.rederiveGone(tenure, () -> Map.of(A, 2L));
+        assertThat(reads.get()).as("instrument: the first feed's attempt read the authority").isEqualTo(1L);
+        writer.rederiveGone(tenure, () -> Map.of(A, 2L));
+
+        assertThat(reads.get()).as("the second feed joined the pending key: no second attempt").isEqualTo(1L);
+    }
+
+    private static Option<LeaderValue> notActiveCounted(AtomicLong reads) {
+        reads.incrementAndGet();
+
+        return none();
+    }
+
     /// Invariant 3 (the cancel race): the tenure ends while an admission of it is between its check and its put. The put lands after cancel's clear, so
     /// an entry outlives its tenure; cancel owns the removal of every entry of its tenure. SEAM: as above (the first mutating call of the pending map
     /// runs the cancel); the map is read by reflection.
