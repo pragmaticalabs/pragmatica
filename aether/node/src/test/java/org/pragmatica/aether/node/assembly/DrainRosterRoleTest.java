@@ -146,6 +146,21 @@ class DrainRosterRoleTest {
         assertThat(floor.counted()).as("the floor's capacity is the counted members").contains(worker, core);
     }
 
+    /// The disruption budget counts only the CORE members (`DrainRoster#budget`), where the floor's capacity counts every counted member (the test above).
+    /// Red when: the budget is read through the counted set (workers included), which hides a worker's presence as core capacity (#3413 G44 survivor).
+    @Test
+    void budget_countsOnlyTheCoreMembers_workersExcluded() {
+        var worker = OTHER;
+        var core = NodeId.nodeId("node-8").unwrap();
+
+        labelled(worker, "worker");
+        labelled(core, "core");
+        assertThat(fsm.countedMembers()).as("instrument: the worker is a counted member").contains(worker, core);
+        assertThat(fsm.coreCountedMembers()).as("instrument: the worker is not a core member").doesNotContain(worker);
+
+        assertThat(roster().budget().counted()).as("the budget's capacity is the core members only").contains(core).doesNotContain(worker);
+    }
+
     @Test
     void budget_carriesTheInstalledVotersAsRead_soNoVotersIsAnEmptyElectorate() {
         assertThat(roster().budget().voters()).containsExactly(VOTER);

@@ -415,7 +415,7 @@ class DrainLedgerTransitionsTest {
                                 kind.withdrawnBy().or(Origin.OPERATOR));
             var expected = ledger(List.of(open(A, TOKEN_A, true), entryB), List.of());
             var result = run(expected,
-                             Input.End.end(B, kind, entryB.acceptId()));
+                             Input.End.end(B, kind, entryB.acceptId(), 0L));
 
             assertThat(nextOf(result).queue()).as("kind %s", kind).extracting(OpenDrain::target).containsExactly(A);
             assertThat(endsAfter(result, expected)).as("kind %s", kind)
@@ -447,17 +447,17 @@ class DrainLedgerTransitionsTest {
         var id = AcceptId.acceptId(UUID.randomUUID());
         var other = AcceptId.acceptId(UUID.randomUUID());
         var expected = startedAThenB();
-        var first = run(expected, Input.End.end(C, EndKind.CLEARED, id));
+        var first = run(expected, Input.End.end(C, EndKind.CLEARED, id, 0L));
 
         assertThat(nextOf(first).queue()).as("the queue is untouched").isEqualTo(expected.queue());
         assertThat(nextOf(first).ends()).as("the marker is not an end").isEqualTo(expected.ends());
-        assertThat(nextOf(first).endedAttempts()).containsExactly(EndedAttempt.endedAttempt(C, id));
+        assertThat(nextOf(first).endedAttempts()).containsExactly(EndedAttempt.endedAttempt(C, id, 0L));
         assertThat(isUnchanged(run(nextOf(first),
-                                   Input.End.end(C, EndKind.CLEARED, id)))).as("the same END again")
+                                   Input.End.end(C, EndKind.CLEARED, id, 0L)))).as("the same END again")
                   .isTrue();
         assertThat(nextOf(run(nextOf(first),
-                              Input.End.end(C, EndKind.CLEARED, other))).endedAttempts()).as("another id is held beside the marker (G44: no step replaces one)")
-                  .containsExactly(EndedAttempt.endedAttempt(C, id), EndedAttempt.endedAttempt(C, other));
+                              Input.End.end(C, EndKind.CLEARED, other, 0L))).endedAttempts()).as("another id is held beside the marker (G44: no step replaces one)")
+                  .containsExactly(EndedAttempt.endedAttempt(C, id, 0L), EndedAttempt.endedAttempt(C, other, 0L));
     }
 
     /// G39.2a: an END naming the attempt of the target's open entry is not "nothing to end": a started entry stays (E1, E4, E5 only), and no
@@ -469,7 +469,7 @@ class DrainLedgerTransitionsTest {
         assertThat(isUnchanged(run(expected,
                                    Input.End.end(A,
                                                  EndKind.DEAD,
-                                                 expected.queue().getFirst().acceptId())))).isTrue();
+                                                 expected.queue().getFirst().acceptId(), 0L)))).isTrue();
     }
 
     /// G39.2a, G40: an ACCEPT whose AcceptId the target's marker names is refused inside the step; another id is accepted.
@@ -477,7 +477,7 @@ class DrainLedgerTransitionsTest {
     void accept_ofAnAttemptTheTargetsEndNames_isRefused_andOfAnotherAttemptIsAccepted() {
         var id = AcceptId.acceptId(UUID.randomUUID());
         var ended = nextOf(run(ledger(List.of(), List.of()),
-                               Input.End.end(C, EndKind.CLEARED, id)));
+                               Input.End.end(C, EndKind.CLEARED, id, 0L)));
 
         assertThat(refusedWith(run(ended,
                                    acceptOf(C, id)),
@@ -498,7 +498,7 @@ class DrainLedgerTransitionsTest {
         var marked = nextOf(run(settled,
                                 Input.End.end(A,
                                               EndKind.CLEARED,
-                                              AcceptId.acceptId(UUID.randomUUID()))));
+                                              AcceptId.acceptId(UUID.randomUUID()), 0L)));
 
         assertThat(marked.ends()).as("ends unchanged by the marker step").isEqualTo(settled.ends());
         assertThat(DrainView.drainView(1L,

@@ -95,7 +95,7 @@ class DrainAttemptIdentityTest {
         assertThat(writer.accept(A,
                                  Origin.OPERATOR,
                                  AcceptId.acceptId(UUID.randomUUID()),
-                                 TargetRole.WORKER,
+                                 writer.lifeOf(A), TargetRole.WORKER,
                                  () -> Budget.budget(Set.of(A, B, C), Set.of(A, B, C)),
                                  Floor::none)
                          .await(BOUND)
@@ -118,7 +118,7 @@ class DrainAttemptIdentityTest {
         h.admitted(A, TOKEN);
         assertThat(accept(writer, a1).isSuccess()).as("instrument: attempt a1 opened the entry").isTrue();
         h.beforeNextLedgerCommit(() -> second.set(accept(writer, a2)));
-        writer.end(A, EndKind.CLEARED, a1).await(BOUND);
+        writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND);
 
         assertThat(second.get()).as("instrument: attempt a2 ran while a1's END was in flight").isNotNull();
         assertThat(second.get().isFailure() || holdsEntryOf(h, a2)).as("F2: a2 was answered accepted, so the ledger must hold a2's entry; ledger " + queueTargets(h.ledger()))
@@ -140,7 +140,7 @@ class DrainAttemptIdentityTest {
 
         assertThat(refused.isFailure()).as("an other-attempt request is REFUSED, was " + refused).isTrue();
         assertThat(entryAcceptIds(h)).as("the entry stays the first attempt's").containsExactly(a1);
-        writer.end(A, EndKind.CLEARED, a2).await(BOUND);
+        writer.end(A, EndKind.CLEARED, a2, writer.lifeOf(A)).await(BOUND);
         assertThat(entryAcceptIds(h)).as("the refused attempt's END ends nothing").containsExactly(a1);
     }
 
@@ -158,7 +158,7 @@ class DrainAttemptIdentityTest {
 
         assertThat(replay.isSuccess()).as("a same-attempt replay succeeds, was " + replay).isTrue();
         assertThat(entryAcceptIds(h)).as("the replay holds the one entry").containsExactly(a1);
-        assertThat(writer.end(A, EndKind.CLEARED, a1).await(BOUND).isSuccess()).as("the attempt's clear succeeds").isTrue();
+        assertThat(writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND).isSuccess()).as("the attempt's clear succeeds").isTrue();
         assertThat(queueTargets(h.ledger())).as("the replay's clear ends the entry").isEmpty();
         assertThat(h.registry.isDrainRequested(A)).as("the mirror follows the ledger").isFalse();
     }
@@ -173,10 +173,10 @@ class DrainAttemptIdentityTest {
 
         h.admitted(A, TOKEN);
         assertThat(accept(writer, a1).isSuccess()).as("instrument: a1 opened").isTrue();
-        assertThat(writer.end(A, EndKind.CLEARED, a1).await(BOUND).isSuccess()).as("instrument: a1 ended").isTrue();
+        assertThat(writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND).isSuccess()).as("instrument: a1 ended").isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: a1's entry ended").isEmpty();
         assertThat(accept(writer, a2).isSuccess()).as("instrument: a2 opened").isTrue();
-        writer.end(A, EndKind.CLEARED, a1).await(BOUND);
+        writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND);
 
         assertThat(queueTargets(h.ledger())).as("the stale end of a1 leaves a2's entry").containsExactly(A);
         assertThat(h.registry.isDrainRequested(A)).as("the mirror still shows a2's drain").isTrue();
@@ -202,7 +202,7 @@ class DrainAttemptIdentityTest {
         return writer.accept(A,
                              Origin.MANAGER,
                              id,
-                             TargetRole.WORKER,
+                             writer.lifeOf(A), TargetRole.WORKER,
                              () -> Budget.budget(Set.of(A, B, C), Set.of(A, B, C)),
                              Floor::none)
                      .await(BOUND);

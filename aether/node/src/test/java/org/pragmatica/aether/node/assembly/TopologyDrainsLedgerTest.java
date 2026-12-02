@@ -166,6 +166,50 @@ class TopologyDrainsLedgerTest {
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the END was issued again").isEmpty());
     }
 
+    /// G39: an ACCEPT whose outcome is unknown (it committed, the answer was lost) is ended after the retry delay, so the entry it may have opened
+    /// does not stay. Control of the pin below: the same attempt, still held when the delay ends, is ended.
+    @Test
+    void request_whoseOutcomeIsUnknown_isEndedAfterTheDelay_whileStillHeld() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrainsOver(writerWhoseFirstCommitAnswerIsLost(h));
+
+        h.admitted(A, TOKEN);
+        assertThat(topology.request(A, freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT's answer was lost").isTrue();
+        assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT committed").containsExactly(A);
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the unknown ACCEPT was ended after the delay").isEmpty());
+    }
+
+    /// An attempt handed over (an eviction left its command in the ledger, `DrainSink#handOver`) while its delayed END was pending is no longer held,
+    /// so the delayed END does not run: the entry stays for the node's DEAD edge. Red when: the delayed END runs for an attempt that is not the held
+    /// one (the held-identity check of `TopologyDrains#endIfStillHeld` is dropped; #3413 G44 survivor).
+    @Test
+    void request_whoseOutcomeIsUnknown_andIsHandedOver_isNotEndedAfterTheDelay() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrainsOver(writerWhoseFirstCommitAnswerIsLost(h));
+        var attempt = freshAttempt();
+
+        h.admitted(A, TOKEN);
+        assertThat(topology.request(A, attempt).await(BOUND).isFailure()).as("instrument: the ACCEPT's answer was lost").isTrue();
+        topology.sink(_ -> {}).handOver(A, attempt);
+        await().pollDelay(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(8)).until(() -> true);
+
+        assertThat(queueTargets(h.ledger())).as("the handed-over attempt's entry stays: its delayed END did not run").containsExactly(A);
+    }
+
+    /// The first ledger transaction commits through the fixture's store and answers with a failure that is neither a refusal nor a writer failure:
+    /// the ACCEPT's outcome is unknown to the caller.
+    private static DrainLedgerWriter writerWhoseFirstCommitAnswerIsLost(LedgerIssuerHarness h) {
+        var calls = new AtomicInteger();
+
+        return DrainLedgerWriter.drainLedgerWriter(h::ledger,
+                                                   () -> Option.some(LEADER),
+                                                   commands -> calls.incrementAndGet() == 1
+                                                               ? h.applier().apply(commands).flatMap(_ -> Causes.cause("answer lost").<List<Object>> promise())
+                                                               : h.applier().apply(commands),
+                                                   h.tokens,
+                                                   h.registry);
+    }
+
     private static void asWorker(LedgerIssuerHarness h, NodeId node) {
         h.admitted(node, TOKEN);
         h.labelled(node, "worker");

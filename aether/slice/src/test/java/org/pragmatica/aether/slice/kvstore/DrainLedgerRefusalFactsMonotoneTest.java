@@ -103,13 +103,13 @@ class DrainLedgerRefusalFactsMonotoneTest {
     void endedAttempts_coexist_andAreNeverReplaced() {
         var first = fresh();
         var second = fresh();
-        var marked1 = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first));
-        var marked2 = produce(Option.some(marked1), Input.End.end(A, EndKind.CLEARED, second));
+        var marked1 = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first, 0L));
+        var marked2 = produce(Option.some(marked1), Input.End.end(A, EndKind.CLEARED, second, 0L));
         assertThat(marked2.endedAttempts()).hasSize(2);
         assertThat(marked2.admits(marked1)).isTrue();
         assertThat(answerOf(Option.some(marked2), acceptAt(5L, first))).isInstanceOf(Refusal.AttemptEnded.class);
         assertThat(answerOf(Option.some(marked2), acceptAt(5L, second))).isInstanceOf(Refusal.AttemptEnded.class);
-        assertThat(step(Option.some(marked2), Input.End.end(A, EndKind.CLEARED, first))).isInstanceOf(Transition.Unchanged.class);
+        assertThat(step(Option.some(marked2), Input.End.end(A, EndKind.CLEARED, first, 0L))).isInstanceOf(Transition.Unchanged.class);
     }
 
     /// `admits` judges an entry by the ledger's own refusal facts: N opens an entry of the dead life 2 over an empty P (a first write). Refused.
@@ -133,7 +133,7 @@ class DrainLedgerRefusalFactsMonotoneTest {
     void admits_refusesAnEntryOfAnEndedAttempt() {
         var ended = fresh();
         var entry = OpenDrain.openDrain(A, ended, TOKEN, Origin.MANAGER, false, Option.none(), 5L);
-        var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(EndedAttempt.endedAttempt(A, ended)));
+        var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(EndedAttempt.endedAttempt(A, ended, 0L)));
         var next = DrainLedger.drainLedger(List.of(entry), List.of(), previous.endedAttempts());
         assertThat(next.admits(previous)).isFalse();
     }

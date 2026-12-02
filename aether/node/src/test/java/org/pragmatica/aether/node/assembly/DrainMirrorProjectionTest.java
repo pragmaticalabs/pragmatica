@@ -102,12 +102,12 @@ class DrainMirrorProjectionTest {
 
         h.admitted(A, TOKEN);
         h.admitted(B, TOKEN);
-        var late = writer.accept(A, Origin.MANAGER, a1, TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none);
+        var late = writer.accept(A, Origin.MANAGER, a1, writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none);
         // the premise: the ACCEPT is applied in the store (its answer held) before the END; were it refused first, the END would be the held
         // first commit and nothing would release it
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT of a1 is applied in the store before its END").containsExactly(A);
-        assertThat(writer.end(A, EndKind.CLEARED, a1).await(BOUND).isSuccess()).as("instrument: the END of a1 committed").isTrue();
-        assertThat(writer.accept(B, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+        assertThat(writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND).isSuccess()).as("instrument: the END of a1 committed").isTrue();
+        assertThat(writer.accept(B, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(B), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
                          .await(BOUND)
                          .isSuccess()).as("instrument: B accepted").isTrue();
         held.resolve(Result.success(heldResults.get()));
@@ -125,15 +125,15 @@ class DrainMirrorProjectionTest {
         var second = new AtomicReference<Result<Unit>>();
 
         h.admitted(A, TOKEN);
-        writer.accept(A, Origin.MANAGER, a1, TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none).await(BOUND);
+        writer.accept(A, Origin.MANAGER, a1, writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none).await(BOUND);
         h.beforeNextLedgerCommit(() -> second.set(writer.accept(A,
                                                                 Origin.MANAGER,
                                                                 AcceptId.acceptId(UUID.randomUUID()),
-                                                                TargetRole.WORKER,
+                                                                writer.lifeOf(A), TargetRole.WORKER,
                                                                 DrainMirrorProjectionTest::budget,
                                                                 Floor::none)
                                                         .await(BOUND)));
-        writer.end(A, EndKind.CLEARED, a1).await(BOUND);
+        writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND);
 
         assertThat(second.get()).as("instrument: the other attempt ran while the END was in flight").isNotNull();
         assertMirrorProjectsLedger(h);
@@ -154,7 +154,7 @@ class DrainMirrorProjectionTest {
                                                          h.registry);
 
         h.admitted(A, TOKEN);
-        var answer = writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+        var answer = writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
                            .await(BOUND);
 
         assertThat(answer.isSuccess()).as("instrument: the ACCEPT committed").isTrue();
@@ -172,10 +172,10 @@ class DrainMirrorProjectionTest {
 
         h.admitted(A, TOKEN);
         h.admitted(B, TOKEN);
-        assertThat(writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+        assertThat(writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
                          .await(BOUND)
                          .isSuccess()).as("instrument: the manager's ACCEPT committed").isTrue();
-        assertThat(writer.accept(B, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+        assertThat(writer.accept(B, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(B), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
                          .await(BOUND)
                          .isSuccess()).as("instrument: the operator's ACCEPT committed").isTrue();
 

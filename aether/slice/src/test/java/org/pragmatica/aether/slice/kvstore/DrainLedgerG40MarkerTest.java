@@ -103,14 +103,14 @@ class DrainLedgerG40MarkerTest {
     @Test
     void i_endOfAnAttemptOnTheEmptyLedger_commits_thenTheLateAcceptIsRefused_andNoEntryExists() {
         var id = newId();
-        var marked = produce(Option.none(), Input.End.end(C, EndKind.CLEARED, id));
+        var marked = produce(Option.none(), Input.End.end(C, EndKind.CLEARED, id, 0L));
 
         assertThat(step(Option.none(),
                         Option.option(marked))).as("the fence admits the marker from the EMPTY ledger")
                   .isTrue();
         assertThat(marked.queue()).as("no entry exists").isEmpty();
         assertThat(marked.ends()).as("the marker is not an end").isEmpty();
-        assertThat(marked.endedAttempts()).containsExactly(EndedAttempt.endedAttempt(C, id));
+        assertThat(marked.endedAttempts()).containsExactly(EndedAttempt.endedAttempt(C, id, 0L));
         var late = DrainLedgerTransitions.apply(Option.option(marked), acceptOf(C, TOKEN_C, id));
 
         assertThat(late.isFailure()).as("the late ACCEPT(id) is refused").isTrue();
@@ -131,7 +131,7 @@ class DrainLedgerG40MarkerTest {
         var started = produce(Option.option(open),
                               Input.Authorize.authorize(A, TOKEN_A, false, Option.none()));
         var settled = produce(Option.option(started), Input.Settled.settled(A, TOKEN_A));
-        var marked = produce(Option.option(settled), Input.End.end(A, EndKind.CLEARED, newId()));
+        var marked = produce(Option.option(settled), Input.End.end(A, EndKind.CLEARED, newId(), 0L));
 
         assertThat(marked.ends()).as("ends unchanged by a marker step").isEqualTo(settled.ends());
         assertThat(marked.endedAttempts()).as("the marker is recorded beside it").hasSize(1);
@@ -160,10 +160,10 @@ class DrainLedgerG40MarkerTest {
         var open = produce(Option.none(), acceptOf(C, TOKEN_C, id));
         var named = DrainLedger.drainLedger(open.queue(),
                                             open.ends(),
-                                            List.of(EndedAttempt.endedAttempt(C, id)));
+                                            List.of(EndedAttempt.endedAttempt(C, id, 0L)));
         var other = DrainLedger.drainLedger(open.queue(),
                                             open.ends(),
-                                            List.of(EndedAttempt.endedAttempt(C, newId())));
+                                            List.of(EndedAttempt.endedAttempt(C, newId(), 0L)));
 
         assertThat(named.admits(open)).as("over P holding the entry").isFalse();
         assertThat(named.admits(DrainLedger.drainLedger(List.of(), List.of()))).as("first write").isFalse();
@@ -178,7 +178,7 @@ class DrainLedgerG40MarkerTest {
         var left = produce(Option.option(open), Input.End.end(C, EndKind.DEAD));
         var named = DrainLedger.drainLedger(left.queue(),
                                             left.ends(),
-                                            List.of(EndedAttempt.endedAttempt(C, id)));
+                                            List.of(EndedAttempt.endedAttempt(C, id, 0L)));
 
         assertThat(left.admits(open)).as("setup: the production end of the entry is admitted").isTrue();
         assertThat(named.admits(open)).as("the entry left AND its attempt is marked").isFalse();
@@ -192,13 +192,13 @@ class DrainLedgerG40MarkerTest {
         var id = newId();
         var marked = DrainLedger.drainLedger(List.of(),
                                              List.of(),
-                                             List.of(EndedAttempt.endedAttempt(C, id)));
+                                             List.of(EndedAttempt.endedAttempt(C, id, 0L)));
         var appended = produce(Option.none(), acceptOf(C, TOKEN_C, newId())).queue();
         var dropped = DrainLedger.drainLedger(List.of(), List.of(), List.of());
         var droppedWhileAppending = DrainLedger.drainLedger(appended, List.of(), List.of());
         var replaced = DrainLedger.drainLedger(List.of(),
                                                List.of(),
-                                               List.of(EndedAttempt.endedAttempt(C, newId())));
+                                               List.of(EndedAttempt.endedAttempt(C, newId(), 0L)));
         var keptWhileAppending = DrainLedger.drainLedger(appended, List.of(), marked.endedAttempts());
 
         assertThat(dropped.admits(marked)).as("the marker simply removed").isFalse();
@@ -216,7 +216,7 @@ class DrainLedgerG40MarkerTest {
         var id = newId();
         var marked = DrainLedger.drainLedger(List.of(),
                                              List.of(),
-                                             List.of(EndedAttempt.endedAttempt(C, id)));
+                                             List.of(EndedAttempt.endedAttempt(C, id, 0L)));
         var sameTarget = produce(Option.option(marked), acceptOf(C, TOKEN_C, newId()));
         var otherTarget = produce(Option.option(marked), acceptOf(A, TOKEN_A, newId()));
         var started = produce(Option.option(otherTarget),

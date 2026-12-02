@@ -81,8 +81,8 @@ class DrainLedgerTest {
 
     @Test
     void aTargetWithTwoDifferentEndedAttempts_isAccepted_andOneAttemptTwice_isRefused() {
-        var first = EndedAttempt.endedAttempt(N, AcceptId.acceptId(UUID.randomUUID()));
-        var second = EndedAttempt.endedAttempt(N, AcceptId.acceptId(UUID.randomUUID()));
+        var first = EndedAttempt.endedAttempt(N, AcceptId.acceptId(UUID.randomUUID()), 0L);
+        var second = EndedAttempt.endedAttempt(N, AcceptId.acceptId(UUID.randomUUID()), 0L);
         assertThat(new DrainLedger(List.of(), List.of(), List.of(first, second), List.of()).endedAttempts()).containsExactly(first, second);
         assertThatThrownBy(() -> new DrainLedger(List.of(), List.of(), List.of(first, first), List.of())).isInstanceOf(IllegalArgumentException.class);
     }

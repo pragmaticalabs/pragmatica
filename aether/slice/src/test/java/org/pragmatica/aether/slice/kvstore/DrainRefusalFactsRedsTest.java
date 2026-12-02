@@ -88,8 +88,8 @@ class DrainRefusalFactsRedsTest {
     void probe_markerReplacedByASecondAttempt_lateAcceptOfTheFirst_isRefused() {
         var first = fresh();
         var second = fresh();
-        var marked = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first));
-        var replaced = produce(Option.some(marked), Input.End.end(A, EndKind.CLEARED, second));
+        var marked = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first, 5L));
+        var replaced = produce(Option.some(marked), Input.End.end(A, EndKind.CLEARED, second, 5L));
         assertThat(answerOf(Option.some(replaced), acceptAt(5L, first, Origin.MANAGER))).as("late ACCEPT(A1) after END(A1) answered")
                                                                                         .isInstanceOf(Refusal.AttemptEnded.class);
     }
@@ -98,7 +98,7 @@ class DrainRefusalFactsRedsTest {
     @Test
     void control_markerOfTheFirstAttempt_lateAcceptIsRefused() {
         var first = fresh();
-        var marked = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first));
+        var marked = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first, 5L));
         assertThat(answerOf(Option.some(marked), acceptAt(5L, first, Origin.MANAGER))).isInstanceOf(Refusal.AttemptEnded.class);
     }
 
@@ -197,8 +197,8 @@ class DrainRefusalFactsRedsTest {
     /// replaces it. Ruled: the attempts ended for a target only grow, so the step is refused.
     @Test
     void probe_admits_refusesDroppingAnEndedAttempt() {
-        var first = EndedAttempt.endedAttempt(A, fresh());
-        var second = EndedAttempt.endedAttempt(A, fresh());
+        var first = EndedAttempt.endedAttempt(A, fresh(), 5L);
+        var second = EndedAttempt.endedAttempt(A, fresh(), 5L);
         var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(first));
         var next = DrainLedger.drainLedger(List.of(), List.of(), List.of(second));
         assertThat(next.admits(previous)).as("marker of a1 replaced by the marker of a2").isFalse();
@@ -206,13 +206,12 @@ class DrainRefusalFactsRedsTest {
 
     /// G44.1 (a) red: N attempts END on one target while no entry carries them (N markers), then the target's life dies (the terminal fact of life 2). A
     /// marker a dead life subsumes must leave in the SAME step (the dead life refuses every ACCEPT the marker refused), so no marker of the target stays and
-    /// the step is admitted. Today no step removes a marker: the list holds all N, and `admits` would refuse the shrink. NOTE for lane B: `EndedAttempt`
-    /// gains the life of the ACCEPT's attempt and `Input.End` must carry it (today neither does); the markers here take the life the fix gives them.
+    /// the step is admitted. Each marker carries the life its ACCEPT named (here 2, carried by `Input.End`).
     @Test
     void probe_g441_nAttemptsOnOneTarget_thenTheTargetDies_noMarkerOfTheTargetStays() {
         var ledger = Option.<DrainLedger>none();
         for (var i = 0; i < 5; i++) {
-            ledger = Option.some(produce(ledger, Input.End.end(A, EndKind.CLEARED, fresh())));
+            ledger = Option.some(produce(ledger, Input.End.end(A, EndKind.CLEARED, fresh(), 2L)));
         }
         var before = ledger.unwrap();
         assertThat(before.endedAttempts()).as("instrument: five attempts were ended on the target").hasSize(5);
@@ -226,7 +225,7 @@ class DrainRefusalFactsRedsTest {
     @Test
     void control_g441_aTargetDies_theMarkersOfAnotherTargetStay() {
         var other = NodeId.nodeId("core-4").unwrap();
-        var marked = produce(Option.none(), Input.End.end(other, EndKind.CLEARED, fresh()));
+        var marked = produce(Option.none(), Input.End.end(other, EndKind.CLEARED, fresh(), 2L));
         var after = produce(Option.some(marked), Input.Gone.gone(A, 2L));
         assertThat(after.endedAttempts()).as("the marker of another target").hasSize(1);
         assertThat(after.admits(marked)).isTrue();
@@ -237,14 +236,14 @@ class DrainRefusalFactsRedsTest {
     /// reason; lane B must keep it passing for the new one (the marker's life above every dead life). Lane B: give the marker a life above the dead one.
     @Test
     void control_g441_admitsRefusesDroppingAnEndedAttemptWhoseLifeIsNotDead() {
-        var marker = EndedAttempt.endedAttempt(A, fresh());
+        var marker = EndedAttempt.endedAttempt(A, fresh(), 2L);
         var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(marker), List.of(deadLife(1L)));
         var next = DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(deadLife(1L)));
         assertThat(next.admits(previous)).as("marker dropped with no dead life at or above its life").isFalse();
     }
 
     /// G44.1 (c) tripwire (green today, must stay green): the dead life of a node is dropped while the node's identity still exists (nothing in the step
-    /// is an IdentityRemoved). Refused today because a dead life may only be kept or raised; lane B's removal for IdentityRemoved must not open this input.
+    /// is an IdentityRemoved). Refused today because a dead life may only be kept or raised; the pin below (d1) keeps it closed.
     @Test
     void control_g441_admitsRefusesDroppingADeadLifeWhileTheIdentityExists() {
         var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(deadLife(2L)));
@@ -252,19 +251,15 @@ class DrainRefusalFactsRedsTest {
         assertThat(next.admits(previous)).as("dead life 2 dropped by a step that is no identity removal").isFalse();
     }
 
-    /// G44.1 (d) red: the identity of the node is removed for good (IdentityRemoved of a worker) while the ledger holds its dead life and no entry. The dead
-    /// life is the one fact the ledger may then drop (an ACCEPT for the removed identity is refused by the identity read, not by the ledger), and the step
-    /// is admitted. Today IdentityRemoved touches only a started entry: with none, the step is `Unchanged` and `deadLives` of removed nodes stay for ever
-    /// (one per target ever seen). NOTE for lane B: `admits` sees only the two ledgers, so the removal's license (the identity read) must be a fact
-    /// the next ledger or the transition carries; the ruling does not say which (s57/facts-i3413-g44c.md, F-ID).
+    /// G44.1a (d1) pin: the identity of the node is removed (IdentityRemoved of a worker) while the ledger holds its dead life and no entry. Dead lives are
+    /// NEVER dropped (one per target, bounded by the node identities ever admitted; nothing emits IdentityRemoved in aether main): the transition leaves the
+    /// ledger as it is, and a step that drops the dead life stays refused (control_g441_admitsRefusesDroppingADeadLifeWhileTheIdentityExists).
     @Test
-    void probe_g441_identityRemoved_theDeadLifeOfTheTargetGoes() {
+    void pin_g441a_identityRemoved_keepsTheDeadLifeOfTheTarget() {
         var before = DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(deadLife(2L)));
         var transition = step(Option.some(before), Input.IdentityRemoved.identityRemoved(A, TargetRole.WORKER));
-        assertThat(transition).as("IdentityRemoved of a node with a dead life and no entry must change the ledger").isInstanceOf(Transition.Next.class);
-        var after = ((Transition.Next) transition).next();
-        assertThat(after.deadLives()).as("the removed identity's dead life leaves").isEmpty();
-        assertThat(after.admits(before)).as("the removal is admitted").isTrue();
+        assertThat(transition).as("IdentityRemoved of a node with a dead life and no entry changes nothing").isInstanceOf(Transition.Unchanged.class);
+        assertThat(before.deadLives()).as("the dead life stays").containsExactly(deadLife(2L));
     }
 
     private static OpenDrain entryOf(long life, boolean started) {

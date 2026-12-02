@@ -22,9 +22,6 @@ import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.metrics.DrainPin;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
@@ -196,30 +193,10 @@ class DrainRefusalFactsLedgerRedsTest {
         assertThat(h.ledgerTransactions()).as("no ledger transaction after the deactivate").isEqualTo(written);
     }
 
-    /// G44.1 (d), writer half, red: the identity of A is retired for good (a second process presented a token), the ledger holds no dead life of A (the
-    /// state after IdentityRemoved dropped it), and an ACCEPT for A arrives. The ruling says the identity read refuses it, not the ledger. Today no
-    /// read of retirement stands on the ACCEPT path: the writer reads only the boot token's presence, so the ACCEPT opens an entry for a retired identity.
-    @Test
-    void probe_g441_acceptForARetiredIdentity_isRefusedByTheIdentityRead() {
-        h.admitted(TARGET, TOKEN);
-        h.tokens.admit(TARGET, TOKEN + 1);
-        assertThat(h.tokens.isRetired(TARGET)).as("instrument: a second process retired the identity").isTrue();
-        var answer = h.writer()
-                      .accept(TARGET,
-                              Origin.OPERATOR,
-                              AcceptId.acceptId(UUID.randomUUID()),
-                              TargetRole.WORKER,
-                              () -> Budget.budget(Set.of(), Set.of()),
-                              Floor::none)
-                      .await(BOUND);
-        assertThat(answer.isFailure()).as("G44.1: the ACCEPT for a retired identity is refused; ledger holds " + queueTargets(h.ledger()))
-                  .isTrue();
-    }
-
     private void competingCommit() {
         var current = h.ledger().unwrap();
         var markers = Stream.concat(current.endedAttempts().stream(),
-                                    Stream.of(EndedAttempt.endedAttempt(A, AcceptId.acceptId(UUID.randomUUID()))))
+                                    Stream.of(EndedAttempt.endedAttempt(A, AcceptId.acceptId(UUID.randomUUID()), Long.MAX_VALUE)))
                             .toList();
 
         h.commit(h.ledger(), DrainLedger.drainLedger(current.queue(), current.ends(), markers, current.deadLives()));
@@ -256,7 +233,8 @@ class DrainRefusalFactsLedgerRedsTest {
         return h.writer()
                 .end(A,
                      EndKind.CLEARED,
-                     AcceptId.acceptId(UUID.randomUUID()));
+                     AcceptId.acceptId(UUID.randomUUID()),
+                     h.writer().lifeOf(A));
     }
 
     private long pinLife() {

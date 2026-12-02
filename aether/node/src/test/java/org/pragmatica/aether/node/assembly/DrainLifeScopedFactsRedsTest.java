@@ -36,6 +36,7 @@ class DrainLifeScopedFactsRedsTest {
                 .accept(A,
                         origin,
                         freshAttempt(),
+                        h.writer().lifeOf(A),
                         TargetRole.WORKER,
                         () -> Budget.budget(Set.of(A),
                                             Set.of(A)),

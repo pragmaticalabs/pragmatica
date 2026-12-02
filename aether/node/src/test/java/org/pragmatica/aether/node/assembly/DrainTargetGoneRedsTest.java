@@ -43,6 +43,7 @@ class DrainTargetGoneRedsTest {
                 .accept(A,
                         origin,
                         attempt,
+                        h.writer().lifeOf(A),
                         TargetRole.WORKER,
                         () -> Budget.budget(Set.of(A),
                                             Set.of(A)),

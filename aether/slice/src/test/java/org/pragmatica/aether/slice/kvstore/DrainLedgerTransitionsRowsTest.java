@@ -347,7 +347,7 @@ class DrainLedgerTransitionsRowsTest {
         var entry = unstartedBy(A, T1, Origin.MANAGER);
         var expected = ledger(entry);
 
-        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.CLEARED, entry.acceptId()))), A, EndCause.CANCELLED, false);
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.CLEARED, entry.acceptId(), 0L))), A, EndCause.CANCELLED, false);
     }
 
     /// G35 E1: an end names the attempt it ends; the manager's entry another attempt opened stays.
@@ -356,7 +356,7 @@ class DrainLedgerTransitionsRowsTest {
         var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
         var another = AcceptId.acceptId(UUID.randomUUID());
 
-        var result = run(expected, Input.End.end(A, EndKind.CLEARED, another));
+        var result = run(expected, Input.End.end(A, EndKind.CLEARED, another, 0L));
 
         // G39.2a: the END of another attempt finds nothing to end and records an end naming that attempt; the manager's entry stays queued
         assertThat(queueTargets(nextOf(result))).containsExactly(A);
@@ -377,7 +377,7 @@ class DrainLedgerTransitionsRowsTest {
         var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
         var another = AcceptId.acceptId(UUID.randomUUID());
 
-        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEAD, another))), A, EndCause.CANCELLED, false);
+        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.DEAD, another, 0L))), A, EndCause.CANCELLED, false);
     }
 
     @Test

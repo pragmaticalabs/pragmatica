@@ -320,7 +320,7 @@ class DrainLedgerG36FenceTest {
                                      Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.CORE, Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE)), Floor.none(), 0L),
                                      Input.Settled.settled(A, TOKEN_A),
                                      Input.Attested.attested(A),
-                                     Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID())),
+                                     Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID()), 0L),
                                      Input.Authorize.authorize(A, TOKEN_A, false, Option.none()),
                                      Input.TokenRetired.tokenRetired(A, TOKEN_A),
                                      Input.NewProcess.newProcess(A, TOKEN_B),
