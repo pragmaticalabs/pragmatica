@@ -20,9 +20,7 @@ import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.metrics.DrainPin;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
-import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
@@ -41,15 +39,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.A;
-import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.B;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
-import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.ledgerOf;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+
 
 /// #3413 G44 lane A (reds first), the two inputs that need the production writer, registry and topology manager (the ledger-level ones are in
 /// `DrainRefusalFactsRedsTest`). Refusal facts are LEVEL, not edge (G44): F3 a target that is DEAD when a leader activates ends its open entry
@@ -63,7 +60,9 @@ class DrainRefusalFactsLedgerRedsTest {
     private static final Duration LONG_ENOUGH = Duration.ofSeconds(8);
 
     private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+
     private final AtomicReference<Option<LeaderValue>> oldAuthority = new AtomicReference<>(Option.some(LedgerIssuerHarness.LEADER));
+
     private ClusterTopologyManager oldLeader;
     private ClusterTopologyManager nextLeader;
     private DrainLedgerWriter oldWriter;
@@ -88,12 +87,12 @@ class DrainRefusalFactsLedgerRedsTest {
     void probe_f3_leaderChangeWhileTheTargetIsDead_theNextLeaderEndsTheEntry() {
         openedUnderTheOldLeader();
         killedThenTargetDies();
+        assertThat(queueTargets(h.ledger())).as("instrument: the entry is open when the next leader activates")
+                  .containsExactly(TARGET);
         nextLeader = leaderOf();
-
-        assertThat(queueTargets(h.ledger())).as("instrument: the entry is open when the next leader activates").containsExactly(TARGET);
         assertThat(within(LONG_ENOUGH,
-                          () -> queueTargets(h.ledger()).isEmpty())).as("F3 (G44): the target is DEAD at the activation and its entry must end; ledger still holds "
-                                                                       + queueTargets(h.ledger()) + " after " + LONG_ENOUGH)
+                          () -> queueTargets(h.ledger()).isEmpty())).as("F3 (G44): the target is DEAD at the activation and its entry must end; ledger still holds " + queueTargets(h.ledger())
+                                                                       + " after " + LONG_ENOUGH)
                   .isTrue();
     }
 
@@ -105,13 +104,13 @@ class DrainRefusalFactsLedgerRedsTest {
         killedThenTargetDies();
         nextLeader = leaderOf();
         writerOf(() -> Option.some(LedgerIssuerHarness.LEADER)).clearEndedLife(TARGET, targetLife);
-
         assertThat(within(LONG_ENOUGH,
-                          () -> queueTargets(h.ledger()).isEmpty())).as("control: the DEAD edge ended the entry, ledger holds " + queueTargets(h.ledger())).isTrue();
+                          () -> queueTargets(h.ledger()).isEmpty())).as("control: the DEAD edge ended the entry, ledger holds " + queueTargets(h.ledger()))
+                  .isTrue();
     }
 
-    /// F4 red when: the ledger holds the entry of life L of A (committed under an earlier registry state), A is now at life L+1, and a replay of the
-    /// entry's own ACCEPT is answered, so the writer mirrors the entry onto the registry. The pin must record the ENTRY's life L (G41.1: registry and
+    /// F4 red when: the ledger holds the entry of life L of A (committed under an earlier registry state), A is now at life L+1, and a late answer of
+    /// another attempt's END is answered, so the writer mirrors the entry onto the registry. The pin must record the ENTRY's life L (G41.1: registry and
     /// ledger read the same (node, life)), not A's current life.
     @Test
     void probe_f4_mirrorOfAnEntryOfLifeL_pinsLifeL_whileTheNodeIsAtLifePlusOne() {
@@ -119,18 +118,20 @@ class DrainRefusalFactsLedgerRedsTest {
 
         h.fsm.onSwimHealthy(A, life + 1);
         assertThat(h.registry.incarnationOf(A)).as("instrument: A is now at life L+1").isEqualTo(life + 1);
-        assertThat(replayOfTheEntrysAccept().await(BOUND).isSuccess()).as("instrument: the replay was answered").isTrue();
-
-        assertThat(pinLife()).as("F4 (G44): the mirrored pin of the entry of life " + life + " carries the node's current life").isEqualTo(life);
+        assertThat(lateAnswerOfAnotherAttemptsEnd().await(BOUND).isSuccess()).as("instrument: the late END was answered")
+                  .isTrue();
+        assertThat(pinLife()).as("F4 (G44): the mirrored pin of the entry of life " + life
+                                + " carries the node's current life")
+                  .isEqualTo(life);
     }
 
-    /// Control: the same entry and replay while A is still at life L: the pin carries L. Green before and after the fix.
+    /// Control: the same entry and late END while A is still at life L: the pin carries L. Green before and after the fix.
     @Test
     void control_f4_mirrorOfAnEntryOfLifeL_pinsLifeL_whileTheNodeIsAtLifeL() {
         var life = entryOfTheCurrentLifeWithNoPin();
 
-        assertThat(replayOfTheEntrysAccept().await(BOUND).isSuccess()).as("instrument: the replay was answered").isTrue();
-
+        assertThat(lateAnswerOfAnotherAttemptsEnd().await(BOUND).isSuccess()).as("instrument: the late END was answered")
+                  .isTrue();
         assertThat(pinLife()).as("control: the pin of the entry of life " + life).isEqualTo(life);
     }
 
@@ -140,24 +141,34 @@ class DrainRefusalFactsLedgerRedsTest {
         var life = h.registry.incarnationOf(A);
 
         assertThat(life).as("instrument: A has a life").isPositive();
-        assertThat(h.commit(Option.none(), ledgerOf(OpenDrain.openDrain(A, entryId, TOKEN, Origin.MANAGER, false, Option.none(), life))))
-                .as("instrument: the entry committed").isTrue();
+        assertThat(h.commit(Option.none(),
+                            ledgerOf(OpenDrain.openDrain(A,
+                                                         entryId,
+                                                         TOKEN,
+                                                         Origin.MANAGER,
+                                                         false,
+                                                         Option.none(),
+                                                         life)))).as("instrument: the entry committed")
+                  .isTrue();
         assertThat(h.registry.pinOf(A).isPresent()).as("instrument: no pin of A yet").isFalse();
 
         return life;
     }
 
-    private Promise<Unit> replayOfTheEntrysAccept() {
-        return h.writer().accept(A,
-                                 Origin.MANAGER,
-                                 entryId,
-                                 TargetRole.WORKER,
-                                 () -> Budget.budget(Set.of(A, B, C), Set.of(A, B, C)),
-                                 Floor::none);
+    /// The late answer of a step that decided there was nothing of its own to end: an END of another attempt than the one that opened the entry is
+    /// answered, and the writer mirrors the STORED entry onto the registry (G37 clause 2). A replay of the entry's own ACCEPT can no longer drive this
+    /// at life L+1: the ledger admits a replay only at the entry's own life, so it is a duplicate there.
+    private Promise<Unit> lateAnswerOfAnotherAttemptsEnd() {
+        return h.writer()
+                .end(A,
+                     EndKind.CLEARED,
+                     AcceptId.acceptId(UUID.randomUUID()));
     }
 
     private long pinLife() {
-        return h.registry.pinOf(A).map(DrainPin::incarnation).or(-1L);
+        return h.registry.pinOf(A)
+                         .map(DrainPin::incarnation)
+                         .or(-1L);
     }
 
     private void openedUnderTheOldLeader() {
@@ -166,7 +177,8 @@ class DrainRefusalFactsLedgerRedsTest {
         oldWriter = writerOf(oldAuthority::get);
         oldLeader = manager(h.topologyDrainsOver(oldWriter));
         activate(oldLeader);
-        assertThat(oldLeader.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND).isSuccess()).as("instrument: the manager's ACCEPT committed").isTrue();
+        assertThat(oldLeader.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await(BOUND).isSuccess()).as("instrument: the manager's ACCEPT committed")
+                  .isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: the entry is open").containsExactly(TARGET);
     }
 
@@ -178,7 +190,8 @@ class DrainRefusalFactsLedgerRedsTest {
         h.fsm.onTransition(record -> DrainAssembly.clearOperatorDrainOnDeath(oldWriter, record));
         h.fsm.onSwimDeparted(TARGET, targetLife);
         assertThat(h.fsm.memberStates()).as("instrument: the target is DEAD").containsEntry(TARGET, "Dead");
-        assertThat(queueTargets(h.ledger())).as("instrument: the edge ended nothing (no authority)").containsExactly(TARGET);
+        assertThat(queueTargets(h.ledger())).as("instrument: the edge ended nothing (no authority)")
+                  .containsExactly(TARGET);
     }
 
     private ClusterTopologyManager leaderOf() {
@@ -210,12 +223,23 @@ class DrainRefusalFactsLedgerRedsTest {
     }
 
     private ClusterTopologyManager manager(TopologyDrains drains) {
-        var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
-        var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(), NodeAddress.nodeAddress("localhost", 5001).unwrap());
+        var self = NodeInfo.nodeInfo(SELF,
+                                     NodeAddress.nodeAddress("localhost", 5000).unwrap());
+        var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(),
+                                     NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
-        var observer = TopologyObserver.topologyObserver(config, DrainEntryOwnershipTest.quietRouter(), snapshots).unwrap();
-        var liveness = MembershipLiveness.membershipLiveness(Set::of, Set::of, _ -> false, _ -> false, Set::of, () -> 5, _ -> Option.none());
+        var observer = TopologyObserver.topologyObserver(config,
+                                                         DrainEntryOwnershipTest.quietRouter(),
+                                                         snapshots)
+                                       .unwrap();
+        var liveness = MembershipLiveness.membershipLiveness(Set::of,
+                                                             Set::of,
+                                                             _ -> false,
+                                                             _ -> false,
+                                                             Set::of,
+                                                             () -> 5,
+                                                             _ -> Option.none());
 
         return ClusterTopologyManager.clusterTopologyManager(observer,
                                                              new DrainEntryOwnershipTest.SwitchableLifecycle(new AtomicBoolean(false)),
