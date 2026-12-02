@@ -43,6 +43,12 @@ public interface DrainSink {
     @Contract
     default void adopt(NodeId target, AcceptId attempt) {}
 
+    /// The manager activated as leader (#3413 G44): terminal facts are a level, not an edge, so the sink re-derives from membership the dead life of every
+    /// target that holds an open entry in the committed ledger and commits it, whatever the entry's origin: an entry of a target that died while no leader
+    /// held authority ends here, with no new DEAD edge. The sink that holds nothing keeps the default.
+    @Contract
+    default void activated() {}
+
     /// A sink that runs the whole request on the calling thread: it reads [DrainGate#ownerMonitorHeld] at entry and fails with
     /// [FenceFailure.CalledUnderOwnerMonitor], logged at ERROR with the target, if it answers `true`. Otherwise it adds the target
     /// through `registryAdd` under [DrainGate#runIfOwned]; when the gate ran, it calls `fsmCall` and succeeds, else it fails with
@@ -98,6 +104,19 @@ public interface DrainSink {
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver,
                                    BiConsumer<NodeId, AcceptId> adopted) {
+        return acknowledging(accept, fsmCall, handedOver, adopted, DrainSink::nothingToRederive);
+    }
+
+    @Contract
+    private static void nothingToRederive() {}
+
+    /// [#acknowledging(BiFunction, Consumer, BiConsumer, BiConsumer)] whose [#activated] runs `rederived`: the holder of the ledger writer and the
+    /// membership the dead lives are read from.
+    static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
+                                   Consumer<NodeId> fsmCall,
+                                   BiConsumer<NodeId, AcceptId> handedOver,
+                                   BiConsumer<NodeId, AcceptId> adopted,
+                                   Runnable rederived) {
         return new DrainSink() {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
@@ -116,6 +135,12 @@ public interface DrainSink {
             @Override
             public void adopt(NodeId target, AcceptId attempt) {
                 adopted.accept(target, attempt);
+            }
+
+            @Contract
+            @Override
+            public void activated() {
+                rederived.run();
             }
         };
     }

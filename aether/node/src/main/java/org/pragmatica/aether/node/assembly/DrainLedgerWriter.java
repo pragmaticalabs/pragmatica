@@ -174,6 +174,21 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         registry.clearPriorLives(node, incarnation);
     }
 
+    /// The terminal fact is a LEVEL (G44, F3): at activation the dead life of every target with an open entry, as `deadLifeOf` reads it from
+    /// membership, is committed as [#gone], so an entry of a target that died while no leader held authority ends although no new DEAD edge reaches
+    /// this writer. A target `deadLifeOf` holds no dead life for is left alone. Strategy: design-out for a node that holds no committed authority
+    /// (as [#clearEndedLife]: only the authority holder commits, and the activation of the next authority holder re-derives again); any other failure
+    /// is logged and not retried.
+    @Contract
+    public void rederiveGone(Function<NodeId, Option<Long>> deadLifeOf) {
+        queuedTargets().forEach(target -> goneIfDead(target, deadLifeOf.apply(target)));
+    }
+
+    @Contract
+    private void goneIfDead(NodeId target, Option<Long> deadLife) {
+        deadLife.onPresent(life -> gone(target, life).onFailure(cause -> afterEdge("activation", target, cause)));
+    }
+
     @Contract
     private static void afterEdge(String edge, NodeId node, Cause cause) {
         if (cause != Failure.NotActive.NOT_ACTIVE) {
@@ -322,19 +337,18 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// now, not what its own step wrote.
     @Contract
     private void mirror(NodeId target) {
-        mirrorAs(target, requesterOf(ledger.get(), target));
+        mirrorAs(target, openEntry(ledger.get(), target));
     }
 
+    /// The projection is the ENTRY's requester and life (G44 F4): the pin of the entry of life L is of life L whatever life the node is at now.
     @Contract
-    private void mirrorAs(NodeId target, Option<DrainCommandRegistry.Requester> projected) {
-        registry.project(target, projected);
-        if (!projected.equals(requesterOf(ledger.get(), target))) {
+    private void mirrorAs(NodeId target, Option<OpenDrain> projected) {
+        registry.project(target,
+                         projected.map(entry -> requesterOf(entry.origin())),
+                         projected.map(OpenDrain::incarnation).or(0L));
+        if (!projected.equals(openEntry(ledger.get(), target))) {
             mirror(target);
         }
-    }
-
-    private static Option<DrainCommandRegistry.Requester> requesterOf(Option<DrainLedger> stored, NodeId target) {
-        return openEntry(stored, target).map(entry -> requesterOf(entry.origin()));
     }
 
     private static Option<OpenDrain> openEntry(Option<DrainLedger> ledger, NodeId target) {

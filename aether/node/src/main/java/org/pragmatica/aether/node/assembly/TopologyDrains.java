@@ -100,7 +100,7 @@ final class TopologyDrains {
     /// The sink the topology manager requests its drains through: the ledger's ACCEPT by [#request], then the membership state machine
     /// through `fsmCall`. One place binds the two, so the wiring is the one the tests drive.
     DrainSink sink(Consumer<NodeId> fsmCall) {
-        return DrainSink.acknowledging(this::request, fsmCall, this::handOver, this::adopt);
+        return DrainSink.acknowledging(this::request, fsmCall, this::handOver, this::adopt, this::rederive);
     }
 
     /// ACCEPT of `target` as the manager's drain of the attempt `attempt`; fails with the refusal that kept it from the ledger. The id is
@@ -143,6 +143,13 @@ final class TopologyDrains {
     private void adopt(NodeId target, AcceptId attempt) {
         held.computeIfAbsent(attempt,
                              id -> Held.held(target, id).adopted());
+    }
+
+    /// The manager activated (G44, F3): the dead lives membership holds are committed for every open entry of the ledger, whatever its origin, so
+    /// an entry whose target died while no leader held authority ends here (the writer owns the failure strategy).
+    @Contract
+    private void rederive() {
+        writer.rederiveGone(roster::deadLifeOf);
     }
 
     private Promise<Unit> answered(Held entry, Result<Unit> result) {

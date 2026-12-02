@@ -70,6 +70,19 @@ record DrainRoster(Supplier<Set<NodeId>> voters,
                : Floor.none();
     }
 
+    /// The life of `target` that membership holds as ended (G44, F3: a terminal fact is a level): the node's incarnation high-water mark while
+    /// the state machine holds it DEAD, the same life the DEAD edge carried; none when it is not DEAD or not tracked.
+    Option<Long> deadLifeOf(NodeId target) {
+        return fsm.get()
+                  .flatMap(machine -> deadLife(machine, target));
+    }
+
+    private static Option<Long> deadLife(MembershipFsm machine, NodeId target) {
+        return Option.option(machine.memberStates().get(target))
+                     .filter("Dead"::equals)
+                     .flatMap(_ -> Option.option(machine.memberIncarnations().get(target)));
+    }
+
     private TargetRole roleOfNonVoter(NodeId target) {
         return committedRole(target).orElse(descriptorRole(target))
                             .map(DrainRoster::isWorkerLabel)
