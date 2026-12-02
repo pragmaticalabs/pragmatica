@@ -86,9 +86,6 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     static final int MAX_ATTEMPTS = 5;
     /// Delay between the attempts of a dead life's terminal fact that did not commit (G44.2, G45). A marked guess: no measurement stands behind it.
     static final TimeSpan REDERIVE_DELAY = TimeSpan.timeSpan(1).seconds();
-    /// Delay of the first attempt of a terminal fact: the attempt is dispatched through the scheduler, so no ledger write runs on the thread that
-    /// fed it (the manager's monitor at the activation, G45 L1).
-    private static final TimeSpan DISPATCH = TimeSpan.timeSpan(0).millis();
 
     /// The terminal facts of the dead lives still being committed (G45), keyed by (target, life) and stamped with the tenure that started them. A cancel
     /// ([#cancelRederive], the manager's deactivate) opens a new tenure and empties the map, so a retry of an earlier tenure finds itself unheld and ends.
@@ -227,24 +224,19 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// The terminal fact is a LEVEL (G44, F3; G45): at activation the dead life of EVERY member membership holds as Dead (`deadLives`, one read of each
     /// Dead state object, bounded by the admitted identities) is fed to the reconciler, whether or not an entry of it is open, so a target that died
     /// while no leader held authority has its life committed although no new DEAD edge reaches this writer, and an ACCEPT of that life is refused as
-    /// gone. The read and the attempts are dispatched through the scheduler: the manager calls this under its monitor, and no ledger write or
-    /// membership read runs there (G45 L1).
+    /// gone. The manager calls this AFTER it released its monitor (G45 L1): the membership read and every first attempt run on the caller, never under
+    /// the manager's monitor.
     @Contract
     public void rederiveGone(Supplier<Map<NodeId, Long>> deadLives) {
         var stamp = rederiving.tenure.get();
 
-        SharedScheduler.schedule(() -> feedEvery(deadLives.get(), stamp), DISPATCH);
+        deadLives.get().forEach((target, life) -> reconcile(DeadKey.deadKey(target, life), stamp));
     }
 
     /// The manager deactivated (G44.2, G45): every retry of a terminal fact ends, so no Gone is written for a tenure that is over.
     @Contract
     public void cancelRederive() {
         rederiving.cancel();
-    }
-
-    @Contract
-    private void feedEvery(Map<NodeId, Long> deadLives, long stamp) {
-        deadLives.forEach((target, life) -> reconcile(DeadKey.deadKey(target, life), stamp));
     }
 
     /// The one dead-life reconciler (G45): the activation and every DEAD edge feed the same path, keyed by (target, life), so a life already being
@@ -257,7 +249,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     @Contract
     private void reconcile(DeadKey key, long stamp) {
         if (rederiving.begin(key, stamp)) {
-            SharedScheduler.schedule(() -> commitGone(key, stamp), DISPATCH);
+            commitGone(key, stamp);
         }
     }
 

@@ -4680,9 +4680,19 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     @Override
-    public synchronized void activate() {
+    public void activate() {
+        if (activatedUnderMonitor()) {
+            // G44 F3, G45: a terminal fact is a level: the sink feeds the dead life of EVERY Dead member (open entry or not) to the one reconciler, so an
+            // entry whose target died while no leader held authority ends with no new DEAD edge, and an ACCEPT of that life is refused. Called AFTER the
+            // monitor is released: the membership read and the ledger writes never run under it (G45 L1). A deactivate between the two leaves at most
+            // retries that find no authority and write nothing, and the next activation joins them (keyed by (target, life)).
+            drainSink.activated();
+        }
+    }
+
+    private synchronized boolean activatedUnderMonitor() {
         if (tenure.current() != 0) {
-            return;
+            return false;
         }
         // E4 (#3413 G26 r2 M4): the sighting set and the read-marker map belong to one tenure, so both are cleared BEFORE the tenure is published; a
         // read of the earlier tenure still in flight completes against a map that no longer holds its issue, which makes it a no-op (M5).
@@ -4693,10 +4703,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var e = tenure.begin();
 
         adoptManagerEntries(e);
-        // G44 F3, G45: a terminal fact is a level: the sink feeds the dead life of EVERY Dead member (open entry or not) to the one reconciler, so an entry
-        // whose target died while no leader held authority ends with no new DEAD edge, and an ACCEPT of that life is refused. Called under the monitor,
-        // as adopt is; the sink only dispatches, the membership read and every ledger write run off it (G45 L1).
-        drainSink.activated();
         incarnations.clear();
         workerReconcileInFlight.set(false);
         workerReconcilePending.set(false);
@@ -4721,6 +4727,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         scheduleActivationReplay(e);
         // #689 — re-compare every retained provisioning intent against what membership holds now.
         rederiveRoleMismatches();
+
+        return true;
     }
 
     /// G43: a manager attempt is held by the manager ROLE, not by the leader instance. The next leader derives the attempts from the committed
