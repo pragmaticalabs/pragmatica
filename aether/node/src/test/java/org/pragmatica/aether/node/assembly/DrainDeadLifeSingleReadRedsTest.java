@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -81,6 +82,54 @@ class DrainDeadLifeSingleReadRedsTest {
 
         assertThat(violation.get()).as("control: a read of the one dead life 1").isEmpty();
         assertThat(roster.deadLifeOf(TARGET).or(-1L)).as("control: the dead life").isEqualTo(1L);
+    }
+
+    /// G45.2 L red (kills the mutant that reads `MembershipFsm#deadLives` from two snapshots, m4): the activation feeds every Dead member's life, and
+    /// each must come from the member's ONE Dead state object. A read that takes the Dead members from one snapshot and their lives from a second
+    /// returns, under a rejoin between the two, the LIVE life of a member that is no longer Dead. Same instrument as M3 (two real threads over the real
+    /// machine, a life recorded before its death is delivered), read through the roster's `deadLives` the feed uses; a miss is possible, so a pass is
+    /// the evidence that no interleaving was caught in the window.
+    @Test
+    void l_aRejoinDuringTheReadOfTheDeadLives_neverYieldsTheLiveLife() {
+        h.admitted(TARGET, TOKEN);
+        var roster = h.roster();
+        var died = ConcurrentHashMap.<Long>newKeySet();
+        var stop = new AtomicBoolean(false);
+        var reads = new AtomicLong();
+        var violation = new AtomicReference<String>("");
+        var rejoiner = Thread.ofPlatform().name("l-rejoiner").start(() -> cycle(died, stop));
+        var deadline = System.nanoTime() + WINDOW.toNanos();
+
+        while (violation.get().isEmpty() && System.nanoTime() < deadline) {
+            roster.deadLives().values().forEach(life -> check(life, died, violation));
+            reads.incrementAndGet();
+        }
+        stop.set(true);
+        join(rejoiner);
+
+        assertThat(violation.get()).as("G45.2 L: DrainRoster#deadLives returned a life no death was recorded for, after " + reads.get()
+                                       + " reads while the member cycled through " + died.size()
+                                       + " deaths; the dead members and their lives were read from two snapshots")
+                  .isEmpty();
+    }
+
+    /// Control L: the same reader and record with NO rejoin: the member is Dead at life 1 and every read answers exactly that life, so a red above is
+    /// the interleaving and not the check.
+    @Test
+    void l_control_noRejoin_theDeadLivesAreTheOneDeadLife() {
+        h.admitted(TARGET, TOKEN);
+        h.fsm.onSwimDeparted(TARGET, 1L);
+        var roster = h.roster();
+        var died = ConcurrentHashMap.<Long>newKeySet();
+        var violation = new AtomicReference<String>("");
+
+        died.add(1L);
+        for (var i = 0; i < 200_000; i++) {
+            roster.deadLives().values().forEach(life -> check(life, died, violation));
+        }
+
+        assertThat(violation.get()).as("control L: a read of the one dead life 1").isEmpty();
+        assertThat(roster.deadLives()).as("control L: the dead lives").containsExactly(Map.entry(TARGET, 1L));
     }
 
     private void cycle(Set<Long> died, AtomicBoolean stop) {

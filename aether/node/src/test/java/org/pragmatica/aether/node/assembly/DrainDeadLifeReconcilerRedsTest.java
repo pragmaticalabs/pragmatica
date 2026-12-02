@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -16,7 +17,9 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
+import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
+import org.pragmatica.aether.deployment.cluster.DrainSink;
 import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
@@ -26,6 +29,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.EndedAttempt;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
@@ -65,6 +69,7 @@ class DrainDeadLifeReconcilerRedsTest {
     private final LedgerIssuerHarness h = new LedgerIssuerHarness();
     private final AtomicReference<Option<LeaderValue>> oldAuthority = new AtomicReference<>(Option.some(LedgerIssuerHarness.LEADER));
     private final AtomicBoolean contending = new AtomicBoolean(false);
+    private final AtomicInteger attempts = new AtomicInteger();
 
     private ClusterTopologyManager oldLeader;
     private ClusterTopologyManager nextLeader;
@@ -193,6 +198,226 @@ class DrainDeadLifeReconcilerRedsTest {
         pause(SETTLE);
 
         assertThat(h.ledgerTransactions()).as("control: the retry's own ticks are further apart than the window").isEqualTo(quiet);
+    }
+
+    /// G45.2 W red: the manager activates while the writer reads `NotActive` (the window before it sees the leader's authority), the target dies after
+    /// the activation's membership read, and the authority then arrives. The tenure is current at the edge, so the edge is admitted and its retry
+    /// commits the dead life once the authority is there; gated on the committed LeaderValue (which the edge found absent) nothing feeds it, and the
+    /// dead life is never committed in this tenure.
+    @Test
+    void tenure_deathAfterTheActivation_whileTheWriterReadsNotActive_theDeadLifeIsCommittedOnceTheAuthorityArrives() {
+        activatedWhileTheWriterReadsNotActive();
+        deadEdgeOnTheLeader();
+        assertThat(h.fsm.memberStates()).as("instrument: the target is DEAD").containsEntry(TARGET, "Dead");
+        oldAuthority.set(Option.some(LedgerIssuerHarness.LEADER));
+
+        assertThat(within(LONG_ENOUGH, this::deadLifeCommitted)).as("G45.2 W: dead life " + targetLife + " not committed within " + LONG_ENOUGH
+                                                                    + " after the authority arrived, the edge having come in the tenure; deadLives "
+                                                                    + h.ledger().map(DrainLedger::deadLives))
+                  .isTrue();
+    }
+
+    /// Control W: the same activation and death, the authority visible BEFORE the edge: the dead life is committed. The red differs by the order only.
+    @Test
+    void tenure_control_authorityBeforeTheEdge_theDeadLifeIsCommitted() {
+        activatedWhileTheWriterReadsNotActive();
+        oldAuthority.set(Option.some(LedgerIssuerHarness.LEADER));
+        deadEdgeOnTheLeader();
+        assertThat(h.fsm.memberStates()).as("instrument: the target is DEAD").containsEntry(TARGET, "Dead");
+
+        assertThat(within(LONG_ENOUGH, this::deadLifeCommitted)).as("control W: deadLives " + h.ledger().map(DrainLedger::deadLives)).isTrue();
+    }
+
+    /// G45.2 F red: a node whose manager holds no tenure (a follower, or a deposed leader) still sees the committed LeaderValue; a DEAD edge reaches its
+    /// writer. The edge is admitted by the tenure and by nothing else, so it issues no attempt; gated on the committed LeaderValue the node attempts
+    /// (and commits) a terminal fact it has no tenure to write.
+    @Test
+    void tenure_deadEdgeOnANodeWithNoTenure_issuesNoAttempt() {
+        h.admitted(TARGET, TOKEN);
+        targetLife = h.registry.incarnationOf(TARGET);
+        oldWriter = countingWriterOf(oldAuthority::get);
+        nextLeader = manager(h.topologyDrainsOver(oldWriter));
+        deadEdgeOnTheLeader();
+        assertThat(h.fsm.memberStates()).as("instrument: the target is DEAD").containsEntry(TARGET, "Dead");
+        pause(SETTLE);
+
+        assertThat(attempts.get()).as("G45.2 F: the DEAD edge of a node with no tenure issued attempts (ledger reads of the writer); dead life committed: "
+                                      + deadLifeCommitted())
+                  .isZero();
+    }
+
+    /// Control F: the same node and edge with the manager ACTIVATED (the tenure current): the edge issues an attempt, so the red's zero is the missing
+    /// tenure and the counter does count an attempt.
+    @Test
+    void tenure_control_deadEdgeOnANodeWithATenure_issuesAnAttempt() {
+        h.admitted(TARGET, TOKEN);
+        targetLife = h.registry.incarnationOf(TARGET);
+        oldWriter = countingWriterOf(oldAuthority::get);
+        nextLeader = manager(h.topologyDrainsOver(oldWriter));
+        activate(nextLeader);
+        deadEdgeOnTheLeader();
+
+        assertThat(within(LONG_ENOUGH, this::deadLifeCommitted)).as("control F: attempts " + attempts.get()).isTrue();
+        assertThat(attempts.get()).as("control F: the edge issued an attempt").isPositive();
+    }
+
+    /// G45.2 S red: the manager's monitored half of `activate()` ran and a `deactivate` came in before the sink's half (the feed of every dead life,
+    /// run after the monitor is released). The feed belongs to the tenure that ended, so it issues no attempt; taking its stamp at the feed (after the
+    /// deactivate) instead of from the first half makes it a fresh tenure's attempt, which commits the dead life although no tenure holds it.
+    @Test
+    void tenure_deactivateBetweenTheTwoHalvesOfActivate_theSinkFeedIssuesNoAttempt() {
+        betweenTheHalves(() -> nextLeader.deactivate());
+        pause(SETTLE);
+
+        assertThat(attempts.get()).as("G45.2 S: the sink's half of an activation whose tenure had ended issued attempts (ledger reads of the writer); dead life committed: "
+                                      + deadLifeCommitted())
+                  .isZero();
+    }
+
+    /// Control S: the same activation with nothing between the halves: the feed commits the dead life, so the red's silence is the deactivate.
+    @Test
+    void tenure_control_nothingBetweenTheTwoHalvesOfActivate_theSinkFeedCommitsTheDeadLife() {
+        betweenTheHalves(DrainDeadLifeReconcilerRedsTest::nothingBetweenTheHalves);
+
+        assertThat(within(LONG_ENOUGH, this::deadLifeCommitted)).as("control S: attempts " + attempts.get()).isTrue();
+    }
+
+    /// G45.2 T red: between the halves the manager deactivates and activates again (a second tenure), whose own feed commits the dead life; the first
+    /// tenure's late sink half then runs. It carries the first tenure's stamp, which is stale, so it is dropped and issues no attempt; with a stamp
+    /// taken at the feed it is an attempt of the second tenure and runs again after the second tenure's commit.
+    @Test
+    void tenure_anAttemptOfAnEarlierTenure_afterTheReactivation_isDropped() {
+        var attemptsAtTheLateFeed = new AtomicInteger(-1);
+
+        betweenTheHalves(() -> reactivatedAndCommitted(attemptsAtTheLateFeed));
+        pause(SETTLE);
+
+        assertThat(attemptsAtTheLateFeed.get()).as("instrument: the second tenure committed and its attempts were counted").isPositive();
+        assertThat(attempts.get()).as("G45.2 T: the late feed of the first tenure issued attempts (ledger reads of the writer " + attemptsAtTheLateFeed.get()
+                                      + " -> " + attempts.get() + ") after the second tenure committed")
+                  .isEqualTo(attemptsAtTheLateFeed.get());
+    }
+
+    /// G45.2 M: the ledger write of an activation's feed runs on a thread that holds no monitor of the topology manager (G45 L1: the membership read
+    /// and the first attempts run on the caller after the monitor is released). The apply seam answers `Thread.holdsLock` of the manager instance.
+    @Test
+    void tenure_theLedgerWriteOfTheActivationFeed_holdsNoManagerMonitor() {
+        var held = new AtomicBoolean(false);
+        var writes = new AtomicInteger();
+
+        diedBeforeTheActivation();
+        oldWriter = countingWriterOf(oldAuthority::get);
+        nextLeader = manager(h.topologyDrainsOver(oldWriter));
+        h.beforeNextLedgerCommit(() -> atTheApplySeam(held, writes));
+        activate(nextLeader);
+
+        assertThat(within(LONG_ENOUGH, () -> writes.get() > 0)).as("instrument: the activation's feed reached the apply seam").isTrue();
+        assertThat(held.get()).as("G45.2 M: the ledger write of the activation's feed ran on a thread holding the manager's monitor").isFalse();
+    }
+
+    private void atTheApplySeam(AtomicBoolean held, AtomicInteger writes) {
+        writes.incrementAndGet();
+        if (Thread.holdsLock(nextLeader)) {
+            held.set(true);
+        }
+    }
+
+    /// The member is Dead before the manager activates and the committed authority is visible; `between` runs after the manager's monitored half and
+    /// before the sink's half of the one `activate()` call (the seam is the sink, the only place production runs between the two).
+    private void betweenTheHalves(Runnable between) {
+        diedBeforeTheActivation();
+        oldWriter = countingWriterOf(oldAuthority::get);
+        var drains = h.topologyDrainsOver(oldWriter);
+
+        nextLeader = manager(drains, runningBeforeActivated(drains.sink(_ -> {}), between));
+        activate(nextLeader);
+    }
+
+    private static void nothingBetweenTheHalves() {}
+
+    /// The first tenure is over and a second one began and committed the dead life (instrument), all before the first tenure's sink half.
+    private void reactivatedAndCommitted(AtomicInteger attemptsAtTheLateFeed) {
+        nextLeader.deactivate();
+        nextLeader.activate();
+        assertThat(within(LONG_ENOUGH, this::deadLifeCommitted)).as("instrument: the second tenure committed the dead life").isTrue();
+        pause(SETTLE);
+        attemptsAtTheLateFeed.set(attempts.get());
+    }
+
+    /// `inner` with `before` run once ahead of its [DrainSink#activated] (the sink half of the manager's `activate()`); every other call passes through.
+    private static DrainSink runningBeforeActivated(DrainSink inner, Runnable before) {
+        var pending = new AtomicBoolean(true);
+
+        return new DrainSink() {
+            @Override
+            public Promise<Unit> request(NodeId target, DrainGate gate) {
+                return inner.request(target, gate);
+            }
+
+            @Override
+            public void release(NodeId target) {
+                inner.release(target);
+            }
+
+            @Override
+            public void handOver(NodeId target, AcceptId attempt) {
+                inner.handOver(target, attempt);
+            }
+
+            @Override
+            public void adopt(OpenDrain entry) {
+                inner.adopt(entry);
+            }
+
+            @Override
+            public void deactivated() {
+                inner.deactivated();
+            }
+
+            @Override
+            public void activated() {
+                if (pending.compareAndSet(true, false)) {
+                    before.run();
+                }
+                inner.activated();
+            }
+        };
+    }
+
+    /// The target is admitted and dies with the membership edge listener NOT wired: no DEAD edge reaches the writer, the dead life is only in
+    /// membership when the manager activates (the committed authority is visible).
+    private void diedBeforeTheActivation() {
+        h.admitted(TARGET, TOKEN);
+        targetLife = h.registry.incarnationOf(TARGET);
+        h.fsm.onSwimDeparted(TARGET, targetLife);
+        assertThat(h.fsm.memberStates()).as("instrument: the target is DEAD").containsEntry(TARGET, "Dead");
+    }
+
+    /// The manager activates over a writer that reads `NotActive`; the target is alive (nothing for the activation's feed).
+    private void activatedWhileTheWriterReadsNotActive() {
+        h.admitted(TARGET, TOKEN);
+        targetLife = h.registry.incarnationOf(TARGET);
+        oldAuthority.set(Option.none());
+        oldWriter = writerOf(oldAuthority::get);
+        nextLeader = manager(h.topologyDrainsOver(oldWriter));
+        activate(nextLeader);
+    }
+
+    private boolean deadLifeCommitted() {
+        return h.ledger()
+                .map(ledger -> ledger.deadAt(TARGET, targetLife))
+                .or(false);
+    }
+
+    /// A writer over the one ledger whose every attempt (its first read of the ledger) is counted in [#attempts].
+    private DrainLedgerWriter countingWriterOf(Supplier<Option<LeaderValue>> authority) {
+        return DrainLedgerWriter.drainLedgerWriter(this::countedLedger, authority, h.applier(), h.tokens, h.registry);
+    }
+
+    private Option<DrainLedger> countedLedger() {
+        attempts.incrementAndGet();
+
+        return h.ledger();
     }
 
     /// The leader keeps losing the Gone's compare-and-set, its DEAD edge arrives, and the Gone is retried: more commit attempts than one call makes.
@@ -351,6 +576,10 @@ class DrainDeadLifeReconcilerRedsTest {
     }
 
     private ClusterTopologyManager manager(TopologyDrains drains) {
+        return manager(drains, drains.sink(_ -> {}));
+    }
+
+    private ClusterTopologyManager manager(TopologyDrains drains, DrainSink sink) {
         var self = NodeInfo.nodeInfo(SELF,
                                      NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(),
@@ -377,7 +606,7 @@ class DrainDeadLifeReconcilerRedsTest {
                                                              DrainEntryOwnershipTest::clusterConfig,
                                                              _ -> Promise.success(List.of()),
                                                              () -> ClusterPhase.NORMAL,
-                                                             drains.sink(_ -> {}),
+                                                             sink,
                                                              drains::clear,
                                                              Option::none,
                                                              liveness);
