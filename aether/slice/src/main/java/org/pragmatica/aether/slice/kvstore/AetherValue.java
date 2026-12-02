@@ -1818,7 +1818,10 @@ public sealed interface AetherValue {
     /// INV-L2, enforced by the compact constructor so that no writer and no decoding replica can hold a ledger that breaks it: a target is named
     /// at most once in `queue`, at most once in `ends`, at most once in `deadLives`, an attempt (target, acceptId) at most once in `endedAttempts`, and only the head may be `started`. The constructor throws on a violation (a construction
     /// invariant of a value type, ruled in the #3413 design): the one transition function checks before it constructs, so it never triggers it.
-    record DrainLedger(List<OpenDrain> queue, List<DrainEnd> ends, List<EndedAttempt> endedAttempts, List<DeadLife> deadLives) implements AetherValue, LeaderAuthorized, TransitionFenced {
+    record DrainLedger(List<OpenDrain> queue,
+                       List<DrainEnd> ends,
+                       List<EndedAttempt> endedAttempts,
+                       List<DeadLife> deadLives) implements AetherValue, LeaderAuthorized, TransitionFenced {
         @SuppressWarnings("JBCT-EX-01") public DrainLedger {
             queue = List.copyOf(queue);
             ends = List.copyOf(ends);
@@ -1916,9 +1919,7 @@ public sealed interface AetherValue {
         /// #3413 G44: an entry stands against the refusal facts of this ledger iff its life is above its node's highest dead life and its attempt
         /// was not ended.
         private boolean admitsEntry(OpenDrain entry) {
-            return ! deadAt(entry.target(),
-                            entry.incarnation()) && !endedAttempt(entry.target(),
-                                                                  entry.acceptId());
+            return ! deadAt(entry.target(), entry.incarnation()) && !endedAttempt(entry.target(), entry.acceptId());
         }
 
         private boolean keepsOrRaises(DeadLife dead) {
@@ -1979,8 +1980,10 @@ public sealed interface AetherValue {
         /// attempt is another entry, so it has to be ended and opened, each judged.
         private static boolean sameEntry(OpenDrain left, OpenDrain right) {
             return left.target()
-                       .equals(right.target()) && left.acceptId()
-                                                      .equals(right.acceptId()) && left.incarnation() == right.incarnation();
+                       .equals(right.target())
+                   && left.acceptId()
+                          .equals(right.acceptId())
+                   && left.incarnation() == right.incarnation();
         }
 
         private static boolean names(DrainEnd end, OpenDrain entry) {

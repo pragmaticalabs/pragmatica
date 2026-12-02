@@ -504,7 +504,10 @@ public interface DrainLedgerTransitions {
         var queue = Stream.concat(Stream.of(started),
                                   ledger.queue().stream().skip(1)).toList();
 
-        return Transition.Next.next(DrainLedger.drainLedger(queue, ledger.ends(), ledger.endedAttempts(), ledger.deadLives()),
+        return Transition.Next.next(DrainLedger.drainLedger(queue,
+                                                            ledger.ends(),
+                                                            ledger.endedAttempts(),
+                                                            ledger.deadLives()),
                                     List.of());
     }
 
@@ -603,23 +606,19 @@ public interface DrainLedgerTransitions {
 
     /// The highest dead life of the target only grows: a fact at or below the recorded one leaves the ledger as it is.
     private static DrainLedger deadLifeRaised(DrainLedger ledger, Input.Gone gone) {
-        return ledger.deadAt(gone.target(),
-                             gone.incarnation())
+        return ledger.deadAt(gone.target(), gone.incarnation())
                ? ledger
                : DrainLedger.drainLedger(ledger.queue(),
                                          ledger.ends(),
                                          ledger.endedAttempts(),
                                          deadLivesWith(ledger,
-                                                       DeadLife.deadLife(gone.target(),
-                                                                         gone.incarnation())));
+                                                       DeadLife.deadLife(gone.target(), gone.incarnation())));
     }
 
     /// A target is named at most once in `deadLives` (INV-L2): the raised dead life of `dead.target()` replaces the lower one it raises.
     private static List<DeadLife> deadLivesWith(DrainLedger ledger, DeadLife dead) {
-        return Stream.concat(ledger.deadLives()
-                                   .stream()
-                                   .filter(earlier -> !earlier.target()
-                                                              .equals(dead.target())),
+        return Stream.concat(ledger.deadLives().stream().filter(earlier -> !earlier.target()
+                                                                                   .equals(dead.target())),
                              Stream.of(dead))
                      .toList();
     }
@@ -663,8 +662,7 @@ public interface DrainLedgerTransitions {
 
     /// The ended attempts only grow (G44): the new marker joins the earlier ones, and none is replaced or dropped.
     private static List<EndedAttempt> markersWith(DrainLedger ledger, EndedAttempt marker) {
-        return Stream.concat(ledger.endedAttempts()
-                                   .stream(),
+        return Stream.concat(ledger.endedAttempts().stream(),
                              Stream.of(marker))
                      .toList();
     }
@@ -714,7 +712,9 @@ public interface DrainLedgerTransitions {
 
     private static boolean sameAttempt(OpenDrain existing, Input.Accept accept) {
         return existing.acceptId()
-                       .equals(accept.acceptId()) && existing.origin() == accept.origin() && existing.incarnation() == accept.incarnation();
+                       .equals(accept.acceptId())
+               && existing.origin() == accept.origin()
+               && existing.incarnation() == accept.incarnation();
     }
 
     /// The replay's step: the ledger as it is, committed over the entry it was decided on.

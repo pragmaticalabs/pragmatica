@@ -80,7 +80,7 @@ class DrainLedgerPutFenceTest {
                                        started,
                                        Option.none(), 0L);
 
-        return new DrainLedger(List.of(open), List.of(), List.of());
+        return new DrainLedger(List.of(open), List.of(), List.of(), List.of());
     }
 
     /// The production AUTHORIZE step over `committed`: the same entry (same acceptId), started. G36 admits it; a fresh acceptId with no end
