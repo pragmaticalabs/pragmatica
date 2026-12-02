@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -37,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// and site W5 of s57/facts-i3413-g44a.md.
 class DrainRefusalFactsRedsTest {
     private static final NodeId A = NodeId.nodeId("core-3").unwrap();
+    private static final NodeId B = NodeId.nodeId("core-5").unwrap();
     private static final long TOKEN = 11L;
     private static final long OTHER_TOKEN = 12L;
     private static final Budget NO_BUDGET = Budget.budget(Set.of(), Set.of());
@@ -336,6 +338,95 @@ class DrainRefusalFactsRedsTest {
         assertThat(transition).as("IdentityRemoved of a node with a dead life and no entry changes nothing")
                   .isInstanceOf(Transition.Unchanged.class);
         assertThat(before.deadLives()).as("the dead life stays").containsExactly(deadLife(2L));
+    }
+
+    //----- G44 ledger-rule survivors (#3413 g44k1): one test per mutant that survived v3413g44m
+    /// A raised dead life replaces only the dead life of its own target: the dead life of another node stays (INV-L2 is per target).
+    @Test
+    void goneOfAnotherTarget_keepsTheDeadLifeOfTheFirst() {
+        var first = produce(Option.none(), Input.Gone.gone(A, 2L));
+        var both = produce(Option.some(first), Input.Gone.gone(B, 3L));
+
+        assertThat(both.deadLives()).containsExactlyInAnyOrder(deadLife(2L), DeadLife.deadLife(B, 3L));
+    }
+
+    /// An END naming an attempt whose life a dead life already reaches records no marker (that dead life refuses every ACCEPT the marker would);
+    /// control: an attempt of a life above the dead life is recorded.
+    @Test
+    void endNamingAnAttemptWhoseLifeIsDead_recordsNoMarker() {
+        var dead = Option.some(produce(Option.none(), Input.Gone.gone(A, 2L)));
+
+        assertThat(step(dead,
+                        Input.End.end(A, EndKind.CLEARED, fresh(), 2L))).as("life 2 is dead")
+                  .isInstanceOf(Transition.Unchanged.class);
+        assertThat(produce(dead,
+                           Input.End.end(A, EndKind.CLEARED, fresh(), 3L)).endedAttempts()).as("control: life 3 is above the dead life")
+                  .hasSize(1);
+    }
+
+    /// An END that names no attempt carries the unknown life 0 and, finding no entry, records nothing.
+    @Test
+    void endNamingNoAttempt_carriesLifeZero_andRecordsNothingOnTheEmptyLedger() {
+        var end = Input.End.end(A, EndKind.CLEARED);
+
+        assertThat(end.attempt()).isEqualTo(Option.none());
+        assertThat(end.life()).isZero();
+        assertThat(step(Option.none(), end)).isInstanceOf(Transition.Unchanged.class);
+    }
+
+    /// The AUTHORIZE step carries the dead lives of the ledger (a dead life of a lower life than the entry's).
+    @Test
+    void authorizeStep_keepsTheDeadLives() {
+        var held = DrainLedger.drainLedger(List.of(entryOf(3L, false)), List.of(), List.of(), List.of(deadLife(2L)));
+        var started = produce(Option.some(held), Input.Authorize.authorize(A, TOKEN, false, Option.none()));
+
+        assertThat(started.queue().getFirst().started()).as("setup: the step authorized the head").isTrue();
+        assertThat(started.deadLives()).containsExactly(deadLife(2L));
+    }
+
+    /// The END-marker step carries the dead lives of the ledger.
+    @Test
+    void endMarkerStep_keepsTheDeadLives() {
+        var dead = DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(deadLife(2L)));
+        var marked = produce(Option.some(dead), Input.End.end(A, EndKind.CLEARED, fresh(), 3L));
+
+        assertThat(marked.endedAttempts()).as("setup: the marker is recorded").hasSize(1);
+        assertThat(marked.deadLives()).containsExactly(deadLife(2L));
+    }
+
+    /// A step that adds a marker may not change `ends`: here an entry leaves with its end while the attempt of another entry is marked.
+    @Test
+    void admits_refusesAStepThatAddsAMarkerAndChangesEnds() {
+        var entry = entryOf(3L, false);
+        var previous = DrainLedger.drainLedger(List.of(entry), List.of());
+        var end = endOf(entry, EndCause.TERMINATED, false, 3L);
+        var marker = EndedAttempt.endedAttempt(A, fresh(), 3L);
+        var endOnly = DrainLedger.drainLedger(List.of(), List.of(end));
+        var endAndMarker = DrainLedger.drainLedger(List.of(), List.of(end), List.of(marker));
+
+        assertThat(endOnly.admits(previous)).as("control: the end alone is legal").isTrue();
+        assertThat(endAndMarker.admits(previous)).as("the end and a marker in one step").isFalse();
+    }
+
+    /// The ledger copies the list it is built from: mutating the argument afterwards does not change it.
+    @Test
+    void ledgerBuiltFromAMutableList_isNotChangedByMutatingTheList() {
+        var lives = new ArrayList<DeadLife>(List.of(deadLife(2L)));
+        var ledger = DrainLedger.drainLedger(List.of(), List.of(), List.of(), lives);
+
+        lives.add(DeadLife.deadLife(B, 1L));
+
+        assertThat(ledger.deadLives()).containsExactly(deadLife(2L));
+    }
+
+    /// The end a non-terminal-fact transition builds names the life of the entry it ends, never 0.
+    @Test
+    void endOfAnEntryByAnEnd_namesTheLifeOfTheEntry() {
+        var open = produce(Option.none(), acceptAt(3L));
+        var left = produce(Option.some(open), Input.End.end(A, EndKind.DEAD));
+
+        assertThat(left.ends()).hasSize(1);
+        assertThat(left.ends().getFirst().incarnation()).isEqualTo(3L);
     }
 
     private static OpenDrain entryOf(long life, boolean started) {
