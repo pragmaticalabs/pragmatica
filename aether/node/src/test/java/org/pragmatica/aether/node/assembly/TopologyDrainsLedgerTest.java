@@ -81,7 +81,7 @@ class TopologyDrainsLedgerTest {
         var life = h.writer().lifeOf(A);
 
         assertThat(topology.request(A, attempt).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
-        assertThat(h.commit(h.ledger(), ledgerOf())).as("instrument: the entry is gone").isTrue();
+        assertThat(h.commit(h.ledger(), ledgerOf(openBy(WORKER_1, TOKEN, false, Origin.OPERATOR)))).as("instrument: the entry is replaced by another target's").isTrue();
         topology.clear(A);
 
         assertThat(life).as("instrument: a life that 0 is not").isPositive();
@@ -102,7 +102,7 @@ class TopologyDrainsLedgerTest {
 
         assertThat(h.commit(Option.none(), ledgerOf(entry))).as("instrument: the earlier leader's entry is committed").isTrue();
         topology.sink(_ -> {}).adopt(entry);
-        assertThat(h.commit(h.ledger(), ledgerOf())).as("instrument: the entry is gone").isTrue();
+        assertThat(h.commit(h.ledger(), ledgerOf(openBy(WORKER_1, TOKEN, false, Origin.OPERATOR)))).as("instrument: the entry is replaced by another target's").isTrue();
         topology.clear(A);
 
         assertThat(h.ledger().unwrap().endedAttempts()).singleElement()
