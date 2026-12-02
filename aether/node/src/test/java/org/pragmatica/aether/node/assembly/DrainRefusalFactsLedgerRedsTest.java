@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -20,10 +21,15 @@ import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.metrics.DrainPin;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -135,6 +141,94 @@ class DrainRefusalFactsLedgerRedsTest {
         assertThat(pinLife()).as("control: the pin of the entry of life " + life).isEqualTo(life);
     }
 
+    /// G44.2 (e) red: the target is DEAD with its entry open, the next leader's manager activates while its writer still reads `NotActive` (the committed
+    /// authority has not reached it), and the authority arrives afterwards. The activation's Gone failed `NotActive`, was dropped, and nothing retries it:
+    /// the entry stays for ever. The terminal fact is a level, so the writer must retry the Gone until it commits.
+    @Test
+    void probe_g442_activationWhileTheWriterReadsNotActive_theGoneCommitsWhenTheAuthorityArrives() {
+        openedUnderTheOldLeader();
+        killedThenTargetDies();
+        var authority = new AtomicReference<Option<LeaderValue>>(Option.none());
+
+        nextLeader = leaderOver(authority::get);
+        pause(Duration.ofSeconds(1));
+        assertThat(queueTargets(h.ledger())).as("instrument: no authority, so the activation's Gone could not commit")
+                  .containsExactly(TARGET);
+        authority.set(Option.some(LedgerIssuerHarness.LEADER));
+        assertThat(within(LONG_ENOUGH,
+                          () -> queueTargets(h.ledger()).isEmpty())).as("G44.2: the authority arrived and the target is DEAD; the Gone must commit, ledger still holds " + queueTargets(h.ledger())
+                                                                       + " after " + LONG_ENOUGH)
+                  .isTrue();
+    }
+
+    /// G44.2 (f) red: the activation's Gone loses every compare-and-set of one `gone` call (five competing commits, the writer answers `Contended`), then
+    /// the ledger is quiet. Today `Contended` is logged and dropped; the level must be retried until it commits.
+    @Test
+    void probe_g442_oneContendedGone_commitsOnRetry() {
+        openedUnderTheOldLeader();
+        killedThenTargetDies();
+        for (var i = 0; i < DrainLedgerWriter.MAX_ATTEMPTS; i++) {
+            h.beforeNextLedgerCommit(this::competingCommit);
+        }
+        nextLeader = leaderOver(() -> Option.some(LedgerIssuerHarness.LEADER));
+        assertThat(within(LONG_ENOUGH,
+                          () -> queueTargets(h.ledger()).isEmpty())).as("G44.2: one Contended Gone, then a quiet ledger; the Gone must commit on retry, ledger still holds " + queueTargets(h.ledger())
+                                                                       + " after " + LONG_ENOUGH + ", ledger transactions " + h.ledgerTransactions())
+                  .isTrue();
+    }
+
+    /// G44.2 (g) control-like (may pass today: nothing retries at the head): the manager deactivates while its Gone is unwritten (`NotActive`), and the
+    /// authority arrives afterwards. A deactivated writer's retry must end, so NO Gone reaches the ledger after the deactivate. Green at the head
+    /// because nothing retries; it goes red if lane B's retry loop outlives the deactivate.
+    @Test
+    void control_g442_deactivateMidRetry_noGoneIsWrittenAfterwards() {
+        openedUnderTheOldLeader();
+        killedThenTargetDies();
+        var authority = new AtomicReference<Option<LeaderValue>>(Option.none());
+
+        nextLeader = leaderOver(authority::get);
+        nextLeader.deactivate();
+        var written = h.ledgerTransactions();
+
+        authority.set(Option.some(LedgerIssuerHarness.LEADER));
+        pause(Duration.ofSeconds(4));
+        assertThat(queueTargets(h.ledger())).as("no Gone after the deactivate: the entry stays").containsExactly(TARGET);
+        assertThat(h.ledgerTransactions()).as("no ledger transaction after the deactivate").isEqualTo(written);
+    }
+
+    /// G44.1 (d), writer half, red: the identity of A is retired for good (a second process presented a token), the ledger holds no dead life of A (the
+    /// state after IdentityRemoved dropped it), and an ACCEPT for A arrives. The ruling says the identity read refuses it, not the ledger. Today no
+    /// read of retirement stands on the ACCEPT path: the writer reads only the boot token's presence, so the ACCEPT opens an entry for a retired identity.
+    @Test
+    void probe_g441_acceptForARetiredIdentity_isRefusedByTheIdentityRead() {
+        h.admitted(TARGET, TOKEN);
+        h.tokens.admit(TARGET, TOKEN + 1);
+        assertThat(h.tokens.isRetired(TARGET)).as("instrument: a second process retired the identity").isTrue();
+        var answer = h.writer()
+                      .accept(TARGET,
+                              Origin.OPERATOR,
+                              AcceptId.acceptId(UUID.randomUUID()),
+                              TargetRole.WORKER,
+                              () -> Budget.budget(Set.of(), Set.of()),
+                              Floor::none)
+                      .await(BOUND);
+        assertThat(answer.isFailure()).as("G44.1: the ACCEPT for a retired identity is refused; ledger holds " + queueTargets(h.ledger()))
+                  .isTrue();
+    }
+
+    private void competingCommit() {
+        var current = h.ledger().unwrap();
+        var markers = Stream.concat(current.endedAttempts().stream(),
+                                    Stream.of(EndedAttempt.endedAttempt(A, AcceptId.acceptId(UUID.randomUUID()))))
+                            .toList();
+
+        h.commit(h.ledger(), DrainLedger.drainLedger(current.queue(), current.ends(), markers, current.deadLives()));
+    }
+
+    private static void pause(Duration length) {
+        await().pollDelay(length).atMost(length.plusSeconds(5)).until(() -> true);
+    }
+
     /// A is admitted at its first life, the ledger holds a MANAGER entry of that life (committed directly), and the registry holds no pin of A.
     private long entryOfTheCurrentLifeWithNoPin() {
         h.admitted(A, TOKEN);
@@ -196,6 +290,14 @@ class DrainRefusalFactsLedgerRedsTest {
 
     private ClusterTopologyManager leaderOf() {
         var manager = manager(h.topologyDrainsOver(writerOf(() -> Option.some(LedgerIssuerHarness.LEADER))));
+
+        activate(manager);
+
+        return manager;
+    }
+
+    private ClusterTopologyManager leaderOver(Supplier<Option<LeaderValue>> authority) {
+        var manager = manager(h.topologyDrainsOver(writerOf(authority)));
 
         activate(manager);
 
