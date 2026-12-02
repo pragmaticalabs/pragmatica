@@ -5,7 +5,9 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -48,6 +50,7 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 
 /// #3413 P11a B2: the writer reads the ledger on each attempt, builds ACCEPT and END through `DrainLedger.apply`, takes the ACCEPT token from
@@ -663,5 +666,87 @@ class DrainLedgerWriterTest {
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause).isSameAs(Failure.NotActive.NOT_ACTIVE));
         assertThat(fixture.commands).isEmpty();
+    }
+
+    // ---- G45.2: the reconciler's tenure guards, each pinned alone through the tenure seam (beginTenure). Ledger transactions are the fixture's `commands`.
+
+    private static final Duration RETRIES = Duration.ofSeconds(3);
+    private static final Duration LONG_ENOUGH = Duration.ofSeconds(8);
+
+    private static Fixture notActiveWithDeadLifeToCommit() {
+        var fixture = new Fixture();
+
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        fixture.authority = none();
+        return fixture;
+    }
+
+    private static void awaitRetries() {
+        await().pollDelay(RETRIES).atMost(RETRIES.plusSeconds(5)).until(() -> true);
+    }
+
+    /// Control of the tenure guards: the retry of the tenure that is still current commits the dead life once the authority arrives.
+    @Test
+    void rederive_control_theRetryOfTheCurrentTenure_commitsTheDeadLifeOnceTheAuthorityArrives() {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+        var current = writer.beginTenure();
+
+        writer.rederiveGone(current, () -> Map.of(A, 2L));
+        assertThat(fixture.commands).as("instrument: the first attempt found no authority").isEmpty();
+        fixture.authority = some(LEADER);
+
+        await().atMost(LONG_ENOUGH).until(() -> !fixture.commands.isEmpty());
+    }
+
+    /// w03a: a retry of an earlier tenure finds itself unheld and ends, when another tenure began (no cancel between: its pending key was never cleared).
+    @Test
+    void rederive_aRetryOfAnEarlierTenure_afterAnotherTenureBegan_endsAndWritesNothing() {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+        var earlier = writer.beginTenure();
+
+        writer.rederiveGone(earlier, () -> Map.of(A, 2L));
+        writer.beginTenure();
+        fixture.authority = some(LEADER);
+        awaitRetries();
+
+        assertThat(fixture.commands).as("the earlier tenure's retry wrote no terminal fact").isEmpty();
+    }
+
+    /// w01: a stamp that is no longer current is not admitted, so it cannot displace the key the current tenure holds: here a newer tenure begins and
+    /// admits the key while the older activation's read of the dead lives is still running, and the older one then offers the same key.
+    @Test
+    void rederive_anOlderStampOfferingTheKeyOfTheCurrentTenure_doesNotDisplaceIt() {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+        var older = writer.beginTenure();
+
+        writer.rederiveGone(older,
+                            () -> {
+                                var current = writer.beginTenure();
+
+                                writer.rederiveGone(current, () -> Map.of(A, 2L));
+                                return Map.of(A, 2L);
+                            });
+        fixture.authority = some(LEADER);
+
+        await().atMost(LONG_ENOUGH).until(() -> !fixture.commands.isEmpty());
+    }
+
+    /// w04: a dead life that was committed is released, so the same life fed again in the tenure is attempted again (the key is held only while it is
+    /// being committed).
+    @Test
+    void rederive_aCommittedDeadLife_fedAgainInTheTenure_isAttemptedAgain() {
+        var fixture = new Fixture();
+        var writer = fixture.writer();
+        var tenure = writer.beginTenure();
+
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        writer.rederiveGone(tenure, () -> Map.of(A, 2L));
+        assertThat(fixture.commands).as("instrument: the first feed committed").hasSize(1);
+        writer.rederiveGone(tenure, () -> Map.of(A, 2L));
+
+        assertThat(fixture.commands).as("the committed key was released: the second feed attempted again").hasSize(2);
     }
 }
