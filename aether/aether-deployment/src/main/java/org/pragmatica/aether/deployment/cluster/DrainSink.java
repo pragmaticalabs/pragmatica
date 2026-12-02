@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 
 import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
@@ -49,12 +51,21 @@ public interface DrainSink {
     @Contract
     default void deactivated() {}
 
+    /// The manager began an activation tenure (#3413 G45.2): the sink takes the tenure's stamp and answers it, a nonzero value current until
+    /// [#deactivated] ends the tenure. The manager calls it UNDER its monitor, in the one step that publishes the tenure, so the stamp and the
+    /// tenure begin and end together; the sink does no I/O here. A DEAD edge is admitted to the dead-life reconciler iff a stamp is current. The
+    /// sink that holds nothing answers 0, which is never current.
+    default long activating() {
+        return 0L;
+    }
+
     /// The manager activated as leader (#3413 G44): terminal facts are a level, not an edge, so the sink feeds the dead life of every
     /// Dead member membership holds (#3413 G45: open entry or not) to the one dead-life reconciler, which commits it: an entry of a target that died while
-    /// no leader held authority ends here, with no new DEAD edge. The manager calls it after it released its monitor (G45 L1). The sink that
+    /// no leader held authority ends here, with no new DEAD edge. The manager calls it after it released its monitor (G45 L1), with the stamp
+    /// [#activating] answered for this activation (G45.2): a stamp no longer current (the tenure ended, or another began) feeds nothing. The sink that
     /// holds nothing keeps the default.
     @Contract
-    default void activated() {}
+    default void activated(long stamp) {}
 
     /// A sink that runs the whole request on the calling thread: it reads [DrainGate#ownerMonitorHeld] at entry and fails with
     /// [FenceFailure.CalledUnderOwnerMonitor], logged at ERROR with the target, if it answers `true`. Otherwise it adds the target
@@ -114,32 +125,38 @@ public interface DrainSink {
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver,
                                    Consumer<OpenDrain> adopted) {
-        return acknowledging(accept, fsmCall, handedOver, adopted, DrainSink::nothingToRederive);
+        return acknowledging(accept, fsmCall, handedOver, adopted, DrainSink::noTenure, DrainSink::nothingToRederive);
+    }
+
+    private static long noTenure() {
+        return 0L;
     }
 
     @Contract
-    private static void nothingToRederive() {}
+    private static void nothingToRederive(long stamp) {}
 
-    /// [#acknowledging(BiFunction, Consumer, BiConsumer, Consumer)] whose [#activated] runs `rederived`: the holder of the ledger writer and the
-    /// membership the dead lives are read from.
+    /// [#acknowledging(BiFunction, Consumer, BiConsumer, Consumer)] whose [#activating] answers `begun` and whose [#activated] runs `rederived`: the
+    /// holder of the tenure stamp, the ledger writer and the membership the dead lives are read from.
     static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver,
                                    Consumer<OpenDrain> adopted,
-                                   Runnable rederived) {
-        return acknowledging(accept, fsmCall, handedOver, adopted, rederived, DrainSink::nothingToCancel);
+                                   LongSupplier begun,
+                                   LongConsumer rederived) {
+        return acknowledging(accept, fsmCall, handedOver, adopted, begun, rederived, DrainSink::nothingToCancel);
     }
 
     @Contract
     private static void nothingToCancel() {}
 
-    /// [#acknowledging(BiFunction, Consumer, BiConsumer, Consumer, Runnable)] whose [#deactivated] runs `cancelled`: the holder of the retries
-    /// `rederived` started.
+    /// [#acknowledging(BiFunction, Consumer, BiConsumer, Consumer, LongSupplier, LongConsumer)] whose [#deactivated] runs `cancelled`: the holder
+    /// of the tenure `begun` stamped and of the retries `rederived` started.
     static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver,
                                    Consumer<OpenDrain> adopted,
-                                   Runnable rederived,
+                                   LongSupplier begun,
+                                   LongConsumer rederived,
                                    Runnable cancelled) {
         return new DrainSink() {
             @Override
@@ -161,10 +178,15 @@ public interface DrainSink {
                 adopted.accept(entry);
             }
 
+            @Override
+            public long activating() {
+                return begun.getAsLong();
+            }
+
             @Contract
             @Override
-            public void activated() {
-                rederived.run();
+            public void activated(long stamp) {
+                rederived.accept(stamp);
             }
 
             @Contract

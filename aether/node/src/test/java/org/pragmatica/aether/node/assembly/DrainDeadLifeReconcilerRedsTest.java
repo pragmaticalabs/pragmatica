@@ -375,11 +375,16 @@ class DrainDeadLifeReconcilerRedsTest {
             }
 
             @Override
-            public void activated() {
+            public long activating() {
+                return inner.activating();
+            }
+
+            @Override
+            public void activated(long stamp) {
                 if (pending.compareAndSet(true, false)) {
                     before.run();
                 }
-                inner.activated();
+                inner.activated(stamp);
             }
         };
     }

@@ -4681,18 +4681,18 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     @Override
     public void activate() {
-        if (activatedUnderMonitor()) {
-            // G44 F3, G45: a terminal fact is a level: the sink feeds the dead life of EVERY Dead member (open entry or not) to the one reconciler, so an
-            // entry whose target died while no leader held authority ends with no new DEAD edge, and an ACCEPT of that life is refused. Called AFTER the
-            // monitor is released: the membership read and the ledger writes never run under it (G45 L1). A deactivate between the two leaves at most
-            // retries that find no authority and write nothing, and the next activation joins them (keyed by (target, life)).
-            drainSink.activated();
-        }
+        // G44 F3, G45: a terminal fact is a level: the sink feeds the dead life of EVERY Dead member (open entry or not) to the one reconciler, so an
+        // entry whose target died while no leader held authority ends with no new DEAD edge, and an ACCEPT of that life is refused. Called AFTER the
+        // monitor is released: the membership read and the ledger writes never run under it (G45 L1). G45.2: it carries the stamp the first half took
+        // under the monitor, and feeds only while that tenure is current, so a deactivate (or a later activation) between the two halves leaves it
+        // nothing to feed. 0 (already active) is never current.
+        drainSink.activated(activatedUnderMonitor());
     }
 
-    private synchronized boolean activatedUnderMonitor() {
+    /// The first half of [#activate]: publishes the tenure and answers its sink stamp, 0 when a tenure was already current.
+    private synchronized long activatedUnderMonitor() {
         if (tenure.current() != 0) {
-            return false;
+            return 0L;
         }
         // E4 (#3413 G26 r2 M4): the sighting set and the read-marker map belong to one tenure, so both are cleared BEFORE the tenure is published; a
         // read of the earlier tenure still in flight completes against a map that no longer holds its issue, which makes it a no-op (M5).
@@ -4701,6 +4701,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // The tenure is published by ONE write (begin), under this monitor: every deferred reap and replay read started under this
         // activation carries its epoch, and a re-check or resolution that finds another tenure drops out.
         var e = tenure.begin();
+        // G45.2: the sink's stamp is taken in the same step, under this monitor, so it is current exactly while this tenure is (ended by deactivate).
+        var stamp = drainSink.activating();
 
         adoptManagerEntries(e);
         incarnations.clear();
@@ -4728,7 +4730,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // #689 — re-compare every retained provisioning intent against what membership holds now.
         rederiveRoleMismatches();
 
-        return true;
+        return stamp;
     }
 
     /// G43: a manager attempt is held by the manager ROLE, not by the leader instance. The next leader derives the attempts from the committed

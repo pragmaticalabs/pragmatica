@@ -34,7 +34,7 @@ class DrainE4SourceScanTest {
     private static final Pattern DEACTIVATE_BODY = Pattern.compile("public synchronized void deactivate\\(\\) \\{(.*?)\\n    \\}",
                                                                    Pattern.DOTALL);
 
-    private static final Pattern ACTIVATE_BODY = Pattern.compile("private synchronized boolean activatedUnderMonitor\\(\\) \\{(.*?)\\n    \\}",
+    private static final Pattern ACTIVATE_BODY = Pattern.compile("private synchronized long activatedUnderMonitor\\(\\) \\{(.*?)\\n    \\}",
                                                                  Pattern.DOTALL);
 
     private static final Pattern ISSUE_MAP_CALL = Pattern.compile("\\be4Issues\\.(\\w+)\\(");

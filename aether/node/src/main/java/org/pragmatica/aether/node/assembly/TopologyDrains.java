@@ -106,6 +106,7 @@ final class TopologyDrains {
                                        fsmCall,
                                        this::handOver,
                                        this::adopt,
+                                       writer::beginTenure,
                                        this::rederive,
                                        this::cancelRederive);
     }
@@ -160,8 +161,8 @@ final class TopologyDrains {
     /// The manager activated (G44, F3; G45): the dead life of every Dead member membership holds is fed to the writer's reconciler, open entry or not, so
     /// an entry whose target died while no leader held authority ends, and an ACCEPT of that life is refused (the writer owns the failure strategy).
     @Contract
-    private void rederive() {
-        writer.rederiveGone(roster::deadLives);
+    private void rederive(long stamp) {
+        writer.rederiveGone(stamp, roster::deadLives);
     }
 
     /// The manager deactivated (G44.2): the activation's terminal-fact retries end with its tenure.

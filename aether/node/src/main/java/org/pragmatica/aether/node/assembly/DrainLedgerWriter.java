@@ -87,22 +87,44 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// Delay between the attempts of a dead life's terminal fact that did not commit (G44.2, G45). A marked guess: no measurement stands behind it.
     static final TimeSpan REDERIVE_DELAY = TimeSpan.timeSpan(1).seconds();
 
-    /// The terminal facts of the dead lives still being committed (G45), keyed by (target, life) and stamped with the tenure that started them. A cancel
-    /// ([#cancelRederive], the manager's deactivate) opens a new tenure and empties the map, so a retry of an earlier tenure finds itself unheld and ends.
+    /// The one authority of the dead-life reconciler (G45.2): the activation TENURE, a stamp the manager takes under its monitor ([#begin], from
+    /// activatedUnderMonitor) and ends in its deactivate ([#cancel]). Stamps are minted by this writer, increasing and never 0; 0 is "no tenure" and is
+    /// never current. The terminal facts of the dead lives still being committed (G45) are keyed by (target, life) and stamped with the tenure that
+    /// started them, so a retry of an earlier tenure finds itself unheld and ends.
     static final class Rederiving {
-        private final AtomicLong tenure = new AtomicLong();
+        private static final long NO_TENURE = 0L;
+
+        private final AtomicLong minted = new AtomicLong();
+        private final AtomicLong tenure = new AtomicLong(NO_TENURE);
         private final ConcurrentMap<DeadKey, Long> pending = new ConcurrentHashMap<>();
 
         static Rederiving rederiving() {
             return new Rederiving();
         }
 
-        private boolean begin(DeadKey key, long stamp) {
-            return tenure.get() == stamp && pending.putIfAbsent(key, stamp) == null;
+        private long begin() {
+            var stamp = minted.incrementAndGet();
+
+            tenure.set(stamp);
+
+            return stamp;
+        }
+
+        private long current() {
+            return tenure.get();
+        }
+
+        private boolean live(long stamp) {
+            return stamp != NO_TENURE && tenure.get() == stamp;
+        }
+
+        /// A key is admitted once per stamp: an entry left by an earlier tenure (a cancel that raced an admission) is replaced, not joined.
+        private boolean admit(DeadKey key, long stamp) {
+            return live(stamp) && !Long.valueOf(stamp).equals(pending.put(key, stamp));
         }
 
         private boolean holds(DeadKey key, long stamp) {
-            return tenure.get() == stamp && pending.getOrDefault(key, -1L) == stamp;
+            return live(stamp) && pending.getOrDefault(key, NO_TENURE) == stamp;
         }
 
         private void done(DeadKey key, long stamp) {
@@ -110,7 +132,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         }
 
         private void cancel() {
-            tenure.incrementAndGet();
+            tenure.set(NO_TENURE);
             pending.clear();
         }
     }
@@ -200,18 +222,19 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     }
 
     /// The edge into DEAD ended the life of `node` that reached `incarnation` (G41.1): the mirror drops the entry unless it is pinned at a later
-    /// incarnation, and, while this node holds the writer authority, the terminal fact of that life is fed to the one dead-life reconciler ([#reconcile]),
+    /// incarnation, and, while an activation tenure is current (G45.2), the terminal fact of that life is fed to the one dead-life reconciler ([#reconcile]),
     /// which commits it ([#gone]: the ledger ENDS the target's entry of that life or an earlier one, whatever its origin and started state; an entry of
     /// a later life is not this edge's and stays) and retries every reply that is not a commit until it is committed (G45). The ledger step is the
-    /// authority; the mirror clear stays until the registry is deleted. Every node's membership state machine sees the edge, so a node that holds no
-    /// authority enqueues nothing: design-out, the follower issues no attempt, and the activation of the node that becomes the writer feeds every dead
-    /// member ([#rederiveGone]).
+    /// authority; the mirror clear stays until the registry is deleted. Every node's membership state machine sees the edge, so a node with no
+    /// tenure enqueues nothing: design-out, the follower issues no attempt, and the activation of the node that becomes the writer feeds every dead
+    /// member ([#rederiveGone]). The committed LeaderValue is never an admission gate here (G45.2): it is what the write needs, and `NotActive` is
+    /// retried inside the tenure.
     @Contract
     public void clearEndedLife(NodeId node, long incarnation) {
-        var stamp = rederiving.tenure.get();
+        var stamp = rederiving.current();
 
         registry.clearEndedLife(node, incarnation);
-        authority.get().onPresent(_ -> reconcile(DeadKey.deadKey(node, incarnation), stamp));
+        reconcile(DeadKey.deadKey(node, incarnation), stamp);
     }
 
     /// The edge out of DEAD re-admitted `node` at `incarnation` (as [#clearEndedLife]): the mirror drops an entry pinned earlier. The ledger has
@@ -225,15 +248,23 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// Dead state object, bounded by the admitted identities) is fed to the reconciler, whether or not an entry of it is open, so a target that died
     /// while no leader held authority has its life committed although no new DEAD edge reaches this writer, and an ACCEPT of that life is refused as
     /// gone. The manager calls this AFTER it released its monitor (G45 L1): the membership read and every first attempt run on the caller, never under
-    /// the manager's monitor.
+    /// the manager's monitor. `stamp` is the one [#beginTenure] answered for this activation (G45.2): a stamp no longer current (the tenure ended, or
+    /// another began, between the manager's two halves) reads nothing and feeds nothing.
     @Contract
-    public void rederiveGone(Supplier<Map<NodeId, Long>> deadLives) {
-        var stamp = rederiving.tenure.get();
-
-        deadLives.get().forEach((target, life) -> reconcile(DeadKey.deadKey(target, life), stamp));
+    public void rederiveGone(long stamp, Supplier<Map<NodeId, Long>> deadLives) {
+        if (rederiving.live(stamp)) {
+            deadLives.get().forEach((target, life) -> reconcile(DeadKey.deadKey(target, life), stamp));
+        }
     }
 
-    /// The manager deactivated (G44.2, G45): every retry of a terminal fact ends, so no Gone is written for a tenure that is over.
+    /// The manager's activation began a tenure (G45.2): the stamp every admission and every attempt of the reconciler carries. Called by the manager
+    /// under its monitor, in the step that publishes its own tenure; it does no I/O.
+    public long beginTenure() {
+        return rederiving.begin();
+    }
+
+    /// The manager deactivated (G44.2, G45): the tenure ends, so no key is admitted and every retry of a terminal fact ends: no Gone is written for a tenure
+    /// that is over.
     @Contract
     public void cancelRederive() {
         rederiving.cancel();
@@ -241,14 +272,14 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     /// The one dead-life reconciler (G45): the activation and every DEAD edge feed the same path, keyed by (target, life), so a life already being
     /// committed is joined and not retried twice. Its lifetime is the writer's authority (G45.1): it starts at the activation or at an edge seen while
-    /// the authority is held, and ends with [#cancelRederive]; within it, every reply that is not a commit (`NotActive` in the window before the writer
+    /// a tenure is current, and ends with [#cancelRederive]; within it, every reply that is not a commit (`NotActive` in the window before the writer
     /// sees the leader's authority, `Contended`, `NoResult`, a refusal) is retried after [#REDERIVE_DELAY] until the life is committed (a higher life
     /// recorded is a commit of it). Strategy: FER (degrade forward): the entry of a dead target stays open while the retry runs, which is the state the
     /// ledger held before the attempt, and the guarantee is that the dead life is committed as soon as this node holds the authority and a commit
     /// wins; the mechanism is the tenure-stamped, keyed retry, checked before every attempt.
     @Contract
     private void reconcile(DeadKey key, long stamp) {
-        if (rederiving.begin(key, stamp)) {
+        if (rederiving.admit(key, stamp)) {
             commitGone(key, stamp);
         }
     }
