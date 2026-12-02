@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -104,9 +105,22 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         private final AtomicLong minted = new AtomicLong();
         private final AtomicLong tenure = new AtomicLong(NO_TENURE);
         private final ConcurrentMap<DeadKey, Long> pending = new ConcurrentHashMap<>();
+        /// The (key, tenure) pairs whose refusal was already logged at WARN: a refusal that persists is retried every [#REDERIVE_DELAY] for the whole
+        /// tenure, and its later ticks log at DEBUG.
+        private final ConcurrentMap<DeadKey, Long> refused = new ConcurrentHashMap<>();
+        /// The clock of the retry: runs the task after the delay. The production clock is the shared scheduler; a test passes its own.
+        private final BiConsumer<Runnable, TimeSpan> retryClock;
+
+        private Rederiving(BiConsumer<Runnable, TimeSpan> retryClock) {
+            this.retryClock = retryClock;
+        }
 
         static Rederiving rederiving() {
-            return new Rederiving();
+            return rederiving(SharedScheduler::schedule);
+        }
+
+        static Rederiving rederiving(BiConsumer<Runnable, TimeSpan> retryClock) {
+            return new Rederiving(retryClock);
         }
 
         private long begin() {
@@ -154,12 +168,25 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
         private void done(DeadKey key, long stamp) {
             pending.remove(key, stamp);
+            refused.remove(key, stamp);
+        }
+
+        /// True once per (key, tenure) while the tenure holds the key: the first refusal of a key is the one the log reports at WARN. A tenure that
+        /// ends between the held check and the put leaves one entry in `refused` (memory only, replaced by the key's next tenure, never read as a
+        /// retry decision).
+        private boolean firstRefusal(DeadKey key, long stamp) {
+            return holds(key, stamp) && !Long.valueOf(stamp).equals(refused.put(key, stamp));
+        }
+
+        private void retryAfterDelay(Runnable task) {
+            retryClock.accept(task, REDERIVE_DELAY);
         }
 
         /// The tenure ends before the clear, never after it: see [#admit]. The clear is what removes every entry of the ended tenure (invariant 3).
         private void cancel() {
             tenure.set(NO_TENURE);
             pending.clear();
+            refused.clear();
         }
     }
 
@@ -322,8 +349,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     @Contract
     private void goneRetried(DeadKey key, long stamp, Cause cause) {
-        afterEdge("dead-life", key.target(), cause);
-        SharedScheduler.schedule(() -> commitGone(key, stamp), REDERIVE_DELAY);
+        afterEdge(key, stamp, cause);
+        rederiving.retryAfterDelay(() -> commitGone(key, stamp));
     }
 
     /// The life of `target` an ACCEPT requested now is for (the registry's, read from the membership view): the one value an attempt's ACCEPT carries
@@ -332,10 +359,23 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         return registry.incarnationOf(target);
     }
 
+    /// A refusal that is not `NotActive` is reported at WARN once per (key, tenure); the retry continues until the life is committed or the tenure
+    /// ends, so a refusal that persists logs its later ticks at DEBUG.
     @Contract
-    private static void afterEdge(String edge, NodeId node, Cause cause) {
+    private void afterEdge(DeadKey key, long stamp, Cause cause) {
         if (cause != Failure.NotActive.NOT_ACTIVE) {
-            log.warn("The ledger step for the {} edge of {} did not commit: {}", edge, node, cause.message());
+            logRefusal(key, stamp, cause);
+        }
+    }
+
+    @Contract
+    private void logRefusal(DeadKey key, long stamp, Cause cause) {
+        if (rederiving.firstRefusal(key, stamp)) {
+            log.warn("The ledger step for the dead-life edge of {} did not commit: {}", key.target(), cause.message());
+        } else {
+            log.debug("The ledger step for the dead-life edge of {} still did not commit: {}",
+                      key.target(),
+                      cause.message());
         }
     }
 

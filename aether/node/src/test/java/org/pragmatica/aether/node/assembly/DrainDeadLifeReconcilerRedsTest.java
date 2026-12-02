@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -37,6 +38,8 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.net.tcp.NodeAddress;
 
 import org.awaitility.core.ConditionTimeoutException;
@@ -70,6 +73,9 @@ class DrainDeadLifeReconcilerRedsTest {
     private final AtomicReference<Option<LeaderValue>> oldAuthority = new AtomicReference<>(Option.some(LedgerIssuerHarness.LEADER));
     private final AtomicBoolean contending = new AtomicBoolean(false);
     private final AtomicInteger attempts = new AtomicInteger();
+    /// The retries of a test that decides an absence run on this clock (see [#onTheManualClock]); every other test retries on the production clock.
+    private final ManualRetryClock clock = new ManualRetryClock();
+    private BiConsumer<Runnable, TimeSpan> retryClock = SharedScheduler::schedule;
 
     private ClusterTopologyManager oldLeader;
     private ClusterTopologyManager nextLeader;
@@ -142,33 +148,33 @@ class DrainDeadLifeReconcilerRedsTest {
                   .isTrue();
     }
 
-    /// Deactivate mid-retry red: the leader's DEAD-edge Gone keeps losing, so a retry is in flight (instrument: more commit attempts than one call
-    /// makes); the manager then deactivates, and no ledger write may follow (G45: the retry ends with the tenure). At the head the edge is not retried,
-    /// so the instrument fails first; once it is retried this pins that the retry does not outlive the deactivate.
+    /// Deactivate mid-retry red: the leader's DEAD-edge Gone keeps losing, so a retry is in flight (instrument: its tick wrote more commit attempts than
+    /// one call makes, which is also the positive control: a tick before the deactivate writes); the manager then deactivates, and no ledger write may
+    /// follow (G45: the retry ends with the tenure). The retry runs on the test's clock: the tick after the deactivate is run by the test (instrument:
+    /// it ran), so the absence is decided by that tick and not by a delay.
     @Test
     void deactivateMidRetry_ofTheLeadersDeadEdgeGone_noLedgerWriteFollows() {
         var before = retryInFlightOnTheLeader("G45 deactivate-mid-retry");
 
         oldLeader.deactivate();
-        pause(SETTLE);
         var written = h.ledgerTransactions();
-        pause(Duration.ofSeconds(3));
 
+        assertThat(clock.runDue()).as("instrument: the retry's tick ran after the deactivate").isEqualTo(1);
         assertThat(h.ledgerTransactions()).as("G45: a ledger write followed the deactivate (transactions " + before + " -> " + written + " at the deactivate)")
                   .isEqualTo(written);
     }
 
     /// Authority loss mid-retry red: as above, but the authority ends (the committed leader changes) without the manager's deactivate. The retry's
-    /// next step finds `NotActive`, and no ledger write may follow (G45: `NotActive` ends the retry on a node that is not the writer).
+    /// next step finds `NotActive`, and no ledger write may follow (G45: `NotActive` ends the retry on a node that is not the writer). The tick after
+    /// the loss is run by the test (instrument: it ran; the positive control is the tick before the loss, which wrote).
     @Test
     void authorityLostMidRetry_ofTheLeadersDeadEdgeGone_noLedgerWriteFollows() {
         var before = retryInFlightOnTheLeader("G45 authority-loss-mid-retry");
 
         oldAuthority.set(Option.none());
-        pause(SETTLE);
         var written = h.ledgerTransactions();
-        pause(Duration.ofSeconds(3));
 
+        assertThat(clock.runDue()).as("instrument: the retry's tick ran after the loss of the authority").isEqualTo(1);
         assertThat(h.ledgerTransactions()).as("G45: a ledger write followed the loss of the authority (transactions " + before + " -> " + written + ")")
                   .isEqualTo(written);
     }
@@ -176,8 +182,8 @@ class DrainDeadLifeReconcilerRedsTest {
     /// One retry per (target, life) red: the activation's Gone of the dead target keeps losing, so its retry is in flight (instrument: a second burst of
     /// commit attempts, the second burst's last transaction being the named event the quiet starts at); the same life's DEAD edge then reaches the same
     /// writer. G45: the edge and the activation are the same path keyed by (target, life), so the edge joins the retry in flight and issues no attempt of
-    /// its own. No sleep: an attempt of the edge's own runs synchronously on its caller, so it is counted when `clearEndedLife` returns, while the retry's
-    /// next tick is a full REDERIVE_DELAY away.
+    /// its own. The retry runs on the test's clock: no tick arrives unless the test runs it, so an attempt counted when `clearEndedLife` returns is the
+    /// edge's own (an attempt of the edge's own runs synchronously on its caller).
     @Test
     void oneRetryPerTargetAndLife_aDeadEdgeOfTheLifeAlreadyBeingRetried_issuesNoAttemptOfItsOwn() {
         var writer = retryOfTheActivationInFlight();
@@ -191,16 +197,15 @@ class DrainDeadLifeReconcilerRedsTest {
     }
 
     /// Control: the same retry in flight and NO edge: nothing is issued at the quiet (the red's attempt is the edge's), and the retry's own next tick
-    /// then arrives (positive control: the quiet is the gap between the retry's ticks, not a dead retry).
+    /// then runs (positive control: the quiet is the gap between the retry's ticks, not a dead retry).
     @Test
     void oneRetryPerTargetAndLife_control_noEdge_onlyTheRetrysOwnTickFollows() {
         retryOfTheActivationInFlight();
         var quiet = h.ledgerTransactions();
 
-        assertThat(h.ledgerTransactions()).as("control: no attempt at the quiet").isEqualTo(quiet);
-        assertThat(within(LONG_ENOUGH, () -> h.ledgerTransactions() > quiet)).as("control: the retry's own next tick arrived (transactions " + quiet + " -> "
-                                                                                 + h.ledgerTransactions() + ")")
-                  .isTrue();
+        assertThat(clock.runDue()).as("control: the retry's own next tick ran").isEqualTo(1);
+        assertThat(h.ledgerTransactions()).as("control: the retry's own next tick wrote (transactions " + quiet + " -> " + h.ledgerTransactions() + ")")
+                  .isGreaterThan(quiet);
     }
 
     /// G45.2 W red: the manager activates while the writer reads `NotActive` (the window before it sees the leader's authority), the target dies after
@@ -431,16 +436,19 @@ class DrainDeadLifeReconcilerRedsTest {
     /// The leader keeps losing the Gone's compare-and-set, its DEAD edge arrives, and the Gone is retried: more commit attempts than one call makes.
     /// Answers the transactions at that point.
     private int retryInFlightOnTheLeader(String red) {
+        onTheManualClock();
         openedUnderTheOldLeader();
         contendForever();
         var before = h.ledgerTransactions();
 
         deadEdgeOnTheLeader();
-
+        assertThat(within(LONG_ENOUGH, () -> clock.queued() == 1)).as("instrument: the Gone's retry is queued (the first burst answered Contended)").isTrue();
+        clock.runDue();
         assertThat(within(LONG_ENOUGH,
                           () -> h.ledgerTransactions() > before + DrainLedgerWriter.MAX_ATTEMPTS)).as(red + ": the leader's DEAD-edge Gone lost every compare-and-set and was not retried (transactions "
                                                                                                     + before + " -> " + h.ledgerTransactions() + ")")
                   .isTrue();
+        assertThat(within(LONG_ENOUGH, () -> clock.queued() == 1)).as("instrument: the retry is queued again after its tick (one chain)").isTrue();
 
         return before;
     }
@@ -448,6 +456,7 @@ class DrainDeadLifeReconcilerRedsTest {
     /// The entry is open and the old leader is gone; the target died while no node held the authority, and the next leader's activation Gone keeps
     /// losing. Waits until the second burst's last attempt is counted (the retry is then in its quiet). Answers the next leader's writer.
     private DrainLedgerWriter retryOfTheActivationInFlight() {
+        onTheManualClock();
         openedUnderTheOldLeader();
         killedThenTargetDies();
         contendForever();
@@ -456,6 +465,9 @@ class DrainDeadLifeReconcilerRedsTest {
 
         nextLeader = manager(h.topologyDrainsOver(writer));
         activate(nextLeader);
+        assertThat(within(LONG_ENOUGH, () -> clock.queued() == 1)).as("instrument: the activation's Gone retry is queued (the first burst answered Contended)")
+                  .isTrue();
+        clock.runDue();
         assertThat(within(LONG_ENOUGH,
                           () -> h.ledgerTransactions() >= before + 2 * DrainLedgerWriter.MAX_ATTEMPTS)).as("instrument: the activation's Gone is retried (transactions "
                                                                                                           + before + " -> " + h.ledgerTransactions() + ")")
@@ -569,7 +581,12 @@ class DrainDeadLifeReconcilerRedsTest {
     }
 
     private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority) {
-        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry);
+        return new DrainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry, DrainLedgerWriter.Rederiving.rederiving(retryClock));
+    }
+
+    /// The writers made after this call retry on [#clock]: the test runs each tick, so an absence it asserts is decided by a tick it ran.
+    private void onTheManualClock() {
+        retryClock = clock;
     }
 
     private static boolean within(Duration window, BooleanSupplier condition) {

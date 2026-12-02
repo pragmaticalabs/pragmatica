@@ -49,8 +49,10 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
+import org.apache.logging.log4j.Level;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
 import static org.pragmatica.lang.Option.none;
@@ -89,6 +91,16 @@ class DrainLedgerWriterTest {
 
         DrainLedgerWriter writer() {
             return DrainLedgerWriter.drainLedgerWriter(ledger::get, () -> authority, this::submit, tokens, registry);
+        }
+
+        /// The writer whose retries run when the test calls [ManualRetryClock#runDue].
+        DrainLedgerWriter writerOn(ManualRetryClock clock) {
+            return new DrainLedgerWriter(ledger::get,
+                                         () -> authority,
+                                         this::submit,
+                                         tokens,
+                                         registry,
+                                         DrainLedgerWriter.Rederiving.rederiving(clock));
         }
 
         @SuppressWarnings("unchecked")
@@ -701,12 +713,13 @@ class DrainLedgerWriterTest {
     }
 
     /// w03a: a retry of an earlier tenure finds itself unheld and ends, when the manager deactivated and activated again (production order: begin,
-    /// cancel, begin). Absence is asserted only after the positive control: a key of the CURRENT tenure, fed after the stale one through the same
-    /// retry clock, commits once the authority arrives; the stale key's tick was due earlier, so it has run by then.
+    /// cancel, begin). The retries run on the test's clock: both ticks (the stale tenure's and the current one's) are run by the test, in one call, so
+    /// the absence is decided after the stale tick provably ran (instrument: two ticks ran), not after a delay.
     @Test
     void rederive_aRetryOfAnEarlierTenure_afterTheManagerReactivated_endsAndWritesNothing() {
         var fixture = notActiveWithDeadLifeToCommit();
-        var writer = fixture.writer();
+        var clock = new ManualRetryClock();
+        var writer = fixture.writerOn(clock);
         var earlier = writer.beginTenure();
 
         writer.rederiveGone(earlier, () -> Map.of(A, 2L));
@@ -715,11 +728,12 @@ class DrainLedgerWriterTest {
         writer.rederiveGone(current, () -> Map.of(D, 5L));
         assertThat(fixture.commands).as("instrument: both first attempts read NotActive").isEmpty();
         fixture.authority = some(LEADER);
-        await().atMost(LONG_ENOUGH).until(() -> !fixture.commands.isEmpty());
 
+        assertThat(clock.runDue()).as("instrument: the stale tenure's tick and the current tenure's tick both ran").isEqualTo(2);
         assertThat(fixture.commands).as("positive control: the current tenure's key committed, the stale tenure's wrote nothing").hasSize(1);
         assertThat(fixture.committedReplacement(0).deadAt(D, 5L)).as("the one transaction is the current tenure's").isTrue();
         assertThat(fixture.committedReplacement(0).deadAt(A, 2L)).as("the earlier tenure's key was not committed").isFalse();
+        assertThat(clock.queued()).as("the stale tenure's retry ended: nothing is queued").isZero();
     }
 
     /// w01: a stamp that is no longer current is not admitted, so it cannot displace the key the current tenure holds: here the manager deactivates and
@@ -867,16 +881,19 @@ class DrainLedgerWriterTest {
     }
 
     /// Invariant 1, the join: a key already pending under the same stamp is joined, not attempted a second time (one retry chain per key and tenure).
-    /// Observed at the authority read, the first step of every attempt that reaches the submit: two feeds of the key read it once.
+    /// Observed at the authority read, the first step of every attempt that reaches the submit: two feeds of the key read it once. The retry runs on
+    /// the test's clock, so no tick arrives between the feeds; the one tick the test then runs is the control (one retry chain: one more read, not two).
     @Test
     void invariant1_sameStampOfferingAPendingKey_joinsAndStartsNoSecondAttempt() {
         var fixture = notActiveWithDeadLifeToCommit();
         var reads = new AtomicLong();
-        var writer = DrainLedgerWriter.drainLedgerWriter(fixture.ledger::get,
-                                                         () -> notActiveCounted(reads),
-                                                         fixture::submit,
-                                                         fixture.tokens,
-                                                         fixture.registry);
+        var clock = new ManualRetryClock();
+        var writer = new DrainLedgerWriter(fixture.ledger::get,
+                                           () -> notActiveCounted(reads),
+                                           fixture::submit,
+                                           fixture.tokens,
+                                           fixture.registry,
+                                           DrainLedgerWriter.Rederiving.rederiving(clock));
         var tenure = writer.beginTenure();
 
         writer.rederiveGone(tenure, () -> Map.of(A, 2L));
@@ -884,6 +901,8 @@ class DrainLedgerWriterTest {
         writer.rederiveGone(tenure, () -> Map.of(A, 2L));
 
         assertThat(reads.get()).as("the second feed joined the pending key: no second attempt").isEqualTo(1L);
+        assertThat(clock.runDue()).as("control: the one retry chain has one tick").isEqualTo(1);
+        assertThat(reads.get()).as("control: the tick is the second read, the join started no chain of its own").isEqualTo(2L);
     }
 
     private static Option<LeaderValue> notActiveCounted(AtomicLong reads) {
@@ -1017,5 +1036,91 @@ class DrainLedgerWriterTest {
 
         field.setAccessible(true);
         return (ConcurrentMap<Object, Long>) field.get(writer.rederiving());
+    }
+
+    /// Invariant 3 (cancel's order): cancel ends the tenure and then clears the map. An admission that begins right after the clear reads no tenure, so
+    /// it leaves no entry; clearing before the tenure ends lets that admission survive its tenure. SEAM: the pending map runs the admission right
+    /// after its clear.
+    @Test
+    void invariant3_admissionRightAfterCancelsClear_leavesNoEntryBehind() throws Exception {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+        var cleared = new ClearedThen(() -> writer.clearEndedLife(A, 2L));
+
+        writer.beginTenure();
+        swapPending(writer, cleared);
+        writer.cancelRederive();
+
+        assertThat(cleared.fired()).as("instrument: the admission ran right after the clear").isTrue();
+        assertThat(pendingOf(writer)).as("an entry admitted after cancel's clear outlives the tenure").isEmpty();
+    }
+
+    /// Control of the cancel-order test: the same admission right after a clear while the tenure is still current leaves an entry (the observation can see one).
+    @Test
+    void invariant3_control_admissionRightAfterAClearInsideTheTenure_leavesAnEntry() throws Exception {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+        var cleared = new ClearedThen(() -> writer.clearEndedLife(A, 2L));
+
+        writer.beginTenure();
+        swapPending(writer, cleared);
+        cleared.clear();
+
+        assertThat(cleared.fired()).as("instrument: the admission ran right after the clear").isTrue();
+        assertThat(pendingOf(writer)).as("control: the admission inside the tenure is pending").hasSize(1);
+    }
+
+    private static final class ClearedThen extends ConcurrentHashMap<Object, Long> {
+        private final AtomicBoolean fired = new AtomicBoolean();
+        private final Runnable after;
+
+        ClearedThen(Runnable after) {
+            this.after = after;
+        }
+
+        boolean fired() {
+            return fired.get();
+        }
+
+        @Override
+        public void clear() {
+            super.clear();
+            if (fired.compareAndSet(false, true)) {
+                after.run();
+            }
+        }
+    }
+
+    /// L3 (the log of a persistent refusal): a refusal that is not a commit is retried until the life is committed or the tenure ends, so the fact is
+    /// not dropped; each (key, tenure) logs the refusal at WARN once, and its later ticks at DEBUG. The retries run on the test's clock: two ticks of one
+    /// refusal are one feed and one run. Controls in the same test: a second key logs its own WARN, and the same key in a new tenure logs again.
+    @Test
+    void persistentRefusal_retriedEveryTick_logsWarnOncePerKeyAndTenure() {
+        var fixture = new Fixture();
+        var clock = new ManualRetryClock();
+        var writer = fixture.writerOn(clock);
+
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        fixture.script = _ -> refusal(RefusalKind.LEADER);
+        try (var captured = LogCapture.capture(DrainLedgerWriter.class, Level.DEBUG, false)) {
+            var tenure = writer.beginTenure();
+
+            writer.rederiveGone(tenure, () -> Map.of(A, 2L));
+            assertThat(captured.messages(Level.WARN).size()).as("instrument: the first attempt's refusal is logged at WARN").isEqualTo(1);
+            assertThat(clock.runDue()).as("instrument: the retry's tick ran").isEqualTo(1);
+
+            assertThat(fixture.commands).as("the refusal was submitted on both attempts: the retry continued").hasSize(2);
+            assertThat(clock.queued()).as("the retry is still alive after the second refusal").isEqualTo(1);
+            assertThat(captured.messages(Level.WARN).size()).as("two ticks of one refusal log one WARN").isEqualTo(1);
+            assertThat(captured.messages(Level.DEBUG).size()).as("the second tick logged at DEBUG").isEqualTo(1);
+
+            writer.rederiveGone(tenure, () -> Map.of(D, 5L));
+            assertThat(captured.messages(Level.WARN).size()).as("control: another key's first refusal logs its own WARN").isEqualTo(2);
+
+            writer.cancelRederive();
+            var next = writer.beginTenure();
+            writer.rederiveGone(next, () -> Map.of(A, 2L));
+            assertThat(captured.messages(Level.WARN).size()).as("control: the same key in a new tenure logs again").isEqualTo(3);
+        }
     }
 }
