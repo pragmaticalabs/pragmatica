@@ -472,6 +472,7 @@ class DrainDeadLifeReconcilerRedsTest {
                           () -> h.ledgerTransactions() >= before + 2 * DrainLedgerWriter.MAX_ATTEMPTS)).as("instrument: the activation's Gone is retried (transactions "
                                                                                                           + before + " -> " + h.ledgerTransactions() + ")")
                   .isTrue();
+        assertThat(within(LONG_ENOUGH, () -> clock.queued() == 1)).as("instrument: the activation's retry is queued again after its tick (one chain)").isTrue();
 
         return writer;
     }
