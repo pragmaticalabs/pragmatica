@@ -88,6 +88,8 @@ public final class LedgerIssuerHarness {
         registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
                                                        node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
         writer = DrainLedgerWriter.drainLedgerWriter(this::ledger, () -> Option.some(LEADER), applier(), tokens, registry);
+        // G45.2: this writer is the leader's, so its manager's activation tenure is current; a DEAD edge is admitted to the reconciler by the tenure alone.
+        writer.beginTenure();
     }
 
     /// The one ledger writer of this fixture, for a test that builds a production assembly over it (the writer the assembly's issuers share).
