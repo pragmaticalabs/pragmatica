@@ -54,12 +54,17 @@ class DrainLedgerLifeScopedFactsTest {
         return ledger.ends().getFirst();
     }
 
-    /// (i) The DEAD of life 1 arriving after life 2 holds an entry changes nothing: the entry of life 2 is not that life's.
+    /// (i) The DEAD of life 1 arriving after life 2 holds an entry leaves the entry of life 2 (it is not that life's), and records the dead life 1 (G44:
+    /// the ledger holds every dead life as a value, entry or none).
     @Test
-    void goneOfLife1_leavesTheEntryOfLife2() {
-        var ledger = Option.some(ledgerAt(2L));
+    void goneOfLife1_leavesTheEntryOfLife2_andRecordsTheDeadLife() {
+        var held = ledgerAt(2L);
+        var after = produce(Option.some(held), Input.Gone.gone(A, 1L));
 
-        assertThat(DrainLedgerTransitions.apply(ledger, Input.Gone.gone(A, 1L)).unwrap()).isInstanceOf(Transition.Unchanged.class);
+        assertThat(after.queue()).isEqualTo(held.queue());
+        assertThat(after.ends()).isEmpty();
+        assertThat(after.deadAt(A, 1L)).isTrue();
+        assertThat(after.deadAt(A, 2L)).isFalse();
     }
 
     /// Control for (i): the DEAD of the entry's own life ends it, as TERMINATED naming that life.

@@ -456,8 +456,8 @@ class DrainLedgerTransitionsTest {
                                    Input.End.end(C, EndKind.CLEARED, id)))).as("the same END again")
                   .isTrue();
         assertThat(nextOf(run(nextOf(first),
-                              Input.End.end(C, EndKind.CLEARED, other))).endedAttempts()).as("another id replaces the marker")
-                  .containsExactly(EndedAttempt.endedAttempt(C, other));
+                              Input.End.end(C, EndKind.CLEARED, other))).endedAttempts()).as("another id is held beside the marker (G44: no step replaces one)")
+                  .containsExactly(EndedAttempt.endedAttempt(C, id), EndedAttempt.endedAttempt(C, other));
     }
 
     /// G39.2a: an END naming the attempt of the target's open entry is not "nothing to end": a started entry stays (E1, E4, E5 only), and no

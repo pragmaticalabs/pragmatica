@@ -185,8 +185,8 @@ class DrainLedgerG40MarkerTest {
     }
 
     //----- (iv) a marker removed without a replacing END
-    /// A step may not drop a marker: not on its own, and not while it appends an entry of another attempt of the same target; a later END of the
-    /// same target replaces it (control), and an untouched marker is kept (control). P is hand-built: the marker is the field under test.
+    /// A step may not drop a marker: not on its own, not while it appends an entry of another attempt of the same target, and not by naming another attempt; a later END of the
+    /// same target does not replace it (G44), and an untouched marker is kept (control). P is hand-built: the marker is the field under test.
     @Test
     void iv_aStepRemovingAMarkerWithoutAReplacingEnd_isRefused() {
         var id = newId();
@@ -204,7 +204,8 @@ class DrainLedgerG40MarkerTest {
         assertThat(dropped.admits(marked)).as("the marker simply removed").isFalse();
         assertThat(droppedWhileAppending.admits(marked)).as("the marker removed while another attempt is appended")
                   .isFalse();
-        assertThat(replaced.admits(marked)).as("control: a later END of the same target replaces it").isTrue();
+        assertThat(replaced.admits(marked)).as("a later END of the same target does not replace it (G44: the marker is a value that only grows)")
+                  .isFalse();
         assertThat(keptWhileAppending.admits(marked)).as("control: kept while an entry of another attempt is appended")
                   .isTrue();
     }
