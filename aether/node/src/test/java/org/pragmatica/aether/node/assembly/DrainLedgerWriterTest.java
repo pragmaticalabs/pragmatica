@@ -10,8 +10,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
@@ -44,6 +49,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
@@ -670,7 +676,6 @@ class DrainLedgerWriterTest {
 
     // ---- G45.2: the reconciler's tenure guards, each pinned alone through the tenure seam (beginTenure). Ledger transactions are the fixture's `commands`.
 
-    private static final Duration RETRIES = Duration.ofSeconds(3);
     private static final Duration LONG_ENOUGH = Duration.ofSeconds(8);
 
     private static Fixture notActiveWithDeadLifeToCommit() {
@@ -679,10 +684,6 @@ class DrainLedgerWriterTest {
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
         fixture.authority = none();
         return fixture;
-    }
-
-    private static void awaitRetries() {
-        await().pollDelay(RETRIES).atMost(RETRIES.plusSeconds(5)).until(() -> true);
     }
 
     /// Control of the tenure guards: the retry of the tenure that is still current commits the dead life once the authority arrives.
@@ -699,23 +700,31 @@ class DrainLedgerWriterTest {
         await().atMost(LONG_ENOUGH).until(() -> !fixture.commands.isEmpty());
     }
 
-    /// w03a: a retry of an earlier tenure finds itself unheld and ends, when another tenure began (no cancel between: its pending key was never cleared).
+    /// w03a: a retry of an earlier tenure finds itself unheld and ends, when the manager deactivated and activated again (production order: begin,
+    /// cancel, begin). Absence is asserted only after the positive control: a key of the CURRENT tenure, fed after the stale one through the same
+    /// retry clock, commits once the authority arrives; the stale key's tick was due earlier, so it has run by then.
     @Test
-    void rederive_aRetryOfAnEarlierTenure_afterAnotherTenureBegan_endsAndWritesNothing() {
+    void rederive_aRetryOfAnEarlierTenure_afterTheManagerReactivated_endsAndWritesNothing() {
         var fixture = notActiveWithDeadLifeToCommit();
         var writer = fixture.writer();
         var earlier = writer.beginTenure();
 
         writer.rederiveGone(earlier, () -> Map.of(A, 2L));
-        writer.beginTenure();
+        writer.cancelRederive();
+        var current = writer.beginTenure();
+        writer.rederiveGone(current, () -> Map.of(D, 5L));
+        assertThat(fixture.commands).as("instrument: both first attempts read NotActive").isEmpty();
         fixture.authority = some(LEADER);
-        awaitRetries();
+        await().atMost(LONG_ENOUGH).until(() -> !fixture.commands.isEmpty());
 
-        assertThat(fixture.commands).as("the earlier tenure's retry wrote no terminal fact").isEmpty();
+        assertThat(fixture.commands).as("positive control: the current tenure's key committed, the stale tenure's wrote nothing").hasSize(1);
+        assertThat(fixture.committedReplacement(0).deadAt(D, 5L)).as("the one transaction is the current tenure's").isTrue();
+        assertThat(fixture.committedReplacement(0).deadAt(A, 2L)).as("the earlier tenure's key was not committed").isFalse();
     }
 
-    /// w01: a stamp that is no longer current is not admitted, so it cannot displace the key the current tenure holds: here a newer tenure begins and
-    /// admits the key while the older activation's read of the dead lives is still running, and the older one then offers the same key.
+    /// w01: a stamp that is no longer current is not admitted, so it cannot displace the key the current tenure holds: here the manager deactivates and
+    /// activates again (production order: begin, cancel, begin) and the newer tenure admits the key while the older activation's read of the dead
+    /// lives is still running, and the older one then offers the same key.
     @Test
     void rederive_anOlderStampOfferingTheKeyOfTheCurrentTenure_doesNotDisplaceIt() {
         var fixture = notActiveWithDeadLifeToCommit();
@@ -724,6 +733,7 @@ class DrainLedgerWriterTest {
 
         writer.rederiveGone(older,
                             () -> {
+                                writer.cancelRederive();
                                 var current = writer.beginTenure();
 
                                 writer.rederiveGone(current, () -> Map.of(A, 2L));
@@ -748,5 +758,238 @@ class DrainLedgerWriterTest {
         writer.rederiveGone(tenure, () -> Map.of(A, 2L));
 
         assertThat(fixture.commands).as("the committed key was released: the second feed attempted again").hasSize(2);
+    }
+
+    // ---- G45.3 lane A reds: the tenure orders every write (invariants: 1 a pending entry is never replaced by an older stamp; 2 a terminal-fact
+    // submit, first attempt and every inner retry, happens only while its stamp is current; 3 every pending entry is removed by its own done or by
+    // cancel). Facts: oss/internal/s57/facts-i3413-g453a.md.
+
+    /// Invariant 2, inner retries (verifier probe b): a compare-and-set lost by the reconciler's Gone is re-run inside the attempt, and the manager
+    /// deactivates while the first transaction is in flight. No transaction may be submitted after the tenure ended. Driven by the production event
+    /// (a deactivate while a transaction is in flight, through the fixture's submit hook); no reflection.
+    @Test
+    void invariant2_innerCasRerun_afterDeactivateDuringTheInFlightTransaction_submitsNoSecondTransaction() {
+        var fixture = new Fixture();
+        var writer = fixture.writer();
+        var tenure = writer.beginTenure();
+
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        fixture.script = call -> call == 1
+                                 ? cancelledMidFlight(writer)
+                                 : none();
+        writer.rederiveGone(tenure, () -> Map.of(A, 2L));
+
+        assertThat(fixture.commands).as("transactions submitted; the 2nd was the inner re-run after cancelRederive").hasSize(1);
+    }
+
+    /// Control of the inner-retry red: the same lost compare-and-set with NO deactivate: the inner re-run commits (2 transactions), so the red's second
+    /// transaction is the re-run.
+    @Test
+    void invariant2_control_innerCasRerun_noDeactivate_commitsOnTheSecond() {
+        var fixture = new Fixture();
+        var writer = fixture.writer();
+        var tenure = writer.beginTenure();
+
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        fixture.script = call -> call == 1
+                                 ? refusal(RefusalKind.WITNESS)
+                                 : none();
+        writer.rederiveGone(tenure, () -> Map.of(A, 2L));
+
+        assertThat(fixture.commands).hasSize(2);
+    }
+
+    /// Invariant 2, first attempt: the tenure ends after the reconciler's check that the key is held and before the transaction is submitted (here at the
+    /// read of the authority, the step right before the submit; the authority Supplier is a production constructor argument). The first attempt must
+    /// not write after the tenure ended.
+    @Test
+    void invariant2_firstAttempt_tenureEndsBetweenTheHeldCheckAndTheSubmit_submitsNothing() {
+        var fixture = new Fixture();
+        var ref = new AtomicReference<DrainLedgerWriter>();
+        var writer = DrainLedgerWriter.drainLedgerWriter(fixture.ledger::get,
+                                                         () -> cancelledBeforeTheSubmit(ref),
+                                                         fixture::submit,
+                                                         fixture.tokens,
+                                                         fixture.registry);
+
+        ref.set(writer);
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        writer.rederiveGone(writer.beginTenure(), () -> Map.of(A, 2L));
+
+        assertThat(fixture.commands).as("a transaction was submitted after cancelRederive: the first attempt checked the tenure too early").isEmpty();
+    }
+
+    /// Control of the first-attempt red: the same writer whose authority read does not cancel: the first attempt submits its one transaction.
+    @Test
+    void invariant2_control_firstAttempt_tenureStillCurrentAtTheSubmit_submitsOnce() {
+        var fixture = new Fixture();
+        var writer = fixture.writer();
+
+        fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
+        writer.rederiveGone(writer.beginTenure(), () -> Map.of(A, 2L));
+
+        assertThat(fixture.commands).hasSize(1);
+    }
+
+    /// Invariant 1 (verifier probe r): an edge read tenure S1 (live) and is preempted inside the admission; meanwhile the manager deactivates,
+    /// activates again (S2) and the S2 activation feed admits the same (target, life), whose first attempt reads NotActive and is scheduled for retry.
+    /// The edge's admission of S1 then lands. The new tenure must still commit. SEAM (no production order reaches the window inside admit): the pending
+    /// map runs the S2 sequence at its first mutating call, which is the edge's admission, whichever atomic form the admission takes.
+    @Test
+    void invariant1_staleAdmitLandingOverTheCurrentTenuresKey_theCurrentTenuresRetryStillCommits() throws Exception {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+        var preempted = new PreemptedPending(() -> reactivatedAndFed(writer));
+
+        writer.beginTenure();
+        swapPending(writer, preempted);
+        writer.clearEndedLife(A, 2L);
+        assertThat(preempted.fired()).as("instrument: the edge's admission ran the preemption").isTrue();
+        assertThat(fixture.commands).as("instrument: the first attempts read NotActive").isEmpty();
+        fixture.authority = some(LEADER);
+
+        assertThat(within(LONG_ENOUGH, () -> !fixture.commands.isEmpty())).as("the S2 tenure's retry committed the dead life").isTrue();
+    }
+
+    /// Control of the invariant-1 red: the same deactivate, activation and feed, then the edge arrives AFTER them (reads S2, joins): the retry commits.
+    @Test
+    void invariant1_control_edgeAfterTheReactivation_theRetryCommits() {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+
+        writer.beginTenure();
+        reactivatedAndFed(writer);
+        writer.clearEndedLife(A, 2L);
+        assertThat(fixture.commands).as("instrument: the first attempts read NotActive").isEmpty();
+        fixture.authority = some(LEADER);
+
+        assertThat(within(LONG_ENOUGH, () -> !fixture.commands.isEmpty())).isTrue();
+    }
+
+    /// Invariant 3 (the cancel race): the tenure ends while an admission of it is between its check and its put. The put lands after cancel's clear, so
+    /// an entry outlives its tenure; cancel owns the removal of every entry of its tenure. SEAM: as above (the first mutating call of the pending map
+    /// runs the cancel); the map is read by reflection.
+    @Test
+    void invariant3_cancelDuringAnAdmission_leavesNoEntryBehind() throws Exception {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+        var preempted = new PreemptedPending(writer::cancelRederive);
+
+        writer.beginTenure();
+        swapPending(writer, preempted);
+        writer.clearEndedLife(A, 2L);
+
+        assertThat(preempted.fired()).as("instrument: the admission ran the preemption").isTrue();
+        assertThat(pendingOf(writer)).as("an entry of the ended tenure is still pending after cancel").isEmpty();
+    }
+
+    /// Invariant 3 observed: cancel's clear. An admitted key is pending (instrument: the observation reaches the entry), and the tenure's end removes
+    /// it. Read by reflection: without this read the clear is invisible, because a later admission replaces a stale entry.
+    @Test
+    void invariant3_cancel_removesEveryPendingEntryOfTheTenure() throws Exception {
+        var fixture = notActiveWithDeadLifeToCommit();
+        var writer = fixture.writer();
+
+        writer.beginTenure();
+        writer.clearEndedLife(A, 2L);
+        assertThat(pendingOf(writer)).as("instrument: the admitted key is pending (its first attempt read NotActive)").hasSize(1);
+
+        writer.cancelRederive();
+
+        assertThat(pendingOf(writer)).as("cancel removed the tenure's entries").isEmpty();
+    }
+
+    private static Option<KVCommand.Refusal> cancelledMidFlight(DrainLedgerWriter writer) {
+        writer.cancelRederive();
+
+        return refusal(RefusalKind.WITNESS);
+    }
+
+    private static Option<LeaderValue> cancelledBeforeTheSubmit(AtomicReference<DrainLedgerWriter> ref) {
+        ref.get().cancelRederive();
+
+        return some(LEADER);
+    }
+
+    /// The manager's deactivate and next activation, then the activation feed of the same dead life (the S2 sequence).
+    private static void reactivatedAndFed(DrainLedgerWriter writer) {
+        writer.cancelRederive();
+        var current = writer.beginTenure();
+
+        writer.rederiveGone(current, () -> Map.of(A, 2L));
+    }
+
+    private static boolean within(Duration limit, BooleanSupplier condition) {
+        try {
+            await().atMost(limit).until(condition::getAsBoolean);
+            return true;
+        } catch (ConditionTimeoutException e) {
+            return false;
+        }
+    }
+
+    /// The preemption seam: a pending map that runs `preemption` once, at the first mutating call it receives, before that call is performed.
+    private static final class PreemptedPending extends ConcurrentHashMap<Object, Long> {
+        private final AtomicBoolean fired = new AtomicBoolean();
+        private final Runnable preemption;
+
+        PreemptedPending(Runnable preemption) {
+            this.preemption = preemption;
+        }
+
+        boolean fired() {
+            return fired.get();
+        }
+
+        private void preempt() {
+            if (fired.compareAndSet(false, true)) {
+                preemption.run();
+            }
+        }
+
+        @Override
+        public Long put(Object key, Long value) {
+            preempt();
+            return super.put(key, value);
+        }
+
+        @Override
+        public Long putIfAbsent(Object key, Long value) {
+            preempt();
+            return super.putIfAbsent(key, value);
+        }
+
+        @Override
+        public Long compute(Object key, BiFunction<? super Object, ? super Long, ? extends Long> update) {
+            preempt();
+            return super.compute(key, update);
+        }
+
+        @Override
+        public Long computeIfAbsent(Object key, Function<? super Object, ? extends Long> create) {
+            preempt();
+            return super.computeIfAbsent(key, create);
+        }
+
+        @Override
+        public Long merge(Object key, Long value, BiFunction<? super Long, ? super Long, ? extends Long> combine) {
+            preempt();
+            return super.merge(key, value, combine);
+        }
+    }
+
+    private static void swapPending(DrainLedgerWriter writer, ConcurrentMap<Object, Long> map) throws Exception {
+        var field = DrainLedgerWriter.Rederiving.class.getDeclaredField("pending");
+
+        field.setAccessible(true);
+        field.set(writer.rederiving(), map);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ConcurrentMap<Object, Long> pendingOf(DrainLedgerWriter writer) throws Exception {
+        var field = DrainLedgerWriter.Rederiving.class.getDeclaredField("pending");
+
+        field.setAccessible(true);
+        return (ConcurrentMap<Object, Long>) field.get(writer.rederiving());
     }
 }

@@ -174,30 +174,33 @@ class DrainDeadLifeReconcilerRedsTest {
     }
 
     /// One retry per (target, life) red: the activation's Gone of the dead target keeps losing, so its retry is in flight (instrument: a second burst of
-    /// commit attempts); the same life's DEAD edge then reaches the same writer. G45: the edge and the activation are the same path keyed by
-    /// (target, life), so the edge joins the retry in flight and issues no attempt of its own in the quiet between the retry's ticks.
+    /// commit attempts, the second burst's last transaction being the named event the quiet starts at); the same life's DEAD edge then reaches the same
+    /// writer. G45: the edge and the activation are the same path keyed by (target, life), so the edge joins the retry in flight and issues no attempt of
+    /// its own. No sleep: an attempt of the edge's own runs synchronously on its caller, so it is counted when `clearEndedLife` returns, while the retry's
+    /// next tick is a full REDERIVE_DELAY away.
     @Test
     void oneRetryPerTargetAndLife_aDeadEdgeOfTheLifeAlreadyBeingRetried_issuesNoAttemptOfItsOwn() {
         var writer = retryOfTheActivationInFlight();
         var quiet = h.ledgerTransactions();
 
         writer.clearEndedLife(TARGET, targetLife);
-        pause(SETTLE);
 
         assertThat(h.ledgerTransactions()).as("G45: the DEAD edge of a life whose Gone is already being retried issued its own attempt (transactions "
                                               + quiet + " -> " + h.ledgerTransactions() + "): two retries of one (target, life)")
                   .isEqualTo(quiet);
     }
 
-    /// Control: the same retry in flight and the same quiet window with NO edge: the window holds no attempt, so the red's attempt is the edge's.
+    /// Control: the same retry in flight and NO edge: nothing is issued at the quiet (the red's attempt is the edge's), and the retry's own next tick
+    /// then arrives (positive control: the quiet is the gap between the retry's ticks, not a dead retry).
     @Test
-    void oneRetryPerTargetAndLife_control_noEdge_theQuietWindowHoldsNoAttempt() {
+    void oneRetryPerTargetAndLife_control_noEdge_onlyTheRetrysOwnTickFollows() {
         retryOfTheActivationInFlight();
         var quiet = h.ledgerTransactions();
 
-        pause(SETTLE);
-
-        assertThat(h.ledgerTransactions()).as("control: the retry's own ticks are further apart than the window").isEqualTo(quiet);
+        assertThat(h.ledgerTransactions()).as("control: no attempt at the quiet").isEqualTo(quiet);
+        assertThat(within(LONG_ENOUGH, () -> h.ledgerTransactions() > quiet)).as("control: the retry's own next tick arrived (transactions " + quiet + " -> "
+                                                                                 + h.ledgerTransactions() + ")")
+                  .isTrue();
     }
 
     /// G45.2 W red: the manager activates while the writer reads `NotActive` (the window before it sees the leader's authority), the target dies after
@@ -443,7 +446,7 @@ class DrainDeadLifeReconcilerRedsTest {
     }
 
     /// The entry is open and the old leader is gone; the target died while no node held the authority, and the next leader's activation Gone keeps
-    /// losing. Waits until a second burst of attempts is done and the retry is in its quiet. Answers the next leader's writer.
+    /// losing. Waits until the second burst's last attempt is counted (the retry is then in its quiet). Answers the next leader's writer.
     private DrainLedgerWriter retryOfTheActivationInFlight() {
         openedUnderTheOldLeader();
         killedThenTargetDies();
@@ -457,7 +460,6 @@ class DrainDeadLifeReconcilerRedsTest {
                           () -> h.ledgerTransactions() >= before + 2 * DrainLedgerWriter.MAX_ATTEMPTS)).as("instrument: the activation's Gone is retried (transactions "
                                                                                                           + before + " -> " + h.ledgerTransactions() + ")")
                   .isTrue();
-        pause(SETTLE);
 
         return writer;
     }
