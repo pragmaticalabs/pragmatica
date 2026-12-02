@@ -305,6 +305,24 @@ class DrainLedgerWriterTest {
                   .containsExactly(second);
     }
 
+    /// b03 (#3413 G44): the edge out of DEAD (re-admitted at `incarnation`) drops the registry pin of an earlier life, and keeps the pin of that life.
+    @Test
+    void clearPriorLives_dropsThePinOfAnEarlierLife_andKeepsThePinOfTheReadmittedLife() {
+        var fixture = new Fixture();
+        var incarnation = new AtomicLong(2L);
+
+        fixture.registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> incarnation.get()));
+        fixture.registry.requestDrain(A, DrainCommandRegistry.Requester.MANAGER);
+        incarnation.set(3L);
+        fixture.registry.requestDrain(B, DrainCommandRegistry.Requester.MANAGER);
+
+        fixture.writer().clearPriorLives(B, 3L);
+        fixture.writer().clearPriorLives(A, 3L);
+
+        assertThat(fixture.registry.isDrainRequested(A)).as("a pin of life 2 is a drain of a life that ended before the re-admission").isFalse();
+        assertThat(fixture.registry.isDrainRequested(B)).as("a pin of the re-admitted life is the new life's").isTrue();
+    }
+
     /// An END that names no attempt (a fact kind) finds nothing to end and has no id to record: it succeeds without a commit.
     @Test
     void end_namingNoAttemptWithNoEntryForTheTarget_succeedsWithoutACommit() {

@@ -5,6 +5,7 @@ package org.pragmatica.aether.metrics;
 
 import org.pragmatica.aether.metrics.DrainCommandRegistry.Requester;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
 
@@ -70,5 +71,20 @@ class DrainCommandRegistryRequesterTest {
         registry.requestDrain(OTHER, Requester.MANAGER);
         registry.clearEndedLife(NODE, 0L);
         assertThat(registry.drainTargets()).containsExactly(OTHER);
+    }
+
+    /// m01 (#3413 G44): a projection of the entry's life replaces a pin of ANOTHER life by a pin of the entry's life; only a pin of the same life stays.
+    @Test
+    void project_ofALaterLife_replacesThePinOfAnEarlierLife_andTheSameLifeKeepsIt() {
+        registry.bindSubject(DrainSubject.drainSubject(_ -> 5L, _ -> 9L));
+        registry.project(NODE, Option.some(Requester.OPERATOR), 2L);
+        var first = registry.pinOf(NODE).unwrap();
+
+        registry.project(NODE, Option.some(Requester.OPERATOR), 2L);
+        assertThat(registry.pinOf(NODE).unwrap()).as("the same life keeps its pin and its id").isEqualTo(first);
+        registry.project(NODE, Option.some(Requester.OPERATOR), 3L);
+        assertThat(registry.pinOf(NODE).unwrap().incarnation()).as("the entry's life, not the held pin's and not the node's current one")
+                  .isEqualTo(3L);
+        assertThat(registry.pinOf(NODE).unwrap().id()).as("a pin of another life is a new drain").isNotEqualTo(first.id());
     }
 }

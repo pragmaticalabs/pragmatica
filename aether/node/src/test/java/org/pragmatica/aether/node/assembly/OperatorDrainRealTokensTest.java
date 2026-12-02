@@ -11,6 +11,11 @@ import org.pragmatica.aether.metrics.DrainSubject;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
+
+import java.util.function.BiFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -85,5 +90,28 @@ class OperatorDrainRealTokensTest {
 
         assertThat(sequence.healthy(NODE, 2L, 3L)).as("the retired id stays refused after DEAD").isFalse();
         assertThat(registry.drainTargets()).as("nothing re-creates an entry").isEmpty();
+    }
+
+    /// w14 (#3413 G44, G44.1a): the operator's ACCEPT, on the plain route and on the forced one, carries the life of the target the membership view
+    /// holds (the registry's, read once), not 0 ("unknown").
+    @Test
+    void operatorRequest_commitsTheEntryAtTheLifeOfTheTarget_onTheDrainRouteAndOnTheForcedOne() {
+        assertThat(committedLife(NodeLifecycleRoutes.DrainPort::request)).isPositive();
+        assertThat(committedLife(NodeLifecycleRoutes.DrainPort::requestForced)).isPositive();
+    }
+
+    private static long committedLife(BiFunction<NodeLifecycleRoutes.DrainPort, NodeId, Promise<Unit>> route) {
+        var h = new LedgerIssuerHarness();
+
+        h.labelled(NODE, "core");
+        h.admitted(NODE, 7L);
+        var life = h.writer().lifeOf(NODE);
+        var answer = route.apply(h.port(), NODE).await();
+
+        assertThat(life).as("instrument: the membership view holds a life for the target").isPositive();
+        assertThat(answer.isSuccess()).as("instrument: the ACCEPT committed: %s", answer).isTrue();
+        assertThat(h.ledger().unwrap().queue()).singleElement()
+                  .satisfies(entry -> assertThat(entry.incarnation()).as("the life the operator's ACCEPT named").isEqualTo(life));
+        return life;
     }
 }

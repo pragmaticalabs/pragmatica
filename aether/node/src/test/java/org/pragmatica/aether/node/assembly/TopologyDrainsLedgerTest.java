@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -51,6 +52,64 @@ class TopologyDrainsLedgerTest {
         topology.clear(A);
         assertThat(queueTargets(h.ledger())).as("END CLEARED removed the entry").isEmpty();
         assertThat(h.registry.isDrainRequested(A)).as("the registry mirror follows the ledger").isFalse();
+    }
+
+    /// w17 (#3413 G44): the ACCEPT the manager's request commits carries the life of the target the membership view holds, not 0 ("unknown").
+    @Test
+    void request_commitsTheEntryAtTheLifeOfTheTarget() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+
+        h.admitted(A, TOKEN);
+        var life = h.writer().lifeOf(A);
+
+        assertThat(life).as("instrument: the membership view holds a life for the target").isPositive();
+        assertThat(topology.request(A, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        assertThat(h.ledger().unwrap().queue()).singleElement()
+                  .satisfies(entry -> assertThat(entry.incarnation()).as("the life the ACCEPT named").isEqualTo(life));
+    }
+
+    /// w19 (#3413 G44, G44.1a): the END of a requested attempt names the life its ACCEPT was for. The entry is gone when the END arrives, so the END
+    /// commits the marker naming the attempt, and the marker's life is the one the END carried.
+    @Test
+    void clear_ofARequestedAttempt_whoseEntryIsGone_recordsTheMarkerAtTheLifeOfTheAccept() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+        var attempt = freshAttempt();
+
+        h.admitted(A, TOKEN);
+        var life = h.writer().lifeOf(A);
+
+        assertThat(topology.request(A, attempt).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        assertThat(h.commit(h.ledger(), ledgerOf())).as("instrument: the entry is gone").isTrue();
+        topology.clear(A);
+
+        assertThat(life).as("instrument: a life that 0 is not").isPositive();
+        assertThat(h.ledger().unwrap().endedAttempts()).singleElement()
+                  .satisfies(marker -> {
+                      assertThat(marker.acceptId()).isEqualTo(attempt);
+                      assertThat(marker.life()).as("the life of the ACCEPT").isEqualTo(life);
+                  });
+    }
+
+    /// w18 (#3413 G44, G43, G44.1a): an adopted attempt is held with the committed entry's own life, and its END names it. The entry is gone when the
+    /// END arrives, so the marker's life is the adopted entry's.
+    @Test
+    void clear_ofAnAdoptedAttempt_recordsTheMarkerAtTheLifeOfTheAdoptedEntry() {
+        var h = new LedgerIssuerHarness();
+        var topology = h.topologyDrains();
+        var entry = OpenDrain.openDrain(A, freshAttempt(), TOKEN, Origin.MANAGER, false, Option.none(), 4L);
+
+        assertThat(h.commit(Option.none(), ledgerOf(entry))).as("instrument: the earlier leader's entry is committed").isTrue();
+        topology.sink(_ -> {}).adopt(entry);
+        assertThat(h.commit(h.ledger(), ledgerOf())).as("instrument: the entry is gone").isTrue();
+        topology.clear(A);
+
+        assertThat(h.ledger().unwrap().endedAttempts()).singleElement()
+                  .satisfies(marker -> {
+                      assertThat(marker.acceptId()).isEqualTo(entry.acceptId());
+                      assertThat(marker.life()).as("the adopted entry's own life").isEqualTo(4L);
+                  });
     }
 
     /// The ACCEPT commits through the fixture's store; every later transaction (the END) fails at the apply seam.
