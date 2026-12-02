@@ -4693,8 +4693,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var e = tenure.begin();
 
         adoptManagerEntries(e);
-        // G44 F3: a terminal fact is a level: the sink re-derives the dead life of every target with an open entry (any origin) from membership and
-        // commits it, so an entry whose target died while no leader held authority ends with no new DEAD edge. Called under the monitor, as adopt is.
+        // G44 F3, G45: a terminal fact is a level: the sink feeds the dead life of EVERY Dead member (open entry or not) to the one reconciler, so an entry
+        // whose target died while no leader held authority ends with no new DEAD edge, and an ACCEPT of that life is refused. Called under the monitor,
+        // as adopt is; the sink only dispatches, the membership read and every ledger write run off it (G45 L1).
         drainSink.activated();
         incarnations.clear();
         workerReconcileInFlight.set(false);

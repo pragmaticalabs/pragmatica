@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -70,17 +71,19 @@ record DrainRoster(Supplier<Set<NodeId>> voters,
                : Floor.none();
     }
 
-    /// The life of `target` that membership holds as ended (G44, F3: a terminal fact is a level): the node's incarnation high-water mark while
-    /// the state machine holds it DEAD, the same life the DEAD edge carried; none when it is not DEAD or not tracked.
+    /// The life of `target` that membership holds as ended (G44, F3: a terminal fact is a level): the terminal incarnation of its Dead state, the
+    /// same life the DEAD edge carried, read from that one state object (G45, M3: never a state read paired with a later life read); none when it is
+    /// not DEAD or not tracked.
     Option<Long> deadLifeOf(NodeId target) {
         return fsm.get()
-                  .flatMap(machine -> deadLife(machine, target));
+                  .flatMap(machine -> machine.deadLifeOf(target));
     }
 
-    private static Option<Long> deadLife(MembershipFsm machine, NodeId target) {
-        return Option.option(machine.memberStates().get(target))
-                     .filter("Dead"::equals)
-                     .flatMap(_ -> Option.option(machine.memberIncarnations().get(target)));
+    /// Every member membership holds as ended, with its life (G45): each read from its own Dead state object.
+    Map<NodeId, Long> deadLives() {
+        return fsm.get()
+                  .map(MembershipFsm::deadLives)
+                  .or(Map.of());
     }
 
     private TargetRole roleOfNonVoter(NodeId target) {

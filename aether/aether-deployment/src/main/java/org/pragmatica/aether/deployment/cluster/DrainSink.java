@@ -49,9 +49,10 @@ public interface DrainSink {
     @Contract
     default void deactivated() {}
 
-    /// The manager activated as leader (#3413 G44): terminal facts are a level, not an edge, so the sink re-derives from membership the dead life of every
-    /// target that holds an open entry in the committed ledger and commits it, whatever the entry's origin: an entry of a target that died while no leader
-    /// held authority ends here, with no new DEAD edge. The sink that holds nothing keeps the default.
+    /// The manager activated as leader (#3413 G44): terminal facts are a level, not an edge, so the sink feeds the dead life of every
+    /// Dead member membership holds (#3413 G45: open entry or not) to the one dead-life reconciler, which commits it: an entry of a target that died while
+    /// no leader held authority ends here, with no new DEAD edge. The call runs under the manager's monitor, so the sink only dispatches. The sink that
+    /// holds nothing keeps the default.
     @Contract
     default void activated() {}
 

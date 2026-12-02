@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -83,10 +84,13 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 Rederiving rederiving) {
     private static final Logger log = LoggerFactory.getLogger(DrainLedgerWriter.class);
     static final int MAX_ATTEMPTS = 5;
-    /// Delay between the attempts of an activation's terminal fact that did not commit (G44.2). A marked guess: no measurement stands behind it.
+    /// Delay between the attempts of a dead life's terminal fact that did not commit (G44.2, G45). A marked guess: no measurement stands behind it.
     static final TimeSpan REDERIVE_DELAY = TimeSpan.timeSpan(1).seconds();
+    /// Delay of the first attempt of a terminal fact: the attempt is dispatched through the scheduler, so no ledger write runs on the thread that
+    /// fed it (the manager's monitor at the activation, G45 L1).
+    private static final TimeSpan DISPATCH = TimeSpan.timeSpan(0).millis();
 
-    /// The activation's terminal facts still being committed (G44.2), keyed by (target, life) and stamped with the tenure that started them. A cancel
+    /// The terminal facts of the dead lives still being committed (G45), keyed by (target, life) and stamped with the tenure that started them. A cancel
     /// ([#cancelRederive], the manager's deactivate) opens a new tenure and empties the map, so a retry of an earlier tenure finds itself unheld and ends.
     static final class Rederiving {
         private final AtomicLong tenure = new AtomicLong();
@@ -199,15 +203,18 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     }
 
     /// The edge into DEAD ended the life of `node` that reached `incarnation` (G41.1): the mirror drops the entry unless it is pinned at a later
-    /// incarnation, and the ledger ENDS the target's entry of that life or an earlier one, whatever its origin and started state ([#gone]); an entry
-    /// of a later life is not this edge's and stays. The ledger step is the authority; the mirror clear stays until the registry is deleted. Strategy:
-    /// design-out for a node that holds no committed authority (every node's membership state machine sees the edge, only the authority holder commits,
-    /// so the others' `NotActive` is not a failure); any other failure is logged and not retried: the entry then ends at nothing else, a named P11c
-    /// gap (the edge is not replayed to a later leader).
+    /// incarnation, and, while this node holds the writer authority, the terminal fact of that life is fed to the one dead-life reconciler ([#reconcile]),
+    /// which commits it ([#gone]: the ledger ENDS the target's entry of that life or an earlier one, whatever its origin and started state; an entry of
+    /// a later life is not this edge's and stays) and retries every reply that is not a commit until it is committed (G45). The ledger step is the
+    /// authority; the mirror clear stays until the registry is deleted. Every node's membership state machine sees the edge, so a node that holds no
+    /// authority enqueues nothing: design-out, the follower issues no attempt, and the activation of the node that becomes the writer feeds every dead
+    /// member ([#rederiveGone]).
     @Contract
     public void clearEndedLife(NodeId node, long incarnation) {
+        var stamp = rederiving.tenure.get();
+
         registry.clearEndedLife(node, incarnation);
-        gone(node, incarnation).onFailure(cause -> afterEdge("DEAD", node, cause));
+        authority.get().onPresent(_ -> reconcile(DeadKey.deadKey(node, incarnation), stamp));
     }
 
     /// The edge out of DEAD re-admitted `node` at `incarnation` (as [#clearEndedLife]): the mirror drops an entry pinned earlier. The ledger has
@@ -217,58 +224,56 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         registry.clearPriorLives(node, incarnation);
     }
 
-    /// The terminal fact is a LEVEL (G44, F3): at activation the dead life of every target with an open entry, as `deadLifeOf` reads it from
-    /// membership, is committed as [#gone], so an entry of a target that died while no leader held authority ends although no new DEAD edge reaches
-    /// this writer. A target `deadLifeOf` holds no dead life for is left alone. G44.2: the Gone is a level until it is committed, so a failure of the
-    /// activation's Gone (`NotActive` in the window before the writer sees the leader's authority, `Contended`, `NoResult`, a refusal) is retried after
-    /// [#REDERIVE_DELAY], keyed by (target, life), until it commits or [#cancelRederive] ends the tenure (the manager's deactivate). Strategy: FER
-    /// (degrade forward): the entry of a dead target stays open while the retry runs, which is the state the ledger already held when the activation
-    /// found it, and the guarantee is that the dead life is committed as soon as this node holds the authority and a commit wins; the mechanism is the
-    /// tenure-stamped retry. Not the DEAD edge ([#clearEndedLife]): every node runs that one and only the authority holder commits, so a retry there
-    /// would spin on every follower.
+    /// The terminal fact is a LEVEL (G44, F3; G45): at activation the dead life of EVERY member membership holds as Dead (`deadLives`, one read of each
+    /// Dead state object, bounded by the admitted identities) is fed to the reconciler, whether or not an entry of it is open, so a target that died
+    /// while no leader held authority has its life committed although no new DEAD edge reaches this writer, and an ACCEPT of that life is refused as
+    /// gone. The read and the attempts are dispatched through the scheduler: the manager calls this under its monitor, and no ledger write or
+    /// membership read runs there (G45 L1).
     @Contract
-    public void rederiveGone(Function<NodeId, Option<Long>> deadLifeOf) {
+    public void rederiveGone(Supplier<Map<NodeId, Long>> deadLives) {
         var stamp = rederiving.tenure.get();
 
-        queuedTargets().forEach(target -> goneIfDead(target, deadLifeOf.apply(target), stamp));
+        SharedScheduler.schedule(() -> feedEvery(deadLives.get(), stamp), DISPATCH);
     }
 
-    /// The manager deactivated (G44.2): every retry of the activation's terminal facts ends, so no Gone is written for a tenure that is over.
+    /// The manager deactivated (G44.2, G45): every retry of a terminal fact ends, so no Gone is written for a tenure that is over.
     @Contract
     public void cancelRederive() {
         rederiving.cancel();
     }
 
     @Contract
-    private void goneIfDead(NodeId target, Option<Long> deadLife, long stamp) {
-        deadLife.onPresent(life -> goneUntilCommitted(DeadKey.deadKey(target, life), stamp));
+    private void feedEvery(Map<NodeId, Long> deadLives, long stamp) {
+        deadLives.forEach((target, life) -> reconcile(DeadKey.deadKey(target, life), stamp));
     }
 
+    /// The one dead-life reconciler (G45): the activation and every DEAD edge feed the same path, keyed by (target, life), so a life already being
+    /// committed is joined and not retried twice. Its lifetime is the writer's authority (G45.1): it starts at the activation or at an edge seen while
+    /// the authority is held, and ends with [#cancelRederive]; within it, every reply that is not a commit (`NotActive` in the window before the writer
+    /// sees the leader's authority, `Contended`, `NoResult`, a refusal) is retried after [#REDERIVE_DELAY] until the life is committed (a higher life
+    /// recorded is a commit of it). Strategy: FER (degrade forward): the entry of a dead target stays open while the retry runs, which is the state the
+    /// ledger held before the attempt, and the guarantee is that the dead life is committed as soon as this node holds the authority and a commit
+    /// wins; the mechanism is the tenure-stamped, keyed retry, checked before every attempt.
     @Contract
-    private void goneUntilCommitted(DeadKey key, long stamp) {
+    private void reconcile(DeadKey key, long stamp) {
         if (rederiving.begin(key, stamp)) {
-            commitGone(key, stamp);
+            SharedScheduler.schedule(() -> commitGone(key, stamp), DISPATCH);
         }
     }
 
     @Contract
     private void commitGone(DeadKey key, long stamp) {
-        gone(key.target(),
-             key.life()).onSuccess(_ -> rederiving.done(key, stamp))
-            .onFailure(cause -> goneRetried(key, stamp, cause));
+        if (rederiving.holds(key, stamp)) {
+            gone(key.target(),
+                 key.life()).onSuccess(_ -> rederiving.done(key, stamp))
+                .onFailure(cause -> goneRetried(key, stamp, cause));
+        }
     }
 
     @Contract
     private void goneRetried(DeadKey key, long stamp, Cause cause) {
-        afterEdge("activation", key.target(), cause);
-        SharedScheduler.schedule(() -> retryGone(key, stamp), REDERIVE_DELAY);
-    }
-
-    @Contract
-    private void retryGone(DeadKey key, long stamp) {
-        if (rederiving.holds(key, stamp)) {
-            commitGone(key, stamp);
-        }
+        afterEdge("dead-life", key.target(), cause);
+        SharedScheduler.schedule(() -> commitGone(key, stamp), REDERIVE_DELAY);
     }
 
     /// The life of `target` an ACCEPT requested now is for (the registry's, read from the membership view): the one value an attempt's ACCEPT carries

@@ -157,11 +157,11 @@ final class TopologyDrains {
                                        .adopted());
     }
 
-    /// The manager activated (G44, F3): the dead lives membership holds are committed for every open entry of the ledger, whatever its origin, so
-    /// an entry whose target died while no leader held authority ends here (the writer owns the failure strategy).
+    /// The manager activated (G44, F3; G45): the dead life of every Dead member membership holds is fed to the writer's reconciler, open entry or not, so
+    /// an entry whose target died while no leader held authority ends, and an ACCEPT of that life is refused (the writer owns the failure strategy).
     @Contract
     private void rederive() {
-        writer.rederiveGone(roster::deadLifeOf);
+        writer.rederiveGone(roster::deadLives);
     }
 
     /// The manager deactivated (G44.2): the activation's terminal-fact retries end with its tenure.
