@@ -801,6 +801,7 @@ class CapacityLifecycleGoldenTest {
                 return Unit.unit();
             });
             r.step("executeAction(MigrateSlices)", () -> r.lc.executeAction(new NodeAction.MigrateSlices(X, Option.none())));
+            r.step("providerKindOf(source)", () -> r.lc.providerKindOf(r.east()));
         });
     }
 
@@ -1089,6 +1090,7 @@ class CapacityLifecycleGoldenTest {
                 }
                 @Override public Promise<ActionResult> executeAction(NodeAction action) { return Causes.cause("unused").promise(); }
                 @Override public Result<String> sourceBinding(SourceName source) { return Result.success("binding"); }
+                @Override public Result<String> providerKindOf(SourceName source) { return Result.success("kind"); }
                 @Override public boolean isCloudManaged() { return true; }
                 @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
                     calls.add("status(" + instanceId.value() + ")");

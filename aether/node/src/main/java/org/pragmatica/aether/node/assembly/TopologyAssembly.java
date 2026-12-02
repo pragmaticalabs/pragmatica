@@ -50,7 +50,6 @@ import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.ClusterSyncScheduler;
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.node.AdvertisedVersion;
 import org.pragmatica.aether.node.AetherNode.VoterBootstrapError;
 import org.pragmatica.aether.node.AetherNodeConfig;
@@ -198,10 +197,11 @@ public sealed interface TopologyAssembly {
                                  NodeReplacementIndex nodeReplacements,
                                  ClusterSyncCollector metricsCollector,
                                  BooleanSupplier isLeaderSupplier,
-                                 DrainCommandRegistry drainCommandRegistry,
+                                 DrainLedgerWriter drainLedgerWriter,
                                  Supplier<Option<AetherValue.ClusterConfigValue>> clusterConfigReader,
                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
                                  GenerationSnapshotSource leaderAwareSnapshotSource,
+                                 AtomicReference<SliceRowSource> sliceRowsRef,
                                  Consumer<Supplier<ScheduledFuture<?>>> defer) {}
 
     /// What `topologyManager` hands back for the rest of the assembly.
@@ -225,7 +225,7 @@ public sealed interface TopologyAssembly {
         var nodeReplacements = in.nodeReplacements();
         var metricsCollector = in.metricsCollector();
         var isLeaderSupplier = in.isLeaderSupplier();
-        var drainCommandRegistry = in.drainCommandRegistry();
+        var drainLedgerWriter = in.drainLedgerWriter();
         var clusterConfigReader = in.clusterConfigReader();
         var clusterCommandApplier = in.clusterCommandApplier();
         var leaderAwareSnapshotSource = in.leaderAwareSnapshotSource();
@@ -264,7 +264,12 @@ public sealed interface TopologyAssembly {
                                              leaderReconcilerRef::get,
                                              metricsCollector::retainedDispatchedNodes);
         IntSupplier configuredCoreCountSupplier = ctmLiveness.configuredCoreCount();
-        var topologyDrains = TopologyDrains.topologyDrains(drainCommandRegistry);
+        var topologyDrains = TopologyDrains.topologyDrains(drainLedgerWriter,
+                                                           DrainRoster.drainRoster(() -> installedVoterIds(clusterNode),
+                                                                                   () -> Option.option(membershipFsmRef.get()),
+                                                                                   kvStore,
+                                                                                   () -> Option.option(in.sliceRowsRef()
+                                                                                                         .get())));
         var clusterTopologyManager = ClusterTopologyManager.clusterTopologyManager((TopologyObserver) clusterNode.topologyManager(),
                                                                                    lifecycleManager,
                                                                                    config.autoHeal(),

@@ -12,6 +12,7 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.view.MembershipView;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.NodeReportedState;
+import org.pragmatica.aether.node.assembly.RouteJudgingPort;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -31,6 +32,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -39,9 +41,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -79,12 +78,13 @@ class NodeLifecycleRoutesSliceFloorTest {
     private static final String SLICE_B = "org.example:b:1.0.0";
 
     private static final int INTENDED_SIZE = 5;
+    private static final TimeSpan BOUND = TimeSpan.timeSpan(30).seconds();
 
     private final List<OperatorWarning> warnings = new CopyOnWriteArrayList<>();
 
     private final Set<NodeId> pendingDrains = new LinkedHashSet<>();
     private final Set<NodeId> reportedDraining = new LinkedHashSet<>();
-    private final Set<NodeId> reportedHeld = new LinkedHashSet<>();
+    private final Set<NodeId> reportedSettled = new LinkedHashSet<>();
     private final List<String> routedEvents = new CopyOnWriteArrayList<>();
 
     private KVStore<AetherKey, AetherValue> kvStore;
@@ -129,12 +129,50 @@ class NodeLifecycleRoutesSliceFloorTest {
         return routes(pendingDrains::add);
     }
 
+    /// The route over the judging seam (#3413 P11a B7): the slice floor, the budget and the role are the ledger's admission since B5, so the port
+    /// that fronts the route judges them with the ledger's own pure function ([RouteJudgingPort]) over this fixture's membership, voters and
+    /// slice rows.
     private NodeLifecycleRoutes routes(java.util.function.Consumer<NodeId> sink) {
-        return NodeLifecycleRoutes.nodeLifecycleRoutes(this::nodeProxy,
-                                                       sink,
-                                                       () -> Set.copyOf(pendingDrains),
-                                                       NodeLifecycleRoutes.SliceFloor.sliceFloor(SliceOwnershipQuery.minAvailableDrainViolations(kvStore, SliceRowSource.legacy()),
-                                                                                                 OperatorWarningSink.handingOffTo(warnings::add)));
+        return routesOver(RouteJudgingPort.over(() -> installedVoters,
+                                                () -> fsm,
+                                                kvStore,
+                                                () -> Set.copyOf(pendingDrains),
+                                                sink));
+    }
+
+    private NodeLifecycleRoutes routesOver(NodeLifecycleRoutes.DrainPort port) {
+        return NodeLifecycleRoutes.withDrainPort(this::nodeProxy, port, floor());
+    }
+
+    private NodeLifecycleRoutes.SliceFloor floor() {
+        return NodeLifecycleRoutes.SliceFloor.sliceFloor(SliceOwnershipQuery.minAvailableDrainViolations(kvStore, SliceRowSource.legacy()),
+                                                         OperatorWarningSink.handingOffTo(warnings::add));
+    }
+
+    /// A port whose ACCEPT answers only when the test settles it: the commit round trip of the ledger writer, in flight. Its `pending` and
+    /// `inFlight` read the contract [NodeLifecycleRoutes.DrainPort] states: a target with a request in flight is pending, and its request
+    /// is the one in flight.
+    private NodeLifecycleRoutes.DrainPort slowPort(Map<NodeId, org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>> requests) {
+        return NodeLifecycleRoutes.DrainPort.registry(target -> inFlightRequest(requests, target),
+                                                      () -> pendingOrInFlight(requests),
+                                                      target -> Option.option(requests.get(target)));
+    }
+
+    private Set<NodeId> pendingOrInFlight(Map<NodeId, org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>> requests) {
+        var targets = new LinkedHashSet<>(pendingDrains);
+
+        targets.addAll(requests.keySet());
+
+        return Set.copyOf(targets);
+    }
+
+    private static org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> inFlightRequest(Map<NodeId, org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>> requests,
+                                                                                          NodeId target) {
+        var request = org.pragmatica.lang.Promise.<org.pragmatica.lang.Unit>promise();
+
+        requests.put(target, request);
+
+        return request;
     }
 
     private Artifact slice(String name, int instances, int minAvailable) {
@@ -185,8 +223,8 @@ class NodeLifecycleRoutesSliceFloorTest {
     }
 
     private NodeReportedState reportedState(NodeId peer) {
-        return reportedHeld.contains(peer)
-               ? NodeReportedState.HELD
+        return reportedSettled.contains(peer)
+               ? NodeReportedState.SETTLED
                : reportedDraining.contains(peer)
                  ? NodeReportedState.DRAINING
                  : NodeReportedState.READY;
@@ -261,6 +299,33 @@ class NodeLifecycleRoutesSliceFloorTest {
     }
 
 
+    // #3413 P11a B7: the floor is the ledger's admission (B5), not the route's, so what judged here moved. "An in-flight first drain counts as
+    // pending for the floor" (drain_withAnotherAcceptInFlight_theFloorCountsItAsPending) and "two concurrent drains cannot both pass the floor"
+    // (concurrentOperatorDrains_cannotBothPassTheFloor) are DrainLedgerTransitionsFloorTest#floor_twoAcceptsOfTheLastTwoInstancesOfAFloorOneSlice_
+    // theSecondIsRefusedInLedgerOrder (control floor_countsAStartedHeadAsOpen) and LedgerIssuerRedsTest#budgetRace_twoConcurrentAccepts_exactlyOneCommits;
+    // "a worker is guarded by the floor though it skips the core budget" (workerDrain_isGuardedByTheFloor_thoughItBypassesTheCoreBudget) is
+    // DrainLedgerTransitionsFloorTest#floor_bindsAWorker_thoughTheBudgetIsSkipped.
+
+    /// The reconciler's repeat of a drain whose ACCEPT is in flight joins that request's outcome instead of asking again: its failure is the
+    /// replacement's refusal. The join is read from the port: `pending` names the target and `inFlight` answers with the request (the port's
+    /// contract; the route keeps no record of its own, G30).
+    @Test
+    void replacementDrain_ofANodeWithAnAcceptInFlight_joinsItsOutcome_andAsksOnce() {
+        var requests = new ConcurrentHashMap<NodeId, org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>>();
+        var routes = routesOver(slowPort(requests));
+
+        routes.drainNodeForTest(node(2).id());
+        var joined = routes.admitReplacementDrain(node(2));
+
+        assertThat(requests).as("the repeat does not ask the port again").hasSize(1);
+        requests.get(node(2)).fail(org.pragmatica.lang.utils.Causes.cause("commit refused"));
+        assertThat(joined.await(org.pragmatica.lang.io.TimeSpan.timeSpan(2).seconds()).isFailure()).isTrue();
+        String failure = joined.await()
+                               .fold(cause -> cause.message(), _ -> "");
+
+        assertThat(failure).contains("commit refused");
+    }
+
     /// v-2008 N1: the reconciler repeats the old node's drain admission every tick, and a new leader repeats it without knowing the
     /// old one's request. A drain already under way (commanded, or reported by the node itself) is NOT admitted again: a second
     /// admission of it would be refused, which is not a block of any kind.
@@ -287,15 +352,15 @@ class NodeLifecycleRoutesSliceFloorTest {
     }
 
     @Test
-    void replacementDrain_ofANodeThatReportsItselfHeld_isNotAdmittedAgain() {
+    void replacementDrain_ofANodeThatReportsItselfSettled_isNotAdmittedAgain() {
         var a = slice("a", 3, 2);
         host(a, node(1), node(2), node(3));
         pendingDrains.add(node(1));
 
         assertThat(breach(routes().admitReplacementDrain(node(2)).await()).message()).as("control: reports READY, the floor refuses it").contains(SLICE_A);
 
-        reportedHeld.add(node(2));
-        assertThat(routes().admitReplacementDrain(node(2)).await().isSuccess()).as("reported HELD is a drain under way: not asked for again").isTrue();
+        reportedSettled.add(node(2));
+        assertThat(routes().admitReplacementDrain(node(2)).await().isSuccess()).as("reported SETTLED is a drain under way: not asked for again").isTrue();
         assertThat(routes().drainUnderWay(node(2))).isTrue();
         assertThat(routes().drainUnderWay(node(3))).as("a READY node is not draining").isFalse();
     }
@@ -475,7 +540,9 @@ class NodeLifecycleRoutesSliceFloorTest {
     /// recovery events. Four requests, no events.
     @Test
     void requestsAgainstATargetThatHasAlreadyLeft_raiseNoFloorEvents() {
-        var routes = routes();
+        // The sink records nothing: a recorded target is an open ledger entry, and a repeat of it is the ledger's duplicate refusal (B5),
+        // which is not what this test is about.
+        var routes = routes(_ -> {});
         host(slice("a", 3, 2), node(1), node(2), node(3));
         pendingDrains.add(node(1));
         fsm.onSwimDeparted(node(2), 1L);
@@ -551,11 +618,12 @@ class NodeLifecycleRoutesSliceFloorTest {
         assertThat(deadlocked).as("no deadlocked threads").isNull();
         assertThat(death.isAlive()).as("the dying thread finished (listener took no routes lock)").isFalse();
         assertThat(admission.isAlive()).as("the admission finished").isFalse();
-        assertThat(awaitWarnings(3)).extracting(OperatorWarning::code)
+        // #3413 P11a B7: the forced-breach notice is owed once the commit is accepted (B5), and by then the member has left: a drain of a member
+        // that has left changes no availability and owes no notice (NodeLifecycleRoutes#noticeUnderFloor). The departure closes the refusal.
+        assertThat(awaitWarnings(2)).extracting(OperatorWarning::code)
                                     .containsExactlyInAnyOrder(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
-                                                               OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE,
                                                                OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
-        assertThat(settledWarnings()).as("the recovery is raised exactly once, not lost and not duplicated").hasSize(3);
+        assertThat(settledWarnings()).as("the recovery is raised exactly once, not lost and not duplicated").hasSize(2);
     }
 
     private static void await(java.util.concurrent.CountDownLatch latch) {
@@ -636,21 +704,6 @@ class NodeLifecycleRoutesSliceFloorTest {
         assertThat(pendingDrains).containsExactly(node(1));
     }
 
-    /// Workers carry slices and bypass the core quorum budget, so the floor is their only operator-drain guard.
-    @Test
-    void workerDrain_isGuardedByTheFloor_thoughItBypassesTheCoreBudget() {
-        fsm = fsmWithWorkers(presentMembers(), Set.of(worker(1)));
-        allPresent = new LinkedHashSet<>(presentMembers());
-        allPresent.add(worker(1));
-        var b = slice("b", 2, 2);
-        host(b, worker(1), node(4));
-
-        var refusal = breach(routes().drainNodeForTest(worker(1).id()).await());
-
-        assertThat(refusal.message()).contains(SLICE_B, "1 ACTIVE", "minAvailable 2");
-        assertThat(pendingDrains).isEmpty();
-    }
-
     @Test
     void force_overridesTheFloor_andRaisesAnOperatorWarningNamingTheSlices() {
         var a = slice("a", 3, 2);
@@ -669,6 +722,25 @@ class NodeLifecycleRoutesSliceFloorTest {
         assertThat(warning.code()).isEqualTo(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
         assertThat(warning.subject()).isEqualTo(node(2).id());
         assertThat(warning.message()).contains("drain", SLICE_A);
+    }
+
+    /// Production order of the forced notice: the notice is built while the ACCEPT is still in flight, and the production port's `pending` is the
+    /// COMMITTED ledger (`DrainAssembly#drainPort`: `writer::queuedTargets`), which does not hold the target yet. The breach is therefore judged
+    /// against `counted - pending - {target}`: were the target left in, its own ACTIVE instance would count as capacity and a forced breach
+    /// would be reported as no breach at all. The sink here answers success without registering the target, as the committed ledger does at that moment.
+    @Test
+    void force_whenThePortsPendingDoesNotYetHoldTheTarget_stillWarnsOfTheBreach() {
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        var port = NodeLifecycleRoutes.DrainPort.registry(_ -> Promise.unitPromise(), () -> Set.copyOf(pendingDrains));
+
+        var forced = routesOver(port).drainNodeForTest(node(2).id(), true).await(BOUND);
+
+        assertThat(forced.isSuccess()).as("control: the forced drain is admitted: " + forced).isTrue();
+        assertThat(pendingDrains).as("control: the target is not in the port's pending, as in the committed ledger").doesNotContain(node(2));
+        assertThat(awaitWarnings(1)).hasSize(1);
+        assertThat(warnings.getFirst().code()).isEqualTo(OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE);
+        assertThat(warnings.getFirst().message()).contains("drain", SLICE_A);
     }
 
     /// Audit: a forced breach names the principal that forced it, taken from the request's bound security context.
@@ -759,36 +831,6 @@ class NodeLifecycleRoutesSliceFloorTest {
     @SuppressWarnings("unchecked")
     private Result<Object> invoke(Route<?> route, NodeId target, Map<String, List<String>> query) {
         return ((Route<Object>) route).handler().handle(new QueryRequestContext(target.id(), query)).await();
-    }
-
-    /// Serialisation (#1720): two operator requests must not both pass against one pending-drains snapshot. The
-    /// first is held INSIDE the sink (the reservation point), the second then arrives; only the admission monitor
-    /// keeps the second from evaluating the floor against a pending set that does not yet hold the first.
-    @Test
-    void concurrentOperatorDrains_cannotBothPassTheFloor() {
-        var a = slice("a", 3, 2);
-        host(a, node(1), node(2), node(3));
-        var entered = Promise.<Unit> promise();
-        var release = Promise.<Unit> promise();
-        var calls = new AtomicInteger();
-        var routes = routes(target -> {
-            calls.incrementAndGet();
-            entered.succeed(Unit.unit());
-            release.await(TimeSpan.timeSpan(5).seconds());
-            pendingDrains.add(target);
-        });
-        var first = CompletableFuture.supplyAsync(() -> routes.drainNodeForTest(node(1).id()).await());
-
-        assertThat(entered.await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
-        var second = CompletableFuture.supplyAsync(() -> routes.drainNodeForTest(node(2).id()).await());
-
-        Pause.pause(Duration.ofMillis(200));
-        assertThat(calls).as("the second admission waits for the first's reservation").hasValue(1);
-        release.succeed(Unit.unit());
-
-        assertThat(first.orTimeout(5, TimeUnit.SECONDS).join().isSuccess()).isTrue();
-        breach(second.orTimeout(5, TimeUnit.SECONDS).join());
-        assertThat(pendingDrains).containsExactly(node(1));
     }
 
     /// Destroy's premise (#1720 ruling): it takes every slice below its floor by design, so it passes `force`. A

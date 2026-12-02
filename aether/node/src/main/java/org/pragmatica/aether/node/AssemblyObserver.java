@@ -11,6 +11,7 @@ import org.pragmatica.aether.metrics.ClusterSyncPongSignalFan;
 import org.pragmatica.aether.node.assembly.DrainAssembly;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -50,6 +51,12 @@ final class AssemblyObserver {
         Option.option(ACTIVE.get()).onPresent(capture -> capture.management.set(server));
     }
 
+    /// The holder the topology assembly's drain roster reads its slice rows through, once `assembleNode` has set it.
+    @Contract
+    static void sliceRows(AtomicReference<SliceRowSource> sliceRowsRef) {
+        Option.option(ACTIVE.get()).onPresent(capture -> capture.sliceRows.set(sliceRowsRef));
+    }
+
     /// What the quorum-loss unit was handed and returned, with the node's own `kvStore` and `pongSignalFan` locals
     /// beside it, so a test can compare the inputs against the instances they were meant to carry.
     record QuorumLoss(DrainAssembly.QuorumLossInputs inputs,
@@ -60,6 +67,7 @@ final class AssemblyObserver {
     static final class Capture implements AutoCloseable {
         private final AtomicReference<QuorumLoss> quorumLoss = new AtomicReference<>();
         private final AtomicReference<ManagementServer> management = new AtomicReference<>();
+        private final AtomicReference<AtomicReference<SliceRowSource>> sliceRows = new AtomicReference<>();
 
         QuorumLoss quorumLoss() {
             return quorumLoss.get();
@@ -67,6 +75,10 @@ final class AssemblyObserver {
 
         ManagementServer management() {
             return management.get();
+        }
+
+        AtomicReference<SliceRowSource> sliceRows() {
+            return sliceRows.get();
         }
 
         @Override

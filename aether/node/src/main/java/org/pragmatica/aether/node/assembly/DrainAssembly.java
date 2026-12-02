@@ -4,10 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -20,7 +18,7 @@ import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
-import org.pragmatica.aether.deployment.cluster.FencePort;
+import org.pragmatica.aether.deployment.cluster.DrainSink;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipTransitionRecord;
@@ -45,6 +43,8 @@ import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceDetector;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
@@ -53,6 +53,8 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushObserver;
@@ -60,7 +62,6 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.pragmatica.aether.node.AetherNode.LOG;
@@ -100,7 +101,6 @@ public sealed interface DrainAssembly {
                           CommunityDrainCoordinator communityDrain) {}
 
     /// Everything the quorum-loss and core-absence drain triggers read from the assembly built so far.
-    /// `defer` is `PeriodicTasks::defer`, passed in because the arming list is package-private to the node package.
     record QuorumLossInputs(AetherNodeConfig config,
                             RabiaNode<KVCommand<AetherKey>> clusterNode,
                             LeaderReconciler leaderReconciler,
@@ -112,11 +112,11 @@ public sealed interface DrainAssembly {
                             NodeReportedStateHolder nodeReportedStateHolder,
                             DrainProcedure drainProcedure,
                             AlertManager alertManager,
-                            BooleanSupplier isLeaderSupplier,
                             DrainCommandRegistry drainCommandRegistry,
+                            DrainLedgerWriter drainLedgerWriter,
                             OperatorWarningSink operatorWarningSink,
-                            Consumer<Supplier<ScheduledFuture<?>>> defer,
                             KVStore<AetherKey, AetherValue> kvStore,
+                            SliceRowSource sliceRows,
                             ClusterSyncPongSignalFan pongSignalFan) {}
 
     /// The quorum-loss listener chain and the core-absence detector, which the assembly later reads again.
@@ -202,7 +202,8 @@ public sealed interface DrainAssembly {
                                                            departurePush,
                                                            jvmExit,
                                                            () -> HoldAnswerSource.notHeld().holdAnswer(DrainEpisode.drainEpisode(config.self(),
-                                                                                                                                 0)));
+                                                                                                                                 0)),
+                                                           nodeReportedStateHolder::onPushSettled);
         var communityDrain = CommunityDrainCoordinator.communityDrainCoordinator(config.self(),
                                                                                  () -> kvStore.getTyped(LeaderKey.INSTANCE,
                                                                                                         LeaderValue.class)
@@ -249,10 +250,9 @@ public sealed interface DrainAssembly {
         var nodeReportedStateHolder = in.nodeReportedStateHolder();
         var drainProcedure = in.drainProcedure();
         var alertManager = in.alertManager();
-        var isLeaderSupplier = in.isLeaderSupplier();
         var drainCommandRegistry = in.drainCommandRegistry();
+        var drainLedgerWriter = in.drainLedgerWriter();
         var operatorWarningSink = in.operatorWarningSink();
-        var defer = in.defer();
         // P3 (membership unification): quorum-loss is detected by QuorumLossDetector from the
         // unified tracker's stable membership (armed after first quorum; grace =
         // quorumLossDrainThreshold) and drives the §8.2 unified `DrainProcedure` directly.
@@ -290,18 +290,8 @@ public sealed interface DrainAssembly {
         var holdsDeadLife = nodeHoldsDeadLife(membershipFsm);
 
         metricsCollector.setDrainSetObserver(drainSetObserver(alertManager, config.self(), drainEnded, holdsDeadLife));
-        // The leader never processes its own ping, so it re-derives its mark from its own registry each interval. Only
-        // the LEADER: an operator drain never leaves the registry, so a node that was leader once and is not now would
-        // keep re-marking a node that restarted under the new leader, silencing that node's next real crash (v-2043 N1).
-        var ownDrainRecord = leaderOnlyDrainRecordTick(isLeaderSupplier,
-                                                       drainCommandRegistry::drainTargets,
-                                                       drainSetObserver(alertManager,
-                                                                        config.self(),
-                                                                        drainEnded,
-                                                                        holdsDeadLife));
-
-        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(ownDrainRecord,
-                                                               config.timeouts().cluster().pingInterval()));
+        // #3413 P10b: the leader's own drain record is no longer fed from its registry on a timer. The leader stamps its view and offers it to
+        // its own holder (`ClusterSyncContext.broadcastPing`); the alert reads that holder from P10c, which also deletes this observer chain.
         // Workers renew core contact from identified core ping OR pong responses. This is
         // reachability evidence only; all mutations still require committed core authority.
         var coreAbsenceDetector = CoreAbsenceDetector.coreAbsenceDetector(config.timeouts().cluster().coreAbsence(),
@@ -315,49 +305,69 @@ public sealed interface DrainAssembly {
         metricsCollector.setCorePingObserver(coreAbsenceDetector::recordCorePing);
         coreAbsenceDetector.start();
 
-        return new QuorumLossDrain(quorumLossChain, coreAbsenceDetector, drainPort(drainCommandRegistry, membershipFsm));
+        return new QuorumLossDrain(quorumLossChain,
+                                   coreAbsenceDetector,
+                                   drainPort(drainLedgerWriter,
+                                             membershipFsm,
+                                             DrainRoster.drainRoster(() -> installedVoterIds(clusterNode),
+                                                                     () -> Option.some(membershipFsm),
+                                                                     in.kvStore(),
+                                                                     () -> Option.some(in.sliceRows()))));
     }
 
-    /// Operator/controller drain sink (M10, cluster-topology-overhaul Wave 7): every drain command
-    /// is BOTH enqueued into the `DrainCommandRegistry` (the leader's cluster-sync ping carries it;
-    /// the target self-drains via its `DrainProcedure`, unchanged) AND routed through the
-    /// authoritative `MembershipFsm` as a `DrainRequested` event — the target transitions to
-    /// DEPARTING (stops counting toward effective, H2 timeout terminalizes it if it goes silent,
-    /// higher-incarnation `SwimHealthy` recovers it mid-drain) instead of the drain bypassing the
-    /// FSM entirely. The FSM holder is deref'd lazily: the registry-backed sinks are wired before
-    /// the FSM exists; pre-FSM the registry path alone applies (boot window only).
-    @Contract
-    static void requestDrainThroughFsm(DrainCommandRegistry drainCommandRegistry,
-                                       AtomicReference<MembershipFsm> membershipFsmRef,
-                                       NodeId target) {
-        drainCommandRegistry.requestDrain(target);
-        Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target));
+    /// The drain ledger's committed core authority (#3413 P11a): the committed LeaderKey, only while it names `self` AND this node's leader
+    /// manager holds the leadership AND consensus is active here. Any one false is no authority, and the writer refuses NOT_ACTIVE with
+    /// nothing committed. `leader` and `active` are read lazily, in that order, only while the key names `self`.
+    static Option<LeaderValue> committedCoreAuthority(Option<LeaderValue> committed,
+                                                      NodeId self,
+                                                      BooleanSupplier leader,
+                                                      BooleanSupplier active) {
+        return committed.filter(value -> value.leader()
+                                              .equals(self)
+                                         && leader.getAsBoolean()
+                                         && active.getAsBoolean());
     }
 
-    /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request goes through
-    /// the [FencedDrainSink], over an UNFENCED port adapter in this lane (the fence wires in with the AetherNode lane), and the
-    /// pending read is the sink's: the targets with a witness in flight and the registry's commanded-but-not-departed set. A
+    /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
+    /// through the [DrainSink] (the FSM is told once it is committed), and the pending read is the committed ledger's open entries. A
     /// seam of its own so a test can pin both halves without building the quorum-loss inputs.
-    static NodeLifecycleRoutes.DrainPort drainPort(DrainCommandRegistry drainCommandRegistry,
-                                                   MembershipFsm membershipFsm) {
-        var sink = FencedDrainSink.fencedDrainSink(unfencedPort(),
-                                                   drainCommandRegistry::requestDrain,
-                                                   drainCommandRegistry::drainTargets,
-                                                   new AtomicReference<>(membershipFsm));
+    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer,
+                                                   MembershipFsm membershipFsm,
+                                                   DrainRoster roster) {
+        var sink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
+                                                                               roster,
+                                                                               target,
+                                                                               attempt,
+                                                                               roster::floorFor),
+                                           membershipFsm::onDrainRequested);
+        var forcedSink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
+                                                                                     roster,
+                                                                                     target,
+                                                                                     attempt,
+                                                                                     _ -> Floor.none()),
+                                                 membershipFsm::onDrainRequested);
 
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
-                                                      sink::pending,
-                                                      sink::inFlight);
+                                                      target -> forcedSink.request(target, DrainGate.always()),
+                                                      writer::queuedTargets,
+                                                      null);
     }
 
-    /// Runs the effect at once, with no witness: the port adapter of this lane, replaced by the CCL port when the fence is wired.
-    private static FencePort unfencedPort() {
-        return new FencePort() {
-            @Override
-            public <T> Promise<T> fenced(List<KVCommand.ReadWitness<AetherKey>> guards, Supplier<Promise<T>> effect) {
-                return effect.get();
-            }
-        };
+    /// The operator's ACCEPT of the attempt `attempt` (G37: one route request is one attempt, its id minted where the request's gate is made
+    /// and never here). `floor` reads the slice floor the ledger's admission judges; a request forced past the floor (#1720) reads
+    /// [Floor#none()], and the budget and the open entries are judged all the same.
+    private static Promise<Unit> operatorAccept(DrainLedgerWriter writer,
+                                                DrainRoster roster,
+                                                NodeId target,
+                                                AcceptId attempt,
+                                                Function<NodeId, Floor> floor) {
+        return writer.accept(target,
+                             Origin.OPERATOR,
+                             attempt,
+                             writer.lifeOf(target),
+                             roster.roleOf(target),
+                             roster::budget,
+                             () -> floor.apply(target));
     }
 
     /// #2063, #2315: an operator drain target stays in the leader's `DrainCommandRegistry` until the drain that set it is done or
@@ -375,12 +385,11 @@ public sealed interface DrainAssembly {
     ///   withdrawal) while the command is still in flight and the target is still to be told to drain; its entry stays, or the
     ///   leader stops pinging the DRAIN and the node never leaves.
     @Contract
-    static void clearOperatorDrainOnDeath(DrainCommandRegistry drainCommandRegistry,
-                                          MembershipTransitionRecord record) {
+    static void clearOperatorDrainOnDeath(DrainLedgerWriter writer, MembershipTransitionRecord record) {
         if ("Dead".equals(record.toState())) {
-            drainCommandRegistry.clearEndedLife(record.nodeId(), record.incarnation());
+            writer.clearEndedLife(record.nodeId(), record.incarnation());
         } else if ("Dead".equals(record.fromState())) {
-            drainCommandRegistry.clearPriorLives(record.nodeId(), record.incarnation());
+            writer.clearPriorLives(record.nodeId(), record.incarnation());
         }
     }
 
@@ -447,19 +456,7 @@ public sealed interface DrainAssembly {
         }
     }
 
-    /// The leader's own-registry tick (#2014, v-2043 N1): feeds the registry's drain targets to `record` only while this
-    /// node is the leader. Package-private so the gate and the feed are pinned without booting a node.
-    static Runnable leaderOnlyDrainRecordTick(BooleanSupplier isLeader,
-                                              Supplier<Set<NodeId>> registryTargets,
-                                              Consumer<Set<NodeId>> record) {
-        return () -> {
-            if (isLeader.getAsBoolean()) {
-                record.accept(registryTargets.get());
-            }
-        };
-    }
-
-    /// #2014: the drain record (the leader's broadcast set, or the leader's own registry) marks each commanded node
+    /// #2014: the drain record (the leader's broadcast set) marks each commanded node
     /// (never self; the marks keep their order against each life's DEAD edge) as an announced departure on this observer. `drainEnded` is the only thing
     /// that ends a mark early. Package-private so the composition is pinned without booting a node.
     static Consumer<Set<NodeId>> drainSetObserver(AlertManager alertManager,

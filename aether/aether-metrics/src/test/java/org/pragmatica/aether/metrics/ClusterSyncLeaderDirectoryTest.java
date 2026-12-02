@@ -3,7 +3,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.metrics;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -17,7 +19,11 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
 import org.pragmatica.cluster.metrics.DirectoryVersion;
+import org.pragmatica.cluster.metrics.MetricObservation;
+import org.pragmatica.cluster.state.kvstore.KVStore.RevisionedSnapshot;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.DrainViewHolder;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Option;
@@ -159,6 +165,46 @@ class ClusterSyncLeaderDirectoryTest {
         assertThat(pings.get(0).directory().isPresent()).isTrue();
         assertThat(pings.get(1).carriesAuthority()).isFalse();
         assertThat(pings.get(1).directory().isPresent()).as("a non-authority ping never carries a directory").isFalse();
+    }
+
+    /// #3413 P10b (verifier probe). Of a multi-batch leader send, only the authority-bearing ping carries the stamped drain view, and it keeps
+    /// the view when the directory is attached to it (`withDirectory`).
+    @Test
+    void ofAMultiBatchSend_onlyTheAuthorityBearingPingCarriesTheDrainView_evenWithTheDirectoryAttached() {
+        var network = new RecordingNetwork(Set.of(CORE));
+        var leader = node(LEADER, true, network);
+        var observations = new HashMap<NodeId, MetricObservation>();
+
+        for (var index = 0; index < ClusterSyncContext.MAX_METRIC_PRODUCERS_PER_PING + 2; index++) {
+            observations.put(NodeId.nodeId("producer-" + index).unwrap(),
+                             MetricObservation.metricObservation(1L, 1L, System.currentTimeMillis(), Map.of()));
+        }
+
+        leader.context().setPeerMetricsForwarding(() -> true);
+        leader.context().setDirectorySources(() -> nodes("a"), () -> Result.success(DHT), Option::none);
+        leader.context().setDrainViewStamp(() -> RevisionedSnapshot.revisionedSnapshot(12L, true, Map.of()),
+                                           DrainViewHolder.drainViewHolder());
+        leader.collector().onClusterSyncPing(new ClusterSyncPing(STRANGER_PRODUCER,
+                                                                 observations,
+                                                                 5L,
+                                                                 1L,
+                                                                 5L,
+                                                                 0L,
+                                                                 Set.of(),
+                                                                 Set.of(),
+                                                                 Map.of(),
+                                                                 Set.of(),
+                                                                 false,
+                                                                 false));
+        leader.context().broadcastPing(EPOCH, 5L);
+
+        var pings = network.sentTo(CORE, ClusterSyncPing.class);
+        var stamped = Option.some(DrainView.drainView(12L, List.of(), List.of()));
+
+        assertThat(pings).as("two batches").hasSize(2);
+        assertThat(pings.get(0).directory().isPresent()).as("the directory is attached").isTrue();
+        assertThat(pings.get(0).drainView()).as("the authority ping keeps the view through withDirectory").isEqualTo(stamped);
+        assertThat(pings.get(1).drainView()).as("a non-authority ping carries no view").isEqualTo(Option.none());
     }
 
     /// C-5. A node that is not the leader never attaches a directory, even with a producer wired and a directory held: there is no second,

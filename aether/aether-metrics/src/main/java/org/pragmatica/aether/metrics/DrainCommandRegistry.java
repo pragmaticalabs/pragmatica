@@ -116,6 +116,22 @@ public final class DrainCommandRegistry {
                      .map(DrainPin::id);
     }
 
+    /// Makes the entries of `node` exactly the projection of one committed ledger entry (#3413 P11a G37): the live entry of `requester` when
+    /// the ledger holds an open entry of that origin, none when it holds no open entry. The pin is of the ENTRY's life `incarnation`, never the
+    /// node's current one (G44 F4, G41.1: registry and ledger read the same (node, life)). It is a full replace of the node's slots, so the
+    /// result is a function of its arguments alone: the other requester's entry and a released one are dropped, the requester's own live
+    /// pin is kept (its id and boot token stay) when it is of that life, and one of another life, or a missing one, is replaced by a pin of it.
+    /// The live pin is made before any other slot is dropped, so the lock-free readers never see the node absent in between. The one caller is
+    /// the drain ledger writer.
+    @Contract
+    public synchronized void project(NodeId node, Option<Requester> requester, long incarnation) {
+        var kept = requester.map(asked -> Slot.slot(node, asked));
+
+        kept.onPresent(slot -> pinDrainAt(slot, incarnation));
+        Slot.slotsOf(node).stream().filter(slot -> kept.filter(slot::equals)
+                                                       .isEmpty()).forEach(pins::remove);
+    }
+
     /// Clear the drain named by `id`. A no-op unless `id` is the id of one of the node's current entries: the completion of an
     /// earlier drain, or of another requester's drain, never removes a later one.
     @Contract
@@ -147,6 +163,14 @@ public final class DrainCommandRegistry {
         clearIf(node, pin -> pin.incarnation() < incarnation);
     }
 
+    /// The life of `node` a drain requested now is for: the incarnation the pin of that drain would record, read from the same [DrainSubject], so the
+    /// ledger entry and the registry pin of one drain carry the same life (G41.1). 0 is unknown.
+    public long incarnationOf(NodeId node) {
+        return subject.get()
+                      .incarnation()
+                      .applyAsLong(node);
+    }
+
     /// The pin of `node`'s current entry, if any; the operator's when both requesters hold one.
     public Option<DrainPin> pinOf(NodeId node) {
         return Option.option(node).flatMap(this::firstPin);
@@ -176,10 +200,24 @@ public final class DrainCommandRegistry {
         return pins.computeIfAbsent(slot, key -> newPin(key.node()));
     }
 
+    private DrainPin pinDrainAt(Slot slot, long incarnation) {
+        return pins.compute(slot,
+                            (key, held) -> heldAt(Option.option(held), key.node(), incarnation));
+    }
+
+    private DrainPin heldAt(Option<DrainPin> held, NodeId node, long incarnation) {
+        return held.filter(pin -> pin.incarnation() == incarnation)
+                   .or(() -> newPin(node, incarnation));
+    }
+
     private DrainPin newPin(NodeId node) {
+        return newPin(node, incarnationOf(node));
+    }
+
+    private DrainPin newPin(NodeId node, long incarnation) {
         return DrainPin.drainPin(DrainId.drainId(node, sequence.incrementAndGet()),
                                  subject.get().process().applyAsLong(node),
-                                 subject.get().incarnation().applyAsLong(node));
+                                 incarnation);
     }
 
     private void releaseSlot(Slot slot, DrainId id) {

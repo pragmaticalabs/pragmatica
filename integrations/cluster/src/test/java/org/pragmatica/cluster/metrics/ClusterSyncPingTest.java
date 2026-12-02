@@ -4,12 +4,20 @@ package org.pragmatica.cluster.metrics;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainCodecs;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.SliceCodec;
 
 import io.netty.buffer.Unpooled;
@@ -130,12 +138,51 @@ class ClusterSyncPingTest {
         assertThat(decoded).isEqualTo(original);
     }
 
-    /// Codec resolved over the framework codecs + the consensus codecs (`NodeId`) + the metrics
+    /// #3413 P10b: the drain view crosses the wire. A ping carrying a view with an open drain decodes to an equal value, and a ping built
+    /// through the pre-view constructor carries `none`, so the older call sites stay senders that stamp nothing.
+    @Test
+    void codecRoundTrip_drainView_preservedAcrossSerialization() {
+        var codec = pingCodec();
+        var open = OpenDrain.openDrain(PEER_B, AcceptId.acceptId(UUID.randomUUID()), 3L, Origin.OPERATOR, true, Option.none(), 0L);
+        var view = DrainView.drainView(41L, List.of(open), List.of());
+        var original = new ClusterSyncPing(SENDER,
+                                           Map.of(),
+                                           2L,
+                                           0L,
+                                           2L,
+                                           0L,
+                                           Set.of(),
+                                           Set.of(PEER_B),
+                                           Map.of(),
+                                           Set.of(),
+                                           true,
+                                           true,
+                                           DirectoryVersion.NONE,
+                                           Option.none(),
+                                           Option.some(view));
+        var buffer = Unpooled.buffer();
+
+        codec.write(buffer, original);
+        ClusterSyncPing decoded = codec.read(buffer);
+
+        assertThat(decoded.drainView()).isEqualTo(Option.some(view));
+        assertThat(decoded).isEqualTo(original);
+    }
+
+    @Test
+    void constructor_withoutDrainView_carriesNone() {
+        var ping = new ClusterSyncPing(SENDER, Map.of(), 2L, 0L, 2L, 0L, Set.of(), Set.of(), Map.of(), Set.of(), true, true);
+
+        assertThat(ping.drainView()).isEqualTo(Option.none());
+    }
+
+    /// Codec resolved over the framework codecs + the consensus codecs (`NodeId`) + the drain codecs (`DrainView`) + the metrics
     /// module codecs (`ClusterSyncPing`), mirroring how the production wire serializer is assembled.
     private static SliceCodec pingCodec() {
         var codecs = new ArrayList<SliceCodec.TypeCodec<?>>();
 
         codecs.addAll(ConsensusCodecs.CODECS);
+        codecs.addAll(DrainCodecs.CODECS);
         codecs.addAll(MetricsCodecs.CODECS);
 
         return SliceCodec.sliceCodec(frameworkCodecs(), codecs);

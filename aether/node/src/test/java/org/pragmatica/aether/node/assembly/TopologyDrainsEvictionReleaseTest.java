@@ -23,7 +23,6 @@ import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.ProvisionSpec;
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopologyEntry;
@@ -46,27 +45,31 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #2315 round 1, F2: every path that ends a drain attempt releases what it holds. The real topology manager runs over the real
-/// `TopologyDrains` and `DrainCommandRegistry`, wired as `TopologyAssembly` wires them. A rejoin eviction ends its attempt at the
-/// gate (the EVICTION arm of `armOrRelease`) while its drain stays commanded until the node's DEAD edge; the id the manager's
-/// holder keeps for the attempt must go with the attempt, or it stays for the life of the process.
+/// #2315 round 1, F2, restated on the ledger path (#3413 P11a B7): every path that ends a drain attempt releases what it holds. The real
+/// topology manager runs over the real `TopologyDrains` and `DrainLedgerWriter` (via `LedgerIssuerHarness`), wired as `TopologyAssembly`
+/// wires them. A rejoin eviction ends its attempt at the gate (the EVICTION arm of `armOrRelease`) while its ledger entry stays until the
+/// node's DEAD edge; no id is held for the attempt any more (the ledger holds one entry per target), so the pin is the committed ledger.
 class TopologyDrainsEvictionReleaseTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
     private static final NodeId TARGET = nodeId("node-d").unwrap();
     private static final HlcTimestamp HLC = new HlcTimestamp(HlcTimestamp.pack(1L, 0), SELF);
     private static final String EVICTED = OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED.code();
 
-    private final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    private final TopologyDrains drains = TopologyDrains.topologyDrains(registry);
+    private static final long TOKEN = 7L;
+
+    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final TopologyDrains drains = h.topologyDrains();
     private final CopyOnWriteArrayList<String> raised = new CopyOnWriteArrayList<>();
     private ClusterTopologyManager ctm;
 
     @BeforeEach
     void setUp() {
+        h.admitted(TARGET, TOKEN);
         ctm = manager();
         ctm.setRetirementRefusal(_ -> Option.none());
         ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(this::record));
@@ -82,14 +85,15 @@ class TopologyDrainsEvictionReleaseTest {
         raised.add(warning.code().code());
     }
 
-    /// Red when: the EVICTION arm removes the attempt and leaves its id in the holder.
+    /// Red when: the EVICTION arm takes a ledger step (the entry is gone before the node's DEAD edge), or the eviction never reached the
+    /// drain at all (the ledger holds no ACCEPT). The attempt's release has no ledger step (`TopologyDrains` class doc).
     @Test
-    void evictionOfARejoinedRetiredNode_endsItsAttempt_andReleasesTheIdItHeld() {
+    void evictionOfARejoinedRetiredNode_endsItsAttempt_andTheLedgerEntryStaysUntilTheDeadEdge() {
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(TARGET, "worker", HLC));
 
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(EVICTED));
-        assertThat(registry.isDrainRequested(TARGET)).as("instrument: the eviction's drain is commanded and stays so").isTrue();
-        assertThat(drains.held()).as("the attempt ended; its id is still held").isZero();
+        assertThat(queueTargets(h.ledger())).as("the eviction's ACCEPT is committed and stays so").containsExactly(TARGET);
+        assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isTrue();
     }
 
     private ClusterTopologyManager manager() {

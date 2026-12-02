@@ -26,8 +26,8 @@ import org.pragmatica.aether.node.assembly.DrainAssembly;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #2014: the planned-departure mark keys on the DRAIN RECORD (the leader's broadcast set, or the leader's own
-/// registry), never on a membership edge. It reaches an observer that never saw `DrainRequested`, survives a SWIM
+/// #2014: the planned-departure mark keys on the DRAIN RECORD (the leader's broadcast set),
+/// never on a membership edge. It reaches an observer that never saw `DrainRequested`, survives a SWIM
 /// incarnation refutation and a leader change while the drain is running, and goes away when the drain is not.
 class AetherNodeDrainSetObserverTest {
     private static final NodeId SELF = NodeId.nodeId("observer").unwrap();
@@ -172,43 +172,6 @@ class AetherNodeDrainSetObserverTest {
         assertThat(ready.test(DRAINED)).isTrue();
         assertThat(draining.test(DRAINED)).isFalse();
         assertThat(absent.test(DRAINED)).as("absence from the readiness view is not evidence the drain is over").isFalse();
-    }
-
-    /// v-2043 N1: a node that is NOT the leader must not feed its own registry (an operator drain never leaves it, so a former
-    /// leader would keep re-marking a node that restarted under the new leader). Removing the leadership gate turns this red.
-    @Test
-    void ownRegistryTick_notLeader_feedsNothing() {
-        var fed = new java.util.concurrent.atomic.AtomicInteger();
-
-        DrainAssembly.leaderOnlyDrainRecordTick(() -> false, () -> Set.of(DRAINED), _ -> fed.incrementAndGet()).run();
-
-        assertThat(fed.get()).as("a non-leader's registry is not a drain record").isZero();
-    }
-
-    /// And the leader DOES feed the registry's actual targets (not an empty set, not a stale one). Feeding an empty set, or
-    /// dropping the feed, turns this red; with the gate pinned above, the two together pin the whole tick.
-    @Test
-    void ownRegistryTick_leader_feedsTheRegistryTargets() {
-        var seen = new java.util.concurrent.atomic.AtomicReference<Set<NodeId>>(null);
-
-        DrainAssembly.leaderOnlyDrainRecordTick(() -> true, () -> Set.of(DRAINED), seen::set).run();
-
-        assertThat(seen.get()).containsExactly(DRAINED);
-    }
-
-    /// Composition: a former leader's registry still names DRAINED; the gate keeps its alert manager unmarked, so the node's
-    /// real crash alerts on this observer (the N1 chain end to end at unit level).
-    @Test
-    void formerLeader_withStaleRegistry_staysUnmarked_soTheNextCrashAlerts() {
-        var alerts = alerts();
-        var tick = DrainAssembly.leaderOnlyDrainRecordTick(() -> false,
-                                                        () -> Set.of(DRAINED),
-                                                        DrainAssembly.drainSetObserver(alerts, SELF, NOT_READY, NOT_DEPARTED));
-
-        tick.run();
-        alerts.onNodeFailed(DRAINED, SELF);
-
-        assertThat(alerts.getActiveNodeHealthAlerts()).hasSize(1);
     }
 
     /// Failure input (d): a node that never reports READY again reaches DEAD. Its tracking entry must go with the DEAD edge;

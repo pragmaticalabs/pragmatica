@@ -23,7 +23,6 @@ import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.ProvisionSpec;
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopologyEntry;
@@ -48,24 +47,27 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.BOUND;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 
-/// #2315 round 1, F2: every path that ends a drain attempt reaches the holder of the id the attempt took. The real topology manager
-/// runs over the real `TopologyDrains` and `DrainCommandRegistry`, wired as `TopologyAssembly` wires them (the eviction end is pinned
-/// by `TopologyDrainsAttemptEndTest`). Each end that clears the command leaves neither a held id nor a commanded drain; the
-/// failed request, which leaves the command, leaves no held id.
+/// #2315 round 1, F2, restated on the ledger path (#3413 P11a B7): every path that ends a drain attempt reaches the ledger. The real
+/// topology manager runs over the real `TopologyDrains` and `DrainLedgerWriter` (via `LedgerIssuerHarness`), wired as `TopologyAssembly`
+/// wires them (the eviction end is pinned by `TopologyDrainsEvictionReleaseTest`). Each end that clears the command commits END CLEARED, so
+/// the ledger no longer names the target; the failed request, which leaves the command, leaves the committed entry.
 class TopologyDrainsAttemptEndTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
     private static final NodeId TARGET = nodeId("node-d").unwrap();
     private static final HlcTimestamp HLC = new HlcTimestamp(HlcTimestamp.pack(1L, 0), SELF);
+    private static final long TOKEN = 7L;
     private static final String CANCELLED = OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED.code();
 
-    private final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
-    private final TopologyDrains drains = TopologyDrains.topologyDrains(registry);
+    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final TopologyDrains drains = h.topologyDrains();
     private final CopyOnWriteArrayList<String> raised = new CopyOnWriteArrayList<>();
     private ClusterTopologyManager ctm;
 
@@ -90,71 +92,76 @@ class TopologyDrainsAttemptEndTest {
     }
 
     private void drainTheTarget() {
+        h.admitted(TARGET, TOKEN);
         ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await();
-        assertThat(registry.isDrainRequested(TARGET)).as("instrument: the attempt's drain is commanded").isTrue();
-        assertThat(drains.held()).as("instrument: the attempt holds its id").isEqualTo(1);
+        assertThat(queueTargets(h.ledger())).as("instrument: the attempt's ACCEPT is committed to the ledger").containsExactly(TARGET);
     }
 
-    /// Red when: deactivate clears the pending map without clearing the commands and releasing the ids.
+    private boolean ledgerNamesTheTarget() {
+        return queueTargets(h.ledger()).contains(TARGET);
+    }
+
+    /// G43. Red when: deactivate ends the manager's entries (END CLEARED) in the ledger. The entry is held by the manager role, so it stays
+    /// for the next leader's activation to adopt; a deactivating node has lost authority and its END would be refused anyway.
     @Test
-    void deactivate_withAPendingDrain_releasesTheIdAndClearsTheCommand() {
+    void deactivate_withAPendingDrain_leavesTheLedgerEntry() {
         start(AutoHealConfig.DEFAULT, productionSink());
         drainTheTarget();
         ctm.deactivate();
-        assertThat(drains.held()).as("deactivate left an id held").isZero();
-        assertThat(registry.isDrainRequested(TARGET)).as("deactivate left the drain commanded").isFalse();
+        assertThat(ledgerNamesTheTarget()).as("deactivate must leave the entry in the ledger").isTrue();
+        // the mirror is written in the continuation after the commit (G37), so a reader awaits it
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isTrue());
     }
 
-    /// Red when: the cancel of a pending drain (the node joined again) removes the attempt and keeps its id.
+    /// Red when: the cancel of a pending drain (the node joined again) removes the attempt and leaves its entry in the ledger.
     @Test
-    void cancelOfAPendingDrain_releasesTheIdAndClearsTheCommand() {
+    void cancelOfAPendingDrain_endsTheLedgerEntry() {
         start(AutoHealConfig.DEFAULT, productionSink());
         drainTheTarget();
         ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(TARGET, "worker", HLC));
         await().atMost(Duration.ofSeconds(5)).until(() -> raised.contains(CANCELLED));
-        assertThat(drains.held()).as("the cancel left an id held").isZero();
-        assertThat(registry.isDrainRequested(TARGET)).as("the cancel left the drain commanded").isFalse();
+        assertThat(ledgerNamesTheTarget()).as("the cancel left the entry in the ledger").isFalse();
+        // the mirror is written in the continuation after the commit (G37), so a reader that saw the ledger change on another thread awaits it
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isFalse());
     }
 
-    /// Red when: the grace-terminate backstop removes the attempt and keeps its id.
+    /// Red when: the grace-terminate backstop removes the attempt and leaves its entry in the ledger.
     @Test
-    void graceTerminate_releasesTheIdAndClearsTheCommand() {
+    void graceTerminate_endsTheLedgerEntry() {
         start(AutoHealConfig.DEFAULT.withProvisioningTimeout(timeSpan(1).seconds()),
               productionSink());
         drainTheTarget();
-        await().atMost(Duration.ofSeconds(10)).until(() -> !registry.isDrainRequested(TARGET));
-        assertThat(drains.held()).as("the grace-terminate left an id held").isZero();
+        await().atMost(Duration.ofSeconds(10)).until(() -> !ledgerNamesTheTarget());
+        // the mirror is written in the continuation after the commit (G37), so a reader that saw the ledger change on another thread awaits it
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(TARGET)).as("the registry mirror follows the ledger").isFalse());
     }
 
-    /// Red when: a request that failed after the sink took its id leaves the attempt's id held. The synchronous sink fails before it
-    /// takes an id; this sink takes the id and then fails, which is the order the manager's failure row has to survive.
+    /// A request that failed after the ACCEPT committed ends the attempt through `DrainSink#release`, which has no ledger step
+    /// (`TopologyDrains` class doc): the entry stays in the ledger until the node's own END. Red when: the failure surfaces as success, or
+    /// the failed attempt starts ending the entry (a release that clears is a different contract, and this pin names it).
     @Test
-    void failedRequest_releasesTheIdItsAttemptTook() {
+    void failedRequest_afterTheAcceptCommitted_surfacesTheFailure_andLeavesTheLedgerEntry() {
         start(AutoHealConfig.DEFAULT, failingAfterTakingTheId());
+        h.admitted(TARGET, TOKEN);
         var outcome = ctm.drainNode(TARGET, DrainReason.OPERATOR_COMMAND).await();
 
         assertThat(outcome.isFailure()).as("instrument: the request failed").isTrue();
-        assertThat(drains.held()).as("the failed attempt left an id held").isZero();
+        assertThat(ledgerNamesTheTarget()).as("the committed ACCEPT stays: release has no ledger step").isTrue();
     }
 
     private DrainSink failingAfterTakingTheId() {
         return new DrainSink() {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
-                drains.request(target);
+                drains.request(target,
+                               gate.attempt())
+                      .await(BOUND);
 
                 return Causes.cause("apply failed").promise();
             }
 
             @Override
-            public Option<Promise<Unit>> inFlight(NodeId target) {
-                return Option.none();
-            }
-
-            @Override
-            public void release(NodeId target) {
-                drains.release(target);
-            }
+            public void release(NodeId target) {}
         };
     }
 

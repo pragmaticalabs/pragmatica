@@ -43,6 +43,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.NodeReplacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.TargetGone;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -565,6 +566,7 @@ public final class NodeReplacementWiring {
 
             return in.ctm()
                      .drainNode(node, DrainReason.REPLACED)
+                     .fold(Env::drainedOrGone)
                      .flatMap(_ -> committedSource(record).async()
                                                   .flatMap(source -> in.ctm()
                                                                        .reapRetired(node,
@@ -573,6 +575,16 @@ public final class NodeReplacementWiring {
                      .<EffectResult> map(_ -> confirmedGone(node,
                                                             record.replacement()))
                      .recover(cause -> notConfirmed(node, cause, boundedByRetiring));
+        }
+
+        /// G41: the drain the retirement asks for is done when the ledger refuses it because the node is gone (its entry ended at its terminal
+        /// fact, [TargetGone]): a CONFIRMED drain, so the retirement goes on to the provider's own listing, never Deferred for it. Any other
+        /// refusal or failure stays a failure.
+        private static Promise<Unit> drainedOrGone(Result<Unit> drained) {
+            return drained.fold(cause -> cause instanceof TargetGone
+                                         ? Promise.unitPromise()
+                                         : cause.<Unit> promise(),
+                                _ -> Promise.unitPromise());
         }
 
         private EffectResult confirmedGone(NodeId node, NodeId replacement) {

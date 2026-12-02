@@ -999,9 +999,41 @@ class HetznerComputeProviderTest {
             assertThat(testClient.lastGetServerId).isEqualTo(42L);
         }
 
+        /// #3413 P8b hop 1: a 404 on the status lookup is an ANSWER (the server is gone), not a failure.
+        /// Keyed on the status, so the code string is irrelevant: both arms below are 404.
         @Test
-        void instanceStatus_failure_mapsToEnvironmentError() {
+        void instanceStatus_notFound404_mapsToInstanceNotFound() {
             testClient.getServerResponse = new HetznerError.ApiError(404, "not_found", "Not found").promise();
+
+            provider.instanceStatus(new InstanceId("999"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "999"));
+        }
+
+        @Test
+        void instanceStatus_notFound404WithAnyCode_mapsToInstanceNotFound() {
+            testClient.getServerResponse = new HetznerError.ApiError(404, "anything", "Not found").promise();
+
+            provider.instanceStatus(new InstanceId("999"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(cause -> assertInstanceNotFound(cause, "999"));
+        }
+
+        @Test
+        void instanceStatus_serverError500_staysProvisionFailed() {
+            testClient.getServerResponse = new HetznerError.ApiError(500, "server_error", "boom").promise();
+
+            provider.instanceStatus(new InstanceId("999"))
+                    .await()
+                    .onSuccess(info -> assertThat(info).isNull())
+                    .onFailure(HetznerComputeProviderTest::assertProvisionFailedError);
+        }
+
+        @Test
+        void instanceStatus_forbidden403_staysProvisionFailed() {
+            testClient.getServerResponse = new HetznerError.ApiError(403, "forbidden", "no access").promise();
 
             provider.instanceStatus(new InstanceId("999"))
                     .await()
@@ -1172,6 +1204,11 @@ class HetznerComputeProviderTest {
     private static void assertRunningInstance42(org.pragmatica.aether.environment.InstanceInfo info) {
         assertThat(info.id().value()).isEqualTo("42");
         assertThat(info.status()).isEqualTo(InstanceStatus.RUNNING);
+    }
+
+    private static void assertInstanceNotFound(Cause cause, String expectedId) {
+        assertThat(cause).isInstanceOf(EnvironmentError.InstanceNotFound.class);
+        assertThat(((EnvironmentError.InstanceNotFound) cause).instanceId().value()).isEqualTo(expectedId);
     }
 
     private static void assertProvisionFailedError(Cause cause) {

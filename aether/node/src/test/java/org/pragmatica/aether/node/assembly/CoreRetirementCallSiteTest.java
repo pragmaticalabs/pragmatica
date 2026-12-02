@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
@@ -24,15 +25,18 @@ import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.node.AetherNodeConfig;
+import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ClusterConfig;
@@ -43,33 +47,51 @@ import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.NodeAddress;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #1055: the argument [TopologyAssembly#topologyManager] hands to `retireExcludedCores` is the reconciler holder it returns.
 /// [CoreRetirementWiringTest] passes the supplier in by hand, so a call site that wired some other supplier (here: one that is
 /// always empty, which fails closed and retires nothing, ever) would pass it. This test drives the assembly itself: the periodic
-/// retirement task it defers, the real topology manager it builds, the drain registry that manager enqueues into.
+/// retirement task it defers, the real topology manager it builds, and the real drain ledger writer (`LedgerIssuerHarness`) whose committed
+/// ledger that manager's ACCEPT lands in (#3413 P11a B7: the ledger outcome, not a registry call, is what the call site produces).
 class CoreRetirementCallSiteTest {
     private static final NodeId SELF = new NodeId("self");
     private static final NodeId VOTER_B = new NodeId("voter-b");
     private static final NodeId YOUNG = new NodeId("young-excluded-core");
     private static final NodeId MATURE = new NodeId("mature-excluded-core");
+    private static final Artifact SLICE = Artifact.artifact("org.example:floor-slice:1.0.0").unwrap();
 
     /// A collaborator this test does not script answers every `Option` read with "absent" instead of null.
     private static final Answer<Object> ABSENT_OPTIONS = invocation -> invocation.getMethod().getReturnType() == Option.class
                                                                        ? Option.none()
                                                                        : Mockito.RETURNS_DEFAULTS.answer(invocation);
 
-    @SuppressWarnings("unchecked")
     @Test
     void retirementTask_readsTheReconcilerHolderTheAssemblyReturns_drainsMatureNotYoung() throws Exception {
+        run(new AtomicReference<>(), CoreRetirementCallSiteTest::assertMatureDrainedYoungNot);
+    }
+
+    /// The assembly's drain roster reads the slice rows the deployment wiring sets into `sliceRowsRef` (`TopologyAssembly`): with the mature
+    /// candidate the ONLY ACTIVE host of a slice, the manager's drain of it breaches the slice floor, so the ledger refuses and holds no entry.
+    /// Red when: the roster reads no rows (the floor is then none and the same request commits, as the test above shows).
+    @Test
+    void retirementTask_withTheMatureCandidateTheOnlyHostOfASlice_isRefusedByTheFloor() throws Exception {
+        var rows = new AtomicReference<SliceRowSource>((store, consumer) -> consumer.accept(MATURE, SLICE, SliceState.ACTIVE));
+
+        run(rows, h -> await().during(Duration.ofSeconds(3))
+                              .atMost(Duration.ofSeconds(10))
+                              .untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the floor refused the drain of the only host").isEmpty()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void run(AtomicReference<SliceRowSource> sliceRows, Consumer<LedgerIssuerHarness> check) throws Exception {
         var config = mock(AetherNodeConfig.class);
 
         when(config.self()).thenReturn(SELF);
@@ -90,7 +112,8 @@ class CoreRetirementCallSiteTest {
 
         when(clusterConfig.coreCount()).thenReturn(2);
 
-        var store = (KVStore<AetherKey, AetherValue>) mock(KVStore.class);
+        // An unscripted read answers "absent" (the ledger roster reads the committed activation directive through `get`).
+        var store = (KVStore<AetherKey, AetherValue>) mock(KVStore.class, ABSENT_OPTIONS);
 
         Mockito.doReturn(Option.none()).when(store).getTyped(any(), any());
         Mockito.doReturn(Option.some(clusterConfig)).when(store).getTyped(eq(AetherKey.ClusterConfigKey.CURRENT), any());
@@ -105,7 +128,8 @@ class CoreRetirementCallSiteTest {
         when(cluster.leaderManager()).thenReturn(leader);
         when(cluster.topologyManager()).thenReturn(observer);
         when(cluster.network()).thenReturn(mock(ClusterNetwork.class));
-        when(cluster.voterConfiguration()).thenReturn(Option.none());
+        // The ledger's disruption budget reads the INSTALLED voters (`DrainRoster`, `installedVoterIds`): with none installed no drain holds a majority.
+        when(cluster.voterConfiguration()).thenReturn(Option.some(voters));
         when(cluster.retirementSafeVoters()).thenReturn(Option.some(voters));
         when(cluster.verifiedVoterHistoryIds()).thenReturn(Set.of(SELF, VOTER_B));
         // #3626: a real observer always knows its own node (its construction requires it); the topology manager compares every
@@ -118,6 +142,9 @@ class CoreRetirementCallSiteTest {
         var fsm = mock(MembershipFsm.class);
 
         when(fsm.coreCountedMembers()).thenReturn(Set.of(SELF, VOTER_B, YOUNG, MATURE));
+        // The slice floor judges a tracked target against the counted members (`DrainRoster#floorFor`).
+        when(fsm.broadcastEligibleMembers()).thenReturn(Set.of(SELF, VOTER_B, YOUNG, MATURE));
+        when(fsm.countedMembers()).thenReturn(Set.of(SELF, VOTER_B, YOUNG, MATURE));
         when(fsm.isTrackedAndNotDead(any())).thenReturn(true);
         when(fsm.memberDescriptor(any())).thenReturn(Option.some(descriptor));
 
@@ -126,7 +153,13 @@ class CoreRetirementCallSiteTest {
         when(replacements.retirementProtected()).thenReturn(Set.of());
         when(replacements.voterSwaps()).thenReturn(Map.of());
 
-        var registry = mock(DrainCommandRegistry.class, ABSENT_OPTIONS);
+        var h = new LedgerIssuerHarness();
+
+        // Both candidates hold a boot token, so a request for either would commit: the young one is absent from the ledger because the call
+        // site never asked, not because the writer had no token to accept it with.
+        h.admitted(YOUNG, 11L);
+        h.admitted(MATURE, 12L);
+
         var deferred = new ArrayList<Supplier<ScheduledFuture<?>>>();
         var outputs = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,
                                                                                                   store,
@@ -138,10 +171,11 @@ class CoreRetirementCallSiteTest {
                                                                                                   replacements,
                                                                                                   mock(ClusterSyncCollector.class),
                                                                                                   () -> true,
-                                                                                                  registry,
+                                                                                                  h.writer(),
                                                                                                   () -> Option.some(clusterConfig),
                                                                                                   _ -> org.pragmatica.lang.Promise.success(List.of()),
                                                                                                   mock(GenerationSnapshotSource.class, ABSENT_OPTIONS),
+                                                                                                  sliceRows,
                                                                                                   deferred::add));
         var reconciler = mock(LeaderReconciler.class);
 
@@ -153,27 +187,19 @@ class CoreRetirementCallSiteTest {
         var task = deferred.getFirst().get();
 
         try {
-            // The wait polls the mock's invocation log from OUTSIDE the mock: `verify(.., timeout(..))` polls inside the intercepted call,
-            // so on a registry whose public method is `synchronized` the test thread holds the mock's monitor and the manager's real
-            // call blocks on it (#3858 R2: the registry keeps one visible hold per call; the test is the consumer that adapts).
-            await().atMost(Duration.ofSeconds(10))
-                   .until(() -> requestedAsManager(registry, MATURE));
-            verify(registry).requestDrain(MATURE, DrainCommandRegistry.Requester.MANAGER);
-            verify(registry, never()).requestDrain(eq(YOUNG), any(DrainCommandRegistry.Requester.class));
-            verify(registry, never()).requestDrain(YOUNG);
+            check.accept(h);
         } finally {
             task.cancel(false);
         }
     }
 
-    private static boolean requestedAsManager(DrainCommandRegistry registry, NodeId target) {
-        return Mockito.mockingDetails(registry)
-                      .getInvocations()
-                      .stream()
-                      .anyMatch(invocation -> invocation.getMethod()
-                                                        .getName()
-                                                        .equals("requestDrain") && List.of(invocation.getArguments())
-                                                                                       .equals(List.of(target,
-                                                                                                       DrainCommandRegistry.Requester.MANAGER)));
+    private static void assertMatureDrainedYoungNot(LedgerIssuerHarness h) {
+        await().atMost(Duration.ofSeconds(10))
+               .until(() -> queueTargets(h.ledger()).contains(MATURE));
+        assertThat(h.ledger().unwrap().queue()).as("the committed ledger holds the mature candidate, as the manager's entry")
+                                              .singleElement()
+                                              .satisfies(entry -> assertThat(entry.origin()).isEqualTo(Origin.MANAGER));
+        assertThat(queueTargets(h.ledger())).as("the young candidate is never asked for").doesNotContain(YOUNG);
+        assertThat(h.registry.isDrainRequested(YOUNG)).isFalse();
     }
 }

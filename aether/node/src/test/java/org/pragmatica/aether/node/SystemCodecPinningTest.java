@@ -128,11 +128,20 @@ class SystemCodecPinningTest {
                                                                  "org.pragmatica.cluster.state.kvstore.ReplicaEntry",
                                                                  "org.pragmatica.cluster.state.kvstore.CommitRing.RefusalReason");
 
-    /// The `HELD` report (#3345) is exempt because no one-byte slot is free (every slot 0..127 is pinned). Its cost, stated: it
-    /// rides the `ClusterSync` pong only while the sending node is `HELD` (a draining node whose departure push has not resolved), never
-    /// in steady state, and costs one extra byte per type occurrence there (the report and its end verdict).
-    private static final Set<String> D45_HELD_REPORT = Set.of("org.pragmatica.cluster.metrics.HeldReport",
-                                                              "org.pragmatica.cluster.metrics.HeldEnd");
+    /// The drain ledger's wire types (#3413, `consensus.drain`) sit in the 2963..2969 block ruled for them (G9), so each costs two wire bytes: no
+    /// one-byte slot is free (every slot 0..127 is pinned). Their cost, stated: the ledger's types ride a KV transaction only when the ledger changes (a
+    /// drain is accepted, started or ended), never in steady state; `ReportedInstance` (P7a) also rides the pong that carries `reported`, one extra
+    /// byte per pong carrying it. Only P2's types (tags 2963..2969) are listed, `EndedAttempt` (tag 2974, #3413 G40): it rides the same ledger value, written only
+    /// by an END that found no entry to end, and `DeadLife` (tag 2975, #3413 G44): written only by a DEAD of the node, so each costs two wire bytes only inside a ledger commit. A type of a later part joins only with its own cost line.
+    private static final Set<String> DRAIN_LEDGER_TYPES = Set.of("org.pragmatica.consensus.drain.OpenDrain",
+                                                                 "org.pragmatica.consensus.drain.DrainEnd",
+                                                                 "org.pragmatica.consensus.drain.EndCause",
+                                                                 "org.pragmatica.consensus.drain.Origin",
+                                                                 "org.pragmatica.consensus.drain.DrainView",
+                                                                 "org.pragmatica.consensus.drain.ReportedInstance",
+                                                                 "org.pragmatica.consensus.drain.AcceptId",
+                                                                 "org.pragmatica.consensus.drain.EndedAttempt",
+                                                                 "org.pragmatica.consensus.drain.DeadLife");
 
     /// The transaction-refusal exemption is exactly the two types ruled cold in #3303 RA-2; a third name cannot join it
     /// without this assertion being edited in the same diff.
@@ -157,7 +166,7 @@ class SystemCodecPinningTest {
                                                   && !A6_REPAIR_PLANE.contains(entry.getKey())
                                                   && !CONTROL_LOG_FORWARD.contains(entry.getKey())
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
-                                                  && !D45_HELD_REPORT.contains(entry.getKey())
+                                                  && !DRAIN_LEDGER_TYPES.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
                                                   && !KV_FENCED_WRITE.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")

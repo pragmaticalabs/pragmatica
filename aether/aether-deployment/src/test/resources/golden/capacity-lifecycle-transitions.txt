@@ -527,3 +527,4 @@ delegations@leader#2 | leader=Y | start=ABSENT  | sourceBinding(source) | result
 delegations@leader#3 | leader=Y | start=ABSENT  | isCloudManaged() | result=value(true) | x=absent->absent | ledger=allocated+0 version+0 | del=[] | wrote=[] | warn=[] | calls=[]
 delegations@leader#4 | leader=Y | start=ABSENT  | resetProvisionerState(name) | result=value | x=absent->absent | ledger=allocated+0 version+0 | del=[] | wrote=[] | warn=[] | calls=[reset]
 delegations@leader#5 | leader=Y | start=ABSENT  | executeAction(MigrateSlices) | result=fail(Operation not supported: migrateSlices) | x=absent->absent | ledger=allocated+0 version+0 | del=[] | wrote=[] | warn=[] | calls=[]
+delegations@leader#6 | leader=Y | start=ABSENT  | providerKindOf(source) | result=ok(kind) | x=absent->absent | ledger=allocated+0 version+0 | del=[] | wrote=[] | warn=[] | calls=[]

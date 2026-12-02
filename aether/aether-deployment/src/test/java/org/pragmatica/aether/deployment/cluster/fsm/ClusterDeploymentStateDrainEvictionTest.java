@@ -230,7 +230,7 @@ class ClusterDeploymentStateDrainEvictionTest {
     /// #688 round 2, SF-2 — the SCOPE control for every other test in this class. They supply a
     /// COUNTED drainee, which models the self-initiated drain (`QUORUM_LOSS`), where the leader's FSM
     /// never saw a request and the node stays in the effective set until it halts. A COMMANDED drain
-    /// is not that shape: `requestDrainThroughFsm` → `MembershipFsm.onDrainRequested` puts the target
+    /// is not that shape: `DrainAssembly.drainPort`'s sink → `MembershipFsm.onDrainRequested` puts the target
     /// in `Departing`, whose `countsTowardEffective()` is false, so it leaves the counted set at t0 —
     /// before any DRAINING pong. `cleanupStaleSliceEntries` then drops its slice entries at the end of
     /// each `reconcile()` and the blueprint is re-placed from zero instances, by reconcile rather than

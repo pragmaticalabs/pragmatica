@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api.routes;
 
-import java.time.Duration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -22,6 +21,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 
@@ -34,30 +34,26 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import org.pragmatica.testing.Pause;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
-/// Covers the disruption-budget guard on `POST /api/nodes/drain/{id}` (13-edge-cases regression).
+/// The route's side of the disruption budget on `POST /api/nodes/drain/{id}` (13-edge-cases regression).
 ///
-/// Pre-fix the guard computed BOTH sides of the budget inequality from the live SWIM presence set
-/// and counted in-flight drains as still-operational. Because a drain does NO lifecycle/KV write and
-/// DRAINING is not part of `presentMembers()`, a previously-commanded drain was invisible — the
-/// threshold and the post-drain count shrank in lockstep and the guard could never reject sequential
-/// in-flight drains, admitting a quorum-losing cascade. The fix thresholds against a stable intended
-/// size (configured/peak core count) and subtracts the leader's commanded-but-not-departed drains.
-///
-/// A second, independent pre-fix defect: the count on both sides was role-blind
-/// (`presentMembers()` counts workers alongside cores) — an accidental worker-count floor made of
-/// miscounting, since workers carry no consensus weight. The `WorkerBypass` nested class pins the
-/// fix: a WORKER drain target bypasses this guard entirely (visibly, via `TransitionResult.message()`),
-/// and a CORE target's threshold is computed from `coreCountedMembers()` so a connected worker
-/// population never dilutes or inflates it.
+/// #3413 P11a B5 moved the judgment: the budget, the role rule (a worker or spot target bypasses the core budget) and the empty-electorate
+/// refusal are the ledger's admission, so this class no longer pins them. Their pins, each with its control:
+/// `DrainLedgerTransitionsTest` (`accept_ofACoreTarget_whoseBudgetDoesNotHold_isRefused_andWhenItHoldsIsAccepted`,
+/// `accept_ofACoreTarget_doesNotCountItsOwnVoterNorACountedNonVoter`, `accept_ofACoreTarget_withNoInstalledVoters_isRefused_andWithThemIsAccepted`,
+/// `accept_ofAWorker_skipsTheBudget`, `accept_ofACoreTarget_isNotDeflatedByAQueuedWorker`,
+/// `accept_ofSequentialWorkers_neverTripsTheBudget_onFiveCoresAndFourWorkers`), `DrainRosterRoleTest` (the role rule),
+/// `LedgerIssuerRedsTest#budgetRace_twoConcurrentAccepts_exactlyOneCommits` (two concurrent requests, one reserves the last safe drain) and
+/// `NodeLifecycleRoutesDrainRefusalTest#drainRefusal_budgetNotHeld_namesTheDisruptionBudget` (the 409 and its text).
+/// What stays here is what the route does around the port: the leader refusals ([LeaderDrain]) and the hand-off to the port.
 class NodeLifecycleRoutesDrainBudgetTest {
 
     private static final int INTENDED_SIZE = 5;
+    private static final TimeSpan BOUND = TimeSpan.timeSpan(30).seconds();
 
     private final Set<NodeId> pendingDrains = new LinkedHashSet<>();
     private final List<String> routedEvents = new CopyOnWriteArrayList<>();
@@ -90,10 +86,6 @@ class NodeLifecycleRoutesDrainBudgetTest {
 
     private NodeId node(int index) {
         return new NodeId("node-" + index);
-    }
-
-    private NodeId worker(int index) {
-        return new NodeId("worker-" + index);
     }
 
     private Set<NodeId> presentMembers() {
@@ -171,22 +163,9 @@ class NodeLifecycleRoutesDrainBudgetTest {
         return fsm;
     }
 
-    private static MembershipFsm fsmWithWorkers(Set<NodeId> cores, Set<NodeId> workers) {
-        var fsm = fsmAllCore(cores);
-
-        workers.forEach(id -> promoteWorker(fsm, id));
-
-        return fsm;
-    }
-
     private static void promoteCore(MembershipFsm fsm, NodeId id) {
         fsm.onSwimHealthy(id, 1L);
         fsm.onMemberDescriptor(labeledInfo(id, Map.of(NodeInfo.LABEL_ROLE, "core")));
-    }
-
-    private static void promoteWorker(MembershipFsm fsm, NodeId id) {
-        fsm.onSwimHealthy(id, 1L);
-        fsm.onMemberDescriptor(labeledInfo(id, Map.of(NodeInfo.LABEL_ROLE, "worker")));
     }
 
     private static NodeInfo labeledInfo(NodeId id, Map<String, String> labels) {
@@ -194,30 +173,20 @@ class NodeLifecycleRoutesDrainBudgetTest {
     }
 
     @Test
-    void spotHasNoVoterWeightEvenWhenAuthorityIsUnavailable() {
-        var spot = new NodeId("spot-node");
-        fsm.onMemberDescriptor(labeledInfo(spot, Map.of(NodeInfo.LABEL_ROLE, "spot")));
-        fsm.onSwimHealthy(spot, 1L);
-        allPresent = Set.of(spot);
-        installedVoters = Set.of();
-        assertThat(routes().drainNodeForTest(spot.id()).await().isSuccess()).isTrue();
-        assertThat(routes().shutdownNodeForTest(spot.id()).await().isSuccess()).isTrue();
-        installedVoters = Set.of(spot);
-        assertThat(routes().shutdownNodeForTest(spot.id()).await().isFailure()).isTrue();
-    }
-
-    @Test
-    void nonVotingCandidatesCannotHideInstalledVoterDeficit() {
-        fsm = fsmAllCore(Set.of(node(1), node(2), node(3), node(6), node(7)));
-        assertThat(routes().drainNodeForTest(node(1).id()).await().isFailure()).isTrue();
-        assertThat(pendingDrains).isEmpty();
-    }
-
-    @Test
     void resizedElectorateReplacesBootstrapThreshold() {
         installedVoters = Set.of(node(1), node(2), node(3));
         fsm = fsmAllCore(installedVoters);
         assertThat(routes().drainNodeForTest(node(1).id()).await().isSuccess()).isTrue();
+    }
+
+    /// The admitted answer names where the decision was made: the drain ledger's one admission (#3413 P11a B5), for a drain and for a shutdown.
+    /// Red when: the note is dropped or reworded to something that no longer names the ledger's budget and floor.
+    @Test
+    void admittedAnswer_namesTheLedgersAdmission_forDrainAndShutdown() {
+        var note = "admitted by the drain ledger: disruption budget and slice floor held";
+
+        assertThat(routes().drainNodeForTest(node(1).id()).await(BOUND).unwrap().message()).as("drain").contains(note);
+        assertThat(routes().shutdownNodeForTest(node(2).id()).await(BOUND).unwrap().message()).as("shutdown").contains(note);
     }
 
     @Test
@@ -228,56 +197,20 @@ class NodeLifecycleRoutesDrainBudgetTest {
         assertThat(routes().drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
     }
 
-    @Test
-    void shutdownUsesSameBudgetAndMissingAuthorityFailsClosed() {
-        pendingDrains.add(node(1));
-        pendingDrains.add(node(2));
-        assertThat(routes().shutdownNodeForTest(node(3).id()).await().isFailure()).isTrue();
-        pendingDrains.clear();
-        installedVoters = Set.of();
-        assertThat(routes().shutdownNodeForTest(node(1).id()).await().isFailure()).isTrue();
-        assertThat(pendingDrains).isEmpty();
-    }
-
-    @Test
-    void concurrentOperatorRequestsCannotBothReserveLastSafeDrain() {
-        installedVoters = Set.of(node(1), node(2), node(3));
-        fsm = fsmAllCore(installedVoters);
-        var entered = org.pragmatica.lang.Promise.<org.pragmatica.lang.Unit>promise();
-        var release = org.pragmatica.lang.Promise.<org.pragmatica.lang.Unit>promise();
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
-        var routes = NodeLifecycleRoutes.nodeLifecycleRoutes(this::nodeProxy, target -> {
-            calls.incrementAndGet();
-            entered.succeed(org.pragmatica.lang.Unit.unit());
-            release.await(org.pragmatica.lang.io.TimeSpan.timeSpan(5).seconds());
-            pendingDrains.add(target);
-        }, () -> Set.copyOf(pendingDrains));
-        var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> routes.drainNodeForTest(node(1).id()).await());
-        assertThat(entered.await(org.pragmatica.lang.io.TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
-        var second = java.util.concurrent.CompletableFuture.supplyAsync(() -> routes.shutdownNodeForTest(node(2).id()).await());
-        Pause.pause(Duration.ofMillis(100));
-        assertThat(calls).hasValue(1);
-        release.succeed(org.pragmatica.lang.Unit.unit());
-        assertThat(first.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join().isSuccess()).isTrue();
-        assertThat(second.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join().isFailure()).isTrue();
-        assertThat(pendingDrains).containsExactly(node(1));
-    }
-
     @Nested
     class DisruptionBudget {
 
+        /// #3413 P11a B5: the budget is the ledger writer's (Input.Accept carries it), not the route's. With two drains pending a third
+        /// would breach it, and the route still hands the request to the port: the answer is the port's. Pre-B5 the route refused it itself.
         @Test
-        void drainNode_rejected_whenTwoDrainsAlreadyInFlight() {
+        void drainNode_budgetBreach_isNotPreCheckedByTheRoute_thePortAnswers() {
             pendingDrains.add(node(1));
             pendingDrains.add(node(2));
 
-            var result = routes().drainNodeForTest(node(3).id())
-                                 .onSuccess(_ -> fail("Third drain on a 5-node cluster with two in-flight drains must be rejected"))
-                                 .await();
+            var result = routes().drainNodeForTest(node(3).id()).await();
 
-            assertThat(result.isFailure()).isTrue();
-            result.onFailure(cause -> assertThat(((HttpError) cause).status()).isEqualTo(HttpStatus.CONFLICT));
-            result.onFailure(cause -> assertThat(cause.message()).contains("Disruption budget exceeded"));
+            assertThat(pendingDrains).as("the request reached the port").contains(node(3));
+            assertThat(result.isSuccess()).as("the port's answer is the route's").isTrue();
         }
 
         @Test
@@ -313,81 +246,6 @@ class NodeLifecycleRoutesDrainBudgetTest {
                                  .await();
 
             assertThat(result.isSuccess()).isTrue();
-        }
-    }
-
-    /// #<disruption-budget-issue>: workers carry no consensus weight, so the core-minimum guard
-    /// scopes to cores only. Fixture: 5 cores (`node-1..5`, matching `DisruptionBudget`'s baseline)
-    /// plus 4 workers (`worker-1..4`), all present and READY.
-    @Nested
-    class WorkerBypass {
-
-        private Set<NodeId> workers;
-
-        @BeforeEach
-        void seedWorkers() {
-            workers = IntStream.rangeClosed(1, 4)
-                               .mapToObj(NodeLifecycleRoutesDrainBudgetTest.this::worker)
-                               .collect(Collectors.toCollection(LinkedHashSet::new));
-            fsm = fsmWithWorkers(presentMembers(), workers);
-            allPresent = new LinkedHashSet<>(presentMembers());
-            allPresent.addAll(workers);
-        }
-
-        /// The reported repro: on a 5-core + 4-worker cluster, sequentially draining every worker
-        /// must never trip the guard — a role-blind guard treats worker headcount as consensus
-        /// capacity it doesn't protect, so enough sequential worker drains could wrongly exhaust it.
-        @Test
-        void drainNode_sequentialWorkerDrains_neverTripTheGuard_onFiveCoreFourWorkerCluster() {
-            workers.forEach(target -> {
-                var result = routes().drainNodeForTest(target.id())
-                                     .onFailure(cause -> fail("Worker " + target.id()
-                                                             + " drain must bypass the core-quorum guard entirely: "
-                                                             + cause.message()))
-                                     .await();
-
-                assertThat(result.isSuccess()).isTrue();
-                result.onSuccess(transition -> assertThat(transition.message()).contains("core-guard skipped (role=worker)"));
-
-                pendingDrains.add(target);
-            });
-        }
-
-        /// Core-side inverse: a connected worker population must not dilute or inflate the CORE
-        /// guard's math. Same two-in-flight-core-drains scenario as
-        /// `DisruptionBudget.drainNode_rejected_whenTwoDrainsAlreadyInFlight`, now with 4 workers
-        /// also present — the guard must still reject at the identical core-scoped threshold.
-        @Test
-        void drainNode_coreGuard_stillTripsAtCoreScopedThreshold_whenWorkersArePresent() {
-            pendingDrains.add(node(1));
-            pendingDrains.add(node(2));
-
-            var result = routes().drainNodeForTest(node(3).id())
-                                 .onSuccess(_ -> fail("Third core drain on a 5-core+4-worker cluster with two "
-                                                     + "in-flight core drains must still be rejected"))
-                                 .await();
-
-            assertThat(result.isFailure()).isTrue();
-            result.onFailure(cause -> assertThat(((HttpError) cause).status()).isEqualTo(HttpStatus.CONFLICT));
-            result.onFailure(cause -> assertThat(cause.message()).contains("Disruption budget exceeded"));
-            result.onFailure(cause -> assertThat(cause.message()).contains("core-scoped"));
-        }
-
-        /// A pending WORKER drain carries no core-quorum weight and must not deflate the CORE
-        /// availability count: with two worker drains pending but zero core drains pending, a core
-        /// drain must pass exactly as if nothing were pending (5 - 0 - 1 = 4 >= 3).
-        @Test
-        void drainNode_coreGuard_ignoresPendingWorkerDrains_whenCheckingCoreBudget() {
-            pendingDrains.add(workers.stream().findFirst().orElseThrow());
-            pendingDrains.add(workers.stream().skip(1).findFirst().orElseThrow());
-
-            var result = routes().drainNodeForTest(node(1).id())
-                                 .onFailure(cause -> fail("A pending WORKER drain must not count against the CORE budget: "
-                                                         + cause.message()))
-                                 .await();
-
-            assertThat(result.isSuccess()).isTrue();
-            result.onSuccess(transition -> assertThat(transition.message()).contains("core-guard applied (role=core"));
         }
     }
 

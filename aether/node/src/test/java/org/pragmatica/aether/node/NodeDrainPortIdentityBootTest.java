@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -25,6 +26,9 @@ import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.config.ConfigService;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
@@ -34,6 +38,7 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.net.tcp.TlsConfig;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -51,16 +56,19 @@ import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class NodeDrainPortIdentityBootTest {
     private static final TimeSpan START_BOUND = timeSpan(30).seconds();
+    private static final Duration AUTHORITY_BOUND = Duration.ofSeconds(30);
+    private static final long LEADER_SEQUENCE = 1_000_000L;
     private static final NodeId TARGET = NodeId.nodeId("node-drain-identity-target").unwrap();
 
     private AetherNode node;
+    private NodeId self;
     private AssemblyObserver.QuorumLoss quorumLoss;
     private ManagementServer managementServer;
 
     @BeforeAll
     void boot() throws IOException {
         var tempDir = Files.createTempDirectory("drain-port-identity");
-        var self = NodeId.nodeId("drain-port-identity-boot-" + UUID.randomUUID()).unwrap();
+        self = NodeId.nodeId("drain-port-identity-boot-" + UUID.randomUUID()).unwrap();
 
         try (var capture = AssemblyObserver.capture()) {
             node = AetherNode.aetherNode(minimalConfig(self, tempDir, ClusterTestPorts.freeTcpAndUdpPort()), () -> {})
@@ -106,7 +114,16 @@ class NodeDrainPortIdentityBootTest {
 
         fsm.onMemberDescriptor(NodeInfo.nodeInfo(TARGET, new NodeAddress(TARGET.id(), 6000), Map.of(NodeInfo.LABEL_ROLE, "core")));
         fsm.onSwimHealthy(TARGET, 1L);
-        drainPortOf(managementServer).request(TARGET);
+        quorumLoss.inputs().swimHealthDetector().bootTokens().onPresent(tokens -> tokens.admit(TARGET, 1L));
+
+        commitLeaderKey(self);
+
+        // The ledger's ACCEPT commits only under committed core authority (a lone node never elects itself, so the fixture commits the
+        // LeaderKey naming it, as LeaderKeyCommitWiringBootTest does); until then the writer refuses NOT_ACTIVE and changes nothing.
+        await().atMost(AUTHORITY_BOUND)
+               .until(() -> drainPortOf(managementServer).request(TARGET)
+                                                         .await(START_BOUND)
+                                                         .isSuccess());
 
         assertThat(registry.isDrainRequested(TARGET)).as("the node's own registry holds the command").isTrue();
         assertThat(drainPortOf(managementServer).pending()).as("the port reads the node's own registry").contains(TARGET);
@@ -130,6 +147,15 @@ class NodeDrainPortIdentityBootTest {
         var routes = read(server.getClass(), "nodeLifecycleRoutes", server);
 
         return (NodeLifecycleRoutes.DrainPort) read(NodeLifecycleRoutes.class, "drainPort", routes);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void commitLeaderKey(NodeId leader) {
+        var kvStore = node.kvStore();
+
+        kvStore.process(kvStore.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE,
+                                                                               LeaderValue.leaderValue(leader, LEADER_SEQUENCE)))));
+        KvDelivery.awaitDelivered(kvStore);
     }
 
     private static Object read(Class<?> owner, String fieldName, Object target) throws Exception {

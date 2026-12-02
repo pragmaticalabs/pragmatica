@@ -37,6 +37,7 @@ public sealed interface NodeCodecs {
         var all = new ArrayList<TypeCodec<?>>();
 
         all.addAll(org.pragmatica.consensus.ConsensusCodecs.CODECS);
+        all.addAll(org.pragmatica.consensus.drain.DrainCodecs.CODECS);
         all.addAll(org.pragmatica.consensus.rabia.RabiaCodecs.CODECS);
         all.addAll(org.pragmatica.consensus.net.NetCodecs.CODECS);
         all.addAll(org.pragmatica.net.tcp.TcpCodecs.CODECS);

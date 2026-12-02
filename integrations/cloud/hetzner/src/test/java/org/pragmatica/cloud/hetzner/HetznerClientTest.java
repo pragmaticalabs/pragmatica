@@ -757,9 +757,13 @@ class HetznerClientTest {
         }
         """;
 
+    /// #3413 P8b hop 2: the status Hetzner documents for a missing server is HTTP 404, with an `error` object
+    /// whose `code` is `not_found`; the compute provider maps the STATUS to `InstanceNotFound`, so the claim
+    /// this body carries is "the client keeps 404 in `ApiError`" (HetznerError.fromResponse).
+    /// [unverified: Hetzner Cloud API documentation text (docs.hetzner.cloud, "Errors"); body and message recalled, hold stays (G18)]
     private static final String ERROR_NOT_FOUND_RESPONSE = """
         {
-          "error": {"code": "not_found", "message": "Server with ID 999 not found"}
+          "error": {"code": "not_found", "message": "server not found", "details": {}}
         }
         """;
 

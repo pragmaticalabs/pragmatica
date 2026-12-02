@@ -17,6 +17,8 @@ import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -93,7 +95,7 @@ public interface ClusterTopologyManager extends TopologyManager {
     void deactivate();
 
     /// The tenure of this node's current activation: a positive value that changes on every activation, or 0 while the
-    /// manager is not active (after `activate` returns; during the activation window the value may lag). The
+    /// manager is not active. One read of one published value: there is no window in which the value lags. The
     /// drain-ledger consumers compare it to decide whether a drain entry belongs to the activation that issued it.
     /// Default 0, so implementations that never activate (test fakes) are untouched.
     default long drainTenure() {
@@ -268,6 +270,21 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// Core retirement requires a durable successor installation certificate. `none()` means the node is
     /// retirable now; otherwise the reason it is not. A refused reap is logged with that reason and retried (#1804).
     default org.pragmatica.lang.Unit setRetirementRefusal(Function<NodeId, Option<String>> refusal) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    /// E4 (#3413): where the manager reads the committed drain ledger. Unset, no ledger is read and E4 reads nothing.
+    default org.pragmatica.lang.Unit setDrainLedgerReader(Supplier<Option<DrainLedger>> reader) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    /// E4 (#3413): where the manager submits a ledger input. Unset, a submit fails with a cause (never a silent no-op).
+    default org.pragmatica.lang.Unit setDrainLedgerSubmit(Function<DrainLedgerTransitions.Input, Promise<org.pragmatica.lang.Unit>> submit) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    /// E4 (#3413): the liveness bound to the leader's token source, which E4's refusal asks. Unset, E4 grants nothing.
+    default org.pragmatica.lang.Unit setProcessLiveness(MembershipLiveness.ProcessLiveness processLiveness) {
         return org.pragmatica.lang.Unit.unit();
     }
 

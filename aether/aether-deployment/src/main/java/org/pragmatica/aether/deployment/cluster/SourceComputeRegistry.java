@@ -27,6 +27,7 @@ import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
 
 
 /// Resolves the named committed source to its own provider/account/region. Unknown sources never
@@ -44,6 +45,15 @@ public interface SourceComputeRegistry {
 
     default Result<String> binding(SourceName source) {
         return EnvironmentError.operationNotSupported("Source identity binding unavailable").result();
+    }
+
+    /// The provider kind of the named committed source: the provider name its compute integration is built for
+    /// (`docker` for a docker source, the profile's provider for a cloud source). A refusal when no kind can be
+    /// answered: no committed configuration, an unknown source, a source type with no provider (forge, ssh), or a
+    /// blank provider. Never a default, never the local provider's guess: a caller that compares a reported kind
+    /// against it treats a refusal as "cannot confirm", not as "differs".
+    default Result<String> providerKind(SourceName source) {
+        return EnvironmentError.operationNotSupported("Source provider kind unavailable").result();
     }
 
     default Result<List<SourceName>> sources(Map<String, String> filter) {
@@ -228,6 +238,15 @@ public interface SourceComputeRegistry {
             }
 
             @Override
+            public Result<String> providerKind(SourceName source) {
+                return committedSources().fold(() -> EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent; no provider kind for source " + source.value()).result(),
+                                               toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> Option.option(config.sources()
+                                                                                                                                      .get(source.value()))
+                                                                                                                        .toResult(EnvironmentError.operationNotSupported("Unknown compute source: " + source.value()))
+                                                                                                                        .flatMap(SourceComputeRegistry::kindOf)));
+            }
+
+            @Override
             public Result<List<SourceName>> sources(Map<String, String> filter) {
                 return committedSources().fold(() -> localProvider.map(_ -> List.of(SourceName.DEFAULT))
                                                                   .toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent")),
@@ -249,6 +268,14 @@ public interface SourceComputeRegistry {
         }
 
         return new Registry(configuration, localProvider, protectedConfig, factory, new HashMap<>());
+    }
+
+    private static Result<String> kindOf(SourceProfile profile) {
+        return switch (profile.type()) {
+            case DOCKER -> Result.success("docker");
+            case CLOUD -> profile.provider().map(provider -> provider.value()).filter(Verify.Is::notBlank).toResult(EnvironmentError.operationNotSupported("Source declares no provider: " + profile.name().value()));
+            case FORGE, SSH -> EnvironmentError.operationNotSupported("Source type has no provider kind: " + profile.name().value()).result();
+        };
     }
 
     static Result<CloudConfig> sourceCloudConfig(SourceProfile source, String clusterName) {

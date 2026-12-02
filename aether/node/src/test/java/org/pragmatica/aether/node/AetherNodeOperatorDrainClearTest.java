@@ -24,6 +24,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.statemachine.FsmObserver;
 import org.pragmatica.aether.node.assembly.DrainAssembly;
+import org.pragmatica.aether.node.assembly.MirrorWriters;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -45,7 +46,7 @@ class AetherNodeOperatorDrainClearTest {
         var registry = DrainCommandRegistry.drainCommandRegistry();
 
         registry.requestDrain(DRAINED);
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transition(DRAINED, "Departing", "Dead"));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transition(DRAINED, "Departing", "Dead"));
 
         assertThat(registry.isDrainRequested(DRAINED)).isFalse();
         assertThat(registry.drainTargets()).isEmpty();
@@ -56,7 +57,7 @@ class AetherNodeOperatorDrainClearTest {
         var registry = DrainCommandRegistry.drainCommandRegistry();
 
         registry.requestDrain(DRAINED);
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transition(DRAINED, "Member", "Departing"));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transition(DRAINED, "Member", "Departing"));
 
         assertThat(registry.isDrainRequested(DRAINED)).isTrue();
     }
@@ -66,7 +67,7 @@ class AetherNodeOperatorDrainClearTest {
         var registry = DrainCommandRegistry.drainCommandRegistry();
 
         registry.requestDrain(DRAINED);
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transition(DRAINED, "Departing", "Member"));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transition(DRAINED, "Departing", "Member"));
 
         assertThat(registry.isDrainRequested(DRAINED)).as("the command is still in flight; the leader must keep delivering it").isTrue();
     }
@@ -82,7 +83,7 @@ class AetherNodeOperatorDrainClearTest {
         registry.bindSubject(DrainSubject.drainSubject(_ -> token.get(), _ -> 1L));
         registry.requestDrain(DRAINED);
         token.set(2L);
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transition(DRAINED, "Observed", "Member"));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transition(DRAINED, "Observed", "Member"));
 
         assertThat(registry.isDrainRequested(DRAINED)).isTrue();
     }
@@ -93,7 +94,7 @@ class AetherNodeOperatorDrainClearTest {
 
         registry.requestDrain(DRAINED);
         registry.requestDrain(OTHER);
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transition(DRAINED, "Departing", "Dead"));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transition(DRAINED, "Departing", "Dead"));
 
         assertThat(registry.drainTargets()).containsExactly(OTHER);
     }
@@ -107,7 +108,7 @@ class AetherNodeOperatorDrainClearTest {
         registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> 9L));
         registry.requestDrain(DRAINED);
 
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transition(DRAINED, "Departing", "Dead"));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transition(DRAINED, "Departing", "Dead"));
 
         assertThat(registry.isDrainRequested(DRAINED)).isTrue();
     }
@@ -125,7 +126,7 @@ class AetherNodeOperatorDrainClearTest {
         registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> 5L));
         registry.requestDrain(DRAINED);
 
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transitionAt(DRAINED, "Dead", "Member", 5L));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transitionAt(DRAINED, "Dead", "Member", 5L));
 
         assertThat(registry.isDrainRequested(DRAINED)).as("pinned at the re-admitted incarnation: the new life's drain").isTrue();
     }
@@ -138,7 +139,7 @@ class AetherNodeOperatorDrainClearTest {
         registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> 5L));
         registry.requestDrain(DRAINED);
 
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transitionAt(DRAINED, "Dead", "Member", 6L));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transitionAt(DRAINED, "Dead", "Member", 6L));
 
         assertThat(registry.isDrainRequested(DRAINED)).isFalse();
     }
@@ -152,8 +153,8 @@ class AetherNodeOperatorDrainClearTest {
         registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> 1L));
         registry.requestDrain(DRAINED);
 
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transitionAt(DRAINED, "Member", "Departing", 9L));
-        DrainAssembly.clearOperatorDrainOnDeath(registry, transitionAt(DRAINED, "Departing", "Member", 9L));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transitionAt(DRAINED, "Member", "Departing", 9L));
+        DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), transitionAt(DRAINED, "Departing", "Member", 9L));
 
         assertThat(registry.isDrainRequested(DRAINED)).isTrue();
     }
@@ -162,7 +163,7 @@ class AetherNodeOperatorDrainClearTest {
     /// called there with the node's own registry (same stripped-source approach as the death-edge wiring pins).
     @Test
     void transitionListener_callsTheClear_withTheNodesRegistry() {
-        assertThat(NodeDepartureWiringTest.assemblyCode()).contains("clearOperatorDrainOnDeath(drainCommandRegistry,record);");
+        assertThat(NodeDepartureWiringTest.assemblyCode()).contains("clearOperatorDrainOnDeath(drainLedgerWriter,record);");
     }
 
     /// #2315: the identity facts are bound where the node is assembled, and the topology manager's drains go through the holder of
@@ -178,14 +179,16 @@ class AetherNodeOperatorDrainClearTest {
         assertThat(code).containsOnlyOnce("nodeReadyAgain(metricsCollector::reportedStates).or(nodeUntracked(membershipFsm))");
         assertThat(code).containsOnlyOnce("holdsDeadLife=nodeHoldsDeadLife(membershipFsm);");
         assertThat(code).containsOnlyOnce("setDrainSetObserver(drainSetObserver(alertManager,config.self(),drainEnded,holdsDeadLife))");
-        assertThat(code).containsOnlyOnce("drainCommandRegistry::drainTargets,drainSetObserver(alertManager,config.self(),drainEnded,holdsDeadLife));");
+        // #3413 P10b: the leader's own-registry tick is gone; the observer is fed by the ping handler only (the line above is its one wiring).
+        assertThat(code).doesNotContain("leaderOnlyDrainRecordTick");
+        assertThat(code).doesNotContain("drainCommandRegistry::drainTargets,drainSetObserver(");
         assertThat(code).containsOnlyOnce("topologyDrains.sink(fsmDrainRequested(membershipFsmRef)),");
         assertThat(code).containsOnlyOnce("topologyDrains::clear,");
     }
 
     /// The tests above hand-build transition records, so they cannot see which edges a real FSM emits. These drive a
     /// REAL [`MembershipFsm`] with the hook wired the way `AetherNode`'s `onTransition` listener wires it, and enter the
-    /// drain through `DrainAssembly.requestDrainThroughFsm`, the production sink (registry first, then the FSM).
+    /// drain through `MirrorWriters.requestThroughFsm`, which stands for the production sink of `DrainAssembly.drainPort` (the ledger's ACCEPT first, then the FSM).
     @Nested
     class DrivenThroughTheRealFsm {
         private static final TimeSpan FIRING_TIMEOUT = TimeSpan.timeSpan(80).millis();
@@ -202,7 +205,7 @@ class AetherNodeOperatorDrainClearTest {
                                                   departureTimeout,
                                                   LONG_TIMEOUT);
 
-            fsm.onTransition(record -> DrainAssembly.clearOperatorDrainOnDeath(registry, record));
+            fsm.onTransition(record -> DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), record));
             registry.bindSubject(DrainAssembly.drainSubject(detectorHoldingTokenOf(), fsm));
             return fsm;
         }
@@ -219,7 +222,7 @@ class AetherNodeOperatorDrainClearTest {
         }
 
         private void drain(MembershipFsm fsm, NodeId target) {
-            DrainAssembly.requestDrainThroughFsm(registry, new AtomicReference<>(fsm), target);
+            MirrorWriters.requestThroughFsm(registry, new AtomicReference<>(fsm), target);
         }
 
         private static void promoteCore(MembershipFsm fsm, NodeId id) {

@@ -1036,6 +1036,24 @@ public final class MembershipFsm {
         }
     }
 
+    /// The life `id` ended at, while this observer holds it DEAD (#3413 G45, M3): the `terminalIncarnation` of the one Dead state object, read under
+    /// the member's own monitor, as [`MemberTracking#armRejoinReoffer`] reads it. The state and the life are ONE read, so a rejoin cannot pair a
+    /// Dead verdict with the live life that follows it; none when the member is not tracked or not DEAD.
+    public Option<Long> deadLifeOf(NodeId id) {
+        return Option.option(members.get(id)).flatMap(MemberTracking::deadLife);
+    }
+
+    /// Every DEAD member with the life it ended at (#3413 G45): [#deadLifeOf] over the tracked members, one Dead object per member. Insertion-ordered,
+    /// matching [`#memberStates`]. Pure read.
+    public Map<NodeId, Long> deadLives() {
+        var snapshot = new LinkedHashMap<NodeId, Long>();
+
+        members.forEach((id, tracking) -> tracking.deadLife()
+                                                  .onPresent(life -> snapshot.put(id, life)));
+
+        return snapshot;
+    }
+
     /// Wave-1 diagnostic snapshot (cluster-topology-overhaul spec, item 6): each tracked
     /// member's SWIM-incarnation high-water mark ([`MembershipContext#lastSeenIncarnation`]).
     /// Insertion-ordered, matching [`#memberStates`] / [`#memberDescriptors`]; includes DEAD
@@ -2211,6 +2229,13 @@ public final class MembershipFsm {
             // delta contract is deliberately untouched: no REMOVED edge is emitted here (it would have
             // no JOINED to pair with and the projector drops an unannounced removal anyway).
             emissions.add(() -> onNeverJoinedDeath.accept(id));
+        }
+
+        /// The life this member's Dead state ended at, or none when it is not DEAD: one read of the one state object under this monitor (#3413 G45).
+        synchronized Option<Long> deadLife() {
+            return fsm.current() instanceof MembershipState.Dead dead
+                   ? Option.some(dead.terminalIncarnation())
+                   : Option.none();
         }
 
         private synchronized boolean isDead() {

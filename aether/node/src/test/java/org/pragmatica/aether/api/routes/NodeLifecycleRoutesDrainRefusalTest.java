@@ -4,6 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api.routes;
 
+import java.util.Set;
+import java.util.UUID;
+import java.util.List;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -16,12 +19,23 @@ import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMon
 import org.pragmatica.aether.deployment.cluster.FenceFailure.LeadershipNotWitnessed;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.NotLeader;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.WitnessExpired;
+import org.pragmatica.aether.node.assembly.DrainLedgerWriter.Failure.OpenEntryOfAnotherOrigin;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.BudgetNotHeld;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal.FloorNotHeld;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,6 +64,15 @@ class NodeLifecycleRoutesDrainRefusalTest {
                          Arguments.of("CalledUnderOwnerMonitor",
                                       CalledUnderOwnerMonitor.calledUnderOwnerMonitor(TARGET),
                                       HttpStatus.INTERNAL_SERVER_ERROR),
+                         Arguments.of("BudgetNotHeld",
+                                      new BudgetNotHeld(TARGET, "budget"),
+                                      HttpStatus.CONFLICT),
+                         Arguments.of("OpenEntryOfAnotherOrigin",
+                                      new OpenEntryOfAnotherOrigin(TARGET, "another origin"),
+                                      HttpStatus.CONFLICT),
+                         Arguments.of("FloorNotHeld",
+                                      FloorNotHeld.floorNotHeld(TARGET, List.of()),
+                                      HttpStatus.CONFLICT),
                          Arguments.of("any other cause (default row)",
                                       Causes.cause("submit failed"),
                                       HttpStatus.SERVICE_UNAVAILABLE));
@@ -82,5 +105,24 @@ class NodeLifecycleRoutesDrainRefusalTest {
         var status = NodeLifecycleRoutes.drainRefusal(Causes.cause("unlisted")).status();
 
         assertThat(status).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE).isNotEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    /// The CLI recognises a budget refusal by status 409 plus this phrase (`ClusterDestroyCommand#isDisruptionBudgetRefusal`): the
+    /// ledger's refusal keeps it, so a destroy still tells "over the budget" from a failure.
+    @Test
+    void drainRefusal_budgetNotHeld_namesTheDisruptionBudget() {
+        var voters = Set.of(NodeId.nodeId("v-1").unwrap(), NodeId.nodeId("v-2").unwrap(), NodeId.nodeId("v-3").unwrap());
+        var refusal = DrainLedgerTransitions.apply(Option.none(),
+                                                   Input.Accept.accept(TARGET,
+                                                                       7L,
+                                                                       Origin.OPERATOR,
+                                                                       AcceptId.acceptId(UUID.randomUUID()),
+                                                                       TargetRole.CORE,
+                                                                       Budget.budget(voters, Set.of()),
+                                                                       Floor.none(), 0L))
+                                              .fold(cause -> cause, _ -> Causes.cause("admitted"));
+
+        assertThat(refusal).isInstanceOf(BudgetNotHeld.class);
+        assertThat(NodeLifecycleRoutes.drainRefusal(refusal).message()).contains("Disruption budget exceeded: draining");
     }
 }

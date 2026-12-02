@@ -1,0 +1,4 @@
+### Changed (2026-11-29 - #3413: AWS `instanceStatus` answers a missing instance as `InstanceNotFound`)
+- **The AWS compute provider's `instanceStatus` now maps EC2's `InvalidInstanceID.NotFound` and an empty describe response to `EnvironmentError.InstanceNotFound`**, where both were flattened into `ProvisionFailed`. `InvalidInstanceID.Malformed` and every other failure stay `ProvisionFailed`; `createFrom` is unchanged [verified: `AwsComputeProviderTest.InstanceStatusTests`].
+- **Intended behaviour change for callers of `instanceStatus`**: a caller can tell "the instance is gone" from "the provider could not be asked".
+- **Hop 2, the real client against LocalStack 3.8**: `AwsLocalStackContractTest` asserts a never-created well-formed id and a terminated instance read as gone [unverified: LocalStack's answer for an unknown id, and that real EC2 answers HTTP 400 `InvalidInstanceID.NotFound`; the code is recalled from EC2 documentation, not fetched].

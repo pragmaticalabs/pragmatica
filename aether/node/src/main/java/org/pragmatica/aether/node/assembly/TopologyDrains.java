@@ -4,70 +4,264 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
-import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import org.pragmatica.aether.deployment.cluster.DrainSink;
-import org.pragmatica.aether.metrics.DrainCommandRegistry;
-import org.pragmatica.aether.metrics.DrainId;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
-import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.SharedScheduler;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import static org.pragmatica.lang.Promise.resolved;
 
 
-/// The cluster topology manager's drains, each held by the [DrainId] the registry gave it (#2315).
+/// The cluster topology manager's drains, written to the drain ledger through the [DrainLedgerWriter] (#3413 P11a).
 ///
-/// The manager asks for a drain with a node id and, when its grace-terminate or withdrawal ends the drain, clears with a node id.
-/// A node id names no drain: the entry may by then belong to an operator's newer drain of the same node. This keeps the id of the
-/// drain the manager set and clears by it, so the registry refuses the clear when the entry is no longer that drain. The manager
-/// asks as [DrainCommandRegistry.Requester#MANAGER], so its entry is its own: the operator's drain of the same process holds another
-/// entry under another id, and neither one's clear ends the other.
+/// The manager asks for a drain with a node id: [#request] is the ledger's ACCEPT with origin MANAGER, and the membership state machine is
+/// told only once the ACCEPT is committed ([#sink]). When its grace-terminate or withdrawal ends the drain, [#clear] is the ledger's END
+/// CLEARED: the ledger decides, so an entry that has already started (or is no longer queued) is left as it is, and a node id needs no
+/// held id.
 ///
-/// The held ids are at most the manager's own pending attempts: [#request] adds one per node, and the end of the attempt removes
-/// it. An attempt ends in one of two ways, and each reaches the holder: [#clear] ends the attempt and the command, [#release] ends
-/// the attempt and leaves the command to the node's DEAD edge (an eviction). A released command is the registry's to guard: its pin
-/// leaves the live slot ([DrainCommandRegistry#release]), so the next attempt for the same node is handed a new id, never the id of
-/// a command that is no longer its own.
+/// One release rule (G39): this class holds every attempt it asked the ledger for, by its AcceptId, and an attempt leaves only on an outcome
+/// the ledger committed or decided. A refused ACCEPT (nothing was written) leaves at once and records nothing, so another attempt's held id is
+/// never replaced. An ACCEPT whose outcome is unknown (a final `ApplyTimeout`, no result) stays held and its END is issued after
+/// [#RETRY_DELAY], so the entry it may have opened ends. An END that did not commit is issued again after [#RETRY_DELAY], until the ledger
+/// answers it. An END is issued only after the ACCEPT of the same attempt has answered, so no END answers "nothing to end" while its own
+/// ACCEPT is in flight on this writer. The attempt that ends leaving its command ([DrainSink#handOver], an eviction) is the one exception: it
+/// leaves with no END, and the entry stays in the ledger until the node's DEAD edge ends it (P11c).
+///
+/// A manager attempt is held by the manager role, not by the leader instance (G43): the next leader's activation derives the attempts from the
+/// committed ledger and tells this class through [DrainSink#adopt], and a deactivating leader issues no END.
+///
+/// An END that fails for a reason a re-run does not cure (the started entry is the protocol's now, no committed core authority) is the other
+/// exit: design-out, the entry is ended by the next END of the ledger (E1, E4, E5, the DEAD edge), never by this manager, and the failure is
+/// logged with its cause. [#RETRY_DELAY] is a marked guess: no measurement stands behind it.
 final class TopologyDrains {
-    private final DrainCommandRegistry registry;
-    private final Map<NodeId, DrainId> held = new ConcurrentHashMap<>();
+    /// Delay before an END is issued for an ACCEPT of unknown outcome, and between the attempts of an END the ledger did not answer.
+    static final TimeSpan RETRY_DELAY = TimeSpan.timeSpan(1).seconds();
+    private static final Logger log = LoggerFactory.getLogger(TopologyDrains.class);
+    private static final int SETTLED = 1;
+    private static final int END_REQUESTED = 2;
 
-    private TopologyDrains(DrainCommandRegistry registry) {
-        this.registry = registry;
+    /// An attempt asked of the ledger. `life` is the life of `target` its ACCEPT named, captured once when the attempt was asked (an adopted attempt:
+    /// the committed entry's own life) and carried by its END (G44.1a). `state` tells whether its ACCEPT has answered and whether its END was asked for;
+    /// the two moves are one atomic update, so exactly one of the ACCEPT's answer and the END's request runs the END.
+    private record Held(NodeId target, AcceptId attempt, long life, AtomicInteger state) {
+        static Held held(NodeId target, AcceptId attempt, long life) {
+            return new Held(target, attempt, life, new AtomicInteger());
+        }
+
+        /// An attempt the ledger already holds (a leader's before it): its ACCEPT is answered, nothing is in flight.
+        Held adopted() {
+            settle();
+
+            return this;
+        }
+
+        /// The ACCEPT answered; true when an END was asked for while it was in flight (the caller runs it now).
+        boolean settle() {
+            return (state.getAndUpdate(current -> current | SETTLED) & END_REQUESTED) != 0;
+        }
+
+        /// An END is asked for; true when the ACCEPT has answered and no END was asked for before (the caller runs it now).
+        boolean requestEnd() {
+            var before = state.getAndUpdate(current -> current | END_REQUESTED);
+
+            return (before & SETTLED) != 0 && (before & END_REQUESTED) == 0;
+        }
     }
 
-    static TopologyDrains topologyDrains(DrainCommandRegistry registry) {
-        return new TopologyDrains(registry);
+    private final DrainLedgerWriter writer;
+    private final DrainRoster roster;
+    private final ConcurrentMap<AcceptId, Held> held = new ConcurrentHashMap<>();
+
+    private TopologyDrains(DrainLedgerWriter writer, DrainRoster roster) {
+        this.writer = writer;
+        this.roster = roster;
     }
 
-    /// The sink the topology manager requests its drains through: adds by [#request], tells the membership state machine through
-    /// `fsmCall`, and ends an attempt that leaves its command by [#release]. One place binds the three, so the wiring of the release
-    /// is the one the tests drive.
+    static TopologyDrains topologyDrains(DrainLedgerWriter writer, DrainRoster roster) {
+        return new TopologyDrains(writer, roster);
+    }
+
+    /// The sink the topology manager requests its drains through: the ledger's ACCEPT by [#request], then the membership state machine
+    /// through `fsmCall`. One place binds the two, so the wiring is the one the tests drive.
     DrainSink sink(Consumer<NodeId> fsmCall) {
-        return DrainSink.synchronous(this::request, fsmCall, this::release);
+        return DrainSink.acknowledging(this::request,
+                                       fsmCall,
+                                       this::handOver,
+                                       this::adopt,
+                                       writer::beginTenure,
+                                       this::rederive,
+                                       this::cancelRederive);
     }
 
-    /// Registers the drain of `target` and remembers its id.
-    @Contract
-    void request(NodeId target) {
-        registry.requestDrain(target, DrainCommandRegistry.Requester.MANAGER).onPresent(id -> held.put(target, id));
+    /// ACCEPT of `target` as the manager's drain of the attempt `attempt`; fails with the refusal that kept it from the ledger. The id is
+    /// the manager's, minted once where its attempt began and carried by every retry of it (G37: this class never mints, so a retry is a
+    /// replay the ledger's admission recognises by the equal id). The attempt is held from the moment it is asked, and leaves by the rule
+    /// of the class: a refused ACCEPT records nothing (G39), an answered one is ended by [#clear], an unknown one is ended after
+    /// [#RETRY_DELAY]. When [#clear] asked for the END while the ACCEPT was in flight, the END runs before the request answers.
+    Promise<Unit> request(NodeId target, AcceptId attempt) {
+        var entry = Held.held(target, attempt, writer.lifeOf(target));
+
+        held.put(attempt, entry);
+
+        return writer.accept(target,
+                             Origin.MANAGER,
+                             attempt,
+                             entry.life(),
+                             roster.roleOf(target),
+                             roster::budget,
+                             () -> roster.floorFor(target))
+                     .fold(result -> answered(entry, result));
     }
 
-    /// Ends the drain this manager set for `target`; a no-op when it set none, or when the entry is another drain by now.
+    /// END CLEARED of the entries of `target` that the attempts asked for it opened (G35 E1): an entry another attempt opened stays, and
+    /// a target no attempt asked for ends nothing. An END the ledger did not answer is issued again (G39), see the class.
     @Contract
     void clear(NodeId target) {
-        Option.option(held.remove(target)).onPresent(registry::clearDrain);
+        held.values().stream().filter(entry -> entry.target()
+                                                    .equals(target)).forEach(this::requestEnd);
     }
 
-    /// Ends the attempt for `target` and keeps its command: forgets the id this manager held and releases it in the registry, so the
-    /// entry stays until the node's DEAD edge clears it and no later attempt takes it. A no-op when it held none.
+    /// The attempt `attempt` ended leaving its command in the ledger (an eviction, [DrainSink#handOver]): it is forgotten with no END, and
+    /// the entry ends at the node's DEAD edge.
     @Contract
-    void release(NodeId target) {
-        Option.option(held.remove(target)).onPresent(registry::release);
+    private void handOver(NodeId target, AcceptId attempt) {
+        held.remove(attempt);
     }
 
-    int held() {
-        return held.size();
+    /// The attempt `entry.acceptId()` of an earlier leader opened `entry`, and the manager's activation found it in the committed ledger (G43): it is
+    /// held as if asked here, with the entry's own life (G44.1a), so the clear of the target ends it by the entry's own id. An attempt already held
+    /// keeps its state.
+    @Contract
+    private void adopt(OpenDrain entry) {
+        held.computeIfAbsent(entry.acceptId(),
+                             id -> Held.held(entry.target(),
+                                             id,
+                                             entry.incarnation())
+                                       .adopted());
+    }
+
+    /// The manager activated (G44, F3; G45): the dead life of every Dead member membership holds is fed to the writer's reconciler, open entry or not, so
+    /// an entry whose target died while no leader held authority ends, and an ACCEPT of that life is refused (the writer owns the failure strategy).
+    @Contract
+    private void rederive(long stamp) {
+        writer.rederiveGone(stamp, roster::deadLives);
+    }
+
+    /// The manager deactivated (G44.2): the activation's terminal-fact retries end with its tenure.
+    @Contract
+    private void cancelRederive() {
+        writer.cancelRederive();
+    }
+
+    private Promise<Unit> answered(Held entry, Result<Unit> result) {
+        return settled(entry, result).fold(_ -> resolved(result));
+    }
+
+    private Promise<Unit> settled(Held entry, Result<Unit> result) {
+        return result.fold(cause -> failedAccept(entry, cause), _ -> kept(entry));
+    }
+
+    private Promise<Unit> failedAccept(Held entry, Cause cause) {
+        return nothingWritten(cause)
+               ? forgotten(entry)
+               : unknownOutcome(entry);
+    }
+
+    private Promise<Unit> forgotten(Held entry) {
+        held.remove(entry.attempt(), entry);
+
+        return Promise.unitPromise();
+    }
+
+    private Promise<Unit> unknownOutcome(Held entry) {
+        endAfterDelay(entry);
+
+        return kept(entry);
+    }
+
+    private Promise<Unit> kept(Held entry) {
+        return entry.settle()
+               ? endNow(entry)
+               : Promise.unitPromise();
+    }
+
+    @Contract
+    private void endAfterDelay(Held entry) {
+        SharedScheduler.schedule(() -> endIfStillHeld(entry), RETRY_DELAY);
+    }
+
+    @Contract
+    private void endIfStillHeld(Held entry) {
+        if (held.get(entry.attempt()) == entry && entry.requestEnd()) {
+            endNow(entry);
+        }
+    }
+
+    @Contract
+    private void requestEnd(Held entry) {
+        if (entry.requestEnd()) {
+            endNow(entry);
+        }
+    }
+
+    /// One END of the attempt: the answer decides. Committed or decided ("nothing to end"): the attempt leaves. Not answered: it is issued
+    /// again after [#RETRY_DELAY]. Refused for a reason a re-run does not cure: the attempt leaves, logged (design-out, see the class).
+    private Promise<Unit> endNow(Held entry) {
+        return writer.end(entry.target(),
+                          EndKind.CLEARED,
+                          entry.attempt(),
+                          entry.life())
+                     .onSuccess(_ -> held.remove(entry.attempt(),
+                                                 entry))
+                     .onFailure(cause -> afterFailedEnd(entry, cause));
+    }
+
+    @Contract
+    private void afterFailedEnd(Held entry, Cause cause) {
+        if (unanswered(cause)) {
+            log.warn("END of the drain of {} did not commit, it is issued again: {}", entry.target(), cause.message());
+            SharedScheduler.schedule(() -> endAgain(entry), RETRY_DELAY);
+        } else {
+            log.warn("END of the drain of {} was refused, the entry is left to its own end: {}",
+                     entry.target(),
+                     cause.message());
+            held.remove(entry.attempt(), entry);
+        }
+    }
+
+    @Contract
+    private void endAgain(Held entry) {
+        if (held.get(entry.attempt()) == entry) {
+            endNow(entry);
+        }
+    }
+
+    /// The ledger wrote nothing for the ACCEPT: the transition function refused it, or the writer refused it before a commit, or every commit lost
+    /// its compare-and-set. Any other failure (an `ApplyTimeout`, no result under the transaction's id, a failed seam) leaves the outcome unknown.
+    private static boolean nothingWritten(Cause cause) {
+        return cause instanceof Refusal || cause instanceof DrainLedgerWriter.Failure && !(cause instanceof DrainLedgerWriter.Failure.NoResult);
+    }
+
+    /// An END the ledger did not answer, as opposed to refused: the same END may be answered later.
+    private static boolean unanswered(Cause cause) {
+        return cause instanceof DrainLedgerWriter.Failure.Contended || cause instanceof DrainLedgerWriter.Failure.NoResult || !(cause instanceof DrainLedgerWriter.Failure || cause instanceof Refusal);
     }
 }

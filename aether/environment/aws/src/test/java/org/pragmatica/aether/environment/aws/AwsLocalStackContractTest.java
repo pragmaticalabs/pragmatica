@@ -5,6 +5,7 @@
 package org.pragmatica.aether.environment.aws;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,10 +18,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import org.pragmatica.testing.DockerRequirement;
+import org.pragmatica.testing.PollUntil;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.InstanceId;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
@@ -36,6 +39,7 @@ import org.pragmatica.cloud.aws.AwsError;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
@@ -83,6 +87,9 @@ class AwsLocalStackContractTest {
     private static final String INSTANCE_SIZE = "t3.micro";
     private static final String FALLBACK_AMI = "ami-1234567890abcdef0";
     private static final int STARTUP_ATTEMPTS = 3;
+    private static final Duration GONE_DEADLINE = Duration.ofSeconds(60);
+    private static final Duration GONE_INTERVAL = Duration.ofSeconds(1);
+    private static final String NEVER_CREATED_ID = "i-0fedcba9876543210";
     private static final TimeSpan TEST_AWAIT = timeSpan(90).seconds();
 
     private static LocalStackContainer localstack;
@@ -157,6 +164,28 @@ class AwsLocalStackContractTest {
             assertThat(observed.nodeId().or("")).isEqualTo("node-core");
 
             terminateQuietly(id);
+        }
+
+        /// #3413 P8c hop 2: what LocalStack answers for a well-formed id that was never created reaches the
+        /// provider as `InstanceNotFound`. The Found(running) control is the test above.
+        /// [unverified: LocalStack 3.8's answer for an unknown id; real EC2 answers HTTP 400
+        /// `InvalidInstanceID.NotFound` per its documentation, itself unverified here.] If this arm is red,
+        /// hop 2 is not claimed for AWS and its hold stays open (r5:465).
+        @Test
+        @Timeout(120)
+        void instanceStatus_wellFormedIdNeverCreated_reportsInstanceNotFound() {
+            var result = computeProvider().instanceStatus(new InstanceId(NEVER_CREATED_ID)).await(TEST_AWAIT);
+
+            assertThat(isInstanceNotFound(result, NEVER_CREATED_ID)).as("instanceStatus of a never-created id: %s", result).isTrue();
+        }
+
+        @Test
+        @Timeout(150)
+        void instanceStatus_afterTerminate_readsTerminatedOrInstanceNotFound() {
+            var id = provisionCore("compute-gone").id().value();
+
+            awaitSuccess(computeProvider().terminate(new InstanceId(id)));
+            awaitGone(id).assertMet("instanceStatus of " + id + " reads TERMINATED or InstanceNotFound after terminate");
         }
 
         @Test
@@ -602,6 +631,26 @@ class AwsLocalStackContractTest {
         return promise.await(TEST_AWAIT)
                       .onFailure(AwsLocalStackContractTest::failOnCause)
                       .unwrap();
+    }
+
+    private static boolean isInstanceNotFound(Result<InstanceInfo> result, String id) {
+        return result.fold(cause -> isInstanceNotFound(cause, id), info -> false);
+    }
+
+    private static boolean isInstanceNotFound(Cause cause, String id) {
+        return cause instanceof EnvironmentError.InstanceNotFound notFound && id.equals(notFound.instanceId().value());
+    }
+
+    /// Polls `instanceStatus` until the instance reads TERMINATED or `InstanceNotFound`, or the deadline passes.
+    private static PollUntil.Report<Result<InstanceInfo>> awaitGone(String id) {
+        return PollUntil.pollUntil(() -> computeProvider().instanceStatus(new InstanceId(id)).await(TEST_AWAIT),
+                                   result -> isGone(result, id),
+                                   GONE_DEADLINE,
+                                   GONE_INTERVAL);
+    }
+
+    private static boolean isGone(Result<InstanceInfo> result, String id) {
+        return result.fold(cause -> isInstanceNotFound(cause, id), info -> info.status() == InstanceStatus.TERMINATED);
     }
 
     private static void failOnCause(Cause cause) {

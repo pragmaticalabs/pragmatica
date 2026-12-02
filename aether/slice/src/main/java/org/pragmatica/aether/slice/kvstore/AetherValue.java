@@ -33,9 +33,15 @@ import org.pragmatica.aether.slice.generation.CursorScope;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DeadLife;
+import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.EndedAttempt;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.EpochBearing;
 import org.pragmatica.cluster.state.kvstore.GrowOnlyMergeable;
 import org.pragmatica.cluster.state.kvstore.HolderBound;
@@ -44,6 +50,7 @@ import org.pragmatica.cluster.state.kvstore.OwnerFenced;
 import org.pragmatica.cluster.state.kvstore.ScopedMonotonic;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorized;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthority;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
@@ -1799,6 +1806,228 @@ public sealed interface AetherValue {
     /// refusal reads the writer from here). [LeaderAuthorized]: the only writer is the lineage mint's `LeaderTransaction`, which expects the
     /// incarnation key and this key both absent, so either both commit or neither does.
     record DeploymentEngineValue(DeploymentEngine engine, NodeId mintedBy, long mintedAt) implements AetherValue, LeaderAuthorized {}
+
+    /// #3413: the ONE drain ledger of the cluster, under [AetherKey.DrainLedgerKey]. `queue` is the open drains in drain order (the head is
+    /// `queue.getFirst()`); `ends` records the entries that left it, and nothing else. The refusal facts are values of their own, independent
+    /// of any entry and of `ends` (#3413 G44): `endedAttempts` (G40) holds every attempt an END named while no entry carried it, so a late ACCEPT of
+    /// that attempt is refused, and `deadLives` holds the highest dead life of a node, so an ACCEPT of that life or an earlier one is refused.
+    /// The two are bounded (#3413 G44.1, G44.1a): `deadLives` only grows and is NEVER dropped (one per target, so its size is bounded by the node
+    /// identities ever admitted; no fact removes an identity), and an `endedAttempts` marker carries the life its ACCEPT named and leaves in the step
+    /// that raises the target's dead life to that life or above, because that dead life refuses everything the marker refused. A `List`, never a map: the order is part of the value and travels in its
+    /// encoding. [LeaderAuthorized]: a bare `Put` over a committed ledger is dropped and a bare `Remove` refused, so only a leader transaction
+    /// writes it (the key's own marker closes the same gap while no ledger exists).
+    ///
+    /// INV-L2, enforced by the compact constructor so that no writer and no decoding replica can hold a ledger that breaks it: a target is named
+    /// at most once in `queue`, at most once in `ends`, at most once in `deadLives`, an attempt (target, acceptId) at most once in `endedAttempts`, and only the head may be `started`. The constructor throws on a violation (a construction
+    /// invariant of a value type, ruled in the #3413 design): the one transition function checks before it constructs, so it never triggers it.
+    record DrainLedger(List<OpenDrain> queue,
+                       List<DrainEnd> ends,
+                       List<EndedAttempt> endedAttempts,
+                       List<DeadLife> deadLives) implements AetherValue, LeaderAuthorized, TransitionFenced {
+        @SuppressWarnings("JBCT-EX-01") public DrainLedger {
+            queue = List.copyOf(queue);
+            ends = List.copyOf(ends);
+            endedAttempts = List.copyOf(endedAttempts);
+            deadLives = List.copyOf(deadLives);
+            requireAtMostOnce(queue.stream().map(OpenDrain::target).toList(),
+                              "queue");
+            requireAtMostOnce(ends.stream().map(DrainEnd::target).toList(),
+                              "ends");
+            requireAtMostOnce(endedAttempts.stream().map(marker -> List.of(marker.target(), marker.acceptId())).toList(),
+                              "endedAttempts");
+            requireAtMostOnce(deadLives.stream().map(DeadLife::target).toList(),
+                              "deadLives");
+            if (queue.stream().skip(1).anyMatch(OpenDrain::started)) {
+                throw new IllegalArgumentException("only the head of the drain queue may be started");
+            }
+        }
+
+        /// A ledger that carries no refusal fact (no ended attempt, no dead life).
+        public static DrainLedger drainLedger(List<OpenDrain> queue, List<DrainEnd> ends) {
+            return new DrainLedger(queue, ends, List.of(), List.of());
+        }
+
+        /// A ledger that carries no dead life.
+        public static DrainLedger drainLedger(List<OpenDrain> queue,
+                                              List<DrainEnd> ends,
+                                              List<EndedAttempt> endedAttempts) {
+            return new DrainLedger(queue, ends, endedAttempts, List.of());
+        }
+
+        public static DrainLedger drainLedger(List<OpenDrain> queue,
+                                              List<DrainEnd> ends,
+                                              List<EndedAttempt> endedAttempts,
+                                              List<DeadLife> deadLives) {
+            return new DrainLedger(queue, ends, endedAttempts, deadLives);
+        }
+
+        public static Result<DrainLedgerTransitions.Transition> apply(Option<DrainLedger> expected,
+                                                                      DrainLedgerTransitions.Input input) {
+            return DrainLedgerTransitions.apply(expected, input);
+        }
+
+        /// #3413 P5c, G36: the ledger a first write steps from.
+        private static final DrainLedger EMPTY = new DrainLedger(List.of(), List.of(), List.of(), List.of());
+
+        /// #3413 P5c, G36: [#admits] over the committed ledger, or over the empty one when none is committed. A committed value of another
+        /// type cannot sit under the ledger's key (the key is typed to it), so it is read as no ledger.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return admits(committed.filter(DrainLedger.class::isInstance).map(DrainLedger.class::cast).or(EMPTY));
+        }
+
+        /// #3413 P5c, G36: the ONE admission function. This ledger N is a legal step from `previous` P (the empty ledger for a first write) iff
+        /// (1) every entry of P, by identity (target, acceptId, life), either stays in N's queue without losing `started`, or has left and has a
+        /// new end naming that identity (INV-L2 admits at most one per target) whose (started, cause, authorized) is a row of [DrainEndTable#ADMISSIBLE]; (2) no end of P is
+        /// removed or changed, except that a target's new end replaces its earlier one (INV-L2 allows one end per target); (3) every new end
+        /// closes an entry of P that has left and names a life at or above that entry's (G41.1: an end, a terminal fact included, is about ONE life
+        /// of the node, (target, incarnation), and ends only an entry opened against that life or an earlier one). A first write therefore carries no ends. (4) (G40) the ended-attempt markers added by the step name
+        /// no entry of P; (5) (G44, G44.1, G44.1a) a refusal fact leaves only when a fact that stays refuses everything it refused: every dead life of P is
+        /// in N or raised (the highest dead life of a node, independent of any entry and of `ends`, never dropped), and every ended attempt of P is in N or
+        /// subsumed by N's dead life of its target (`life` at or below it); (6) (G44) every entry of N is admissible against N's own
+        /// refusal facts ([#admitsEntry]: its life above the node's highest dead life, its attempt not ended), which judges every ACCEPT and every entry write
+        /// by the same two predicates the ACCEPT's refusal reads; and a step that adds a marker leaves `ends` untouched, so the marker is never an end.
+        public boolean admits(DrainLedger previous) {
+            var added = ends.stream().filter(end -> !previous.ends.contains(end)).toList();
+            var marked = endedAttempts.stream().filter(marker -> !previous.endedAttempts.contains(marker)).toList();
+
+            return previous.queue.stream()
+                                 .allMatch(entry -> stepsLegally(entry, added))
+                   && previous.ends.stream()
+                                   .allMatch(end -> keepsOrReplaces(end, added))
+                   && added.stream()
+                           .allMatch(end -> closesLeaver(end, previous))
+                   && marked.stream()
+                            .allMatch(marker -> namesNoEntry(marker, previous))
+                   && previous.endedAttempts.stream()
+                                            .allMatch(this::keepsOrSubsumes)
+                   && previous.deadLives.stream()
+                                        .allMatch(this::keepsOrRaises)
+                   && queue.stream()
+                           .allMatch(this::admitsEntry)
+                   && (marked.isEmpty() || ends.equals(previous.ends));
+        }
+
+        /// #3413 G44: an ACCEPT for `life` of `target` is refused TargetGone iff the node's highest dead life is at or above it (the life 0 is the unknown
+        /// one, at or below every dead life).
+        public boolean deadAt(NodeId target, long life) {
+            return deadLives.stream()
+                            .anyMatch(dead -> dead.target()
+                                                  .equals(target) && life <= dead.incarnation());
+        }
+
+        /// #3413 G44: an ACCEPT of attempt `acceptId` for `target` is refused AttemptEnded iff an END named that attempt while no entry carried it.
+        public boolean endedAttempt(NodeId target, AcceptId acceptId) {
+            return endedAttempts.stream()
+                                .anyMatch(marker -> marker.target()
+                                                          .equals(target) && marker.acceptId()
+                                                                                   .equals(acceptId));
+        }
+
+        /// #3413 G44: an entry stands against the refusal facts of this ledger iff its life is above its node's highest dead life and its attempt
+        /// was not ended.
+        private boolean admitsEntry(OpenDrain entry) {
+            return ! deadAt(entry.target(), entry.incarnation()) && !endedAttempt(entry.target(), entry.acceptId());
+        }
+
+        /// #3413 G44.1: an ended attempt of P stays in N, or N's dead life of its target is at or above the life the attempt's ACCEPT named
+        /// (that dead life refuses every ACCEPT the marker refused, so the marker may leave).
+        private boolean keepsOrSubsumes(EndedAttempt marker) {
+            return endedAttempts.contains(marker) || deadAt(marker.target(), marker.life());
+        }
+
+        private boolean keepsOrRaises(DeadLife dead) {
+            return deadLives.stream()
+                            .anyMatch(held -> held.target()
+                                                  .equals(dead.target()) && held.incarnation() >= dead.incarnation());
+        }
+
+        private static boolean namesNoEntry(EndedAttempt marker, DrainLedger previous) {
+            return ! carries(previous.queue, marker);
+        }
+
+        private static boolean carries(List<OpenDrain> entries, EndedAttempt marker) {
+            return entries.stream()
+                          .anyMatch(entry -> entry.target()
+                                                  .equals(marker.target()) && entry.acceptId()
+                                                                                   .equals(marker.acceptId()));
+        }
+
+        private boolean stepsLegally(OpenDrain entry, List<DrainEnd> added) {
+            return holds(entry)
+                   ? !unstarts(entry)
+                   : endedLegally(entry, added);
+        }
+
+        private boolean holds(OpenDrain entry) {
+            return queue.stream()
+                        .anyMatch(held -> sameEntry(held, entry));
+        }
+
+        private boolean unstarts(OpenDrain entry) {
+            return entry.started()
+                   && queue.stream()
+                           .anyMatch(held -> sameEntry(held, entry) && !held.started());
+        }
+
+        private static boolean endedLegally(OpenDrain entry, List<DrainEnd> added) {
+            return added.stream()
+                        .anyMatch(end -> names(end, entry) && DrainEndTable.ADMISSIBLE.contains(DrainEndTable.Step.step(entry.started(),
+                                                                                                                        end.cause(),
+                                                                                                                        end.authorized())));
+        }
+
+        private boolean keepsOrReplaces(DrainEnd end, List<DrainEnd> added) {
+            return ends.contains(end) || added.stream()
+                                              .anyMatch(next -> next.target()
+                                                                    .equals(end.target()));
+        }
+
+        private boolean closesLeaver(DrainEnd end, DrainLedger previous) {
+            return previous.queue.stream()
+                                 .anyMatch(entry -> names(end, entry)
+                                                    && !holds(entry)
+                                                    && end.incarnation() >= entry.incarnation());
+        }
+
+        /// An entry's identity is (target, acceptId, life) (G41.1: one key, (node, life), for every drain record): a life rewritten under the same
+        /// attempt is another entry, so it has to be ended and opened, each judged.
+        private static boolean sameEntry(OpenDrain left, OpenDrain right) {
+            return left.target()
+                       .equals(right.target())
+                   && left.acceptId()
+                          .equals(right.acceptId())
+                   && left.incarnation() == right.incarnation();
+        }
+
+        private static boolean names(DrainEnd end, OpenDrain entry) {
+            return end.target()
+                      .equals(entry.target()) && end.acceptId()
+                                                    .equals(entry.acceptId());
+        }
+
+        /// #3413 P5c, G32: a ledger with an open entry is not removable, because every open entry would leave without an end.
+        @Override
+        public boolean admitsRemoval() {
+            return queue.isEmpty();
+        }
+
+        /// The ONE builder of a ledger mutation (G24.1): the commit of `next` over `expected` (absent when no ledger is committed), keyed on
+        /// [AetherKey.DrainLedgerKey]. The writer takes its commit from here and never constructs a `Mutation` on the ledger key itself.
+        public static KVCommand.Mutation<AetherKey, AetherValue> commitMutation(Option<DrainLedger> expected,
+                                                                                DrainLedger next) {
+            return new KVCommand.Mutation<>(AetherKey.DrainLedgerKey.INSTANCE,
+                                            expected.map(AetherValue.class::cast),
+                                            Option.<AetherValue> some(next));
+        }
+
+        @SuppressWarnings("JBCT-EX-01")
+        private static void requireAtMostOnce(List<?> keys, String where) {
+            if (new HashSet<>(keys).size() != keys.size()) {
+                throw new IllegalArgumentException("a drain ledger names a key at most once in " + where);
+            }
+        }
+    }
 
     /// The cluster's lineage and incarnation, under [AetherKey.ClusterIncarnationKey] (#1529 part 1).
     /// `lineageId` names the cluster's history across cold restarts; `incarnation` counts those restarts

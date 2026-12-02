@@ -1616,6 +1616,11 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     }
 
     @Override
+    public org.pragmatica.lang.Result<String> providerKindOf(SourceName source) {
+        return delegate.providerKindOf(source);
+    }
+
+    @Override
     public boolean isCloudManaged() {
         return delegate.isCloudManaged();
     }

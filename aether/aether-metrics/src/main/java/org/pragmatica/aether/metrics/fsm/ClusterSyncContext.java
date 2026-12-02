@@ -20,6 +20,12 @@ import java.util.function.Predicate;
 
 import org.pragmatica.lang.Unit;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
+import org.pragmatica.aether.metrics.DrainViewStamp;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.cluster.state.kvstore.KVStore.RevisionedSnapshot;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.DrainViewHolder;
 import org.pragmatica.aether.worker.metrics.CommunityMetricsSnapshot;
 import org.pragmatica.aether.worker.metrics.SourceMetricsBatch;
 import org.pragmatica.aether.metrics.PeriodicObservationConfig;
@@ -78,6 +84,15 @@ public final class ClusterSyncContext {
     /// scheduler construction (`ClusterSyncScheduler.setDrainTargets`) once the
     /// `DrainCommandRegistry` exists, without a constructor-signature change to the wiring path.
     private final AtomicReference<Supplier<Set<NodeId>>> drainTargets = new AtomicReference<>(Set::of);
+
+    /// #3413 P10b — the leader's view of the drain ledger on the wire, beside `drainNodes` until P10c deletes it.
+    /// `ledgerSnapshot` reads the node's store (the drain ledger key and the labelled revision) and `drainViewHolder` is the node's one
+    /// holder, shared with the collector. `broadcastPing` stamps ONE view per broadcast, only on the leader and only from an
+    /// exact snapshot (INV-L4, [DrainViewStamp]), offers it to the leader's own holder (the leader never receives its own ping)
+    /// and carries it on every authority ping. Defaults: a snapshot that is never exact, so no view is stamped until the assembly wires one.
+    private final AtomicReference<Supplier<RevisionedSnapshot<AetherKey, AetherValue>>> ledgerSnapshot = new AtomicReference<>(ClusterSyncContext::neverExact);
+
+    private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
 
     /// Provisioning-stickiness fix — leader-local supplier of the GLOBAL set of node ids the leader
     /// currently tracks as IN-FLIGHT provisioning (dispatched-but-not-yet-joined replacements).
@@ -411,15 +426,40 @@ public final class ClusterSyncContext {
                                 ? Map.of(self, observations.get(self))
                                 : Map.<NodeId, MetricObservation> of();
         var directory = leaderDirectory(currentEpoch);
-        var localPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader());
+        var view = stampedView();
+        var targets = drainTargets.get().get();
+
+        offerOwnDrainSet(targets);
+        var localPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), Option.none());
+        var targetPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), view);
         var corePings = new ArrayList<ClusterSyncPing>();
 
         for (var index = 0; index < batches.size(); index++) {
-            corePings.add(buildMetricsPing(batches.get(index), currentEpoch, rabiaTerm, true, index == 0 && isLeader()));
+            corePings.add(buildMetricsPing(batches.get(index),
+                                           currentEpoch,
+                                           rabiaTerm,
+                                           true,
+                                           index == 0 && isLeader(),
+                                           view));
         }
 
-        pingRecipients().forEach(peer -> sendScopedPings(peer, corePings, localPing, directory));
+        pingRecipients().forEach(peer -> sendScopedPings(peer,
+                                                         corePings,
+                                                         localPingFor(peer, targets, localPing, targetPing),
+                                                         directory));
         publishSourceMetrics();
+    }
+
+    /// The view is attached per recipient (G34 m2): a non-core recipient receives it only as a drain target, so a governor that is not a
+    /// target gets the ping without it. A core recipient is served from `corePings` and always receives it. `targets` is the broadcast's
+    /// own snapshot of the leader-local set (not the ping's `drainNodes`, which P10c deletes).
+    private static ClusterSyncPing localPingFor(NodeId peer,
+                                                Set<NodeId> targets,
+                                                ClusterSyncPing localPing,
+                                                ClusterSyncPing targetPing) {
+        return targets.contains(peer)
+               ? targetPing
+               : localPing;
     }
 
     /// The directory the leader attaches to its authority pings: produced here, and held by this node under the same acceptance rule as a
@@ -467,7 +507,8 @@ public final class ClusterSyncContext {
                                              Epoch epoch,
                                              long rabiaTerm,
                                              boolean coreRecipient,
-                                             boolean carriesAuthority) {
+                                             boolean carriesAuthority,
+                                             Option<DrainView> view) {
         return new ClusterSyncPing(self,
                                    observations,
                                    rabiaTerm,
@@ -489,7 +530,31 @@ public final class ClusterSyncContext {
                                    false,
                                    carriesAuthority,
                                    collector.heldDirectoryVersion(),
-                                   Option.none());
+                                   Option.none(),
+                                   carriesAuthority
+                                   ? view
+                                   : Option.none());
+    }
+
+    /// The leader's stamp for this broadcast: the view of the store's exact snapshot, offered to the leader's own holder through the
+    /// same `offer` a follower's ping handler uses. None on a non-leader and on a store that is not exact (INV-L4).
+    private Option<DrainView> stampedView() {
+        return isLeader()
+               ? DrainViewStamp.stamp(ledgerSnapshot.get().get()).onPresent(view -> drainViewHolder.get()
+                                                                                                   .offer(view))
+               : Option.none();
+    }
+
+    /// The leader never receives its own ping, so its collector's drain-set observer is fed here: the same global set the broadcast
+    /// carries, offered on the path the receivers use (G34 m1, the feed the deleted `leaderOnlyDrainRecordTick` provided). A non-leader offers nothing.
+    private void offerOwnDrainSet(Set<NodeId> targets) {
+        if (isLeader()) {
+            collector.offerOwnDrainSet(targets);
+        }
+    }
+
+    private static RevisionedSnapshot<AetherKey, AetherValue> neverExact() {
+        return RevisionedSnapshot.revisionedSnapshot(DrainViewHolder.NO_REVISION, false, Map.of());
     }
 
     private List<Map<NodeId, MetricObservation>> metricBatches(Map<NodeId, MetricObservation> available) {
@@ -572,6 +637,19 @@ public final class ClusterSyncContext {
         drainTargets.set(supplier == null
                          ? Set::of
                          : supplier);
+    }
+
+    /// #3413 P10b — inject the leader's drain-view stamp inputs: the supplier of the store's labelled snapshot of the ledger
+    /// and the node's one holder. `null` for either resets it to its never-stamping default.
+    @Contract
+    public void setDrainViewStamp(Supplier<RevisionedSnapshot<AetherKey, AetherValue>> snapshot,
+                                  DrainViewHolder holder) {
+        ledgerSnapshot.set(snapshot == null
+                           ? ClusterSyncContext::neverExact
+                           : snapshot);
+        drainViewHolder.set(holder == null
+                            ? DrainViewHolder.drainViewHolder()
+                            : holder);
     }
 
     /// Provisioning-stickiness fix — inject the leader-local IN-FLIGHT provisioning supplier after

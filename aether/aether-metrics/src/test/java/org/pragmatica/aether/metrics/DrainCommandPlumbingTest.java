@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -111,6 +112,37 @@ class DrainCommandPlumbingTest {
 
             ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
             assertThat(network.sentPings).hasSize(1);
+            assertThat(network.sentPings.get(0).drainNodes()).isEmpty();
+        }
+    }
+
+    /// #3413 P10a (G11): what a NON-core peer, a worker, is sent. The leader's ping to a peer that is not a metrics recipient is
+    /// the local ping, and it carries the drain set exactly when the sender is the leader (`buildMetricsPing`'s
+    /// `carriesAuthority` is `isLeader()` there). Whether such a peer is pinged at all is the eligibility rule pinned in
+    /// `DrainSetReachTripwireTest` (aether-node). Facts: `oss/internal/s56/facts-i3413-p10a.md`, G11.
+    @Nested
+    class WorkerReach {
+        @Test
+        void broadcastPing_nonCoreRecipientFromTheLeader_carriesTheWholeDrainSetAndAuthority() {
+            var network = new RecordingNetwork();
+            var ctx = buildContext(network, () -> Set.of(PEER_A, PEER_B));
+
+            ctx.setMetricsRecipient(_ -> false);
+            ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
+            assertThat(network.sentPings).hasSize(1);
+            assertThat(network.sentPings.get(0).carriesAuthority()).isTrue();
+            assertThat(network.sentPings.get(0).drainNodes()).containsExactlyInAnyOrder(PEER_A, PEER_B);
+        }
+
+        @Test
+        void broadcastPing_nonCoreRecipientFromANonLeader_carriesNoDrainSet() {
+            var network = new RecordingNetwork();
+            var ctx = buildContext(network, () -> Set.of(PEER_A, PEER_B), () -> false);
+
+            ctx.setMetricsRecipient(_ -> false);
+            ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
+            assertThat(network.sentPings).hasSize(1);
+            assertThat(network.sentPings.get(0).carriesAuthority()).isFalse();
             assertThat(network.sentPings.get(0).drainNodes()).isEmpty();
         }
     }
@@ -287,6 +319,12 @@ class DrainCommandPlumbingTest {
     }
 
     private static ClusterSyncContext buildContext(ClusterNetwork network, Supplier<Set<NodeId>> drainTargets) {
+        return buildContext(network, drainTargets, () -> true);
+    }
+
+    static ClusterSyncContext buildContext(ClusterNetwork network,
+                                           Supplier<Set<NodeId>> drainTargets,
+                                           BooleanSupplier isLeader) {
         var ctxRef = new AtomicReference<ClusterSyncContext>();
         Function<Fsm<ClusterSyncState, ClusterFsmEvent>, ClusterSyncState> factory = fsm -> {
             var ctx = new ClusterSyncContext(fsm,
@@ -299,7 +337,7 @@ class DrainCommandPlumbingTest {
                                              () -> Epoch.epoch(0L, 1L, 0L),
                                              PeerObservationStore.peerObservationStore(),
                                              PeriodicObservationConfig.defaultConfig(),
-                                             () -> true,
+                                             isLeader,
                                              drainTargets);
 
             ctxRef.set(ctx);
@@ -337,8 +375,8 @@ class DrainCommandPlumbingTest {
 
     /// `ClusterNetwork` stub that records every outbound `ClusterSyncPing` — broadcast and unicast
     /// separately so the broadcast model can be asserted (one broadcast, zero per-peer sends).
-    private static final class RecordingNetwork implements ClusterNetwork {
-        private final CopyOnWriteArrayList<ClusterSyncPing> sentPings = new CopyOnWriteArrayList<>();
+    static final class RecordingNetwork implements ClusterNetwork {
+        final CopyOnWriteArrayList<ClusterSyncPing> sentPings = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<ClusterSyncPing> broadcastPings = new CopyOnWriteArrayList<>();
 
         @Override

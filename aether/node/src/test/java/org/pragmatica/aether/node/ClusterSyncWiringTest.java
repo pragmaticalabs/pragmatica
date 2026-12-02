@@ -45,22 +45,20 @@ class ClusterSyncWiringTest {
         assertThat(code).containsOnlyOnce("metricsScheduler.setDrainTargets(drainCommandRegistry::drainTargets);");
     }
 
+    /// #3413 P10b: ONE holder reaches both the collector (the follower's offer) and the scheduler (the leader's own stamp), and the stamp
+    /// reads the store's drain-ledger snapshot.
+    @Test
+    void assembly_sharesOneDrainViewHolderBetweenTheCollectorAndTheStamp() {
+        var code = assemblyCode();
+
+        assertThat(code).containsOnlyOnce("metricsCollector.setDrainViewHolder(drainViewHolder);");
+        assertThat(code).containsOnlyOnce("metricsScheduler.setDrainViewStamp(()->kvStore.snapshotWithRevision(key->keyinstanceofAetherKey.DrainLedgerKey),drainViewHolder);");
+    }
+
     /// The cluster deployment manager reads draining nodes from the pong fan.
     @Test
     void assembly_bindsTheDrainingNodesToTheDeploymentManagerSupplier() {
         assertThat(assemblyCode()).containsOnlyOnce("cdmDrainingNodesRef.set(()->nodesReporting(pongSignalFan,nodeReportedStateHolder,config.self(),NodeReportedState.DRAINING));");
-    }
-
-    /// The node assembly wires no held-report supplier: the pong of a production node carries none. Together with the node-state
-    /// reporter pin above (the positive control: the same text does contain the neighbouring supplier wiring), this is the
-    /// assembled-node side of `ClusterSyncHeldInertTest`. The step that wires a reporter must replace this pin.
-    @Test
-    void assembly_wiresNoHeldReportSupplier() {
-        var code = assemblyCode();
-
-        assertThat(code).contains("metricsCollector.setNodeReportedStateSupplier(");
-        assertThat(code).doesNotContain("setHeldReportSupplier");
-        assertThat(code).doesNotContain("HeldReport");
     }
 
     /// The generation counter advances once per tick on the leader.
