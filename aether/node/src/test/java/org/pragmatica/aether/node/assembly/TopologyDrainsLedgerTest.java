@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
@@ -81,7 +82,8 @@ class TopologyDrainsLedgerTest {
         var life = h.writer().lifeOf(A);
 
         assertThat(topology.request(A, attempt).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
-        assertThat(h.commit(h.ledger(), ledgerOf(openBy(WORKER_1, TOKEN, false, Origin.OPERATOR)))).as("instrument: the entry is replaced by another target's").isTrue();
+        assertThat(h.writer().end(A, EndKind.CLEARED, attempt, life).await(BOUND).isSuccess()).as("instrument: the entry is ended by the first END").isTrue();
+        assertThat(queueTargets(h.ledger())).as("instrument: the entry is gone").isEmpty();
         topology.clear(A);
 
         assertThat(life).as("instrument: a life that 0 is not").isPositive();
@@ -102,7 +104,8 @@ class TopologyDrainsLedgerTest {
 
         assertThat(h.commit(Option.none(), ledgerOf(entry))).as("instrument: the earlier leader's entry is committed").isTrue();
         topology.sink(_ -> {}).adopt(entry);
-        assertThat(h.commit(h.ledger(), ledgerOf(openBy(WORKER_1, TOKEN, false, Origin.OPERATOR)))).as("instrument: the entry is replaced by another target's").isTrue();
+        assertThat(h.writer().end(A, EndKind.CLEARED, entry.acceptId(), 4L).await(BOUND).isSuccess()).as("instrument: the entry is ended by the first END").isTrue();
+        assertThat(queueTargets(h.ledger())).as("instrument: the entry is gone").isEmpty();
         topology.clear(A);
 
         assertThat(h.ledger().unwrap().endedAttempts()).singleElement()
