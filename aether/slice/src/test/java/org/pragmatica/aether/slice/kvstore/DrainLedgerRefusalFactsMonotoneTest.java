@@ -6,6 +6,7 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
@@ -21,9 +22,11 @@ import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3413 G44 lane B1: the refusal facts (a node's highest dead life, the attempts ended for a target) are values of the ledger that only grow, and the
 /// ONE admission function judges every step and every entry against them. Each test pins one consequence the reds of
@@ -59,7 +62,9 @@ class DrainLedgerRefusalFactsMonotoneTest {
     void deadLife_staleLowerFact_doesNotLowerTheRecordedOne() {
         var dead5 = produce(Option.none(), Input.Gone.gone(A, 5L));
         var afterStale = step(Option.some(dead5), Input.Gone.gone(A, 2L));
-        assertThat(afterStale).as("a dead life at or below the recorded one changes nothing").isInstanceOf(Transition.Unchanged.class);
+
+        assertThat(afterStale).as("a dead life at or below the recorded one changes nothing")
+                  .isInstanceOf(Transition.Unchanged.class);
         assertThat(dead5.deadLives()).containsExactly(DeadLife.deadLife(A, 5L));
         assertThat(answerOf(Option.some(dead5), acceptAt(4L, fresh()))).isInstanceOf(Refusal.TargetGone.class);
     }
@@ -70,6 +75,7 @@ class DrainLedgerRefusalFactsMonotoneTest {
     void deadLife_higherFact_raisesTheRecordedOne() {
         var dead2 = produce(Option.none(), Input.Gone.gone(A, 2L));
         var dead5 = produce(Option.some(dead2), Input.Gone.gone(A, 5L));
+
         assertThat(dead5.deadLives()).containsExactly(DeadLife.deadLife(A, 5L));
         assertThat(dead5.admits(dead2)).isTrue();
         assertThat(answerOf(Option.some(dead5), acceptAt(5L, fresh()))).isInstanceOf(Refusal.TargetGone.class);
@@ -81,6 +87,7 @@ class DrainLedgerRefusalFactsMonotoneTest {
     @Test
     void deadLife_withNoEntry_isRecorded_andItsReplayIsUnchanged() {
         var dead2 = produce(Option.none(), Input.Gone.gone(A, 2L));
+
         assertThat(dead2.queue()).isEmpty();
         assertThat(dead2.deadLives()).containsExactly(DeadLife.deadLife(A, 2L));
         assertThat(dead2.admits(DrainLedger.drainLedger(List.of(), List.of()))).isTrue();
@@ -92,6 +99,7 @@ class DrainLedgerRefusalFactsMonotoneTest {
     void deadLife_withAnEntry_endsItAndRecordsTheLife() {
         var open = produce(Option.none(), acceptAt(2L, fresh()));
         var dead = produce(Option.some(open), Input.Gone.gone(A, 2L));
+
         assertThat(dead.queue()).isEmpty();
         assertThat(dead.deadLives()).containsExactly(DeadLife.deadLife(A, 2L));
         assertThat(dead.admits(open)).isTrue();
@@ -105,6 +113,7 @@ class DrainLedgerRefusalFactsMonotoneTest {
         var second = fresh();
         var marked1 = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first, 0L));
         var marked2 = produce(Option.some(marked1), Input.End.end(A, EndKind.CLEARED, second, 0L));
+
         assertThat(marked2.endedAttempts()).hasSize(2);
         assertThat(marked2.admits(marked1)).isTrue();
         assertThat(answerOf(Option.some(marked2), acceptAt(5L, first))).isInstanceOf(Refusal.AttemptEnded.class);
@@ -116,16 +125,29 @@ class DrainLedgerRefusalFactsMonotoneTest {
     @Test
     void admits_refusesAnEntryOfADeadLife() {
         var entry = OpenDrain.openDrain(A, fresh(), TOKEN, Origin.OPERATOR, false, Option.none(), 2L);
-        var next = DrainLedger.drainLedger(List.of(entry), List.of(), List.of(), List.of(DeadLife.deadLife(A, 2L)));
-        assertThat(next.admits(DrainLedger.drainLedger(List.of(), List.of()))).as("an entry of life 2 beside the dead life 2").isFalse();
+        var next = DrainLedger.drainLedger(List.of(entry),
+                                           List.of(),
+                                           List.of(),
+                                           List.of(DeadLife.deadLife(A, 2L)));
+
+        assertThat(next.admits(DrainLedger.drainLedger(List.of(),
+                                                       List.of()))).as("an entry of life 2 beside the dead life 2")
+                  .isFalse();
     }
 
     /// Control: the same entry of life 3 beside the dead life 2 is admitted.
     @Test
     void admits_acceptsAnEntryAboveTheDeadLife() {
         var entry = OpenDrain.openDrain(A, fresh(), TOKEN, Origin.OPERATOR, false, Option.none(), 3L);
-        var next = DrainLedger.drainLedger(List.of(entry), List.of(), List.of(), List.of(DeadLife.deadLife(A, 2L)));
-        assertThat(next.admits(DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(DeadLife.deadLife(A, 2L))))).isTrue();
+        var next = DrainLedger.drainLedger(List.of(entry),
+                                           List.of(),
+                                           List.of(),
+                                           List.of(DeadLife.deadLife(A, 2L)));
+
+        assertThat(next.admits(DrainLedger.drainLedger(List.of(),
+                                                       List.of(),
+                                                       List.of(),
+                                                       List.of(DeadLife.deadLife(A, 2L))))).isTrue();
     }
 
     /// `admits` judges an entry's attempt too: N opens an entry whose attempt an earlier END ended. Refused.
@@ -133,8 +155,11 @@ class DrainLedgerRefusalFactsMonotoneTest {
     void admits_refusesAnEntryOfAnEndedAttempt() {
         var ended = fresh();
         var entry = OpenDrain.openDrain(A, ended, TOKEN, Origin.MANAGER, false, Option.none(), 5L);
-        var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(EndedAttempt.endedAttempt(A, ended, 0L)));
+        var previous = DrainLedger.drainLedger(List.of(),
+                                               List.of(),
+                                               List.of(EndedAttempt.endedAttempt(A, ended, 0L)));
         var next = DrainLedger.drainLedger(List.of(entry), List.of(), previous.endedAttempts());
+
         assertThat(next.admits(previous)).isFalse();
     }
 
@@ -144,7 +169,10 @@ class DrainLedgerRefusalFactsMonotoneTest {
     void accept_ofTheSameAttemptForAnotherLife_isNotAReplay() {
         var id = fresh();
         var open = produce(Option.none(), acceptAt(3L, id));
+
         assertThat(answerOf(Option.some(open), acceptAt(4L, id))).isInstanceOf(Refusal.DuplicateOpenEntry.class);
-        assertThat(step(Option.some(open), acceptAt(3L, id))).as("the same life is the replay").isInstanceOf(Transition.Next.class);
+        assertThat(step(Option.some(open),
+                        acceptAt(3L, id))).as("the same life is the replay")
+                  .isInstanceOf(Transition.Next.class);
     }
 }

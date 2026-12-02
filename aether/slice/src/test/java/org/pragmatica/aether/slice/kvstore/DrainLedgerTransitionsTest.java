@@ -59,7 +59,8 @@ class DrainLedgerTransitionsTest {
                                    token,
                                    Origin.OPERATOR,
                                    started,
-                                   Option.none(), 0L);
+                                   Option.none(),
+                                   0L);
     }
 
     private static DrainEnd ended(NodeId target, EndCause cause) {
@@ -67,7 +68,8 @@ class DrainLedgerTransitionsTest {
                                  AcceptId.acceptId(UUID.randomUUID()),
                                  1L,
                                  cause,
-                                 false, 0L);
+                                 false,
+                                 0L);
     }
 
     private static DrainLedger ledger(List<OpenDrain> queue, List<DrainEnd> ends) {
@@ -81,7 +83,8 @@ class DrainLedgerTransitionsTest {
                                    token,
                                    origin,
                                    false,
-                                   Option.none(), 0L);
+                                   Option.none(),
+                                   0L);
     }
 
     private static DrainLedger startedAThenB() {
@@ -95,7 +98,8 @@ class DrainLedgerTransitionsTest {
                                    AcceptId.acceptId(UUID.randomUUID()),
                                    role,
                                    budget,
-                                   Floor.none(), 0L);
+                                   Floor.none(),
+                                   0L);
     }
 
     private static Input.Accept acceptOf(NodeId target, AcceptId id) {
@@ -215,7 +219,8 @@ class DrainLedgerTransitionsTest {
                                               entry.acceptId(),
                                               TargetRole.CORE,
                                               ALL_THREE,
-                                              Floor.none(), 0L);
+                                              Floor.none(),
+                                              0L);
 
         assertThat(refusedWith(run(expected, otherOrigin),
                                Refusal.DuplicateOpenEntry.class)).as("another origin")
@@ -233,7 +238,8 @@ class DrainLedgerTransitionsTest {
                                    entry.acceptId(),
                                    TargetRole.CORE,
                                    ALL_THREE,
-                                   Floor.none(), 0L);
+                                   Floor.none(),
+                                   0L);
     }
 
     @Test
@@ -457,7 +463,8 @@ class DrainLedgerTransitionsTest {
                   .isTrue();
         assertThat(nextOf(run(nextOf(first),
                               Input.End.end(C, EndKind.CLEARED, other, 0L))).endedAttempts()).as("another id is held beside the marker (G44: no step replaces one)")
-                  .containsExactly(EndedAttempt.endedAttempt(C, id, 0L), EndedAttempt.endedAttempt(C, other, 0L));
+                  .containsExactly(EndedAttempt.endedAttempt(C, id, 0L),
+                                   EndedAttempt.endedAttempt(C, other, 0L));
     }
 
     /// G39.2a: an END naming the attempt of the target's open entry is not "nothing to end": a started entry stays (E1, E4, E5 only), and no
@@ -469,7 +476,8 @@ class DrainLedgerTransitionsTest {
         assertThat(isUnchanged(run(expected,
                                    Input.End.end(A,
                                                  EndKind.DEAD,
-                                                 expected.queue().getFirst().acceptId(), 0L)))).isTrue();
+                                                 expected.queue().getFirst().acceptId(),
+                                                 0L)))).isTrue();
     }
 
     /// G39.2a, G40: an ACCEPT whose AcceptId the target's marker names is refused inside the step; another id is accepted.
@@ -498,7 +506,8 @@ class DrainLedgerTransitionsTest {
         var marked = nextOf(run(settled,
                                 Input.End.end(A,
                                               EndKind.CLEARED,
-                                              AcceptId.acceptId(UUID.randomUUID()), 0L)));
+                                              AcceptId.acceptId(UUID.randomUUID()),
+                                              0L)));
 
         assertThat(marked.ends()).as("ends unchanged by the marker step").isEqualTo(settled.ends());
         assertThat(DrainView.drainView(1L,

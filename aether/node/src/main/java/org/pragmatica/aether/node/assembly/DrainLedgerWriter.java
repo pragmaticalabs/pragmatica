@@ -253,8 +253,9 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     @Contract
     private void commitGone(DeadKey key, long stamp) {
-        gone(key.target(), key.life()).onSuccess(_ -> rederiving.done(key, stamp))
-                                      .onFailure(cause -> goneRetried(key, stamp, cause));
+        gone(key.target(),
+             key.life()).onSuccess(_ -> rederiving.done(key, stamp))
+            .onFailure(cause -> goneRetried(key, stamp, cause));
     }
 
     @Contract

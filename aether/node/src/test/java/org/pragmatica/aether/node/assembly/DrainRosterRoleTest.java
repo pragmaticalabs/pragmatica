@@ -8,8 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -27,8 +25,11 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Serializer;
 
 import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3413 P11a B7: the role rule the operator route used to apply itself and the ledger's ACCEPT now carries (G30 F4), pinned where it lives:
 /// a voter is a CORE whatever its label says; otherwise the committed activation role, then the descriptor's role, names a WORKER when it is
@@ -52,10 +53,12 @@ class DrainRosterRoleTest {
 
         router.quiesce();
 
-        return new KVStore<>(router, new Serializer() {
-            @Override
-            public <T> void write(ByteBuf byteBuf, T object) {}
-        }, null);
+        return new KVStore<>(router,
+                             new Serializer() {
+                                 @Override
+                                 public <T> void write(ByteBuf byteBuf, T object) {}
+                             },
+                             null);
     }
 
     private DrainRoster roster() {
@@ -64,31 +67,31 @@ class DrainRosterRoleTest {
 
     private void labelled(NodeId node, String role) {
         fsm.onSwimHealthy(node, 1L);
-        fsm.onMemberDescriptor(NodeInfo.nodeInfo(node, NodeAddress.nodeAddress("host-x", 6000).unwrap(), Map.of(NodeInfo.LABEL_ROLE, role)));
+        fsm.onMemberDescriptor(NodeInfo.nodeInfo(node,
+                                                 NodeAddress.nodeAddress("host-x", 6000).unwrap(),
+                                                 Map.of(NodeInfo.LABEL_ROLE, role)));
     }
 
     private void directed(NodeId node, String role) {
         store.process(store.createBatch(List.of(new KVCommand.Put<AetherKey, AetherValue>(ActivationDirectiveKey.activationDirectiveKey(node),
-                                                                                            new ActivationDirectiveValue(role, "", "")))));
+                                                                                          new ActivationDirectiveValue(role,
+                                                                                                                       "",
+                                                                                                                       "")))));
     }
 
     @Test
     void roleOf_aSpotDescriptor_isAWorker_andACoreDescriptorIsACore() {
         labelled(OTHER, "spot");
-
         assertThat(roster().roleOf(OTHER)).isEqualTo(TargetRole.WORKER);
-
         var core = NodeId.nodeId("node-8").unwrap();
 
         labelled(core, "core");
-
         assertThat(roster().roleOf(core)).isEqualTo(TargetRole.CORE);
     }
 
     @Test
     void roleOf_aWorkerDescriptor_isAWorker_andNoDescriptorIsACore() {
         labelled(OTHER, "worker");
-
         assertThat(roster().roleOf(OTHER)).isEqualTo(TargetRole.WORKER);
         assertThat(roster().roleOf(NodeId.nodeId("node-7").unwrap())).isEqualTo(TargetRole.CORE);
     }
@@ -103,20 +106,17 @@ class DrainRosterRoleTest {
         labelled(OTHER, "Worker");
         labelled(spot, "SPOT");
         labelled(core, "CORE");
-
         assertThat(roster().roleOf(OTHER)).isEqualTo(TargetRole.WORKER);
         assertThat(roster().roleOf(spot)).isEqualTo(TargetRole.WORKER);
-        assertThat(roster().roleOf(core)).as("control: a non-worker label in any case stays a CORE").isEqualTo(TargetRole.CORE);
+        assertThat(roster().roleOf(core)).as("control: a non-worker label in any case stays a CORE")
+                  .isEqualTo(TargetRole.CORE);
     }
 
     @Test
     void roleOf_anInstalledVoter_isACore_whateverItsLabelSays() {
         labelled(VOTER, "spot");
-
         assertThat(roster().roleOf(VOTER)).isEqualTo(TargetRole.CORE);
-
         voters = Set.of();
-
         assertThat(roster().roleOf(VOTER)).as("the same node, no longer a voter").isEqualTo(TargetRole.WORKER);
     }
 
@@ -124,7 +124,6 @@ class DrainRosterRoleTest {
     void roleOf_theCommittedActivationRole_winsOverTheDescriptor() {
         labelled(OTHER, "core");
         directed(OTHER, "worker");
-
         assertThat(roster().roleOf(OTHER)).isEqualTo(TargetRole.WORKER);
     }
 
@@ -139,8 +138,10 @@ class DrainRosterRoleTest {
         labelled(core, "core");
         assertThat(fsm.coreCountedMembers()).as("instrument: the worker is not a core member").doesNotContain(worker);
         assertThat(fsm.countedMembers()).as("instrument: the worker is a counted member").contains(worker, core);
-
-        var floor = DrainRoster.drainRoster(() -> voters, () -> Option.some(fsm), store, () -> Option.some((SliceRowSource) (_, _) -> {}))
+        var floor = DrainRoster.drainRoster(() -> voters,
+                                            () -> Option.some(fsm),
+                                            store,
+                                            () -> Option.some((SliceRowSource)(_, _) -> {}))
                                .floorFor(worker);
 
         assertThat(floor.counted()).as("the floor's capacity is the counted members").contains(worker, core);
@@ -157,16 +158,15 @@ class DrainRosterRoleTest {
         labelled(core, "core");
         assertThat(fsm.countedMembers()).as("instrument: the worker is a counted member").contains(worker, core);
         assertThat(fsm.coreCountedMembers()).as("instrument: the worker is not a core member").doesNotContain(worker);
-
-        assertThat(roster().budget().counted()).as("the budget's capacity is the core members only").contains(core).doesNotContain(worker);
+        assertThat(roster().budget().counted()).as("the budget's capacity is the core members only")
+                  .contains(core)
+                  .doesNotContain(worker);
     }
 
     @Test
     void budget_carriesTheInstalledVotersAsRead_soNoVotersIsAnEmptyElectorate() {
         assertThat(roster().budget().voters()).containsExactly(VOTER);
-
         voters = Set.of();
-
         assertThat(roster().budget().voters()).isEmpty();
     }
 }

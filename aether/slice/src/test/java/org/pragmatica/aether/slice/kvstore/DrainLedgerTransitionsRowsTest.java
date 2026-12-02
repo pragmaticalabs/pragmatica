@@ -68,7 +68,8 @@ class DrainLedgerTransitionsRowsTest {
                                    token,
                                    Origin.OPERATOR,
                                    started,
-                                   reported, 0L);
+                                   reported,
+                                   0L);
     }
 
     private static OpenDrain unstarted(NodeId target, long token) {
@@ -288,10 +289,11 @@ class DrainLedgerTransitionsRowsTest {
                                         AcceptId.acceptId(UUID.randomUUID()),
                                         TargetRole.CORE,
                                         ROOMY,
-                                        Floor.none(), 0L);
-
+                                        Floor.none(),
+                                        0L);
         // G37: an ACCEPT against another process's started entry is refused (never answered success); it changes nothing
-        assertThat(run(startedAThenB(), stale).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance, _ -> false)).isTrue();
+        assertThat(run(startedAThenB(), stale).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance,
+                                                    _ -> false)).isTrue();
         var control = nextOf(run(ledger(unstarted(A, T1), unstarted(B, T2)), stale));
 
         assertThat(endOf(control, A).cause()).isEqualTo(EndCause.SUPERSEDED);
@@ -332,7 +334,8 @@ class DrainLedgerTransitionsRowsTest {
                                    token,
                                    origin,
                                    false,
-                                   Option.none(), 0L);
+                                   Option.none(),
+                                   0L);
     }
 
     @Test
@@ -347,7 +350,11 @@ class DrainLedgerTransitionsRowsTest {
         var entry = unstartedBy(A, T1, Origin.MANAGER);
         var expected = ledger(entry);
 
-        assertEnded(nextOf(run(expected, Input.End.end(A, EndKind.CLEARED, entry.acceptId(), 0L))), A, EndCause.CANCELLED, false);
+        assertEnded(nextOf(run(expected,
+                               Input.End.end(A, EndKind.CLEARED, entry.acceptId(), 0L))),
+                    A,
+                    EndCause.CANCELLED,
+                    false);
     }
 
     /// G35 E1: an end names the attempt it ends; the manager's entry another attempt opened stays.
@@ -355,9 +362,7 @@ class DrainLedgerTransitionsRowsTest {
     void g35_clearedNamingAnotherAttempt_leavesTheManagersUnstartedEntryOpen() {
         var expected = ledger(unstartedBy(A, T1, Origin.MANAGER));
         var another = AcceptId.acceptId(UUID.randomUUID());
-
         var result = run(expected, Input.End.end(A, EndKind.CLEARED, another, 0L));
-
         // G39.2a: the END of another attempt finds nothing to end and records an end naming that attempt; the manager's entry stays queued
         assertThat(queueTargets(nextOf(result))).containsExactly(A);
         assertThat(nextOf(result).queue()).isEqualTo(expected.queue());
@@ -445,7 +450,6 @@ class DrainLedgerTransitionsRowsTest {
     void aStartedCoreEntry_leavesOnlyThroughE1E4E5_andNoOtherInputKindMovesIt() {
         var expected = startedAThenB();
         var inert = new ArrayList<Input>();
-
         // G37: an ACCEPT against the started entry is refused (never answered success), so it moves nothing either
         assertThat(run(expected,
                        Input.Accept.accept(A,
@@ -454,8 +458,9 @@ class DrainLedgerTransitionsRowsTest {
                                            AcceptId.acceptId(UUID.randomUUID()),
                                            TargetRole.CORE,
                                            ROOMY,
-                                           Floor.none(), 0L)).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance,
-                                                               _ -> false)).isTrue();
+                                           Floor.none(),
+                                           0L)).fold(DrainLedgerTransitions.Refusal.DuplicateOpenEntry.class::isInstance,
+                                                     _ -> false)).isTrue();
         inert.add(authorize(A, T1));
         inert.add(Input.TokenRetired.tokenRetired(A, T1));
         inert.add(Input.NewProcess.newProcess(A, T0));
@@ -490,7 +495,8 @@ class DrainLedgerTransitionsRowsTest {
                                           AcceptId.acceptId(UUID.randomUUID()),
                                           role,
                                           ROOMY,
-                                          Floor.none(), 0L);
+                                          Floor.none(),
+                                          0L);
             case 1, 2 -> Input.Authorize.authorize(target,
                                                    token,
                                                    random.nextInt(5) == 0,

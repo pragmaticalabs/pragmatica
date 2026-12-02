@@ -46,7 +46,13 @@ class DrainLifeScopedFactsRedsTest {
 
     private void edge(String from, String to, long incarnation) {
         DrainAssembly.clearOperatorDrainOnDeath(h.writer(),
-                                                new MembershipTransitionRecord(A, from, to, "test", incarnation, "core", 0L));
+                                                new MembershipTransitionRecord(A,
+                                                                               from,
+                                                                               to,
+                                                                               "test",
+                                                                               incarnation,
+                                                                               "core",
+                                                                               0L));
     }
 
     /// The membership view reaches `incarnation` for A, then the operator's drain of that life is accepted.
@@ -70,7 +76,8 @@ class DrainLifeScopedFactsRedsTest {
     void i_lateDeadEdgeOfLife1_keepsTheEntryOfLife2() {
         drainedAtLife(2L);
         edge("Departing", "Dead", 1L);
-        assertThat(queueTargets(h.ledger())).as("i: an entry of life 2 is not ended by the DEAD of life 1").containsExactly(A);
+        assertThat(queueTargets(h.ledger())).as("i: an entry of life 2 is not ended by the DEAD of life 1")
+                  .containsExactly(A);
         assertThat(h.registry.isDrainRequested(A)).as("i: the mirror still holds the entry of life 2").isTrue();
     }
 
@@ -97,6 +104,7 @@ class DrainLifeScopedFactsRedsTest {
         drainedAtLife(2L);
         edge("Departing", "Dead", 2L);
         h.fsm.onSwimHealthy(A, 3L);
-        assertThat(refusalName(accept(Origin.OPERATOR))).as("ii: life 3 is judged as if no terminal fact existed").isEqualTo("accepted");
+        assertThat(refusalName(accept(Origin.OPERATOR))).as("ii: life 3 is judged as if no terminal fact existed")
+                  .isEqualTo("accepted");
     }
 }

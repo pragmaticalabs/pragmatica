@@ -44,6 +44,7 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTarge
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+
 /// #3413 P11a G37 (clause 2, the mirror is a projection of the committed ledger): after ANY interleaving of requests and their answers, the
 /// DRAIN registry holds a target exactly when the stored ledger holds an open entry for it. The writer's class doc claims "never shows a drain
 /// the ledger does not hold"; each test drives an interleaving the production apply seam allows (the store applies at commit, the answer
@@ -72,18 +73,23 @@ class DrainMirrorProjectionTest {
 
         h.admitted(A, TOKEN);
         var accepted = topology.sink(_ -> {}).request(A, DrainGate.always());
+
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT is applied in the store").containsExactly(A);
         topology.clear(A);
         // G39 (path 3): the clear's END waits for the answer of its own ACCEPT, so it cannot commit in between any more; the entry is
         // still open and the mirror still shows it until the ACCEPT answers, then the END ends it.
-        assertThat(queueTargets(h.ledger())).as("instrument: the END is deferred until the ACCEPT answers").containsExactly(A);
+        assertThat(queueTargets(h.ledger())).as("instrument: the END is deferred until the ACCEPT answers")
+                  .containsExactly(A);
         held.resolve(Result.success(heldResults.get()));
         assertThat(accepted.await(BOUND).isSuccess()).as("instrument: the ACCEPT answered success").isTrue();
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("instrument: the END committed").isEmpty());
-
+        await().atMost(Duration.ofSeconds(5))
+             .untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("instrument: the END committed")
+                                            .isEmpty());
         assertThat(queueTargets(h.ledger())).as("control: the ledger holds no drain of A").isEmpty();
         // the mirror is written in the continuation after the commit (G37): the END committed on another thread, so await the mirror itself
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(h.registry.isDrainRequested(A)).as("F3: the mirror shows a DRAIN of A that the ledger does not hold").isFalse());
+        await().atMost(Duration.ofSeconds(5))
+             .untilAsserted(() -> assertThat(h.registry.isDrainRequested(A)).as("F3: the mirror shows a DRAIN of A that the ledger does not hold")
+                                            .isFalse());
     }
 
     /// The same interleaving at the writer, with another target committed meanwhile: the registry is exactly the ledger's open targets.
@@ -102,17 +108,34 @@ class DrainMirrorProjectionTest {
 
         h.admitted(A, TOKEN);
         h.admitted(B, TOKEN);
-        var late = writer.accept(A, Origin.MANAGER, a1, writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none);
+        var late = writer.accept(A,
+                                 Origin.MANAGER,
+                                 a1,
+                                 writer.lifeOf(A),
+                                 TargetRole.WORKER,
+                                 DrainMirrorProjectionTest::budget,
+                                 Floor::none);
         // the premise: the ACCEPT is applied in the store (its answer held) before the END; were it refused first, the END would be the held
         // first commit and nothing would release it
-        assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT of a1 is applied in the store before its END").containsExactly(A);
-        assertThat(writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND).isSuccess()).as("instrument: the END of a1 committed").isTrue();
-        assertThat(writer.accept(B, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(B), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+        assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT of a1 is applied in the store before its END")
+                  .containsExactly(A);
+        assertThat(writer.end(A,
+                              EndKind.CLEARED,
+                              a1,
+                              writer.lifeOf(A)).await(BOUND).isSuccess()).as("instrument: the END of a1 committed")
+                  .isTrue();
+        assertThat(writer.accept(B,
+                                 Origin.MANAGER,
+                                 AcceptId.acceptId(UUID.randomUUID()),
+                                 writer.lifeOf(B),
+                                 TargetRole.WORKER,
+                                 DrainMirrorProjectionTest::budget,
+                                 Floor::none)
                          .await(BOUND)
-                         .isSuccess()).as("instrument: B accepted").isTrue();
+                         .isSuccess()).as("instrument: B accepted")
+                  .isTrue();
         held.resolve(Result.success(heldResults.get()));
         late.await(BOUND);
-
         assertMirrorProjectsLedger(h);
     }
 
@@ -125,16 +148,23 @@ class DrainMirrorProjectionTest {
         var second = new AtomicReference<Result<Unit>>();
 
         h.admitted(A, TOKEN);
-        writer.accept(A, Origin.MANAGER, a1, writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none).await(BOUND);
+        writer.accept(A,
+                      Origin.MANAGER,
+                      a1,
+                      writer.lifeOf(A),
+                      TargetRole.WORKER,
+                      DrainMirrorProjectionTest::budget,
+                      Floor::none)
+              .await(BOUND);
         h.beforeNextLedgerCommit(() -> second.set(writer.accept(A,
                                                                 Origin.MANAGER,
                                                                 AcceptId.acceptId(UUID.randomUUID()),
-                                                                writer.lifeOf(A), TargetRole.WORKER,
+                                                                writer.lifeOf(A),
+                                                                TargetRole.WORKER,
                                                                 DrainMirrorProjectionTest::budget,
                                                                 Floor::none)
                                                         .await(BOUND)));
         writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND);
-
         assertThat(second.get()).as("instrument: the other attempt ran while the END was in flight").isNotNull();
         assertMirrorProjectsLedger(h);
     }
@@ -154,12 +184,19 @@ class DrainMirrorProjectionTest {
                                                          h.registry);
 
         h.admitted(A, TOKEN);
-        var answer = writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+        var answer = writer.accept(A,
+                                   Origin.MANAGER,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   writer.lifeOf(A),
+                                   TargetRole.WORKER,
+                                   DrainMirrorProjectionTest::budget,
+                                   Floor::none)
                            .await(BOUND);
 
         assertThat(answer.isSuccess()).as("instrument: the ACCEPT committed").isTrue();
         assertThat(moved.get()).as("instrument: the store moved after the first projection").isTrue();
-        assertThat(h.registry.isDrainRequested(A)).as("the registry projects the stored ledger, which holds no entry").isFalse();
+        assertThat(h.registry.isDrainRequested(A)).as("the registry projects the stored ledger, which holds no entry")
+                  .isFalse();
     }
 
     /// The requester the mirror projects is the origin of the stored entry: the manager's entry is the registry's MANAGER slot and the
@@ -172,19 +209,35 @@ class DrainMirrorProjectionTest {
 
         h.admitted(A, TOKEN);
         h.admitted(B, TOKEN);
-        assertThat(writer.accept(A, Origin.MANAGER, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(A), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+        assertThat(writer.accept(A,
+                                 Origin.MANAGER,
+                                 AcceptId.acceptId(UUID.randomUUID()),
+                                 writer.lifeOf(A),
+                                 TargetRole.WORKER,
+                                 DrainMirrorProjectionTest::budget,
+                                 Floor::none)
                          .await(BOUND)
-                         .isSuccess()).as("instrument: the manager's ACCEPT committed").isTrue();
-        assertThat(writer.accept(B, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(B), TargetRole.WORKER, DrainMirrorProjectionTest::budget, Floor::none)
+                         .isSuccess()).as("instrument: the manager's ACCEPT committed")
+                  .isTrue();
+        assertThat(writer.accept(B,
+                                 Origin.OPERATOR,
+                                 AcceptId.acceptId(UUID.randomUUID()),
+                                 writer.lifeOf(B),
+                                 TargetRole.WORKER,
+                                 DrainMirrorProjectionTest::budget,
+                                 Floor::none)
                          .await(BOUND)
-                         .isSuccess()).as("instrument: the operator's ACCEPT committed").isTrue();
-
-        assertThat(h.registry.requestDrain(A, Requester.MANAGER)).as("the manager's entry joined the MANAGER slot").isEqualTo(idOf(h, A));
-        assertThat(h.registry.requestDrain(B, Requester.OPERATOR)).as("the operator's entry joined the OPERATOR slot").isEqualTo(idOf(h, B));
+                         .isSuccess()).as("instrument: the operator's ACCEPT committed")
+                  .isTrue();
+        assertThat(h.registry.requestDrain(A, Requester.MANAGER)).as("the manager's entry joined the MANAGER slot")
+                  .isEqualTo(idOf(h, A));
+        assertThat(h.registry.requestDrain(B, Requester.OPERATOR)).as("the operator's entry joined the OPERATOR slot")
+                  .isEqualTo(idOf(h, B));
     }
 
     private static Option<DrainId> idOf(LedgerIssuerHarness h, NodeId node) {
-        return h.registry.pinOf(node).map(DrainPin::id);
+        return h.registry.pinOf(node)
+                         .map(DrainPin::id);
     }
 
     /// The store as the writer reads it, moved once: after the registry holds the entry (the projection ran) the stored ledger holds none.
@@ -192,10 +245,13 @@ class DrainMirrorProjectionTest {
         if (moved.get()) {
             return Option.some(ledgerOf());
         }
+
         if (h.registry.isDrainRequested(A)) {
             moved.set(true);
+
             return Option.some(ledgerOf());
         }
+
         return h.ledger();
     }
 
@@ -204,15 +260,18 @@ class DrainMirrorProjectionTest {
     }
 
     private static Promise<List<Object>> answeredLate(LedgerIssuerHarness h,
-                                                     AtomicInteger calls,
-                                                     Promise<List<Object>> held,
-                                                     AtomicReference<List<Object>> heldResults,
-                                                     List<KVCommand<AetherKey>> commands) {
+                                                      AtomicInteger calls,
+                                                      Promise<List<Object>> held,
+                                                      AtomicReference<List<Object>> heldResults,
+                                                      List<KVCommand<AetherKey>> commands) {
         if (calls.getAndIncrement() == 0) {
             heldResults.set(h.applier().apply(commands).await(BOUND).unwrap());
+
             return held;
         }
-        return h.applier().apply(commands);
+
+        return h.applier()
+                .apply(commands);
     }
 
     /// `project(stored ledger)`: the registry holds exactly the targets the stored ledger holds open.
@@ -220,6 +279,6 @@ class DrainMirrorProjectionTest {
         var open = new HashSet<NodeId>(queueTargets(h.ledger()));
 
         assertThat(h.registry.drainTargets()).as("the registry holds exactly the targets the stored ledger holds open: " + open)
-                                             .isEqualTo(Set.copyOf(open));
+                  .isEqualTo(Set.copyOf(open));
     }
 }

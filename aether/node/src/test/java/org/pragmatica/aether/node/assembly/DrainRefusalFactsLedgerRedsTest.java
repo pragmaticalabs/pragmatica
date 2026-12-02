@@ -167,10 +167,12 @@ class DrainRefusalFactsLedgerRedsTest {
         for (var i = 0; i < DrainLedgerWriter.MAX_ATTEMPTS; i++) {
             h.beforeNextLedgerCommit(this::competingCommit);
         }
+
         nextLeader = leaderOver(() -> Option.some(LedgerIssuerHarness.LEADER));
         assertThat(within(LONG_ENOUGH,
                           () -> queueTargets(h.ledger()).isEmpty())).as("G44.2: one Contended Gone, then a quiet ledger; the Gone must commit on retry, ledger still holds " + queueTargets(h.ledger())
-                                                                       + " after " + LONG_ENOUGH + ", ledger transactions " + h.ledgerTransactions())
+                                                                       + " after " + LONG_ENOUGH
+                                                                       + ", ledger transactions " + h.ledgerTransactions())
                   .isTrue();
     }
 
@@ -196,10 +198,13 @@ class DrainRefusalFactsLedgerRedsTest {
     private void competingCommit() {
         var current = h.ledger().unwrap();
         var markers = Stream.concat(current.endedAttempts().stream(),
-                                    Stream.of(EndedAttempt.endedAttempt(A, AcceptId.acceptId(UUID.randomUUID()), Long.MAX_VALUE)))
+                                    Stream.of(EndedAttempt.endedAttempt(A,
+                                                                        AcceptId.acceptId(UUID.randomUUID()),
+                                                                        Long.MAX_VALUE)))
                             .toList();
 
-        h.commit(h.ledger(), DrainLedger.drainLedger(current.queue(), current.ends(), markers, current.deadLives()));
+        h.commit(h.ledger(),
+                 DrainLedger.drainLedger(current.queue(), current.ends(), markers, current.deadLives()));
     }
 
     private static void pause(Duration length) {

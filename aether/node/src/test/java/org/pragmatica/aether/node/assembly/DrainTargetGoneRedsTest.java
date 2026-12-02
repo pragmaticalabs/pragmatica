@@ -94,7 +94,8 @@ class DrainTargetGoneRedsTest {
                                                                   TOKEN,
                                                                   Origin.OPERATOR,
                                                                   true,
-                                                                  Option.none(), 0L)));
+                                                                  Option.none(),
+                                                                  0L)));
         edge("Departing", "Dead");
         assertThat(queueTargets(h.ledger())).as("iv: the DEAD edge must END a started entry").isEmpty();
         assertThat(h.ledger().map(DrainLedger::ends).or(List.of())).as("iv: one end, TERMINATED, authorized")
@@ -151,7 +152,13 @@ class DrainTargetGoneRedsTest {
         edge("Departing", "Dead");
         h.fsm.onSwimHealthy(A, 2L);
         DrainAssembly.clearOperatorDrainOnDeath(h.writer(),
-                                                new MembershipTransitionRecord(A, "Dead", "Member", "test", 2L, "core", 0L));
+                                                new MembershipTransitionRecord(A,
+                                                                               "Dead",
+                                                                               "Member",
+                                                                               "test",
+                                                                               2L,
+                                                                               "core",
+                                                                               0L));
         assertThat(refusalName(accept(Origin.OPERATOR,
                                       freshAttempt()))).as("revival: X is drainable again")
                   .isEqualTo("accepted");

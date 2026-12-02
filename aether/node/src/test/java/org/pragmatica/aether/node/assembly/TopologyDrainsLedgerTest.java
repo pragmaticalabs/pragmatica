@@ -63,7 +63,8 @@ class TopologyDrainsLedgerTest {
                                                          () -> Option.some(LEADER),
                                                          commands -> acceptCommitted.getAndSet(true)
                                                                      ? countedFailure(failures)
-                                                                     : h.applier().apply(commands),
+                                                                     : h.applier()
+                                                                        .apply(commands),
                                                          h.tokens,
                                                          h.registry);
         var topology = h.topologyDrainsOver(writer);
@@ -83,9 +84,10 @@ class TopologyDrainsLedgerTest {
         var h = new LedgerIssuerHarness();
         var topology = h.topologyDrains();
 
-        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the entry is committed").isTrue();
+        assertThat(h.commit(Option.none(),
+                            ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the entry is committed")
+                  .isTrue();
         topology.clear(A);
-
         assertThat(queueTargets(h.ledger())).as("an entry no attempt of this manager opened stays").containsExactly(A);
     }
 
@@ -97,13 +99,15 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrains();
 
         h.admitted(A, TOKEN);
-        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the earlier attempt's entry is committed").isTrue();
+        assertThat(h.commit(Option.none(),
+                            ledgerOf(openBy(A, TOKEN, false, Origin.MANAGER)))).as("instrument: the earlier attempt's entry is committed")
+                  .isTrue();
         assertThat(topology.request(A,
                                     freshAttempt()).await(BOUND).isFailure()).as("instrument: the later attempt is refused")
                   .isTrue();
         topology.clear(A);
-
-        assertThat(queueTargets(h.ledger())).as("the refused attempt's clear left the earlier attempt's entry").containsExactly(A);
+        assertThat(queueTargets(h.ledger())).as("the refused attempt's clear left the earlier attempt's entry")
+                  .containsExactly(A);
     }
 
     /// G35 E1: the clear of one target ends the entries the attempts asked for THAT target, and no other target's. Two attempts hold two entries; the
@@ -115,10 +119,13 @@ class TopologyDrainsLedgerTest {
 
         asWorker(h, WORKER_1);
         asWorker(h, WORKER_2);
-        assertThat(topology.request(WORKER_1, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the first ACCEPT committed").isTrue();
-        assertThat(topology.request(WORKER_2, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the second ACCEPT committed").isTrue();
+        assertThat(topology.request(WORKER_1,
+                                    freshAttempt()).await(BOUND).isSuccess()).as("instrument: the first ACCEPT committed")
+                  .isTrue();
+        assertThat(topology.request(WORKER_2,
+                                    freshAttempt()).await(BOUND).isSuccess()).as("instrument: the second ACCEPT committed")
+                  .isTrue();
         topology.clear(WORKER_1);
-
         assertThat(queueTargets(h.ledger())).as("only the cleared target's entry ended").containsExactly(WORKER_2);
     }
 
@@ -131,12 +138,17 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrains();
 
         h.admitted(A, TOKEN);
-        assertThat(h.commit(Option.none(), ledgerOf(openBy(A, TOKEN, false, Origin.OPERATOR)))).as("instrument: another origin's entry is committed").isTrue();
-        assertThat(topology.request(A, freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT is refused").isTrue();
+        assertThat(h.commit(Option.none(),
+                            ledgerOf(openBy(A, TOKEN, false, Origin.OPERATOR)))).as("instrument: another origin's entry is committed")
+                  .isTrue();
+        assertThat(topology.request(A,
+                                    freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT is refused")
+                  .isTrue();
         assertThat(heldAttempts(topology)).as("a refused ACCEPT is forgotten").isZero();
-
         asWorker(h, WORKER_1);
-        assertThat(topology.request(WORKER_1, freshAttempt()).await(BOUND).isSuccess()).as("instrument: this ACCEPT committed").isTrue();
+        assertThat(topology.request(WORKER_1,
+                                    freshAttempt()).await(BOUND).isSuccess()).as("instrument: this ACCEPT committed")
+                  .isTrue();
         assertThat(heldAttempts(topology)).as("control: a committed ACCEPT is held").isEqualTo(1);
         topology.clear(WORKER_1);
         assertThat(heldAttempts(topology)).as("control: its END leaves it").isZero();
@@ -152,18 +164,22 @@ class TopologyDrainsLedgerTest {
                                                          () -> Option.some(LEADER),
                                                          commands -> calls.incrementAndGet() == 2
                                                                      ? Promise.success(List.<Object> of())
-                                                                     : h.applier().apply(commands),
+                                                                     : h.applier()
+                                                                        .apply(commands),
                                                          h.tokens,
                                                          h.registry);
         var topology = h.topologyDrainsOver(writer);
 
         h.admitted(A, TOKEN);
-        assertThat(topology.request(A, freshAttempt()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        assertThat(topology.request(A,
+                                    freshAttempt()).await(BOUND).isSuccess()).as("instrument: the ACCEPT committed")
+                  .isTrue();
         topology.clear(A);
-
         assertThat(calls.get()).as("instrument: the first END reached the apply seam and got no result").isEqualTo(2);
         assertThat(queueTargets(h.ledger())).as("instrument: the unanswered END did not commit").containsExactly(A);
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the END was issued again").isEmpty());
+        await().atMost(Duration.ofSeconds(10))
+             .untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the END was issued again")
+                                            .isEmpty());
     }
 
     /// G39: an ACCEPT whose outcome is unknown (it committed, the answer was lost) is ended after the retry delay, so the entry it may have opened
@@ -174,9 +190,13 @@ class TopologyDrainsLedgerTest {
         var topology = h.topologyDrainsOver(writerWhoseFirstCommitAnswerIsLost(h));
 
         h.admitted(A, TOKEN);
-        assertThat(topology.request(A, freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT's answer was lost").isTrue();
+        assertThat(topology.request(A,
+                                    freshAttempt()).await(BOUND).isFailure()).as("instrument: the ACCEPT's answer was lost")
+                  .isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: the ACCEPT committed").containsExactly(A);
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the unknown ACCEPT was ended after the delay").isEmpty());
+        await().atMost(Duration.ofSeconds(10))
+             .untilAsserted(() -> assertThat(queueTargets(h.ledger())).as("the unknown ACCEPT was ended after the delay")
+                                            .isEmpty());
     }
 
     /// An attempt handed over (an eviction left its command in the ledger, `DrainSink#handOver`) while its delayed END was pending is no longer held,
@@ -189,11 +209,12 @@ class TopologyDrainsLedgerTest {
         var attempt = freshAttempt();
 
         h.admitted(A, TOKEN);
-        assertThat(topology.request(A, attempt).await(BOUND).isFailure()).as("instrument: the ACCEPT's answer was lost").isTrue();
+        assertThat(topology.request(A, attempt).await(BOUND).isFailure()).as("instrument: the ACCEPT's answer was lost")
+                  .isTrue();
         topology.sink(_ -> {}).handOver(A, attempt);
         await().pollDelay(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(8)).until(() -> true);
-
-        assertThat(queueTargets(h.ledger())).as("the handed-over attempt's entry stays: its delayed END did not run").containsExactly(A);
+        assertThat(queueTargets(h.ledger())).as("the handed-over attempt's entry stays: its delayed END did not run")
+                  .containsExactly(A);
     }
 
     /// The first ledger transaction commits through the fixture's store and answers with a failure that is neither a refusal nor a writer failure:
@@ -204,8 +225,11 @@ class TopologyDrainsLedgerTest {
         return DrainLedgerWriter.drainLedgerWriter(h::ledger,
                                                    () -> Option.some(LEADER),
                                                    commands -> calls.incrementAndGet() == 1
-                                                               ? h.applier().apply(commands).flatMap(_ -> Causes.cause("answer lost").<List<Object>> promise())
-                                                               : h.applier().apply(commands),
+                                                               ? h.applier()
+                                                                  .apply(commands)
+                                                                  .flatMap(_ -> Causes.cause("answer lost").<List<Object>> promise())
+                                                               : h.applier()
+                                                                  .apply(commands),
                                                    h.tokens,
                                                    h.registry);
     }
@@ -219,6 +243,7 @@ class TopologyDrainsLedgerTest {
         var field = TopologyDrains.class.getDeclaredField("held");
 
         field.setAccessible(true);
+
         return ((Map<?, ?>) field.get(topology)).size();
     }
 

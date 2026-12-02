@@ -653,7 +653,9 @@ public interface DrainLedgerTransitions {
                                              attempt))
                   .fold(DrainLedgerTransitions::stay,
                         attempt -> endMarker(ledger,
-                                             EndedAttempt.endedAttempt(end.target(), attempt, end.life())));
+                                             EndedAttempt.endedAttempt(end.target(),
+                                                                       attempt,
+                                                                       end.life())));
     }
 
     private static boolean unnamed(DrainLedger ledger, NodeId target, AcceptId attempt) {

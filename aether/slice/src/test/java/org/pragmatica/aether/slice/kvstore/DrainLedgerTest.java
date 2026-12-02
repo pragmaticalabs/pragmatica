@@ -37,7 +37,8 @@ class DrainLedgerTest {
                                    0L,
                                    Origin.OPERATOR,
                                    started,
-                                   Option.none(), 0L);
+                                   Option.none(),
+                                   0L);
     }
 
     private static DrainEnd end(NodeId target) {
@@ -45,12 +46,16 @@ class DrainLedgerTest {
                                  AcceptId.acceptId(UUID.randomUUID()),
                                  0L,
                                  EndCause.COMPLETED,
-                                 true, 0L);
+                                 true,
+                                 0L);
     }
 
     @Test
     void aLedgerNamingEachTargetOnce_isAccepted_withTheStartedHeadAtIndexZero() {
-        var ledger = new DrainLedger(List.of(open(N, true), open(M, false)), List.of(end(N), end(M)), List.of(), List.of());
+        var ledger = new DrainLedger(List.of(open(N, true), open(M, false)),
+                                     List.of(end(N), end(M)),
+                                     List.of(),
+                                     List.of());
 
         assertThat(ledger.queue()).hasSize(2);
         assertThat(ledger.ends()).hasSize(2);
@@ -58,7 +63,10 @@ class DrainLedgerTest {
 
     @Test
     void aTargetNamedTwiceInTheQueue_isRefused() {
-        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(N, false)), List.of(), List.of(), List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DrainLedger(List.of(open(N, false), open(N, false)),
+                                                 List.of(),
+                                                 List.of(),
+                                                 List.of())).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -81,9 +89,15 @@ class DrainLedgerTest {
 
     @Test
     void aTargetWithTwoDifferentEndedAttempts_isAccepted_andOneAttemptTwice_isRefused() {
-        var first = EndedAttempt.endedAttempt(N, AcceptId.acceptId(UUID.randomUUID()), 0L);
-        var second = EndedAttempt.endedAttempt(N, AcceptId.acceptId(UUID.randomUUID()), 0L);
-        assertThat(new DrainLedger(List.of(), List.of(), List.of(first, second), List.of()).endedAttempts()).containsExactly(first, second);
+        var first = EndedAttempt.endedAttempt(N,
+                                              AcceptId.acceptId(UUID.randomUUID()),
+                                              0L);
+        var second = EndedAttempt.endedAttempt(N,
+                                               AcceptId.acceptId(UUID.randomUUID()),
+                                               0L);
+
+        assertThat(new DrainLedger(List.of(), List.of(), List.of(first, second), List.of()).endedAttempts()).containsExactly(first,
+                                                                                                                             second);
         assertThatThrownBy(() -> new DrainLedger(List.of(), List.of(), List.of(first, first), List.of())).isInstanceOf(IllegalArgumentException.class);
     }
 

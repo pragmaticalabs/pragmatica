@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// #3413 P5c, ruling G36: the TransitionFenced arm admits a ledger N over the committed ledger P (the EMPTY ledger when none is committed) iff
 /// (1) every entry of P, by identity (target, acceptId), stays in N's queue with started_N >= started_P, or leaves with exactly one new end naming
 /// it that is a G32 row; (2) P.ends is kept: no end is removed or changed; (3) every end of N.ends \ P.ends closes an entry of P that left in this
@@ -79,15 +80,27 @@ class DrainLedgerG36FenceTest {
     }
 
     private static DrainLedger accepted(Option<DrainLedger> from, NodeId target, long token) {
-        return accepted(from, target, token, AcceptId.acceptId(UUID.randomUUID()));
+        return accepted(from,
+                        target,
+                        token,
+                        AcceptId.acceptId(UUID.randomUUID()));
     }
 
     private static DrainLedger accepted(Option<DrainLedger> from, NodeId target, long token, AcceptId acceptId) {
-        return produce(from, Input.Accept.accept(target, token, Origin.OPERATOR, acceptId, TargetRole.WORKER, NO_BUDGET, Floor.none(), 0L));
+        return produce(from,
+                       Input.Accept.accept(target,
+                                           token,
+                                           Origin.OPERATOR,
+                                           acceptId,
+                                           TargetRole.WORKER,
+                                           NO_BUDGET,
+                                           Floor.none(),
+                                           0L));
     }
 
     private static DrainLedger started(DrainLedger from, NodeId target, long token) {
-        return produce(Option.option(from), Input.Authorize.authorize(target, token, false, Option.none()));
+        return produce(Option.option(from),
+                       Input.Authorize.authorize(target, token, false, Option.none()));
     }
 
     /// G35 E1 (P11a): a CLEARED withdrawal ends only the MANAGER's entry of the attempt it names, and these fixtures accept as the OPERATOR.
@@ -104,11 +117,16 @@ class DrainLedgerG36FenceTest {
     private static KVCommand<StructuredKey> tx(Option<Object> expected, Option<Object> replacement) {
         var mutation = new KVCommand.Mutation<StructuredKey, Object>(DrainLedgerKey.INSTANCE, expected, replacement);
 
-        return new KVCommand.LeaderTransaction<StructuredKey, Object>(DrainLedgerKey.INSTANCE, "tx", LEADER, List.of(), List.of(mutation));
+        return new KVCommand.LeaderTransaction<StructuredKey, Object>(DrainLedgerKey.INSTANCE,
+                                                                      "tx",
+                                                                      LEADER,
+                                                                      List.of(),
+                                                                      List.of(mutation));
     }
 
     private boolean step(Option<Object> expected, Option<Object> replacement) {
-        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(tx(expected, replacement)))).getFirst()).accepted();
+        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(tx(expected, replacement))))
+                                                   .getFirst()).accepted();
     }
 
     private boolean firstWrite(DrainLedger ledger) {
@@ -132,7 +150,8 @@ class DrainLedgerG36FenceTest {
     }
 
     private Object stored() {
-        return store.get(DrainLedgerKey.INSTANCE).or((Object) null);
+        return store.get(DrainLedgerKey.INSTANCE)
+                    .or((Object) null);
     }
 
     //----- G36 clause 1: an entry is identified by (target, acceptId), and an entry that left is closed
@@ -144,7 +163,8 @@ class DrainLedgerG36FenceTest {
         var swapped = accepted(Option.none(), A, TOKEN_A);
         var superseded = accepted(Option.option(open), A, TOKEN_B);
 
-        assertThat(swapped.queue().getFirst().acceptId()).as("setup: another accept of the same target").isNotEqualTo(open.queue().getFirst().acceptId());
+        assertThat(swapped.queue().getFirst().acceptId()).as("setup: another accept of the same target")
+                  .isNotEqualTo(open.queue().getFirst().acceptId());
         assertThat(superseded.ends()).as("setup: the production supersede records the end").hasSize(1);
         assertThat(replace(open, swapped)).as("the swap leaves the old accept without an end").isFalse();
         assertThat(replace(open, superseded)).as("the writer's own supersede").isTrue();
@@ -160,7 +180,8 @@ class DrainLedgerG36FenceTest {
         var superseded = accepted(Option.option(open), A, TOKEN_B);
 
         assertThat(retargeted.queue().getFirst().acceptId()).as("setup: the acceptId is kept").isEqualTo(keptId);
-        assertThat(retargeted.queue().getFirst().target()).as("setup: the target differs").isNotEqualTo(open.queue().getFirst().target());
+        assertThat(retargeted.queue().getFirst().target()).as("setup: the target differs")
+                  .isNotEqualTo(open.queue().getFirst().target());
         assertThat(retargeted.ends()).as("setup: no end is recorded").isEmpty();
         assertThat(replace(open, retargeted)).as("the retarget leaves the old entry without an end").isFalse();
         assertThat(replace(open, superseded)).as("the writer's own supersede").isTrue();
@@ -175,18 +196,25 @@ class DrainLedgerG36FenceTest {
         var ended = next(open, cancelled(open, A));
 
         assertThat(ended.ends()).as("setup: the production end is recorded").hasSize(1);
-        assertThat(replace(ended, DrainLedger.drainLedger(List.of(), List.of()))).as("the committed end removed").isFalse();
+        assertThat(replace(ended,
+                           DrainLedger.drainLedger(List.of(),
+                                                   List.of()))).as("the committed end removed")
+                  .isFalse();
         assertThat(stored()).isSameAs(ended);
     }
 
     /// One of two committed ends is removed while a new entry is appended in the same step (the append hides the removal from a count check).
     @Test
     void clause2_oneOfTwoEndsRemoved_whileAnEntryIsAppended_isRefused() {
-        var both = accepted(Option.option(accepted(Option.none(), A, TOKEN_A)), B, TOKEN_B);
+        var both = accepted(Option.option(accepted(Option.none(), A, TOKEN_A)),
+                            B,
+                            TOKEN_B);
         var open = committed(both);
         var afterA = next(open, cancelled(open, A));
         var afterBoth = next(afterA, cancelled(afterA, B));
-        var dropsA = DrainLedger.drainLedger(List.of(), afterBoth.ends().stream().filter(end -> !end.target().equals(A)).toList());
+        var dropsA = DrainLedger.drainLedger(List.of(),
+                                             afterBoth.ends().stream().filter(end -> !end.target()
+                                                                                         .equals(A)).toList());
 
         assertThat(afterBoth.ends()).as("setup: two production ends").hasSize(2);
         assertThat(replace(afterBoth, dropsA)).as("the end of A removed").isFalse();
@@ -200,7 +228,9 @@ class DrainLedgerG36FenceTest {
         var ended = next(open, cancelled(open, A));
         var withB = next(ended, accepted(Option.option(ended), B, TOKEN_B));
         var afterB = cancelled(withB, B);
-        var dropsA = DrainLedger.drainLedger(afterB.queue(), afterB.ends().stream().filter(end -> end.target().equals(B)).toList());
+        var dropsA = DrainLedger.drainLedger(afterB.queue(),
+                                             afterB.ends().stream().filter(end -> end.target()
+                                                                                     .equals(B)).toList());
 
         assertThat(afterB.ends()).as("setup: production keeps A's end and adds B's").hasSize(2);
         assertThat(replace(withB, dropsA)).as("A's end removed beside B's legal end").isFalse();
@@ -214,10 +244,18 @@ class DrainLedgerG36FenceTest {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
         var ended = next(open, cancelled(open, A));
         var original = ended.ends().getFirst();
-        var changed = DrainEnd.drainEnd(original.target(), original.acceptId(), original.processToken(), EndCause.TERMINATED, original.authorized(), original.incarnation());
+        var changed = DrainEnd.drainEnd(original.target(),
+                                        original.acceptId(),
+                                        original.processToken(),
+                                        EndCause.TERMINATED,
+                                        original.authorized(),
+                                        original.incarnation());
 
         assertThat(original.cause()).as("setup: the production end is CANCELLED").isEqualTo(EndCause.CANCELLED);
-        assertThat(replace(ended, DrainLedger.drainLedger(List.of(), List.of(changed)))).as("CANCELLED rewritten to TERMINATED").isFalse();
+        assertThat(replace(ended,
+                           DrainLedger.drainLedger(List.of(),
+                                                   List.of(changed)))).as("CANCELLED rewritten to TERMINATED")
+                  .isFalse();
     }
 
     //----- G36 clause 3: an end closes an entry that left in this step
@@ -225,9 +263,17 @@ class DrainLedgerG36FenceTest {
     @Test
     void clause3_anEndForAnIdentityOfNoEntry_isRefused() {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
-        var stray = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.COMPLETED, false, 0L);
+        var stray = DrainEnd.drainEnd(B,
+                                      AcceptId.acceptId(UUID.randomUUID()),
+                                      TOKEN_B,
+                                      EndCause.COMPLETED,
+                                      false,
+                                      0L);
 
-        assertThat(replace(open, DrainLedger.drainLedger(open.queue(), List.of(stray)))).as("a stray end, queue unchanged").isFalse();
+        assertThat(replace(open,
+                           DrainLedger.drainLedger(open.queue(),
+                                                   List.of(stray)))).as("a stray end, queue unchanged")
+                  .isFalse();
         assertThat(stored()).isSameAs(open);
     }
 
@@ -236,9 +282,17 @@ class DrainLedgerG36FenceTest {
     void clause3_anEndNamingAnEntryThatStays_isRefused() {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
         var entry = open.queue().getFirst();
-        var premature = DrainEnd.drainEnd(entry.target(), entry.acceptId(), entry.processToken(), EndCause.CANCELLED, false, 0L);
+        var premature = DrainEnd.drainEnd(entry.target(),
+                                          entry.acceptId(),
+                                          entry.processToken(),
+                                          EndCause.CANCELLED,
+                                          false,
+                                          0L);
 
-        assertThat(replace(open, DrainLedger.drainLedger(open.queue(), List.of(premature)))).as("entry stays, end appended").isFalse();
+        assertThat(replace(open,
+                           DrainLedger.drainLedger(open.queue(),
+                                                   List.of(premature)))).as("entry stays, end appended")
+                  .isFalse();
     }
 
     /// One entry leaves with its legal end and a second end names an identity that never was in P: the extra end closes no left entry.
@@ -246,9 +300,17 @@ class DrainLedgerG36FenceTest {
     void clause3_anExtraEndBesideALegalOne_isRefused() {
         var open = committed(accepted(Option.none(), A, TOKEN_A));
         var legal = cancelled(open, A).ends().getFirst();
-        var stray = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.COMPLETED, false, 0L);
+        var stray = DrainEnd.drainEnd(B,
+                                      AcceptId.acceptId(UUID.randomUUID()),
+                                      TOKEN_B,
+                                      EndCause.COMPLETED,
+                                      false,
+                                      0L);
 
-        assertThat(replace(open, DrainLedger.drainLedger(List.of(), List.of(legal, stray)))).as("legal end plus a stray one").isFalse();
+        assertThat(replace(open,
+                           DrainLedger.drainLedger(List.of(),
+                                                   List.of(legal, stray)))).as("legal end plus a stray one")
+                  .isFalse();
     }
 
     //----- G36: a first write is the step from EMPTY and carries no ends
@@ -256,9 +318,16 @@ class DrainLedgerG36FenceTest {
     /// the empty ledger has no entry for it to close. attack4 pins the UNKNOWN end; this one is the case a table-only first-write check admits.
     @Test
     void firstWrite_carryingARowShapedEnd_isRefused() {
-        var end = DrainEnd.drainEnd(A, AcceptId.acceptId(UUID.randomUUID()), TOKEN_A, EndCause.COMPLETED, true, 0L);
+        var end = DrainEnd.drainEnd(A,
+                                    AcceptId.acceptId(UUID.randomUUID()),
+                                    TOKEN_A,
+                                    EndCause.COMPLETED,
+                                    true,
+                                    0L);
 
-        assertThat(firstWrite(DrainLedger.drainLedger(List.of(), List.of(end)))).as("a first write with a row-shaped end").isFalse();
+        assertThat(firstWrite(DrainLedger.drainLedger(List.of(),
+                                                      List.of(end)))).as("a first write with a row-shaped end")
+                  .isFalse();
         assertThat(stored()).as("nothing committed").isNull();
     }
 
@@ -266,9 +335,16 @@ class DrainLedgerG36FenceTest {
     @Test
     void firstWrite_carryingAnEndBesideAnOpenEntry_isRefused() {
         var open = accepted(Option.none(), A, TOKEN_A);
-        var end = DrainEnd.drainEnd(B, AcceptId.acceptId(UUID.randomUUID()), TOKEN_B, EndCause.CANCELLED, false, 0L);
+        var end = DrainEnd.drainEnd(B,
+                                    AcceptId.acceptId(UUID.randomUUID()),
+                                    TOKEN_B,
+                                    EndCause.CANCELLED,
+                                    false,
+                                    0L);
 
-        assertThat(firstWrite(DrainLedger.drainLedger(open.queue(), List.of(end)))).as("first write: open entry plus an end").isFalse();
+        assertThat(firstWrite(DrainLedger.drainLedger(open.queue(),
+                                                      List.of(end)))).as("first write: open entry plus an end")
+                  .isFalse();
     }
 
     //----- controls: green at head and under G36
@@ -306,7 +382,9 @@ class DrainLedgerG36FenceTest {
         var again = next(ended, accepted(Option.option(ended), A, TOKEN_B));
         var endedAgain = cancelled(again, A);
 
-        assertThat(endedAgain.ends()).as("setup: production replaces the earlier end of A").hasSize(1).doesNotContainAnyElementsOf(ended.ends());
+        assertThat(endedAgain.ends()).as("setup: production replaces the earlier end of A")
+                  .hasSize(1)
+                  .doesNotContainAnyElementsOf(ended.ends());
         assertThat(replace(again, endedAgain)).as("the replaced end is the writer's own step").isTrue();
         assertThat(stored()).isSameAs(endedAgain);
     }
@@ -316,22 +394,42 @@ class DrainLedgerG36FenceTest {
     @Test
     void control_firstLedger_everyProductionInput_carriesNoEnds() {
         var reported = ReportedInstance.reportedInstance("pod", "p-1").unwrap();
-        var inputs = List.<Input> of(Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.WORKER, NO_BUDGET, Floor.none(), 0L),
-                                     Input.Accept.accept(A, TOKEN_A, Origin.OPERATOR, AcceptId.acceptId(UUID.randomUUID()), TargetRole.CORE, Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE)), Floor.none(), 0L),
+        var inputs = List.<Input> of(Input.Accept.accept(A,
+                                                         TOKEN_A,
+                                                         Origin.OPERATOR,
+                                                         AcceptId.acceptId(UUID.randomUUID()),
+                                                         TargetRole.WORKER,
+                                                         NO_BUDGET,
+                                                         Floor.none(),
+                                                         0L),
+                                     Input.Accept.accept(A,
+                                                         TOKEN_A,
+                                                         Origin.OPERATOR,
+                                                         AcceptId.acceptId(UUID.randomUUID()),
+                                                         TargetRole.CORE,
+                                                         Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE)),
+                                                         Floor.none(),
+                                                         0L),
                                      Input.Settled.settled(A, TOKEN_A),
                                      Input.Attested.attested(A),
-                                     Input.End.end(A, EndKind.CLEARED, AcceptId.acceptId(UUID.randomUUID()), 0L),
+                                     Input.End.end(A,
+                                                   EndKind.CLEARED,
+                                                   AcceptId.acceptId(UUID.randomUUID()),
+                                                   0L),
                                      Input.Authorize.authorize(A, TOKEN_A, false, Option.none()),
                                      Input.TokenRetired.tokenRetired(A, TOKEN_A),
                                      Input.NewProcess.newProcess(A, TOKEN_B),
                                      Input.IdentityRemoved.identityRemoved(A, TargetRole.WORKER),
                                      Input.Terminated.terminated(A, TOKEN_A, reported));
-
         var endsProduced = inputs.stream()
-                                 .map(input -> DrainLedgerTransitions.apply(Option.none(), input).unwrap())
+                                 .map(input -> DrainLedgerTransitions.apply(Option.none(),
+                                                                            input)
+                                                                     .unwrap())
                                  .filter(Transition.Next.class::isInstance)
                                  .map(Transition.Next.class::cast)
-                                 .mapToInt(next -> next.next().ends().size())
+                                 .mapToInt(next -> next.next()
+                                                       .ends()
+                                                       .size())
                                  .sum();
 
         assertThat(inputs).as("one input per production Input kind").hasSize(10);

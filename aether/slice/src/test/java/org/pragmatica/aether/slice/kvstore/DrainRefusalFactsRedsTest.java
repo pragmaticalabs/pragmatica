@@ -6,6 +6,7 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
@@ -23,9 +24,11 @@ import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
+
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3413 G44 lane A (reds first): refusal facts (a dead life, an ended attempt) are monotone values per target. Each `probe_*` asserts what the rulings
 /// (G39.2a/G40, G41, G41.1, G44) require and is RED on the head until lane B; each `control_*` asserts the head's behaviour on the neighbouring input, so a
@@ -71,14 +74,18 @@ class DrainRefusalFactsRedsTest {
         var ledger = afterDead instanceof Transition.Next next
                      ? Option.some(next.next())
                      : empty;
-        assertThat(answerOf(ledger, acceptAt(2L))).as("ACCEPT of life 2 after the DEAD of life 2 (no entry at the DEAD)")
-                                                  .isInstanceOf(Refusal.TargetGone.class);
+
+        assertThat(answerOf(ledger,
+                            acceptAt(2L))).as("ACCEPT of life 2 after the DEAD of life 2 (no entry at the DEAD)")
+                  .isInstanceOf(Refusal.TargetGone.class);
     }
 
     /// Control for the probe above: with an entry present at the DEAD, the same ACCEPT is TargetGone at the head.
     @Test
     void control_deadWithAnEntry_thenAcceptOfThatLife_isTargetGone() {
-        var ended = Option.some(produce(Option.some(produce(Option.none(), acceptAt(2L))), Input.Gone.gone(A, 2L)));
+        var ended = Option.some(produce(Option.some(produce(Option.none(), acceptAt(2L))),
+                                        Input.Gone.gone(A, 2L)));
+
         assertThat(answerOf(ended, acceptAt(2L))).isInstanceOf(Refusal.TargetGone.class);
     }
 
@@ -90,8 +97,10 @@ class DrainRefusalFactsRedsTest {
         var second = fresh();
         var marked = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first, 5L));
         var replaced = produce(Option.some(marked), Input.End.end(A, EndKind.CLEARED, second, 5L));
-        assertThat(answerOf(Option.some(replaced), acceptAt(5L, first, Origin.MANAGER))).as("late ACCEPT(A1) after END(A1) answered")
-                                                                                        .isInstanceOf(Refusal.AttemptEnded.class);
+
+        assertThat(answerOf(Option.some(replaced),
+                            acceptAt(5L, first, Origin.MANAGER))).as("late ACCEPT(A1) after END(A1) answered")
+                  .isInstanceOf(Refusal.AttemptEnded.class);
     }
 
     /// Control: with only END(A1) committed, the late ACCEPT(A1) is refused AttemptEnded at the head.
@@ -99,6 +108,7 @@ class DrainRefusalFactsRedsTest {
     void control_markerOfTheFirstAttempt_lateAcceptIsRefused() {
         var first = fresh();
         var marked = produce(Option.none(), Input.End.end(A, EndKind.CLEARED, first, 5L));
+
         assertThat(answerOf(Option.some(marked), acceptAt(5L, first, Origin.MANAGER))).isInstanceOf(Refusal.AttemptEnded.class);
     }
 
@@ -116,6 +126,7 @@ class DrainRefusalFactsRedsTest {
                                                                             entry.reported(),
                                                                             5L)),
                                                 previous.ends());
+
         assertThat(rewritten.admits(previous)).as("an entry's life rewritten 1 -> 5").isFalse();
     }
 
@@ -123,6 +134,7 @@ class DrainRefusalFactsRedsTest {
     @Test
     void control_admits_unchangedLedger() {
         var previous = produce(Option.none(), acceptAt(1L));
+
         assertThat(previous.admits(previous)).isTrue();
     }
 
@@ -130,11 +142,14 @@ class DrainRefusalFactsRedsTest {
     /// end slot; an ACCEPT still carrying life 2 (computed before the re-run, DrainLedgerWriter.accept) lands. Ruled: TargetGone.
     @Test
     void probe_terminalFactOverwrittenByALaterLifesEnd_acceptOfTheDeadLife_isTargetGone() {
-        var dead = produce(Option.some(produce(Option.none(), acceptAt(2L))), Input.Gone.gone(A, 2L));
+        var dead = produce(Option.some(produce(Option.none(), acceptAt(2L))),
+                           Input.Gone.gone(A, 2L));
         var life3 = produce(Option.some(dead), acceptAt(3L));
         var completed = produce(Option.some(life3), Input.Settled.settled(A, TOKEN));
-        assertThat(answerOf(Option.some(completed), acceptAt(2L))).as("ACCEPT of dead life 2 after life 3's COMPLETED end")
-                                                                  .isInstanceOf(Refusal.TargetGone.class);
+
+        assertThat(answerOf(Option.some(completed),
+                            acceptAt(2L))).as("ACCEPT of dead life 2 after life 3's COMPLETED end")
+                  .isInstanceOf(Refusal.TargetGone.class);
     }
 
     /// G44 (W5 of the facts file): a superseding ACCEPT writes its SUPERSEDED end through the one end slot, so it erases the dead life recorded there.
@@ -142,11 +157,22 @@ class DrainRefusalFactsRedsTest {
     /// transition lowers or drops a refusal fact): an ACCEPT of the dead life 2 is still TargetGone.
     @Test
     void probe_supersede_eraseTheDeadLife_acceptOfTheDeadLife_isTargetGone() {
-        var dead = produce(Option.some(produce(Option.none(), acceptAt(2L))), Input.Gone.gone(A, 2L));
+        var dead = produce(Option.some(produce(Option.none(), acceptAt(2L))),
+                           Input.Gone.gone(A, 2L));
         var life3 = produce(Option.some(dead), acceptAt(3L));
-        var superseded = produce(Option.some(life3), Input.Accept.accept(A, OTHER_TOKEN, Origin.OPERATOR, fresh(), TargetRole.WORKER, NO_BUDGET, Floor.none(), 3L));
-        assertThat(answerOf(Option.some(superseded), acceptAt(2L))).as("ACCEPT of dead life 2 after an ACCEPT of life 3 superseded the entry of life 3")
-                                                                   .isInstanceOf(Refusal.TargetGone.class);
+        var superseded = produce(Option.some(life3),
+                                 Input.Accept.accept(A,
+                                                     OTHER_TOKEN,
+                                                     Origin.OPERATOR,
+                                                     fresh(),
+                                                     TargetRole.WORKER,
+                                                     NO_BUDGET,
+                                                     Floor.none(),
+                                                     3L));
+
+        assertThat(answerOf(Option.some(superseded),
+                            acceptAt(2L))).as("ACCEPT of dead life 2 after an ACCEPT of life 3 superseded the entry of life 3")
+                  .isInstanceOf(Refusal.TargetGone.class);
     }
 
     /// Control: the supersede itself is what the head does (one entry of the new token, the old one ended SUPERSEDED), so the probe above fails on the
@@ -154,7 +180,16 @@ class DrainRefusalFactsRedsTest {
     @Test
     void control_supersede_replacesTheUnstartedEntry() {
         var life3 = produce(Option.none(), acceptAt(3L));
-        var superseded = produce(Option.some(life3), Input.Accept.accept(A, OTHER_TOKEN, Origin.OPERATOR, fresh(), TargetRole.WORKER, NO_BUDGET, Floor.none(), 3L));
+        var superseded = produce(Option.some(life3),
+                                 Input.Accept.accept(A,
+                                                     OTHER_TOKEN,
+                                                     Origin.OPERATOR,
+                                                     fresh(),
+                                                     TargetRole.WORKER,
+                                                     NO_BUDGET,
+                                                     Floor.none(),
+                                                     3L));
+
         assertThat(superseded.queue()).hasSize(1);
         assertThat(superseded.queue().getFirst().processToken()).isEqualTo(OTHER_TOKEN);
         assertThat(superseded.ends()).extracting(DrainEnd::cause).containsExactly(EndCause.SUPERSEDED);
@@ -166,7 +201,12 @@ class DrainRefusalFactsRedsTest {
     @Test
     void probe_admits_refusesDroppingADeadLife() {
         var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(), List.of(), List.of(deadLife(5L)));
-        var next = DrainLedger.drainLedger(List.of(), List.of(endOf(previous.queue().getFirst(), EndCause.COMPLETED, true, 6L)));
+        var next = DrainLedger.drainLedger(List.of(),
+                                           List.of(endOf(previous.queue().getFirst(),
+                                                         EndCause.COMPLETED,
+                                                         true,
+                                                         6L)));
+
         assertThat(next.admits(previous)).as("dead life 5 dropped by a COMPLETED end of life 6").isFalse();
     }
 
@@ -176,9 +216,13 @@ class DrainRefusalFactsRedsTest {
     void probe_admits_refusesLoweringADeadLife() {
         var previous = DrainLedger.drainLedger(List.of(entryOf(3L, false)), List.of(), List.of(), List.of(deadLife(5L)));
         var next = DrainLedger.drainLedger(List.of(),
-                                           List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, false, 4L)),
+                                           List.of(endOf(previous.queue().getFirst(),
+                                                         EndCause.TERMINATED,
+                                                         false,
+                                                         4L)),
                                            List.of(),
                                            List.of(deadLife(4L)));
+
         assertThat(next.admits(previous)).as("highest dead life 5 lowered to 4").isFalse();
     }
 
@@ -187,9 +231,13 @@ class DrainRefusalFactsRedsTest {
     void control_admits_acceptsRaisingTheDeadLife() {
         var previous = DrainLedger.drainLedger(List.of(entryOf(6L, true)), List.of(), List.of(), List.of(deadLife(5L)));
         var next = DrainLedger.drainLedger(List.of(),
-                                           List.of(endOf(previous.queue().getFirst(), EndCause.TERMINATED, true, 6L)),
+                                           List.of(endOf(previous.queue().getFirst(),
+                                                         EndCause.TERMINATED,
+                                                         true,
+                                                         6L)),
                                            List.of(),
                                            List.of(deadLife(6L)));
+
         assertThat(next.admits(previous)).as("highest dead life 5 raised to 6").isTrue();
     }
 
@@ -201,6 +249,7 @@ class DrainRefusalFactsRedsTest {
         var second = EndedAttempt.endedAttempt(A, fresh(), 5L);
         var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(first));
         var next = DrainLedger.drainLedger(List.of(), List.of(), List.of(second));
+
         assertThat(next.admits(previous)).as("marker of a1 replaced by the marker of a2").isFalse();
     }
 
@@ -209,15 +258,21 @@ class DrainRefusalFactsRedsTest {
     /// the step is admitted. Each marker carries the life its ACCEPT named (here 2, carried by `Input.End`).
     @Test
     void probe_g441_nAttemptsOnOneTarget_thenTheTargetDies_noMarkerOfTheTargetStays() {
-        var ledger = Option.<DrainLedger>none();
+        var ledger = Option.<DrainLedger> none();
+
         for (var i = 0; i < 5; i++) {
             ledger = Option.some(produce(ledger, Input.End.end(A, EndKind.CLEARED, fresh(), 2L)));
         }
+
         var before = ledger.unwrap();
+
         assertThat(before.endedAttempts()).as("instrument: five attempts were ended on the target").hasSize(5);
         var after = produce(ledger, Input.Gone.gone(A, 2L));
-        assertThat(after.endedAttempts()).as("G44.1: the target's life 2 died; the markers it subsumes leave (no unbounded growth)").isEmpty();
-        assertThat(after.admits(before)).as("G44.1: the shrink is admitted because the dead life subsuming the markers is in the NEXT ledger").isTrue();
+
+        assertThat(after.endedAttempts()).as("G44.1: the target's life 2 died; the markers it subsumes leave (no unbounded growth)")
+                  .isEmpty();
+        assertThat(after.admits(before)).as("G44.1: the shrink is admitted because the dead life subsuming the markers is in the NEXT ledger")
+                  .isTrue();
         assertThat(after.deadLives()).as("the subsuming fact stays").containsExactly(deadLife(2L));
     }
 
@@ -227,6 +282,7 @@ class DrainRefusalFactsRedsTest {
         var other = NodeId.nodeId("core-4").unwrap();
         var marked = produce(Option.none(), Input.End.end(other, EndKind.CLEARED, fresh(), 2L));
         var after = produce(Option.some(marked), Input.Gone.gone(A, 2L));
+
         assertThat(after.endedAttempts()).as("the marker of another target").hasSize(1);
         assertThat(after.admits(marked)).isTrue();
     }
@@ -239,6 +295,7 @@ class DrainRefusalFactsRedsTest {
         var marker = EndedAttempt.endedAttempt(A, fresh(), 2L);
         var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(marker), List.of(deadLife(1L)));
         var next = DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(deadLife(1L)));
+
         assertThat(next.admits(previous)).as("marker dropped with no dead life at or above its life").isFalse();
     }
 
@@ -248,6 +305,7 @@ class DrainRefusalFactsRedsTest {
     void control_g441_admitsRefusesDroppingADeadLifeWhileTheIdentityExists() {
         var previous = DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(deadLife(2L)));
         var next = DrainLedger.drainLedger(List.of(), List.of());
+
         assertThat(next.admits(previous)).as("dead life 2 dropped by a step that is no identity removal").isFalse();
     }
 
@@ -258,7 +316,9 @@ class DrainRefusalFactsRedsTest {
     void pin_g441a_identityRemoved_keepsTheDeadLifeOfTheTarget() {
         var before = DrainLedger.drainLedger(List.of(), List.of(), List.of(), List.of(deadLife(2L)));
         var transition = step(Option.some(before), Input.IdentityRemoved.identityRemoved(A, TargetRole.WORKER));
-        assertThat(transition).as("IdentityRemoved of a node with a dead life and no entry changes nothing").isInstanceOf(Transition.Unchanged.class);
+
+        assertThat(transition).as("IdentityRemoved of a node with a dead life and no entry changes nothing")
+                  .isInstanceOf(Transition.Unchanged.class);
         assertThat(before.deadLives()).as("the dead life stays").containsExactly(deadLife(2L));
     }
 

@@ -36,6 +36,7 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// #3413 P11a G37 (clause 1, ONE attempt identity): an attempt is the issuer's attempt, its AcceptId is the identity of both the replay and the
 /// END, and a request for a target whose open entry another attempt opened is refused, never answered success.
 ///
@@ -55,7 +56,8 @@ class DrainAttemptIdentityTest {
                                                          () -> Option.some(LEADER),
                                                          commands -> calls.getAndIncrement() == 0
                                                                      ? committedThenTimedOut(h, commands)
-                                                                     : h.applier().apply(commands),
+                                                                     : h.applier()
+                                                                        .apply(commands),
                                                          h.tokens,
                                                          h.registry);
         var topology = h.topologyDrainsOver(writer);
@@ -63,12 +65,14 @@ class DrainAttemptIdentityTest {
         var attemptGate = DrainGate.always();
 
         h.admitted(A, TOKEN);
-        assertThat(sink.request(A, attemptGate).await(BOUND).isFailure()).as("instrument: the first request answers ApplyTimeout").isTrue();
+        assertThat(sink.request(A, attemptGate).await(BOUND).isFailure()).as("instrument: the first request answers ApplyTimeout")
+                  .isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: the first ACCEPT did commit").containsExactly(A);
-        assertThat(sink.request(A, attemptGate).await(BOUND).isSuccess()).as("instrument: the retry of the same attempt holds").isTrue();
+        assertThat(sink.request(A, attemptGate).await(BOUND).isSuccess()).as("instrument: the retry of the same attempt holds")
+                  .isTrue();
         topology.clear(A);
-
-        assertThat(queueTargets(h.ledger())).as("F1: the attempt's clear must end the entry its attempt opened").isEmpty();
+        assertThat(queueTargets(h.ledger())).as("F1: the attempt's clear must end the entry its attempt opened")
+                  .isEmpty();
         assertThat(h.registry.isDrainRequested(A)).as("F1: the mirror must not keep the DRAIN command").isFalse();
     }
 
@@ -83,26 +87,32 @@ class DrainAttemptIdentityTest {
                                                          () -> Option.some(LEADER),
                                                          commands -> calls.getAndIncrement() == 0
                                                                      ? new ConsensusError.ApplyTimeout(1000L).<List<Object>> promise()
-                                                                     : h.applier().apply(commands),
+                                                                     : h.applier()
+                                                                        .apply(commands),
                                                          h.tokens,
                                                          h.registry);
         var topology = h.topologyDrainsOver(writer);
         var sink = topology.sink(_ -> {});
 
         h.admitted(A, TOKEN);
-        assertThat(sink.request(A, DrainGate.always()).await(BOUND).isFailure()).as("instrument: the manager's request answers ApplyTimeout").isTrue();
+        assertThat(sink.request(A,
+                                DrainGate.always()).await(BOUND).isFailure()).as("instrument: the manager's request answers ApplyTimeout")
+                  .isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: nothing committed").isEmpty();
         assertThat(writer.accept(A,
                                  Origin.OPERATOR,
                                  AcceptId.acceptId(UUID.randomUUID()),
-                                 writer.lifeOf(A), TargetRole.WORKER,
-                                 () -> Budget.budget(Set.of(A, B, C), Set.of(A, B, C)),
+                                 writer.lifeOf(A),
+                                 TargetRole.WORKER,
+                                 () -> Budget.budget(Set.of(A, B, C),
+                                                     Set.of(A, B, C)),
                                  Floor::none)
                          .await(BOUND)
-                         .isSuccess()).as("instrument: the operator's ACCEPT committed").isTrue();
+                         .isSuccess()).as("instrument: the operator's ACCEPT committed")
+                  .isTrue();
         topology.clear(A);
-
-        assertThat(entryOrigins(h)).as("the manager's clear leaves the operator's entry").containsExactly(Origin.OPERATOR);
+        assertThat(entryOrigins(h)).as("the manager's clear leaves the operator's entry")
+                  .containsExactly(Origin.OPERATOR);
     }
 
     /// F2: END of attempt a1 is in flight (it has read the ledger) when attempt a2 asks for the same target. a2 must be refused (a1's entry is
@@ -119,10 +129,9 @@ class DrainAttemptIdentityTest {
         assertThat(accept(writer, a1).isSuccess()).as("instrument: attempt a1 opened the entry").isTrue();
         h.beforeNextLedgerCommit(() -> second.set(accept(writer, a2)));
         writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND);
-
         assertThat(second.get()).as("instrument: attempt a2 ran while a1's END was in flight").isNotNull();
         assertThat(second.get().isFailure() || holdsEntryOf(h, a2)).as("F2: a2 was answered accepted, so the ledger must hold a2's entry; ledger " + queueTargets(h.ledger()))
-                                                                      .isTrue();
+                  .isTrue();
     }
 
     /// Clause 1, refusal: a request whose target has an open entry of ANOTHER attempt is refused (same token, same origin: the case the
@@ -158,7 +167,11 @@ class DrainAttemptIdentityTest {
 
         assertThat(replay.isSuccess()).as("a same-attempt replay succeeds, was " + replay).isTrue();
         assertThat(entryAcceptIds(h)).as("the replay holds the one entry").containsExactly(a1);
-        assertThat(writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND).isSuccess()).as("the attempt's clear succeeds").isTrue();
+        assertThat(writer.end(A,
+                              EndKind.CLEARED,
+                              a1,
+                              writer.lifeOf(A)).await(BOUND).isSuccess()).as("the attempt's clear succeeds")
+                  .isTrue();
         assertThat(queueTargets(h.ledger())).as("the replay's clear ends the entry").isEmpty();
         assertThat(h.registry.isDrainRequested(A)).as("the mirror follows the ledger").isFalse();
     }
@@ -173,11 +186,14 @@ class DrainAttemptIdentityTest {
 
         h.admitted(A, TOKEN);
         assertThat(accept(writer, a1).isSuccess()).as("instrument: a1 opened").isTrue();
-        assertThat(writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND).isSuccess()).as("instrument: a1 ended").isTrue();
+        assertThat(writer.end(A,
+                              EndKind.CLEARED,
+                              a1,
+                              writer.lifeOf(A)).await(BOUND).isSuccess()).as("instrument: a1 ended")
+                  .isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: a1's entry ended").isEmpty();
         assertThat(accept(writer, a2).isSuccess()).as("instrument: a2 opened").isTrue();
         writer.end(A, EndKind.CLEARED, a1, writer.lifeOf(A)).await(BOUND);
-
         assertThat(queueTargets(h.ledger())).as("the stale end of a1 leaves a2's entry").containsExactly(A);
         assertThat(h.registry.isDrainRequested(A)).as("the mirror still shows a2's drain").isTrue();
     }
@@ -188,13 +204,19 @@ class DrainAttemptIdentityTest {
 
     private static List<Origin> entryOrigins(LedgerIssuerHarness h) {
         return h.ledger()
-                .map(ledger -> ledger.queue().stream().map(OpenDrain::origin).toList())
+                .map(ledger -> ledger.queue()
+                                     .stream()
+                                     .map(OpenDrain::origin)
+                                     .toList())
                 .or(List.of());
     }
 
     private static List<AcceptId> entryAcceptIds(LedgerIssuerHarness h) {
         return h.ledger()
-                .map(ledger -> ledger.queue().stream().map(OpenDrain::acceptId).toList())
+                .map(ledger -> ledger.queue()
+                                     .stream()
+                                     .map(OpenDrain::acceptId)
+                                     .toList())
                 .or(List.of());
     }
 
@@ -202,14 +224,18 @@ class DrainAttemptIdentityTest {
         return writer.accept(A,
                              Origin.MANAGER,
                              id,
-                             writer.lifeOf(A), TargetRole.WORKER,
-                             () -> Budget.budget(Set.of(A, B, C), Set.of(A, B, C)),
+                             writer.lifeOf(A),
+                             TargetRole.WORKER,
+                             () -> Budget.budget(Set.of(A, B, C),
+                                                 Set.of(A, B, C)),
                              Floor::none)
                      .await(BOUND);
     }
 
-    private static Promise<List<Object>> committedThenTimedOut(LedgerIssuerHarness h, List<KVCommand<AetherKey>> commands) {
+    private static Promise<List<Object>> committedThenTimedOut(LedgerIssuerHarness h,
+                                                               List<KVCommand<AetherKey>> commands) {
         h.applier().apply(commands).await(BOUND);
+
         return new ConsensusError.ApplyTimeout(1000L).promise();
     }
 }
