@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -57,11 +58,12 @@ final class TopologyDrains {
     private static final int SETTLED = 1;
     private static final int END_REQUESTED = 2;
 
-    /// An attempt asked of the ledger. `state` tells whether its ACCEPT has answered and whether its END was asked for; the two moves
-    /// are one atomic update, so exactly one of the ACCEPT's answer and the END's request runs the END.
-    private record Held(NodeId target, AcceptId attempt, AtomicInteger state) {
-        static Held held(NodeId target, AcceptId attempt) {
-            return new Held(target, attempt, new AtomicInteger());
+    /// An attempt asked of the ledger. `life` is the life of `target` its ACCEPT named, captured once when the attempt was asked (an adopted attempt:
+    /// the committed entry's own life) and carried by its END (G44.1a). `state` tells whether its ACCEPT has answered and whether its END was asked for;
+    /// the two moves are one atomic update, so exactly one of the ACCEPT's answer and the END's request runs the END.
+    private record Held(NodeId target, AcceptId attempt, long life, AtomicInteger state) {
+        static Held held(NodeId target, AcceptId attempt, long life) {
+            return new Held(target, attempt, life, new AtomicInteger());
         }
 
         /// An attempt the ledger already holds (a leader's before it): its ACCEPT is answered, nothing is in flight.
@@ -100,7 +102,7 @@ final class TopologyDrains {
     /// The sink the topology manager requests its drains through: the ledger's ACCEPT by [#request], then the membership state machine
     /// through `fsmCall`. One place binds the two, so the wiring is the one the tests drive.
     DrainSink sink(Consumer<NodeId> fsmCall) {
-        return DrainSink.acknowledging(this::request, fsmCall, this::handOver, this::adopt, this::rederive);
+        return DrainSink.acknowledging(this::request, fsmCall, this::handOver, this::adopt, this::rederive, this::cancelRederive);
     }
 
     /// ACCEPT of `target` as the manager's drain of the attempt `attempt`; fails with the refusal that kept it from the ledger. The id is
@@ -109,13 +111,14 @@ final class TopologyDrains {
     /// of the class: a refused ACCEPT records nothing (G39), an answered one is ended by [#clear], an unknown one is ended after
     /// [#RETRY_DELAY]. When [#clear] asked for the END while the ACCEPT was in flight, the END runs before the request answers.
     Promise<Unit> request(NodeId target, AcceptId attempt) {
-        var entry = Held.held(target, attempt);
+        var entry = Held.held(target, attempt, writer.lifeOf(target));
 
         held.put(attempt, entry);
 
         return writer.accept(target,
                              Origin.MANAGER,
                              attempt,
+                             entry.life(),
                              roster.roleOf(target),
                              roster::budget,
                              () -> roster.floorFor(target))
@@ -137,12 +140,13 @@ final class TopologyDrains {
         held.remove(attempt);
     }
 
-    /// The attempt `attempt` of an earlier leader opened the entry of `target`, and the manager's activation found it in the committed ledger
-    /// (G43): it is held as if asked here, so the clear of the target ends it by the entry's own id. An attempt already held keeps its state.
+    /// The attempt `entry.acceptId()` of an earlier leader opened `entry`, and the manager's activation found it in the committed ledger (G43): it is
+    /// held as if asked here, with the entry's own life (G44.1a), so the clear of the target ends it by the entry's own id. An attempt already held
+    /// keeps its state.
     @Contract
-    private void adopt(NodeId target, AcceptId attempt) {
-        held.computeIfAbsent(attempt,
-                             id -> Held.held(target, id).adopted());
+    private void adopt(OpenDrain entry) {
+        held.computeIfAbsent(entry.acceptId(),
+                             id -> Held.held(entry.target(), id, entry.incarnation()).adopted());
     }
 
     /// The manager activated (G44, F3): the dead lives membership holds are committed for every open entry of the ledger, whatever its origin, so
@@ -150,6 +154,12 @@ final class TopologyDrains {
     @Contract
     private void rederive() {
         writer.rederiveGone(roster::deadLifeOf);
+    }
+
+    /// The manager deactivated (G44.2): the activation's terminal-fact retries end with its tenure.
+    @Contract
+    private void cancelRederive() {
+        writer.cancelRederive();
     }
 
     private Promise<Unit> answered(Held entry, Result<Unit> result) {
@@ -208,7 +218,8 @@ final class TopologyDrains {
     private Promise<Unit> endNow(Held entry) {
         return writer.end(entry.target(),
                           EndKind.CLEARED,
-                          entry.attempt())
+                          entry.attempt(),
+                          entry.life())
                      .onSuccess(_ -> held.remove(entry.attempt(),
                                                  entry))
                      .onFailure(cause -> afterFailedEnd(entry, cause));

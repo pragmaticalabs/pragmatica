@@ -1811,7 +1811,9 @@ public sealed interface AetherValue {
     /// `queue.getFirst()`); `ends` records the entries that left it, and nothing else. The refusal facts are values of their own, independent
     /// of any entry and of `ends` (#3413 G44): `endedAttempts` (G40) holds every attempt an END named while no entry carried it, so a late ACCEPT of
     /// that attempt is refused, and `deadLives` holds the highest dead life of a node, so an ACCEPT of that life or an earlier one is refused.
-    /// Both only grow. A `List`, never a map: the order is part of the value and travels in its
+    /// The two are bounded (#3413 G44.1, G44.1a): `deadLives` only grows and is NEVER dropped (one per target, so its size is bounded by the node
+    /// identities ever admitted; no fact removes an identity), and an `endedAttempts` marker carries the life its ACCEPT named and leaves in the step
+    /// that raises the target's dead life to that life or above, because that dead life refuses everything the marker refused. A `List`, never a map: the order is part of the value and travels in its
     /// encoding. [LeaderAuthorized]: a bare `Put` over a committed ledger is dropped and a bare `Remove` refused, so only a leader transaction
     /// writes it (the key's own marker closes the same gap while no ledger exists).
     ///
@@ -1831,7 +1833,8 @@ public sealed interface AetherValue {
                               "queue");
             requireAtMostOnce(ends.stream().map(DrainEnd::target).toList(),
                               "ends");
-            requireAtMostOnce(endedAttempts, "endedAttempts");
+            requireAtMostOnce(endedAttempts.stream().map(marker -> List.of(marker.target(), marker.acceptId())).toList(),
+                              "endedAttempts");
             requireAtMostOnce(deadLives.stream().map(DeadLife::target).toList(),
                               "deadLives");
             if (queue.stream().skip(1).anyMatch(OpenDrain::started)) {
@@ -1879,8 +1882,9 @@ public sealed interface AetherValue {
         /// removed or changed, except that a target's new end replaces its earlier one (INV-L2 allows one end per target); (3) every new end
         /// closes an entry of P that has left and names a life at or above that entry's (G41.1: an end, a terminal fact included, is about ONE life
         /// of the node, (target, incarnation), and ends only an entry opened against that life or an earlier one). A first write therefore carries no ends. (4) (G40) the ended-attempt markers added by the step name
-        /// no entry of P; (5) (G44) the refusal facts only grow: every ended attempt of P is in N, and every dead life of P is in N or raised
-        /// (the highest dead life of a node, independent of any entry and of `ends`); (6) (G44) every entry of N is admissible against N's own
+        /// no entry of P; (5) (G44, G44.1, G44.1a) a refusal fact leaves only when a fact that stays refuses everything it refused: every dead life of P is
+        /// in N or raised (the highest dead life of a node, independent of any entry and of `ends`, never dropped), and every ended attempt of P is in N or
+        /// subsumed by N's dead life of its target (`life` at or below it); (6) (G44) every entry of N is admissible against N's own
         /// refusal facts ([#admitsEntry]: its life above the node's highest dead life, its attempt not ended), which judges every ACCEPT and every entry write
         /// by the same two predicates the ACCEPT's refusal reads; and a step that adds a marker leaves `ends` untouched, so the marker is never an end.
         public boolean admits(DrainLedger previous) {
@@ -1895,7 +1899,8 @@ public sealed interface AetherValue {
                            .allMatch(end -> closesLeaver(end, previous))
                    && marked.stream()
                             .allMatch(marker -> namesNoEntry(marker, previous))
-                   && endedAttempts.containsAll(previous.endedAttempts)
+                   && previous.endedAttempts.stream()
+                                            .allMatch(this::keepsOrSubsumes)
                    && previous.deadLives.stream()
                                         .allMatch(this::keepsOrRaises)
                    && queue.stream()
@@ -1913,13 +1918,22 @@ public sealed interface AetherValue {
 
         /// #3413 G44: an ACCEPT of attempt `acceptId` for `target` is refused AttemptEnded iff an END named that attempt while no entry carried it.
         public boolean endedAttempt(NodeId target, AcceptId acceptId) {
-            return endedAttempts.contains(EndedAttempt.endedAttempt(target, acceptId));
+            return endedAttempts.stream()
+                                .anyMatch(marker -> marker.target()
+                                                          .equals(target) && marker.acceptId()
+                                                                                   .equals(acceptId));
         }
 
         /// #3413 G44: an entry stands against the refusal facts of this ledger iff its life is above its node's highest dead life and its attempt
         /// was not ended.
         private boolean admitsEntry(OpenDrain entry) {
             return ! deadAt(entry.target(), entry.incarnation()) && !endedAttempt(entry.target(), entry.acceptId());
+        }
+
+        /// #3413 G44.1: an ended attempt of P stays in N, or N's dead life of its target is at or above the life the attempt's ACCEPT named
+        /// (that dead life refuses every ACCEPT the marker refused, so the marker may leave).
+        private boolean keepsOrSubsumes(EndedAttempt marker) {
+            return endedAttempts.contains(marker) || deadAt(marker.target(), marker.life());
         }
 
         private boolean keepsOrRaises(DeadLife dead) {

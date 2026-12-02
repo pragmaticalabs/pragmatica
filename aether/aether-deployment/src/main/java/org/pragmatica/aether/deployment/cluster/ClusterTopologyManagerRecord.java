@@ -4748,7 +4748,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 Promise.success(unit()));
 
         pendingDrains.put(entry.target(), attempt);
-        drainSink.adopt(entry.target(), entry.acceptId());
+        drainSink.adopt(entry);
         scheduleGraceTerminate(entry.target(), attempt.seq());
     }
 
@@ -4827,6 +4827,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         // G43: no END. A node that lost authority does not end entries (its END is refused `NotActive` anyway); the entries stay in the ledger
         // and the next leader derives its held attempts from it at activation. Only this view's map is dropped.
         pendingDrains.clear();
+        // G44.2: the activation's terminal-fact retries belong to this tenure and end with it.
+        drainSink.deactivated();
         log.info("CTM: Deactivated");
     }
 

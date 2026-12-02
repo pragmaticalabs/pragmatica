@@ -364,6 +364,7 @@ public sealed interface DrainAssembly {
         return writer.accept(target,
                              Origin.OPERATOR,
                              attempt,
+                             writer.lifeOf(target),
                              roster.roleOf(target),
                              roster::budget,
                              () -> floor.apply(target));

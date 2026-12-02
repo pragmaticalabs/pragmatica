@@ -7,6 +7,9 @@ package org.pragmatica.aether.node.assembly;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -38,7 +41,9 @@ import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.SharedScheduler;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,9 +79,47 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 Supplier<Option<LeaderValue>> authority,
                                 Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
                                 BootTokens tokens,
-                                DrainCommandRegistry registry) {
+                                DrainCommandRegistry registry,
+                                Rederiving rederiving) {
     private static final Logger log = LoggerFactory.getLogger(DrainLedgerWriter.class);
     static final int MAX_ATTEMPTS = 5;
+    /// Delay between the attempts of an activation's terminal fact that did not commit (G44.2). A marked guess: no measurement stands behind it.
+    static final TimeSpan REDERIVE_DELAY = TimeSpan.timeSpan(1).seconds();
+
+    /// The activation's terminal facts still being committed (G44.2), keyed by (target, life) and stamped with the tenure that started them. A cancel
+    /// ([#cancelRederive], the manager's deactivate) opens a new tenure and empties the map, so a retry of an earlier tenure finds itself unheld and ends.
+    static final class Rederiving {
+        private final AtomicLong tenure = new AtomicLong();
+        private final ConcurrentMap<DeadKey, Long> pending = new ConcurrentHashMap<>();
+
+        static Rederiving rederiving() {
+            return new Rederiving();
+        }
+
+        private boolean begin(DeadKey key, long stamp) {
+            return tenure.get() == stamp && pending.putIfAbsent(key, stamp) == null;
+        }
+
+        private boolean holds(DeadKey key, long stamp) {
+            return tenure.get() == stamp && pending.getOrDefault(key, -1L) == stamp;
+        }
+
+        private void done(DeadKey key, long stamp) {
+            pending.remove(key, stamp);
+        }
+
+        private void cancel() {
+            tenure.incrementAndGet();
+            pending.clear();
+        }
+    }
+
+    /// The target and the life whose terminal fact an activation commits.
+    private record DeadKey(NodeId target, long life) {
+        static DeadKey deadKey(NodeId target, long life) {
+            return new DeadKey(target, life);
+        }
+    }
 
     /// Why a request did not commit. The transition function's own refusals pass through unchanged.
     public sealed interface Failure extends Cause {
@@ -142,7 +185,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                       Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
                                                       BootTokens tokens,
                                                       DrainCommandRegistry registry) {
-        return new DrainLedgerWriter(ledger, authority, apply, tokens, registry);
+        return new DrainLedgerWriter(ledger, authority, apply, tokens, registry, Rederiving.rederiving());
     }
 
     /// The targets with an open entry in the committed ledger: the drains commanded and not yet ended.
@@ -176,17 +219,61 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     /// The terminal fact is a LEVEL (G44, F3): at activation the dead life of every target with an open entry, as `deadLifeOf` reads it from
     /// membership, is committed as [#gone], so an entry of a target that died while no leader held authority ends although no new DEAD edge reaches
-    /// this writer. A target `deadLifeOf` holds no dead life for is left alone. Strategy: design-out for a node that holds no committed authority
-    /// (as [#clearEndedLife]: only the authority holder commits, and the activation of the next authority holder re-derives again); any other failure
-    /// is logged and not retried.
+    /// this writer. A target `deadLifeOf` holds no dead life for is left alone. G44.2: the Gone is a level until it is committed, so a failure of the
+    /// activation's Gone (`NotActive` in the window before the writer sees the leader's authority, `Contended`, `NoResult`, a refusal) is retried after
+    /// [#REDERIVE_DELAY], keyed by (target, life), until it commits or [#cancelRederive] ends the tenure (the manager's deactivate). Strategy: FER
+    /// (degrade forward): the entry of a dead target stays open while the retry runs, which is the state the ledger already held when the activation
+    /// found it, and the guarantee is that the dead life is committed as soon as this node holds the authority and a commit wins; the mechanism is the
+    /// tenure-stamped retry. Not the DEAD edge ([#clearEndedLife]): every node runs that one and only the authority holder commits, so a retry there
+    /// would spin on every follower.
     @Contract
     public void rederiveGone(Function<NodeId, Option<Long>> deadLifeOf) {
-        queuedTargets().forEach(target -> goneIfDead(target, deadLifeOf.apply(target)));
+        var stamp = rederiving.tenure.get();
+
+        queuedTargets().forEach(target -> goneIfDead(target, deadLifeOf.apply(target), stamp));
+    }
+
+    /// The manager deactivated (G44.2): every retry of the activation's terminal facts ends, so no Gone is written for a tenure that is over.
+    @Contract
+    public void cancelRederive() {
+        rederiving.cancel();
     }
 
     @Contract
-    private void goneIfDead(NodeId target, Option<Long> deadLife) {
-        deadLife.onPresent(life -> gone(target, life).onFailure(cause -> afterEdge("activation", target, cause)));
+    private void goneIfDead(NodeId target, Option<Long> deadLife, long stamp) {
+        deadLife.onPresent(life -> goneUntilCommitted(DeadKey.deadKey(target, life), stamp));
+    }
+
+    @Contract
+    private void goneUntilCommitted(DeadKey key, long stamp) {
+        if (rederiving.begin(key, stamp)) {
+            commitGone(key, stamp);
+        }
+    }
+
+    @Contract
+    private void commitGone(DeadKey key, long stamp) {
+        gone(key.target(), key.life()).onSuccess(_ -> rederiving.done(key, stamp))
+                                      .onFailure(cause -> goneRetried(key, stamp, cause));
+    }
+
+    @Contract
+    private void goneRetried(DeadKey key, long stamp, Cause cause) {
+        afterEdge("activation", key.target(), cause);
+        SharedScheduler.schedule(() -> retryGone(key, stamp), REDERIVE_DELAY);
+    }
+
+    @Contract
+    private void retryGone(DeadKey key, long stamp) {
+        if (rederiving.holds(key, stamp)) {
+            commitGone(key, stamp);
+        }
+    }
+
+    /// The life of `target` an ACCEPT requested now is for (the registry's, read from the membership view): the one value an attempt's ACCEPT carries
+    /// and its END names (G44.1a).
+    public long lifeOf(NodeId target) {
+        return registry.incarnationOf(target);
     }
 
     @Contract
@@ -196,16 +283,17 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         }
     }
 
-    /// ACCEPT `target` (r5 section 2.1). `budget` and `floor` are read on every attempt: a re-run after a lost race judges the current
-    /// voters and the current slice rows.
+    /// ACCEPT `target` (r5 section 2.1). `life` is the life of the target the request is for ([#lifeOf], read once by the caller, so the attempt that
+    /// holds it names the same life in its END, G44.1a). `budget` and `floor` are read on every attempt: a re-run after a lost race judges the
+    /// current voters and the current slice rows.
     public Promise<Unit> accept(NodeId target,
                                 Origin origin,
                                 AcceptId acceptId,
+                                long life,
                                 TargetRole role,
                                 Supplier<Budget> budget,
                                 Supplier<Floor> floor) {
         var token = tokens.tokenOf(target);
-        var life = registry.incarnationOf(target);
 
         return token == 0L
                ? Failure.NoBootToken.FACTORY.apply(target).promise()
@@ -232,9 +320,10 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         return attempt(target, () -> Input.End.end(target, kind), 1);
     }
 
-    /// END the unstarted entry of `target` that the attempt `opened` opened (G35 E1): an entry another attempt opened is left as it is.
-    public Promise<Unit> end(NodeId target, EndKind kind, AcceptId opened) {
-        return attempt(target, () -> Input.End.end(target, kind, opened), 1);
+    /// END the unstarted entry of `target` that the attempt `opened` opened (G35 E1): an entry another attempt opened is left as it is. `life` is the
+    /// life the attempt's ACCEPT named (G44.1a), the life of the marker an END that finds no entry records.
+    public Promise<Unit> end(NodeId target, EndKind kind, AcceptId opened, long life) {
+        return attempt(target, () -> Input.End.end(target, kind, opened, life), 1);
     }
 
     private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number) {

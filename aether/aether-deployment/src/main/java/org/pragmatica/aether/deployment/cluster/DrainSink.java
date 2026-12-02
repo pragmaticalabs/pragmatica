@@ -13,6 +13,7 @@ import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -37,11 +38,16 @@ public interface DrainSink {
     @Contract
     default void handOver(NodeId target, AcceptId attempt) {}
 
-    /// The manager's activation found the open entry of `target` in the committed ledger, opened by the attempt `attempt` of an earlier leader
-    /// (#3413 G43): the sink holds the attempt as its own, so the END it issues for the target names the entry's id. The sink that holds
-    /// nothing keeps the default.
+    /// The manager's activation found the open entry `entry` in the committed ledger, opened by the attempt `entry.acceptId()` of an earlier leader
+    /// (#3413 G43): the sink holds the attempt as its own, so the END it issues for the target names the entry's id and the entry's life
+    /// (`entry.incarnation()`, G44.1a). The sink that holds nothing keeps the default.
     @Contract
-    default void adopt(NodeId target, AcceptId attempt) {}
+    default void adopt(OpenDrain entry) {}
+
+    /// The manager deactivated (#3413 G44.2): what the sink retries for the tenure that ended (the activation's terminal facts) stops, so nothing is
+    /// written for it afterwards. The sink that holds nothing keeps the default.
+    @Contract
+    default void deactivated() {}
 
     /// The manager activated as leader (#3413 G44): terminal facts are a level, not an edge, so the sink re-derives from membership the dead life of every
     /// target that holds an open entry in the committed ledger and commits it, whatever the entry's origin: an entry of a target that died while no leader
@@ -96,27 +102,44 @@ public interface DrainSink {
     static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver) {
-        return acknowledging(accept, fsmCall, handedOver, DrainSink::handsOverNothing);
+        return acknowledging(accept, fsmCall, handedOver, DrainSink::adoptsNothing);
     }
+
+    @Contract
+    private static void adoptsNothing(OpenDrain entry) {}
 
     /// [#acknowledging(BiFunction, Consumer, BiConsumer)] whose [#adopt] calls `adopted`: the holder of the attempts `accept` asked for.
     static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver,
-                                   BiConsumer<NodeId, AcceptId> adopted) {
+                                   Consumer<OpenDrain> adopted) {
         return acknowledging(accept, fsmCall, handedOver, adopted, DrainSink::nothingToRederive);
     }
 
     @Contract
     private static void nothingToRederive() {}
 
-    /// [#acknowledging(BiFunction, Consumer, BiConsumer, BiConsumer)] whose [#activated] runs `rederived`: the holder of the ledger writer and the
+    /// [#acknowledging(BiFunction, Consumer, BiConsumer, Consumer)] whose [#activated] runs `rederived`: the holder of the ledger writer and the
     /// membership the dead lives are read from.
     static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
                                    Consumer<NodeId> fsmCall,
                                    BiConsumer<NodeId, AcceptId> handedOver,
-                                   BiConsumer<NodeId, AcceptId> adopted,
+                                   Consumer<OpenDrain> adopted,
                                    Runnable rederived) {
+        return acknowledging(accept, fsmCall, handedOver, adopted, rederived, DrainSink::nothingToCancel);
+    }
+
+    @Contract
+    private static void nothingToCancel() {}
+
+    /// [#acknowledging(BiFunction, Consumer, BiConsumer, Consumer, Runnable)] whose [#deactivated] runs `cancelled`: the holder of the retries
+    /// `rederived` started.
+    static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
+                                   Consumer<NodeId> fsmCall,
+                                   BiConsumer<NodeId, AcceptId> handedOver,
+                                   Consumer<OpenDrain> adopted,
+                                   Runnable rederived,
+                                   Runnable cancelled) {
         return new DrainSink() {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
@@ -133,14 +156,20 @@ public interface DrainSink {
 
             @Contract
             @Override
-            public void adopt(NodeId target, AcceptId attempt) {
-                adopted.accept(target, attempt);
+            public void adopt(OpenDrain entry) {
+                adopted.accept(entry);
             }
 
             @Contract
             @Override
             public void activated() {
                 rederived.run();
+            }
+
+            @Contract
+            @Override
+            public void deactivated() {
+                cancelled.run();
             }
         };
     }

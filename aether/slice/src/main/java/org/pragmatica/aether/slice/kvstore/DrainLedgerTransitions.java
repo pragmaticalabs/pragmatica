@@ -233,14 +233,16 @@ public interface DrainLedgerTransitions {
         }
 
         /// Every other end of an unstarted entry. A withdrawal kind ends an entry only when `attempt` names the attempt that opened it
-        /// (G35 E1: an end is scoped to its own attempt); a fact kind names none.
-        record End(NodeId target, EndKind kind, Option<AcceptId> attempt) implements Input {
+        /// (G35 E1: an end is scoped to its own attempt); a fact kind names none. `life` is the life of the target that attempt's ACCEPT named (G44.1a:
+        /// captured when the attempt was accepted, carried here, never read at END time); it is the life of the marker an END that finds no entry
+        /// records, and 0 (unknown) when no attempt is named.
+        record End(NodeId target, EndKind kind, Option<AcceptId> attempt, long life) implements Input {
             public static End end(NodeId target, EndKind kind) {
-                return new End(target, kind, none());
+                return new End(target, kind, none(), 0L);
             }
 
-            public static End end(NodeId target, EndKind kind, AcceptId attempt) {
-                return new End(target, kind, some(attempt));
+            public static End end(NodeId target, EndKind kind, AcceptId attempt, long life) {
+                return new End(target, kind, some(attempt), life);
             }
 
             /// Whether this end concerns `entry`: a fact kind any entry, a withdrawal kind only the entry of its issuer's origin that the
@@ -360,7 +362,7 @@ public interface DrainLedgerTransitions {
     }
 
     /// The one transition function of the ledger. Reads only its arguments and builds a ledger only by removing entries, appending an
-    /// unstarted one, replacing an end, adding an ended attempt and raising a dead life (the refusal facts only grow, G44), so INV-L2 holds for every result. `expected` absent is the empty ledger.
+    /// unstarted one, replacing an end, adding an ended attempt, dropping the ended attempts a raised dead life subsumes, and raising a dead life (G44, G44.1), so INV-L2 holds for every result. `expected` absent is the empty ledger.
     static Result<Transition> apply(Option<DrainLedger> expected, Input input) {
         return switch (input) {
             case Input.Accept accept -> acceptEntry(ledgerOf(expected), accept);
@@ -610,9 +612,19 @@ public interface DrainLedgerTransitions {
                ? ledger
                : DrainLedger.drainLedger(ledger.queue(),
                                          ledger.ends(),
-                                         ledger.endedAttempts(),
+                                         unsubsumedMarkers(ledger, gone),
                                          deadLivesWith(ledger,
                                                        DeadLife.deadLife(gone.target(), gone.incarnation())));
+    }
+
+    /// G44.1: the raised dead life of the target refuses every ACCEPT of its life or an earlier one, so the markers of that target at or below it
+    /// leave in the same step; the markers of another target, and of a later life of this one, stay.
+    private static List<EndedAttempt> unsubsumedMarkers(DrainLedger ledger, Input.Gone gone) {
+        return ledger.endedAttempts()
+                     .stream()
+                     .filter(marker -> !(marker.target()
+                                               .equals(gone.target()) && marker.life() <= gone.incarnation()))
+                     .toList();
     }
 
     /// A target is named at most once in `deadLives` (INV-L2): the raised dead life of `dead.target()` replaces the lower one it raises.
@@ -641,8 +653,7 @@ public interface DrainLedgerTransitions {
                                              attempt))
                   .fold(DrainLedgerTransitions::stay,
                         attempt -> endMarker(ledger,
-                                             end.target(),
-                                             attempt));
+                                             EndedAttempt.endedAttempt(end.target(), attempt, end.life())));
     }
 
     private static boolean unnamed(DrainLedger ledger, NodeId target, AcceptId attempt) {
@@ -651,16 +662,18 @@ public interface DrainLedgerTransitions {
                       .isEmpty() && !ledger.endedAttempt(target, attempt);
     }
 
-    private static Transition endMarker(DrainLedger ledger, NodeId target, AcceptId attempt) {
-        return Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
-                                                            ledger.ends(),
-                                                            markersWith(ledger,
-                                                                        EndedAttempt.endedAttempt(target, attempt)),
-                                                            ledger.deadLives()),
-                                    List.of());
+    /// A marker whose life the target's dead life already reaches records nothing (G44.1: that dead life refuses every ACCEPT the marker would).
+    private static Transition endMarker(DrainLedger ledger, EndedAttempt marker) {
+        return ledger.deadAt(marker.target(), marker.life())
+               ? stay()
+               : Transition.Next.next(DrainLedger.drainLedger(ledger.queue(),
+                                                              ledger.ends(),
+                                                              markersWith(ledger, marker),
+                                                              ledger.deadLives()),
+                                      List.of());
     }
 
-    /// The ended attempts only grow (G44): the new marker joins the earlier ones, and none is replaced or dropped.
+    /// The new marker joins the earlier ones, and none is replaced (G44); a marker leaves only with the dead life that subsumes it ([#deadLifeRaised]).
     private static List<EndedAttempt> markersWith(DrainLedger ledger, EndedAttempt marker) {
         return Stream.concat(ledger.endedAttempts().stream(),
                              Stream.of(marker))
