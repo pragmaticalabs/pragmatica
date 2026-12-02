@@ -10,7 +10,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -39,6 +41,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -48,6 +51,8 @@ import org.pragmatica.lang.utils.SharedScheduler;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import static org.pragmatica.lang.Option.option;
 
 
 /// The one writer of the drain ledger (#3413 P11a, G24.1 and G24.4). A step is [DrainLedger#apply] over the ledger READ from the store on
@@ -84,6 +89,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 Rederiving rederiving) {
     private static final Logger log = LoggerFactory.getLogger(DrainLedgerWriter.class);
     static final int MAX_ATTEMPTS = 5;
+    /// The guard of a step that no tenure owns: ACCEPT, END and the public GONE are always submitted.
+    private static final BooleanSupplier ALWAYS = () -> true;
     /// Delay between the attempts of a dead life's terminal fact that did not commit (G44.2, G45). A marked guess: no measurement stands behind it.
     static final TimeSpan REDERIVE_DELAY = TimeSpan.timeSpan(1).seconds();
 
@@ -118,9 +125,27 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
             return stamp != NO_TENURE && tenure.get() == stamp;
         }
 
-        /// A key is admitted once per stamp: an entry left by an earlier tenure (a cancel that raced an admission) is replaced, not joined.
+        /// A key is admitted once per stamp (G45.3 invariants 1 and 3): ONE atomic update of the key's entry (the map's compute, under the bin's lock)
+        /// that compares the stamp with the tenure and with the entry it finds. A stamp that is not current, or is not newer than the entry, leaves the
+        /// entry as it is; an entry of an earlier tenure is replaced, an entry of this stamp is joined. [#cancel] ends the tenure and then clears the
+        /// map, and clear takes the same bin lock: an admission that began before the clear is removed by it, one that begins after reads no tenure.
         private boolean admit(DeadKey key, long stamp) {
-            return live(stamp) && !Long.valueOf(stamp).equals(pending.put(key, stamp));
+            var fresh = new AtomicBoolean();
+
+            pending.compute(key, (_, held) -> stamped(held, stamp, fresh));
+
+            return fresh.get();
+        }
+
+        @NullReturn
+        private Long stamped(Long held, long stamp, AtomicBoolean fresh) {
+            var newer = live(stamp) && option(held).or(NO_TENURE) < stamp;
+
+            fresh.set(newer);
+
+            return newer
+                   ? Long.valueOf(stamp)
+                   : held;
         }
 
         private boolean holds(DeadKey key, long stamp) {
@@ -131,6 +156,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
             pending.remove(key, stamp);
         }
 
+        /// The tenure ends before the clear, never after it: see [#admit]. The clear is what removes every entry of the ended tenure (invariant 3).
         private void cancel() {
             tenure.set(NO_TENURE);
             pending.clear();
@@ -288,7 +314,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     private void commitGone(DeadKey key, long stamp) {
         if (rederiving.holds(key, stamp)) {
             gone(key.target(),
-                 key.life()).onSuccess(_ -> rederiving.done(key, stamp))
+                 key.life(),
+                 () -> rederiving.holds(key, stamp)).onSuccess(_ -> rederiving.done(key, stamp))
                 .onFailure(cause -> goneRetried(key, stamp, cause));
         }
     }
@@ -335,27 +362,36 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                    budget.get(),
                                                    floor.get(),
                                                    life),
-                         1);
+                         1,
+                         ALWAYS);
     }
 
     /// The terminal fact of the life `incarnation` of `target` (G41.1, its DEAD edge): ENDS its entry of that life or an earlier one, any origin and
     /// started state, and records the fact so no later ACCEPT for that life or an earlier one opens an entry. Nothing to end is an answer, not a failure.
     public Promise<Unit> gone(NodeId target, long incarnation) {
-        return attempt(target, () -> Input.Gone.gone(target, incarnation), 1);
+        return gone(target, incarnation, ALWAYS);
+    }
+
+    /// The reconciler's form (G45.3 invariant 2): `current` is read immediately before every submit of the terminal fact, the first attempt and each
+    /// re-run after a lost compare-and-set, and a submit whose tenure is over is not made. The guarantee is that no transaction of this fact is
+    /// SUBMITTED after the tenure ended as this thread observed it; a deactivate between that read and the apply seam is not prevented by this read; the
+    /// leader value the transaction carries is what the cluster checks.
+    private Promise<Unit> gone(NodeId target, long incarnation, BooleanSupplier current) {
+        return attempt(target, () -> Input.Gone.gone(target, incarnation), 1, current);
     }
 
     /// END the unstarted entry of `target`; `kind` tells the operator-attention path why. A fact kind names no attempt.
     public Promise<Unit> end(NodeId target, EndKind kind) {
-        return attempt(target, () -> Input.End.end(target, kind), 1);
+        return attempt(target, () -> Input.End.end(target, kind), 1, ALWAYS);
     }
 
     /// END the unstarted entry of `target` that the attempt `opened` opened (G35 E1): an entry another attempt opened is left as it is. `life` is the
     /// life the attempt's ACCEPT named (G44.1a), the life of the marker an END that finds no entry records.
     public Promise<Unit> end(NodeId target, EndKind kind, AcceptId opened, long life) {
-        return attempt(target, () -> Input.End.end(target, kind, opened, life), 1);
+        return attempt(target, () -> Input.End.end(target, kind, opened, life), 1, ALWAYS);
     }
 
-    private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number) {
+    private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number, BooleanSupplier current) {
         var expected = ledger.get();
         var step = input.get();
 
@@ -363,26 +399,30 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                       transition -> applied(expected,
                                                                             step,
                                                                             transition,
-                                                                            retry(target, input, number)));
+                                                                            retry(target, input, number, current),
+                                                                            current));
     }
 
-    private Supplier<Promise<Unit>> retry(NodeId target, Supplier<Input> input, int number) {
-        return () -> rerun(target, input, number);
+    private Supplier<Promise<Unit>> retry(NodeId target, Supplier<Input> input, int number, BooleanSupplier current) {
+        return () -> rerun(target, input, number, current);
     }
 
-    private Promise<Unit> rerun(NodeId target, Supplier<Input> input, int number) {
+    private Promise<Unit> rerun(NodeId target, Supplier<Input> input, int number, BooleanSupplier current) {
         return number < MAX_ATTEMPTS
-               ? attempt(target, input, number + 1)
+               ? attempt(target, input, number + 1, current)
                : Failure.Contended.FACTORY.apply(target).promise();
     }
 
     private Promise<Unit> applied(Option<DrainLedger> expected,
                                   Input step,
                                   Transition transition,
-                                  Supplier<Promise<Unit>> again) {
+                                  Supplier<Promise<Unit>> again,
+                                  BooleanSupplier current) {
         return switch (transition) {
             case Transition.Unchanged _ -> decidedWithoutCommit(expected, step);
-            case Transition.Next next -> commitOf(expected, next).flatMap(verdict -> settle(verdict, step, again));
+            case Transition.Next next -> commitOf(expected, next, current).flatMap(verdict -> settle(verdict,
+                                                                                                     step,
+                                                                                                     again));
         };
     }
 
@@ -428,10 +468,10 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         return Promise.unitPromise().onSuccess(_ -> mirror(target));
     }
 
-    private Promise<Verdict> commitOf(Option<DrainLedger> expected, Transition.Next next) {
+    private Promise<Verdict> commitOf(Option<DrainLedger> expected, Transition.Next next, BooleanSupplier current) {
         return authority.get()
                         .fold(() -> Failure.NotActive.NOT_ACTIVE.<Verdict> promise(),
-                              leader -> commit(leader, expected, next));
+                              leader -> commit(leader, expected, next, current));
     }
 
     private static Cause unheld(Option<DrainLedger> ledger, Input step) {
@@ -483,7 +523,18 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                : DrainCommandRegistry.Requester.OPERATOR;
     }
 
-    private Promise<Verdict> commit(LeaderValue leader, Option<DrainLedger> expected, Transition.Next next) {
+    /// The one submit point of a step. `current` is read here, after the authority was read and immediately before the transaction is handed to the
+    /// apply seam (G45.3 invariant 2): a step of an ended tenure is answered as not active and nothing is submitted.
+    private Promise<Verdict> commit(LeaderValue leader,
+                                    Option<DrainLedger> expected,
+                                    Transition.Next next,
+                                    BooleanSupplier current) {
+        return current.getAsBoolean()
+               ? submit(leader, expected, next)
+               : Failure.NotActive.NOT_ACTIVE.<Verdict> promise();
+    }
+
+    private Promise<Verdict> submit(LeaderValue leader, Option<DrainLedger> expected, Transition.Next next) {
         var mutation = DrainLedger.commitMutation(expected, next.next());
         var id = UUID.randomUUID().toString();
         var command = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(mutation.key(),
