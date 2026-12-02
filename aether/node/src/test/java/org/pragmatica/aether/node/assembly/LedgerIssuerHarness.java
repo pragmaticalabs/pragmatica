@@ -105,7 +105,7 @@ public final class LedgerIssuerHarness {
         return TopologyDrains.topologyDrains(other, roster());
     }
 
-    private DrainRoster roster() {
+    DrainRoster roster() {
         applyCounted();
         return DrainRoster.drainRoster(() -> voters, () -> Option.some(fsm), typedStore(), Option::none);
     }
