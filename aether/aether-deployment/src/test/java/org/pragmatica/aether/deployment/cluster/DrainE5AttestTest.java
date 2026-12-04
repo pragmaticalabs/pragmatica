@@ -24,13 +24,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.A;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.B;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.ID;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.KIND;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.T0;
 import static org.pragmatica.aether.deployment.cluster.DrainE4World.T1;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// E5, the operator's attestation of a running drain (#3413 P14a, Q5): R11 arms 1-3 (memo r5:722-728) at the manager, the entry-and-commit
 /// double check of r5:594-595, and the rows the route's contract adds (any open entry, leader only, an unwired liveness refuses, the audit warning).
@@ -147,35 +147,27 @@ class DrainE5AttestTest {
         }
     }
 
-    /// The audit warning names the operator and the node (Q5: the same shape as the forced clear's event), raised once the end committed.
+    /// The audit warning names the operator and the node (Q5: the same shape as the forced clear's event), raised once the end committed. A refused
+    /// statement raised nothing: the sink hands off in order, so when the committed statement's warning has arrived, a warning of the earlier refusal
+    /// would already be in the list (the positive control: the list holds exactly the one warning, for the committed statement).
     @Test
-    void attested_raisesTheAuditWarning_namingOperatorAndNode() {
-        var raised = new CopyOnWriteArrayList<OperatorWarning>();
-
-        world.ctm().setOperatorWarningSink(OperatorWarningSink.handingOffTo(raised::add));
-        world.shownLive(T1);
-
-        world.ctm().attestDrain(A, OPERATOR).await();
-
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(raised).singleElement().satisfies(warning -> {
-            assertThat(warning.code()).isEqualTo(OperatorWarningCode.DRAIN_ATTESTED);
-            assertThat(warning.subject()).isEqualTo(A.id());
-            assertThat(warning.message()).contains(OPERATOR).contains(A.id());
-        }));
-    }
-
-    @Test
-    void refused_raisesNoAuditWarning() throws InterruptedException {
+    void attested_raisesTheAuditWarning_namingOperatorAndNode_andARefusalRaisesNone() {
         var raised = new CopyOnWriteArrayList<OperatorWarning>();
 
         world.ctm().setOperatorWarningSink(OperatorWarningSink.handingOffTo(raised::add));
         world.shownLive(T0);
-
         world.ctm().attestDrain(A, OPERATOR).await();
-        Thread.sleep(200);
+        world.shownLive(T1);
+        world.ctm().attestDrain(A, "bob").await();
 
-        assertThat(world.submits()).isEmpty();
-        assertThat(raised).as("a refused statement is not an audit event").isEmpty();
+        var report = pollUntil(raised::size, size -> size >= 1, Duration.ofSeconds(5));
+
+        assertThat(report.met()).as(report.describe("the audit warning")).isTrue();
+        assertThat(raised).singleElement().satisfies(warning -> {
+            assertThat(warning.code()).isEqualTo(OperatorWarningCode.DRAIN_ATTESTED);
+            assertThat(warning.subject()).isEqualTo(A.id());
+            assertThat(warning.message()).contains("bob").contains(A.id()).doesNotContain(OPERATOR);
+        });
     }
 
     private void assertRefusedAsLive(String row) {
