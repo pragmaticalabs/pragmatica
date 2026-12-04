@@ -412,6 +412,15 @@ public interface ClusterTopologyManager extends TopologyManager {
             }
         }
 
+        /// The open entry was replaced (another attempt or another process) between the first check and the submit: the statement was about the earlier one.
+        record Changed(NodeId node) implements DrainAttestRefusal {
+            @Override
+            public String message() {
+                return "The open drain of " + node.id()
+                     + " changed while the statement was checked; nothing was ended; read the drain again before retrying";
+            }
+        }
+
         /// The entry's own process is shown live, or the leader cannot tell which process the node runs (unknown token, no liveness wired): the statement cannot be accepted now.
         record ProcessLive(NodeId node) implements DrainAttestRefusal {
             @Override

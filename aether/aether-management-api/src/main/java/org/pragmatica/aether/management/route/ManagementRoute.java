@@ -165,6 +165,8 @@ public enum ManagementRoute {
     UPGRADE_ABORT(POST, "/upgrade/abort", List.of(), LEADER),
     // #2062: an operator clears ONE unconfirmed-termination mark after terminating the instance by hand; the leader owns the marks.
     NODE_UNCONFIRMED_CLEAR(POST, "/nodes/unconfirmed/clear", List.of("id"), LEADER),
+    // #3413 E5 (owner question Q5): an operator ends a running drain by stating its node's drain process runs nowhere; the leader owns the drain ledger.
+    NODE_DRAIN_ATTEST(POST, "/nodes/drain-attest", List.of("id"), LEADER),
     NODE_PROMOTE(POST, "/nodes/promote", List.of("id"), LEADER),
     NODE_INFLIGHT(GET, "/nodes/inflight", List.of(), LOCAL),
     NODE_INFLIGHT_GET(GET, "/nodes/inflight", List.of("id"), RouteTarget.nodeIdParam(0)),

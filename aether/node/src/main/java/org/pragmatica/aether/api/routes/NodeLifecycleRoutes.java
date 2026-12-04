@@ -20,6 +20,8 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeResponse;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.ManagementServerError;
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.DrainAttestRefusal;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.ActivationChanged;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.AttemptCancelled;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.CalledUnderOwnerMonitor;
@@ -354,6 +356,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
 
     record TransitionResult(boolean success, String nodeId, String state, String message) {}
 
+    /// E5 (#3413, Q5): the operator's statement that the drain's own process of the node runs nowhere. `confirmGone` must be `true`: the route is
+    /// the statement, and a body without it is refused.
+    public record AttestRequest(Boolean confirmGone) {}
+
+    public record AttestResponse(String node, String operator) {}
+
     record InFlightResponse(int count) {}
 
     /// Package-private accessor for unit tests of the per-node lifecycle GET (#1868).
@@ -403,6 +411,10 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                          .withPath(aString())
                                          .withBody(PromoteNodeRequest.class)
                                          .toJson(this::promoteNode),
+                         ManagementRoutes.<AttestResponse> route(ManagementRoute.NODE_DRAIN_ATTEST)
+                                         .withPath(aString())
+                                         .withBody(AttestRequest.class)
+                                         .toJson(this::attestDrain),
                          ManagementRoutes.<InFlightResponse> route(ManagementRoute.NODE_INFLIGHT).toJson(this::getInFlightCount),
                          ManagementRoutes.<InFlightResponse> route(ManagementRoute.NODE_INFLIGHT_GET)
                                          .withPath(aString())
@@ -633,7 +645,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                breaches);
     }
 
-    /// Who forced the request, for the audit trail of a forced breach: the authenticated management principal bound
+    /// Who made the request, for the audit trail of a forced breach and of an E5 statement: the authenticated management principal bound
     /// by the server for this request, or `unknown` when none is bound (a test, or security off).
     private static String forcingPrincipal() {
         return SecurityContextHolder.currentContext()
@@ -959,6 +971,45 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                     STOPPED_STATE,
                                     "Shutdown command enqueued; target will self-drain then halt via heartbeat DRAIN command (" + guardNote
                                    + ")");
+    }
+
+    /// E5 (#3413, owner question Q5): ends the open drain of a node on the operator's statement. The cluster judges it ([ClusterTopologyManager#attestDrain]:
+    /// refused while the entry's process is shown live, at entry and at commit) and records who made it. The operator is read here, on the request's own
+    /// thread, where the server bound the authenticated principal.
+    Promise<AttestResponse> attestDrain(String nodeIdStr, AttestRequest request) {
+        var operator = forcingPrincipal();
+
+        return statedGone(request).async()
+                                  .flatMap(_ -> RequestParse.asRequest(NodeId.nodeId(nodeIdStr))
+                                                            .async())
+                                  .flatMap(node -> attestOn(node, operator))
+                                  .mapError(NodeLifecycleRoutes::asAttestError);
+    }
+
+    /// `request` is the deserialized request body (null when absent): absent body, absent key and `false` are the same refusal.
+    private static Result<Unit> statedGone(AttestRequest request) {
+        return Option.option(request)
+                     .flatMap(body -> Option.option(body.confirmGone()))
+                     .filter(Boolean::booleanValue)
+                     .toResult(ManagementServerError.InvalidRequest.literal("confirmGone must be true: the request states that the drain's own process of the node runs nowhere"))
+                     .mapToUnit();
+    }
+
+    private Promise<AttestResponse> attestOn(NodeId node, String operator) {
+        return nodeSupplier.get()
+                           .clusterTopologyManager()
+                           .fold(() -> new DrainAttestRefusal.NotActive().<AttestResponse> promise(),
+                                 manager -> manager.attestDrain(node, operator)
+                                                   .map(_ -> new AttestResponse(node.id(), operator)));
+    }
+
+    /// A refusal is a statement about the request or the cluster's state, not a server fault: 404 for no open entry, 409 for the rest.
+    static Cause asAttestError(Cause cause) {
+        return switch (cause) {
+            case DrainAttestRefusal.NotHeld refusal -> new ManagementServerError.NotFound(refusal);
+            case DrainAttestRefusal refusal -> new ManagementServerError.Conflict(refusal);
+            default -> cause;
+        };
     }
 
     /// Roles are immutable. This retained endpoint only acknowledges an already matching role.

@@ -42,6 +42,7 @@ import org.pragmatica.aether.config.cluster.SourceCloudBindings;
 import org.pragmatica.aether.config.cluster.SourceType;
 import org.pragmatica.aether.config.cluster.SshDeploymentConfig;
 import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.DrainAttestRefusal;
 import org.pragmatica.aether.deployment.cluster.DrainDecision.Join;
 import org.pragmatica.aether.deployment.cluster.DrainDecision.Open;
 import org.pragmatica.aether.deployment.cluster.DrainDecision.Refused;
@@ -3834,6 +3835,71 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
 
         return info.status() instanceof InstanceStatus.Terminated && info.poweredOff();
+    }
+
+    /// E5 (#3413, Q5): the operator's statement that the drain's own process of `nodeId` runs nowhere ends its open entry, started or not. The
+    /// statement is judged by `processLive` ([#processShownLive], the predicate E4's grant reads) at entry and again immediately before the submit,
+    /// only ever in the refusing direction: it can delay the end, never cause an overlap. The submit is the ledger's `Attested` input; the audit
+    /// warning is raised once it committed. The cluster cannot check the statement, and the input names the node, not the entry, so an entry that
+    /// was replaced between the second check and the ledger's apply is not fenced here [unverified: no test pins that window].
+    @Override
+    public Promise<Unit> attestDrain(NodeId nodeId, String operator) {
+        return tenure.current() == 0
+               ? new DrainAttestRefusal.NotActive().<Unit> promise()
+               : openEntryOf(nodeId).fold(() -> new DrainAttestRefusal.NotHeld(nodeId).<Unit> promise(),
+                                          entry -> attestOpen(entry, operator));
+    }
+
+    private Option<OpenDrain> openEntryOf(NodeId nodeId) {
+        return drainLedgerReader.get()
+                                .get()
+                                .flatMap(ledger -> entryOf(ledger, nodeId));
+    }
+
+    private Promise<Unit> attestOpen(OpenDrain entry, String operator) {
+        return processShownLive(entry)
+               ? new DrainAttestRefusal.ProcessLive(entry.target()).<Unit> promise()
+               : attestAtCommit(entry, operator);
+    }
+
+    /// The second check, made after the first and immediately before the submit: the entry read again must be the same entry (another attempt or
+    /// another process is another statement), and its process must still not be shown live.
+    private Promise<Unit> attestAtCommit(OpenDrain entry, String operator) {
+        return openEntryOf(entry.target()).filter(held -> sameEntry(held, entry))
+                                          .fold(() -> new DrainAttestRefusal.Changed(entry.target()).<Unit> promise(),
+                                                held -> attestSubmit(held, operator));
+    }
+
+    private Promise<Unit> attestSubmit(OpenDrain entry, String operator) {
+        return processShownLive(entry)
+               ? new DrainAttestRefusal.ProcessLive(entry.target()).<Unit> promise()
+               : drainLedgerSubmit.get()
+                                  .apply(DrainLedgerTransitions.Input.Attested.attested(entry.target()))
+                                  .onSuccess(_ -> auditAttested(entry, operator));
+    }
+
+    private static boolean sameEntry(OpenDrain held, OpenDrain entry) {
+        return held.acceptId().equals(entry.acceptId()) && held.processToken() == entry.processToken();
+    }
+
+    /// `processLive` for the entry's own process, or true when no liveness is wired (an unwired liveness refuses, as E4's grant withholds).
+    private boolean processShownLive(OpenDrain entry) {
+        return processLiveness.get()
+                              .map(live -> live.processLive(entry.target(),
+                                                            entry.processToken()))
+                              .or(true);
+    }
+
+    private Unit auditAttested(OpenDrain entry, String operator) {
+        return OperatorWarnings.raise(log,
+                                      warningSink.get(),
+                                      OperatorWarningCode.DRAIN_ATTESTED,
+                                      entry.target().id(),
+                                      "Operator {} attested that the process of the drain of node {} (token {}, started={}) runs nowhere: the cluster ended the drain on that statement and cannot check it; if that process still runs, the next drain may overlap it",
+                                      operator,
+                                      entry.target().id(),
+                                      entry.processToken(),
+                                      entry.started());
     }
 
     /// Caller (iv): one step of the re-check tick, for the started head (#3413 G26 r2). The promise completes when the step is over (read, answer, any
