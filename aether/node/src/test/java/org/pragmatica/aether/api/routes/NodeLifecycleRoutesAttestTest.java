@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.api.ManagementRoutePermissions;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes.AttestRequest;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes.AttestResponse;
@@ -28,6 +29,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.http.handler.security.RoutePermission.OPERATOR_AND_ABOVE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -145,6 +147,12 @@ class NodeLifecycleRoutesAttestTest {
         assertThat(ManagementRoute.NODE_DRAIN_ATTEST.target()).isEqualTo(RouteTarget.LEADER);
         assertThat(ManagementRoute.NODE_DRAIN_ATTEST.assemble(List.of("core-1")).unwrap()).endsWith("/nodes/drain-attest/core-1");
         assertThat(routes().routes()).as("the route table serves NODE_DRAIN_ATTEST").anyMatch(route -> route.path().contains("/nodes/drain-attest"));
+    }
+
+    /// Ending a running drain on the operator's statement is an operator operation: the table denies an absent route as ADMIN-only.
+    @Test
+    void theRoute_needsTheOperatorRole_notAdmin() {
+        assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.NODE_DRAIN_ATTEST)).isEqualTo(OPERATOR_AND_ABOVE);
     }
 
     /// The refusal's text carries no "retry the request" hint: the CLI retries a 409 only on that phrase, and an attestation must never be re-posted by it.

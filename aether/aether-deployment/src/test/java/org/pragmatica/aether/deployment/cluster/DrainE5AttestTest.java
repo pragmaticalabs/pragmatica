@@ -101,6 +101,17 @@ class DrainE5AttestTest {
         assertThat(world.livenessAsks()).as("the check is asked at entry and again at commit").isEqualTo(2L);
     }
 
+    /// The statement is about one entry: an entry replaced between the two checks (a new one for A, here another process token) is another statement, so
+    /// nothing is submitted and the refusal says the drain changed.
+    @Test
+    void entryReplacedBetweenEntryAndCommit_refusedChanged() {
+        world.notShownLive();
+        world.onLivenessAsked(() -> world.replaceEntry(T1));
+
+        assertRefusedWith(world.ctm().attestDrain(A, OPERATOR).await(), DrainAttestRefusal.Changed.class);
+        assertThat(world.submits()).as("nothing submitted for a replaced entry").isEmpty();
+    }
+
     // ---- the route's contract (r5:586-588, Q5) ----
 
     /// Any open entry: an unstarted one is ended too.
