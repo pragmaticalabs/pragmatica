@@ -340,6 +340,11 @@ final class DrainE4World {
 
     // ---- the outputs ----
 
+    /// The ledger the manager's reader answers (E5 applies the recorded input to it).
+    Option<DrainLedger> ledger() {
+        return ledger.get();
+    }
+
     List<Input> submits() {
         return List.copyOf(submits);
     }
