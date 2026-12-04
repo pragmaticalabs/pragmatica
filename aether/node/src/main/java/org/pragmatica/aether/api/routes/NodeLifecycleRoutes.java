@@ -980,10 +980,9 @@ public final class NodeLifecycleRoutes implements RouteSource {
         var operator = forcingPrincipal();
 
         return statedGone(request).async()
-                                  .flatMap(_ -> RequestParse.asRequest(NodeId.nodeId(nodeIdStr))
-                                                            .async())
-                                  .flatMap(node -> attestOn(node, operator))
-                                  .mapError(NodeLifecycleRoutes::asAttestError);
+                         .flatMap(_ -> RequestParse.asRequest(NodeId.nodeId(nodeIdStr)).async())
+                         .flatMap(node -> attestOn(node, operator))
+                         .mapError(NodeLifecycleRoutes::asAttestError);
     }
 
     /// `request` is the deserialized request body (null when absent): absent body, absent key and `false` are the same refusal.
@@ -1000,7 +999,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
                            .clusterTopologyManager()
                            .fold(() -> new DrainAttestRefusal.NotActive().<AttestResponse> promise(),
                                  manager -> manager.attestDrain(node, operator)
-                                                   .map(_ -> new AttestResponse(node.id(), operator)));
+                                                   .map(_ -> new AttestResponse(node.id(),
+                                                                                operator)));
     }
 
     /// A refusal is a statement about the request or the cluster's state, not a server fault: 404 for no open entry, 409 for the rest.

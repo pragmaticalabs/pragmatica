@@ -3866,8 +3866,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// another process is another statement), and its process must still not be shown live.
     private Promise<Unit> attestAtCommit(OpenDrain entry, String operator) {
         return openEntryOf(entry.target()).filter(held -> sameEntry(held, entry))
-                                          .fold(() -> new DrainAttestRefusal.Changed(entry.target()).<Unit> promise(),
-                                                held -> attestSubmit(held, operator));
+                          .fold(() -> new DrainAttestRefusal.Changed(entry.target()).<Unit> promise(),
+                                held -> attestSubmit(held, operator));
     }
 
     private Promise<Unit> attestSubmit(OpenDrain entry, String operator) {
@@ -3879,7 +3879,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private static boolean sameEntry(OpenDrain held, OpenDrain entry) {
-        return held.acceptId().equals(entry.acceptId()) && held.processToken() == entry.processToken();
+        return held.acceptId()
+                   .equals(entry.acceptId()) && held.processToken() == entry.processToken();
     }
 
     /// `processLive` for the entry's own process, or true when no liveness is wired (an unwired liveness refuses, as E4's grant withholds).
