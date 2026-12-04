@@ -41,8 +41,14 @@
 /// are one step: the receiver judges the page against its state at receipt, and the pusher's carried leaving set and view
 /// are the pusher's state at that step. `Deadline = FALSE` assumes every page settles inside its window; halting with pages
 /// unacknowledged is the code's normal deadline path ([DeparturePushRun] `onDeadline` closes the run at `attemptsDeadline`,
-/// `shouldStop` stops pages there), so the `code` pass holds only for drains whose pages all settle in time. `Waves = FALSE` assumes the ping that commands the first drainer names every co-drainer (DhtDeparturePush reads
-/// the drain set at push time); two operator drains issued minutes apart are the `waves` case, which is red. `Flap` says
+/// `shouldStop` stops pages there), so the `code` pass holds only for drains whose pages all settle in time. `queue` (in `Fixed`, #3413 P12b) is the leader's drain ledger: it starts one drain at a time, the
+/// started head, and a drainer's departing set L is itself, the view's head and every plannedGone node; a QUEUED entry is
+/// never in L, so a co-drainer is named only when it starts and a later drainer meets the earlier ones as plannedGone (halted,
+/// possibly not yet pruned from its ring). MaxDrain then bounds a SEQUENCE of drains, never concurrent pushes. Without `queue` the
+/// model is the code before the ledger: `Waves = FALSE` assumes the ping that commands the first drainer names every co-drainer
+/// (DhtDeparturePush reads the drain set at push time); two operator drains issued minutes apart are the `waves` case, which is
+/// red under ReportTruthful, and `queueset` is the pass of NoLastCopyLoss, ReplicaDegree and ReplicaPlacement beside it (not ReceiverAgrees: with `Flap = "self"` an entry that pruned itself refuses the page whatever the queue, the `flap` row; `code` and `headaccept` check it with `Flap = "peer"` in the queue environment) (`queuereport`: the head's
+/// report is per-head, a QUEUED co-drainer is still a valid target, so ReportTruthful stays red with `queue` on). `Flap` says
 /// which stale-entry flaps happen; `code` allows flaps seen by other nodes ("peer").
 ///
 /// Bounds: every run record (constants, distinct states, depth, and whether TLC finished with an empty queue) is in this
@@ -55,7 +61,7 @@
 ///
 /// What the passing `code` row does NOT exercise (its invariants are vacuous or its paths unreached there):
 /// - ReportTruthful without `Deadline` or `Waves`: a deliverer is a node no drainer names, so it never drains, and it stores the
-///   copy in the step that delivers the key. It has content in `report` (pass), `nodeliverer` and `wavesset` (red).
+///   copy in the step that delivers the key. It has content in `report` (pass), `nodeliverer`, `wavesset` and `queuereport` (red).
 /// - A non-holder credit: the model does not distinguish it at these bounds (#3590). A receiver that acks a page it dropped as
 ///   strays (the credit #3576 removes) leaves `code`-shaped runs green at N=4 RF=2 and RF=3 with MaxDrain=1 (a mutant of the
 ///   `Deliver` ack, probed 2026-11-23), so #3576's defect is pinned by its Java tests only.
@@ -87,7 +93,8 @@
 /// \* flap: enter DEPARTING on an observer and recover). At least one node does not drain: draining every node is a cluster
 /// \* shutdown, not a departure. A stale entry is a live member that never halts, so a drain set that names every other node
 /// \* still leaves a survivor: N=3 RF=2 with two drainers and one stale entry lost the last copy before #3225 (#3208, `allnamed`).
-/// \* Waves: drain commands arrive in separate leader pings, so a drainer may plan before a later co-drainer is named.
+/// \* Waves: drain commands arrive in separate leader pings, so a drainer may plan before a later co-drainer is named. Read only
+/// \* without `queue`: with it the set grows by the started head and never names a drainer before it starts.
 /// \* FALSE models the drain DhtDeparturePush documents: every co-drainer is named in the ping that commands the first. Every
 /// \* re-plan re-reads the drain set the drainer last received (DeparturePushRun.observeView -> leavingSet), the exit's included,
 /// \* so a co-drainer named before the exit is excluded there; one the drainer has not yet learned of is not (`wavesset`, red).
@@ -123,16 +130,27 @@
 /// \*               and every key is Safe at a holder that passes a probe; the report is Safe at the close (#3576: claimExit,
 /// \*               afterReread, probeTargets, closeIfClean, owed(true)); without it, the code before #3576: halts once every
 /// \*               page is acknowledged, and the report is set by a deliverer's ack and never withdrawn
+/// \*   queue     - the leader starts one drain at a time and the push's L is self + the view's head + its plannedGone nodes, read
+/// \*               from the held view (#3413 P12b: DeparturePushRun.leavingSet over a DrainViewSource, lane B); a QUEUED entry is
+/// \*               never in L, and a content change of the view is a re-plan trigger (the fifth). Without it, the code before the
+/// \*               ledger: the ping's drain set names every co-drainer at once (Waves = FALSE) or as each is commanded
+/// \*               (Waves = TRUE), and drainers push concurrently
+/// \*   headaccept - (not in AllFixes) the receiver's departing set is narrowed to what the code reads (#3413 P12b:
+/// \*               DHTTopologyListener.inboundSenders): the started head, which the model reads as a drainer that is draining or
+/// \*               pushing, and the nodes seen entering DEPARTING (pruned); `known[n]` whole also holds plannedGone and stale
+/// \*               entries. The row `headaccept` is the lower bound of acceptance, `code` the upper one
 /// \*   revoke    - a holder that leaves the view no longer counts (#3576: safe() asks V and the tenure); without it, an ack
 /// \*               counts for the rest of the run
 /// \* A known-bad models the code its defect lived in, so a fix named after it stays off there: every fail row that drops a
 /// \* fix, and `waves`, omits replan, exit and revoke (#3580: with exit on, emptyset, nocodrain and waves find no violation
-/// \* in 900 s; with replan or revoke alone on, each still fails).
+/// \* in 900 s; with replan or revoke alone on, each still fails). Every such row, and `wavesset`, also omits `queue` (#3413
+/// \* P12b): its defect lived in the code where co-drainers push concurrently, which the ledger makes unreachable.
 /// CONSTANTS N, RF, MaxDrain, MaxStale, Waves, Deadline, HaltFair, Flap, Fixed
 ///
 /// AllFixes == {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///              "replan", "exit", "revoke"}
-/// ASSUME Fixed \subseteq AllFixes /\ Flap \in {"none", "peer", "self", "settle"}
+///              "replan", "exit", "revoke", "queue"}
+/// HeadFixes == AllFixes \cup {"headaccept"}
+/// ASSUME Fixed \subseteq HeadFixes /\ Flap \in {"none", "peer", "self", "settle"}
 /// Fix(f) == f \in Fixed
 ///
 /// Nodes == 1..N
@@ -143,8 +161,9 @@
 ///     drainers,   \* the nodes that drain (fixed in Init)
 ///     held0,      \* held0[n]: n held the key in Init (history, read only by ReplicaPlacement and ReplicaDegree)
 ///     stale,      \* drain-set entries that never drain (fixed in Init)
-///     drainSet,   \* the leader's drain set (ClusterSyncCollector.commandedDrainNodes as the leader sends it)
-///     known,      \* known[n]: the drain set as node n last received it (DeparturePushRun.drainSet supplier)
+///     drainSet,   \* the leader's departing set: the ping's drain set (ClusterSyncCollector.commandedDrainNodes as the leader sends it);
+///                 \* with `queue` the started head and the plannedGone nodes of the leader's ledger (#3413 P12b), stale ones included
+///     known,      \* known[n]: that set as node n last received it (DeparturePushRun.drainSet supplier; with `queue` the held DrainView)
 ///     pruned,     \* pruned[n]: nodes removed from n's ring (DEPARTING edge or NodeRemoved); n's ring is Nodes \ pruned[n]
 ///     flapped,    \* flapped[n]: stale nodes n has already seen enter DEPARTING (one flap each)
 ///     store,      \* store[n]: n holds the key
@@ -170,10 +189,17 @@
 /// RFOf(ring) == Min(RF, Cardinality(ring))
 /// \* n's current responsible set for the key (replicaOfEntry)
 /// Cur(n) == Walk(Ring(n), RFOf(Ring(n)))
-/// \* DhtDeparturePush.departingSenders on n: named by the drain set n received, or seen entering DEPARTING
+/// \* DhtDeparturePush.departingSenders on n: named by the drain set n received, or seen entering DEPARTING. With `queue`
+/// \* (#3413 P12b, lane B) this is DHTTopologyListener.inboundSenders(source): the view's started head, or a node seen entering
+/// \* DEPARTING. The model reads `known[n]` whole, which also holds plannedGone and stale entries: the first has halted and
+/// \* sends nothing, the second is a live member that never pushes. `headaccept` narrows it to a draining or pushing drainer
+/// \* (the lower bound: the code also accepts a halted head whose completion is not yet recorded); `code` is the upper bound.
 /// \* DHTTopologyListener.departing is read as pruned[n]: they differ only on a drainer n learned of by NodeRemoved alone, which
 /// \* has halted (it sends nothing) and is outside n's ring (no walk meets it), so no judgement can tell them apart.
-/// Departing(n, x) == x \in known[n] \/ x \in pruned[n]
+/// Departing(n, x) ==
+///     IF Fix("headaccept")
+///     THEN (x \in known[n] /\ phase[x] \in {"draining", "pushing"}) \/ x \in pruned[n]
+///     ELSE x \in known[n] \/ x \in pruned[n]
 ///
 /// \* The push helpers read one observation: the ring R (DeparturePushRun.observed, whose members are V) and the leaving set
 /// \* `excl` (L), both taken together by observeView.
@@ -209,7 +235,8 @@
 /// \* DeparturePushRun.classify: sole when the current set holds no survivor beyond the excluded nodes already pruned (read
 /// \* only by the plan-time report without `exit`: the code before #3576).
 /// Sole(R, d, excl, rf) == Cardinality(Walk(R, rf) \ excl) - Cardinality(excl \ R) <= 0
-/// \* DeparturePushRun.leavingSet: the drain set d last received, and self.
+/// \* DeparturePushRun.leavingSet: the drain set d last received, and self; with `queue` self, the held view's head and its
+/// \* plannedGone nodes (a QUEUED entry is in no view of this set, it joins at its own Command).
 /// Excl(d) == (IF Fix("codrain") THEN known[d] ELSE {}) \cup {d}
 /// \* The holders d counts in the observation of ring R: DeparturePushRun.safe asks V and the tenure, so a holder outside R
 /// \* (it left the view, and a re-entry starts a new tenure with no counted ack) counts no more.
@@ -252,16 +279,21 @@
 /// \* -- Environment: drain commands and the leader's drain set (aether-node: DrainAssembly, ClusterSyncCollector) --
 /// \* The leader commands d to drain: the ping that carries the command carries the drain set, which d records before its
 /// \* drain handler fires (DhtDeparturePush). Without Waves every drainer and every stale entry is in the set from the start.
+/// \* With `queue` the leader starts d only when no other drainer is started and unfinished (one started head: every other
+/// \* drainer is still QUEUED, in no L, or halted, plannedGone), and the set it then sends names d, the earlier drainers and the
+/// \* stale entries (a stale entry is a plannedGone end whose node came back).
 /// Command(d) ==
 ///     /\ d \in drainers
 ///     /\ phase[d] = "member"
+///     /\ (Fix("queue") => \A x \in drainers \ {d} : phase[x] \in {"member", "halted"})
 ///     /\ drainSet' = IF Fix("drainset") THEN drainSet \cup {d} ELSE drainSet
 ///     /\ known' = [known EXCEPT ![d] = drainSet']
 ///     /\ phase' = [phase EXCEPT ![d] = "draining"]
 ///     /\ UNCHANGED <<drainers, held0, stale, pruned, flapped, store, view, leaving, inv, rfAt, pages, claimed, strayNack,
 ///                deliverers, acked, delivered>>
 ///
-/// \* A later leader ping reaches n with the current drain set.
+/// \* A later leader ping reaches n with the current drain set. With `queue` a changed set is a content change of n's held view:
+/// \* for a drainer it is the fifth re-plan trigger (Replan(d) sees it as Excl(d) # leaving[d]).
 /// LearnDrain(n) ==
 ///     /\ phase[n] # "halted"
 ///     /\ known[n] # drainSet
@@ -272,7 +304,7 @@
 /// Init ==
 ///     /\ drainers \in {D \in SUBSET Nodes : Cardinality(D) \in 1..MaxDrain /\ D # Nodes}
 ///     /\ stale \in {S \in SUBSET (Nodes \ drainers) : Cardinality(S) <= MaxStale}
-///     /\ drainSet = IF ~Fix("drainset") THEN {} ELSE IF Waves THEN stale ELSE drainers \cup stale
+///     /\ drainSet = IF ~Fix("drainset") THEN {} ELSE IF Fix("queue") \/ Waves THEN stale ELSE drainers \cup stale
 ///     /\ known = [n \in Nodes |-> {}]
 ///     /\ pruned = [n \in Nodes |-> {}]
 ///     /\ flapped = [n \in Nodes |-> {}]
@@ -384,6 +416,19 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed <- AllFixes
+/// INVARIANT NoLastCopyLoss
+/// INVARIANT ReportTruthful
+/// INVARIANT ReceiverAgrees
+/// INVARIANT ReplicaDegree
+/// INVARIANT ReplicaPlacement
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:headaccept
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "peer"
+///           Fixed <- HeadFixes
 /// INVARIANT NoLastCopyLoss
 /// INVARIANT ReportTruthful
 /// INVARIANT ReceiverAgrees
@@ -530,6 +575,27 @@
 /// ```
 ///
 /// ```tlacfg DHTDepartureDrain:wavesset
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "self"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke"}
+/// INVARIANT ReportTruthful
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:queueset
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "self"
+///           Fixed <- AllFixes
+/// INVARIANT NoLastCopyLoss
+/// INVARIANT ReplicaDegree
+/// INVARIANT ReplicaPlacement
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:queuereport
 /// CONSTANTS Waves = TRUE
 ///           Deadline = FALSE
 ///           HaltFair = TRUE

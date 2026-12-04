@@ -518,8 +518,11 @@ final class DeparturePushRun {
     /// \* that does not close (Claim, then afterReread re-reads the inventory and re-plans, and the key is not Safe in that
     /// \* observation: probeTargets is empty, the exit reopens and the re-plan's pages carry on; an exit that closes is Halt).
     /// \* A holder lost to a "draining" nack or a token mismatch is the fourth trigger; the model's receivers never send either,
-    /// \* so it is not modelled.
-    /// \* observeView takes V (the ring) and L (the drain set d received, and self) together; every target, deliverer and Safe
+    /// \* so it is not modelled. With `queue` a content change of the held drain view is the fifth (#3413 P12b, lane B: the run is
+    /// \* told when the holder's `offer` reports a change of queue or ends, never on a bare revision bump): the model sees it as a
+    /// \* change of L (Excl(d) # leaving[d]); a change of the queue or ends that leaves L alone re-plans to the same plan.
+    /// \* observeView takes V (the ring) and L (the drain set d received, and self; with `queue` the held view's head and its
+    /// \* plannedGone nodes, and self) together; every target, deliverer and Safe
     /// \* decision until the next re-plan comes from them. A holder outside V counts no more (Held). The key is owed to every
     /// \* target that is not a holder (owedTargets): a live page to such a target stays, any other page of d is cancelled
     /// \* (keepOrCancel; a cancelled page's late ack is not modelled: it only adds a holder whose copy is real), and an owed target
@@ -567,7 +570,7 @@ final class DeparturePushRun {
     ///     /\ phase[d] \in {"draining", "pushing"}
     ///     /\ LET start == phase[d] = "draining"
     ///            exit  == Fix("exit") /\ ~start /\ Claim(d) /\ ~ExitSafe(d)
-    ///        IN /\ start \/ exit \/ view[d] # Ring(d)
+    ///        IN /\ start \/ exit \/ view[d] # Ring(d) \/ (Fix("queue") /\ leaving[d] # Excl(d))
     ///           /\ IF start \/ Fix("replan") THEN Replanned(d, start, exit) ELSE Retargeted(d)
     ///     /\ phase' = [phase EXCEPT ![d] = "pushing"]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, strayNack>>
