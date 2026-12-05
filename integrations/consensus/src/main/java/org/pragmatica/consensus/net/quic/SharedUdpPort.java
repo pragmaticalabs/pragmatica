@@ -173,6 +173,7 @@ public final class SharedUdpPort {
                       .writeBytes(frame);
     }
 
+    @Contract
     private static void logSendFailure(Future<? super Void> future, InetSocketAddress target) {
         if (!future.isSuccess()) {
             log.warn("UDP send failed to {}: {}",

@@ -84,7 +84,7 @@ public final class NettySwimTransport implements SwimTransport {
     /// Per-datagram receive buffer of a STANDALONE socket, set explicitly (it equals Netty's default, which used to be implicit).
     /// Senders stay under [PiggybackBuffer#MAX_DATAGRAM_BYTES], well below it.
     static final int RECEIVE_BUFFER_BYTES = 2048;
-    /// Frames the receive executor holds before it drops the next one. A frame is at most
+    /// Frames the receive executor holds before it drops the next one (the default; see [#receiveQueueCapacityForTest]). A frame is at most
     /// [PiggybackBuffer#MAX_DATAGRAM_BYTES], so the queue is bounded at a few MB.
     static final int RECEIVE_QUEUE_CAPACITY = 4096;
     /// ANNOUNCE rate: 10 per second per source IP.
@@ -122,6 +122,7 @@ public final class NettySwimTransport implements SwimTransport {
     private final AtomicReference<Option<DnsNameResolver>> nettyResolver = new AtomicReference<>(none());
     /// Frames the receive executor had no room for (or no longer accepted).
     private final AtomicLong receiveDropped = new AtomicLong();
+    private volatile int receiveQueueCapacity = RECEIVE_QUEUE_CAPACITY;
     /// Test-only silent-death fault injection for the SWIM UDP plane. Mirrors
     /// `QuicClusterNetwork.blackholed`: when true, outbound sends are dropped and inbound
     /// datagrams are discarded before dispatch, so this node neither acks nor observes SWIM
@@ -188,6 +189,12 @@ public final class NettySwimTransport implements SwimTransport {
         return port.get()
                    .map(shared -> resolveAndSend(shared, target, message))
                    .or(SwimError.General.TRANSPORT_NOT_STARTED.promise());
+    }
+
+    /// Test seam (#3899): shrinks the receive queue so a test can fill it with a handful of frames. Read at `start`.
+    @Contract
+    void receiveQueueCapacityForTest(int capacity) {
+        receiveQueueCapacity = capacity;
     }
 
     /// Frames dropped because the receive executor was full or stopped (#3899).
@@ -407,7 +414,7 @@ public final class NettySwimTransport implements SwimTransport {
                                       1,
                                       0L,
                                       TimeUnit.MILLISECONDS,
-                                      new ArrayBlockingQueue<>(RECEIVE_QUEUE_CAPACITY),
+                                      new ArrayBlockingQueue<>(receiveQueueCapacity),
                                       NettySwimTransport::receiveThread,
                                       (_, _) -> receiveDropped.incrementAndGet());
     }
@@ -532,6 +539,12 @@ public final class NettySwimTransport implements SwimTransport {
 
     /// Runs on the receive executor, never on an event loop: decrypts, then hands the message to the protocol. A frame
     /// that fails anywhere is logged and dropped; the executor's thread survives it.
+    ///
+    /// Recovery: FER (degrade forward). A lost datagram costs SWIM one probe round, which its own protocol periods and indirect
+    /// probes already absorb (UDP never promised delivery); the logged line is the record. The same holds for a frame the
+    /// executor rejects (`receiveDropped`): dropping is what keeps gossip that is behind from delaying QUIC on the shared loop.
+    /// [verified: NettySwimTransportSharedPortTest#fullReceiveQueue_dropsAndCountsFrames_withoutDelayingTheQuicSide]
+    @Contract
     private void receiveFrame(SwimMessageHandler handler, InetSocketAddress sender, byte[] frame) {
         Result.lift(SwimError.TransportFailure::new, () -> handleIncoming(handler, sender, frame)).onFailure(cause -> LOG.warn("SWIM datagram from {} failed: {}",
                                                                                                                                sender,

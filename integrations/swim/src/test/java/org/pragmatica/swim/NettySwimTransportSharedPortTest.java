@@ -48,6 +48,8 @@ class NettySwimTransportSharedPortTest {
     private final AtomicInteger decrypted = new AtomicInteger();
     private final CountDownLatch firstDecrypt = new CountDownLatch(1);
     private final AtomicReference<SwimTransport> transport = new AtomicReference<>();
+    /// When set, a decrypt parks on this latch (after being recorded), so the receive queue can be filled behind it.
+    private final AtomicReference<CountDownLatch> blockDecryptOn = new AtomicReference<>();
     private SharedSocketFixture socket;
 
     @AfterEach
@@ -178,6 +180,32 @@ class NettySwimTransportSharedPortTest {
         }
     }
 
+    /// FER pin: a frame the receive executor has no room for is dropped and counted, and the socket's event loop is never held up by
+    /// gossip that is behind (the point of the executor: a QUIC datagram arriving mid-backlog is still read at once).
+    @Test
+    void fullReceiveQueue_dropsAndCountsFrames_withoutDelayingTheQuicSide() throws Exception {
+        socket = SharedSocketFixture.boundAndPublished(port);
+        var swim = (NettySwimTransport) newTransport();
+        var release = new CountDownLatch(1);
+
+        swim.receiveQueueCapacityForTest(2);
+        blockDecryptOn.set(release);
+        swim.start((_, _) -> {}).await().onFailure(cause -> fail("start must succeed: " + cause.message()));
+
+        try (var sender = HeldPort.udp()) {
+            // one frame occupies the executor thread (parked in decrypt), two fill the queue, the rest must be dropped
+            for (var i = 0; i < 8; i++) {
+                send(sender, UdpDemux.SWIM_TAG, FRAME);
+            }
+            send(sender, QUIC_LONG_HEADER_FIRST_BYTE, FRAME);
+
+            assertThat(socket.quicReads().poll(WAIT.toSeconds(), TimeUnit.SECONDS)).as("the QUIC datagram was read while gossip was backlogged").isNotNull();
+            pollUntil(swim::receiveDroppedCount, count -> count >= 1, WAIT).assertMet("frames beyond the queue are counted dropped");
+        } finally {
+            release.countDown();
+        }
+    }
+
     private SwimTransport startSwim() {
         var swim = newTransport();
 
@@ -213,10 +241,24 @@ class NettySwimTransportSharedPortTest {
                 decryptThreads.add(Thread.currentThread());
                 decrypted.incrementAndGet();
                 firstDecrypt.countDown();
+                parkWhileBlocked();
 
                 return Result.success(ciphertext);
             }
         };
+    }
+
+    private void parkWhileBlocked() {
+        var latch = blockDecryptOn.get();
+
+        if (latch == null) {
+            return;
+        }
+        try {
+            latch.await(WAIT.toSeconds(), TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void send(DatagramSocket sender, int firstByte, byte[] tail) throws Exception {
