@@ -12,6 +12,7 @@ import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.testing.PollUntil;
 
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -74,28 +75,34 @@ class DepartureViewTriggerTest {
             .anyMatch(sent -> sent.response().leaving().contains(PEER_A));
     }
 
-    /// The subscription ends with the run (r3:193-195, a guess at the mechanism): a content change offered after the run resolved
-    /// re-plans nothing.
+    /// The subscription ends with the run (r3:193-195, a guess at the mechanism): the holder outlives the push, so a listener left on it
+    /// would keep the resolved run reachable. A closed run re-plans nothing, so retention is the only effect the subscription has after
+    /// the run, and it is what this test reads.
     @Test
     @Timeout(20)
-    void reconcile_afterTheRunResolved_doesNotRun() {
+    void resolvedRun_isNotRetainedByTheHolderItOutlives() {
         var holder = holding(view(0, List.of(entry(LOCAL, true)), List.of()));
+        var run = new WeakReference<>(resolvedRunOver(holder));
+
+        var polled = PollUntil.pollUntil(() -> collected(run), Boolean::booleanValue, Duration.ofSeconds(5));
+
+        assertThat(polled.met()).as("the resolved run is collectable while its holder lives: the content subscription ended").isTrue();
+        assertThat(holder.current()).as("the holder is still in use").isNotNull();
+    }
+
+    private static DeparturePushRun resolvedRunOver(DrainViewHolder holder) {
         var ring = fiveNodeRing();
         var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
         var network = ScriptedNetwork.scripted((_, _) -> Reply.DROP);
 
         node.putLocal(soleKey(ring, "tr-resolved"), value("payload")).await();
 
-        var direct = DepartureViewRuns.direct(node, network, 400, 100, holder, tokens(PEER_A, TOKEN), new AtomicReference<>(), _ -> {});
-        var resolved = direct.run().reconciles();
+        return DepartureViewRuns.direct(node, network, 400, 100, holder, tokens(PEER_A, TOKEN), new AtomicReference<>(), _ -> {}).run();
+    }
 
-        holder.offer(view(1, List.of(entry(LOCAL, true), entry(PEER_B, false)), List.of(completed(PEER_A, TOKEN))));
-
-        var polled = PollUntil.pollUntil(() -> direct.run().reconciles(),
-                                         reconciles -> reconciles > resolved,
-                                         Duration.ofMillis(SETTLE_MS));
-
-        assertThat(polled.met()).as("a content change after the run resolved: the reconcile count stays at " + resolved).isFalse();
+    private static boolean collected(WeakReference<DeparturePushRun> run) {
+        System.gc();
+        return run.get() == null;
     }
 
     private static final class Counts {
