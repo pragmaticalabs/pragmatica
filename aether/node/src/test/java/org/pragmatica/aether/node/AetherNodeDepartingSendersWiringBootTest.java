@@ -22,11 +22,16 @@ import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
+import org.pragmatica.cluster.metrics.DirectoryVersion;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTMessage;
@@ -72,7 +77,7 @@ class AetherNodeDepartingSendersWiringBootTest {
 
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void departurePush_isRefusedFromAStranger_andAppliedOnceTheLeadersDrainSetNamesIt() {
+    void departurePush_isRefusedFromAStranger_andAppliedOnceTheLeadersDrainViewHeadsIt() {
         boot();
 
         var before = key("before-drain-ping");
@@ -87,7 +92,7 @@ class AetherNodeDepartingSendersWiringBootTest {
         delegateRouter.route(push("push-after", after));
 
         await().atMost(BOUND)
-               .untilAsserted(() -> assertThat(holds(after)).as("the drain set reached the DHT's departing-senders rule")
+               .untilAsserted(() -> assertThat(holds(after)).as("the drain view reached the DHT's departing-senders rule")
                                                          .isTrue());
     }
 
@@ -133,9 +138,33 @@ class AetherNodeDepartingSendersWiringBootTest {
         KvDelivery.awaitDelivered(store);
     }
 
-    /// The leader's heartbeat naming `drainer` in the global drain set — and not this node.
+    private static OpenDrain started(NodeId target) {
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.nameUUIDFromBytes(target.id().getBytes(StandardCharsets.UTF_8))),
+                                   0L,
+                                   Origin.OPERATOR,
+                                   true,
+                                   Option.none(),
+                                   0L);
+    }
+
+    /// The leader's heartbeat carrying the drain view whose head is `drainer` (#3413 P12b: the departing-senders rule reads the view head) — and not this node.
     private ClusterSyncPing drainPingNaming(NodeId drainer) {
-        return new ClusterSyncPing(node.self(), Map.of(), 1L, 0L, 0L, 0L, Set.of(), Set.of(drainer), Map.of(), Set.of(), true, true);
+        return new ClusterSyncPing(node.self(),
+                                   Map.of(),
+                                   1L,
+                                   0L,
+                                   0L,
+                                   0L,
+                                   Set.of(),
+                                   Set.of(drainer),
+                                   Map.of(),
+                                   Set.of(),
+                                   true,
+                                   true,
+                                   DirectoryVersion.NONE,
+                                   Option.none(),
+                                   Option.some(DrainView.drainView(1L, List.of(started(drainer)), List.of())));
     }
 
     private static AetherNodeConfig minimalConfig(Path storageRoot) {
