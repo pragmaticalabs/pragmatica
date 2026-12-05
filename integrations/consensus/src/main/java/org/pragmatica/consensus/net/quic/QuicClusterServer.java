@@ -460,7 +460,9 @@ final class QuicClusterServerInstance implements QuicClusterServer {
 
     /// #3899: the channel becomes visible to SWIM only here, after the bind settled and `serverChannel` accepted it. A `stop()`
     /// that closed the slot between that acceptance and this call has already run its release, so the closed slot is read AGAIN
-    /// after the publish: whichever of the two lands second clears the channel, and a stopped server never leaves one visible.
+    /// after the publish and the channel is released at once. This narrows the window; it is not what keeps a stopped server
+    /// invisible: `SharedUdpPort` also releases a channel that is no longer open at publish, and hides one that is no longer
+    /// active (a mutant removing this re-check survives every test for that reason; the active filter's mutant is killed).
     @Contract
     private void publishToSharedPort(Channel channel) {
         beforeSharedPublish.run();
