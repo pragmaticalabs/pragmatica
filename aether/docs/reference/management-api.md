@@ -5088,7 +5088,8 @@ authenticated operator, the drain's process token and whether the drain had star
 
 `400` for a missing statement or an id that does not parse; `404` when the node has no open drain; `409` when the entry's process is shown live or not known
 (retry once the node is stopped, or the leader has recorded a different process for it), the entry changed while the statement was checked (read the drain
-again), or the node is not the active leader; `401`/`403` when the caller is not authorized.
+again), or the node is not the active leader; `503` when the node has not wired a seam the statement is judged by (the drain ledger reader or the process
+liveness), which says nothing about the drain itself; `401`/`403` when the caller is not authorized.
 CLI: `aether cluster drain-attest <node> --confirm-gone`; exit 0 ended, 3 no open drain, 1 any other refusal or failure, 64 a missing `--confirm-gone`.
 
 ### POST /api/v1/cluster/communities/placement/clear/{id}

@@ -183,6 +183,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String CLEAR_HINT = "; after you have verified and terminated it, clear this warning cluster-wide with: aether cluster clear-unconfirmed {} --instance <provider-instance-id|unknown>";
 
     private static final String NO_RETIREMENT_CHECK = "no retirement check is wired";
+    /// The ledger reader seam, unset. It answers an empty ledger, which says nothing about whether a drain is open: [#attestDrain] tells the unset reader
+    /// apart from a wired one by this instance, and refuses as unwired rather than answering "no open drain entry".
+    private static final Supplier<Option<DrainLedger>> UNWIRED_LEDGER_READER = Option::none;
     /// E4's submit seam, unset: a submit fails loudly with this cause, never a no-op that reads as a commit (#3413 G3).
     private static final Cause NO_LEDGER_WRITER = Causes.cause("no drain ledger writer is wired");
     /// #1804: a refused reap is re-evaluated once per provisioning window, for an hour at the default window —
@@ -374,7 +377,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(TerminationRetirement.NONE),
                                                 new AtomicBoolean(false),
                                                 new ConcurrentHashMap<>(),
-                                                new AtomicReference<>(Option::none),
+                                                new AtomicReference<>(UNWIRED_LEDGER_READER),
                                                 new AtomicReference<>(_ -> NO_LEDGER_WRITER.promise()),
                                                 new AtomicReference<>(Option.none()),
                                                 ConcurrentHashMap.newKeySet(),
@@ -3846,8 +3849,23 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     public Promise<Unit> attestDrain(NodeId nodeId, String operator) {
         return tenure.current() == 0
                ? new DrainAttestRefusal.NotActive().<Unit> promise()
-               : openEntryOf(nodeId).fold(() -> new DrainAttestRefusal.NotHeld(nodeId).<Unit> promise(),
-                                          entry -> attestOpen(entry, operator));
+               : unwiredSeam().fold(() -> attestWired(nodeId, operator),
+                                    seam -> new DrainAttestRefusal.SeamUnwired(seam).<Unit> promise());
+    }
+
+    /// The seams the statement is judged by, at the entry: an unset one is refused as unwired, never read as a domain answer (an unset reader reads as an
+    /// empty ledger, an unset liveness as a process shown live). The submit seam, unset, fails loudly with its own cause ([#NO_LEDGER_WRITER]).
+    private Option<String> unwiredSeam() {
+        return drainLedgerReader.get() == UNWIRED_LEDGER_READER
+               ? Option.some("drain ledger reader")
+               : processLiveness.get()
+                                .fold(() -> Option.some("process liveness"),
+                                      _ -> Option.<String> none());
+    }
+
+    private Promise<Unit> attestWired(NodeId nodeId, String operator) {
+        return openEntryOf(nodeId).fold(() -> new DrainAttestRefusal.NotHeld(nodeId).<Unit> promise(),
+                                        entry -> attestOpen(entry, operator));
     }
 
     private Option<OpenDrain> openEntryOf(NodeId nodeId) {

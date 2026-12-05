@@ -1003,10 +1003,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                                                                 operator)));
     }
 
-    /// A refusal is a statement about the request or the cluster's state, not a server fault: 404 for no open entry, 409 for the rest.
+    /// A refusal is a statement about the request or the cluster's state, not a server fault: 404 for no open entry, 409 for the rest. A seam the node has
+    /// not wired is a condition of this node, not a statement about the drain: 503.
     static Cause asAttestError(Cause cause) {
         return switch (cause) {
             case DrainAttestRefusal.NotHeld refusal -> new ManagementServerError.NotFound(refusal);
+            case DrainAttestRefusal.SeamUnwired refusal -> new ManagementServerError.ServiceUnavailable(refusal);
             case DrainAttestRefusal refusal -> new ManagementServerError.Conflict(refusal);
             default -> cause;
         };
