@@ -87,7 +87,6 @@ class AetherNodeDrainE5SeamsBootTest {
                       .fold(() -> fail("the node must expose its topology manager"),
                             held -> held);
         commitLeaderKey();
-        manager.activate();
     }
 
     @AfterAll
@@ -107,7 +106,7 @@ class AetherNodeDrainE5SeamsBootTest {
     void attestOfANodeWithNoEntry_isRefusedNotHeld_neverSeamUnwired() {
         var unheld = NodeId.nodeId("drain-e5-unheld-" + UUID.randomUUID()).unwrap();
 
-        var cause = failureOf(manager.attestDrain(unheld, OPERATOR).await(START_BOUND));
+        var cause = failureOf(attestedWhenTheLeaderIsReady(unheld));
 
         assertThat(cause).as("the reader and the liveness are wired, so the answer is a domain fact about the ledger").isInstanceOf(DrainAttestRefusal.NotHeld.class);
     }
@@ -119,7 +118,7 @@ class AetherNodeDrainE5SeamsBootTest {
 
         seedEntry(target);
 
-        var outcome = attestedWhenTheLeaderIsCommitted(target);
+        var outcome = attestedWhenTheLeaderIsReady(target);
 
         assertThat(outcome.isSuccess()).as("attest through the wired seams: %s", outcome).isTrue();
         var ledger = node.kvStore()
@@ -133,18 +132,28 @@ class AetherNodeDrainE5SeamsBootTest {
         });
     }
 
-    /// The ledger's commit needs the committed core authority, which the lone node reaches a moment after the `LeaderKey` is committed (the
-    /// writer refuses NOT_ACTIVE until then and changes nothing), so a NOT_ACTIVE answer is asked again; any other answer is final.
-    private Result<Unit> attestedWhenTheLeaderIsCommitted(NodeId target) {
-        return PollUntil.pollUntil(() -> manager.attestDrain(target, OPERATOR).await(START_BOUND),
+    /// A lone node never fires the leader-gain edge that activates its manager, so the fixture plays it: each poll activates the manager (idempotent while its
+    /// tenure is current, and again should a leader-change event have ended it) and attests. Until the tenure is published the manager refuses NOT_ACTIVE,
+    /// and until the node's committed core authority is reached the ledger writer refuses NOT_ACTIVE and changes nothing; either answer is asked again,
+    /// any other answer is final.
+    private Result<Unit> attestedWhenTheLeaderIsReady(NodeId target) {
+        return PollUntil.pollUntil(() -> activatedAttest(target),
                                    outcome -> outcome.isSuccess() || !isNotActive(outcome),
                                    AUTHORITY_BOUND,
                                    POLL_INTERVAL)
                         .finalValue();
     }
 
+    private Result<Unit> activatedAttest(NodeId target) {
+        manager.activate();
+
+        return manager.attestDrain(target, OPERATOR).await(START_BOUND);
+    }
+
     private static boolean isNotActive(Result<Unit> outcome) {
-        return failureOf(outcome) instanceof DrainLedgerWriter.Failure.NotActive;
+        var cause = failureOf(outcome);
+
+        return cause instanceof DrainAttestRefusal.NotActive || cause instanceof DrainLedgerWriter.Failure.NotActive;
     }
 
     private static Cause failureOf(Result<Unit> outcome) {

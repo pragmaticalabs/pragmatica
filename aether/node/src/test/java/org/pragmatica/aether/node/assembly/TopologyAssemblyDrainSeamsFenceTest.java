@@ -66,6 +66,8 @@ class TopologyAssemblyDrainSeamsFenceTest {
 
     private final LedgerIssuerHarness h = new LedgerIssuerHarness();
     private final AcceptId attempt = LedgerIssuerHarness.freshAttempt();
+    /// The members the liveness counts: none unless a test shows the target live.
+    private final AtomicReference<Set<NodeId>> counted = new AtomicReference<>(Set.of());
     private ClusterTopologyManager manager;
 
     @BeforeEach
@@ -119,6 +121,36 @@ class TopologyAssemblyDrainSeamsFenceTest {
                                                                  .noneSatisfy(end -> assertThat(end.cause()).isEqualTo(EndCause.ATTESTED));
     }
 
+    /// The liveness's token source is the node's real boot tokens: the target is shown live (counted) under the process the leader recorded (NEW), which
+    /// KNOWS it differs from the entry's (OLD), so the entry's process is not shown live and the attest is not refused. A constant-0 source reads
+    /// UNKNOWN, keeps the node live and refuses.
+    @Test
+    void aTargetShownLiveUnderAnotherRecordedProcess_attestEndsTheEntry() {
+        counted.set(Set.of(A));
+
+        assertThat(h.tokens.tokenOf(A)).as("the real source holds a non-zero token the entry does not carry").isEqualTo(NEW_TOKEN);
+
+        var outcome = manager.attestDrain(A, OPERATOR).await(BOUND);
+
+        assertThat(outcome.isSuccess()).as("another recorded process is KNOWN_DIFFERENT, not live: %s", outcome).isTrue();
+        assertThat(h.ledger().fold(List::<OpenDrain> of, DrainLedger::queue)).as("E1 left the open queue").isEmpty();
+    }
+
+    /// The other direction, on the same source: the entry carries the token the leader recorded, so the node shown live IS the entry's process and the
+    /// statement is refused, the entry stays open.
+    @Test
+    void aTargetShownLiveUnderTheEntrysOwnRecordedProcess_attestIsRefusedProcessLive() {
+        counted.set(Set.of(A));
+        assertThat(h.commit(h.ledger(),
+                            DrainLedger.drainLedger(List.of(OpenDrain.openDrain(A, attempt, NEW_TOKEN, Origin.OPERATOR, false, Option.none(), 0L)),
+                                                    List.of()))).as("E1 is re-seeded under the recorded token").isTrue();
+
+        var outcome = manager.attestDrain(A, OPERATOR).await(BOUND);
+
+        assertThat(causeOf(outcome)).as("the entry's own process is shown live: %s", outcome).isInstanceOf(DrainAttestRefusal.ProcessLive.class);
+        assertThat(h.ledger().fold(List::<OpenDrain> of, DrainLedger::queue)).as("the entry stays open").extracting(OpenDrain::target).containsExactly(A);
+    }
+
     private Result<Unit> acceptsTheSameAttemptUnderTheNewToken() {
         return h.writer()
                 .accept(A,
@@ -140,14 +172,14 @@ class TopologyAssemblyDrainSeamsFenceTest {
     }
 
     /// The manager of the production assembly's shape (the same constructor the drain tests use), whose three E5 seams are set by the method the node's
-    /// assembly calls. No process is shown live, so the operator's statement is judged on the entry alone.
+    /// assembly calls. No process is shown live unless a test counts the target, so the operator's statement is judged on the entry alone.
     private ClusterTopologyManager managerWiredAsTheNodeWiresIt() {
         var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(), NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
         var observer = TopologyObserver.topologyObserver(config, DrainEntryOwnershipTest.quietRouter(), snapshots).unwrap();
-        var liveness = MembershipLiveness.membershipLiveness(Set::of, Set::of, _ -> false, _ -> false, Set::of, () -> 5, _ -> Option.none());
+        var liveness = MembershipLiveness.membershipLiveness(counted::get, Set::of, _ -> false, _ -> false, Set::of, () -> 5, _ -> Option.none());
         var drains = h.topologyDrains();
         var built = ClusterTopologyManager.clusterTopologyManager(observer,
                                                                   new DrainEntryOwnershipTest.SwitchableLifecycle(new AtomicBoolean(false)),
