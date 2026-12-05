@@ -5,12 +5,14 @@
 package org.pragmatica.aether.deployment.cluster;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.DrainAttestRefusal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
+import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.lang.Result;
@@ -62,7 +64,7 @@ class DrainE5AttestTest {
         var outcome = world.ctm().attestDrain(A, OPERATOR).await();
 
         assertThat(outcome.isSuccess()).as("R11 arm 1 (memo r5:722-724): accepted: %s", outcome).isTrue();
-        assertThat(world.submits()).as("R11 arm 1: one E5 input").containsExactly(Input.Attested.attested(A));
+        assertThat(world.submits()).as("R11 arm 1: one E5 input").containsExactly(DrainE4World.attestedEntryOfA(T0));
         var next = ((Transition.Next) DrainLedger.apply(world.ledger(), world.submits().getFirst()).unwrap()).next();
 
         assertThat(next.queue()).as("R11 arm 1: the ledger reads [B]").extracting(OpenDrain::target).containsExactly(B);
@@ -112,6 +114,49 @@ class DrainE5AttestTest {
         assertThat(world.submits()).as("nothing submitted for a replaced entry").isEmpty();
     }
 
+    // ---- P14c (v3898 F3): a 200 means the entry attested at commit is the entry the ledger ended ----
+
+    /// Positive control for the harness below: with no replacement the applied submit ends A as ATTESTED and answers success, so the replacement tests
+    /// below go red or green on the replacement and not on a double that applies nothing.
+    @Test
+    void appliedSubmit_withNoReplacement_endsTheAttestedEntry() {
+        world.notShownLive();
+        world.applyingSubmits();
+
+        var outcome = world.ctm().attestDrain(A, OPERATOR).await();
+
+        assertThat(outcome.isSuccess()).as("control: %s", outcome).isTrue();
+        assertThat(world.ledger().fold(List::<OpenDrain> of, DrainLedger::queue)).extracting(OpenDrain::target).containsExactly(B);
+    }
+
+    /// The failure input: both checks pass on E1 (the started entry of A), then E1 ends and E2 (another attempt, the SAME process token) opens before the
+    /// apply. The apply must refuse: E2 stays open, no end is recorded, and the route does not answer 200 (the refusal is the 409 `Changed`).
+    @Test
+    void entryReplacedAfterTheCommitCheck_refused_andTheNewEntryStaysOpen() {
+        world.notShownLive();
+        world.applyingSubmits();
+        world.beforeApply(() -> world.reopenAsAnotherAttempt(T0));
+
+        var outcome = world.ctm().attestDrain(A, OPERATOR).await();
+
+        assertRefusedWith(outcome, DrainAttestRefusal.Changed.class);
+        assertThat(world.submits()).as("the input reached the apply").hasSize(1);
+        assertThat(world.ledger().fold(List::<OpenDrain> of, DrainLedger::queue)).as("E2 stays open").extracting(OpenDrain::target).contains(A);
+        assertThat(world.ledger().fold(List::<DrainEnd> of, DrainLedger::ends)).as("nothing was ended").isEmpty();
+    }
+
+    /// The variant: E1 ends and no E2 opens before the apply. Nothing is ended, so the answer is not success.
+    @Test
+    void entryGoneAfterTheCommitCheck_notAnswered200() {
+        world.notShownLive();
+        world.applyingSubmits();
+        world.beforeApply(world::endEntryOfA);
+
+        var outcome = world.ctm().attestDrain(A, OPERATOR).await();
+
+        assertThat(outcome.isFailure()).as("nothing was ended, so not a 200: %s", outcome).isTrue();
+    }
+
     // ---- the route's contract (r5:586-588, Q5) ----
 
     /// Any open entry: an unstarted one is ended too.
@@ -123,7 +168,7 @@ class DrainE5AttestTest {
         var outcome = world.ctm().attestDrain(A, OPERATOR).await();
 
         assertThat(outcome.isSuccess()).as("r5:586-588 any open entry: %s", outcome).isTrue();
-        assertThat(world.submits()).containsExactly(Input.Attested.attested(A));
+        assertThat(world.submits()).containsExactly(DrainE4World.attestedEntryOfA(T0));
     }
 
     @Test

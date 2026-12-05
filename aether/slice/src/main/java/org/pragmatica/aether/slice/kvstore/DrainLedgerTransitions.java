@@ -225,10 +225,18 @@ public interface DrainLedgerTransitions {
             }
         }
 
-        /// E5: an operator attests that the process is gone.
-        record Attested(NodeId target) implements Input {
-            public static Attested attested(NodeId target) {
-                return new Attested(target);
+        /// E5: an operator attests that the process is gone. The statement is about ONE entry: `attempt` and `processToken` are the AcceptId and the
+        /// process token of the entry the manager checked at commit time, and the transition ends only an entry that [#names] (P14c: an entry replaced
+        /// between that check and the apply is another statement and is refused).
+        record Attested(NodeId target, AcceptId attempt, long processToken) implements Input {
+            public static Attested attested(NodeId target, AcceptId attempt, long processToken) {
+                return new Attested(target, attempt, processToken);
+            }
+
+            /// Whether `entry` is the one this statement was made about: the same attempt and the same process.
+            public boolean names(OpenDrain entry) {
+                return entry.acceptId()
+                            .equals(attempt) && entry.processToken() == processToken;
             }
         }
 
@@ -314,6 +322,13 @@ public interface DrainLedgerTransitions {
 
     /// An ACCEPT the ledger refuses: the writer re-reads the ledger and decides again.
     sealed interface Refusal extends Cause {
+        /// An E5 statement about an entry of `target` that is no longer the open one (P14c, v3898 F3): the entry it names ended and another opened (another
+        /// attempt or another process). Nothing is ended, so the statement is never answered as success.
+        record EntryReplaced(NodeId target, String message) implements Refusal {
+            static final Fn1<EntryReplaced, NodeId> FACTORY = Causes.forOneValue("Node %s: the drain entry the statement named is no longer the open one",
+                                                                                 EntryReplaced::new);
+        }
+
         /// `target` already has an open entry the request may not take: another attempt's (an unequal AcceptId), or one whose token is unknown, or a
         /// started entry of another process. A replay (an equal AcceptId, a known equal token) is not refused.
         record DuplicateOpenEntry(NodeId target, String message) implements Refusal {
@@ -367,7 +382,7 @@ public interface DrainLedgerTransitions {
         return switch (input) {
             case Input.Accept accept -> acceptEntry(ledgerOf(expected), accept);
             case Input.Settled settled -> success(settle(ledgerOf(expected), settled));
-            case Input.Attested attested -> success(attest(ledgerOf(expected), attested));
+            case Input.Attested attested -> attest(ledgerOf(expected), attested);
             case Input.End end -> success(endUnstarted(ledgerOf(expected), end));
             case Input.Gone gone -> success(terminalFact(ledgerOf(expected), gone));
             case Input.Authorize authorize -> success(authorizeHead(ledgerOf(expected), authorize));
@@ -469,9 +484,17 @@ public interface DrainLedgerTransitions {
         return entryOf(ledger, settled.target()).filter(entry -> sameProcess(entry, settled.incarnation()));
     }
 
-    /// E5: at any position, `ATTESTED` marked with whether the entry was started.
-    private static Transition attest(DrainLedger ledger, Input.Attested attested) {
-        return entryOf(ledger, attested.target()).fold(DrainLedgerTransitions::stay, entry -> attested(ledger, entry));
+    /// E5: at any position, `ATTESTED` marked with whether the entry was started, and only the entry the statement names (P14c): another entry of the
+    /// target is refused, never ended.
+    private static Result<Transition> attest(DrainLedger ledger, Input.Attested attested) {
+        return entryOf(ledger, attested.target()).fold(() -> success(stay()),
+                                                       entry -> attestNamed(ledger, entry, attested));
+    }
+
+    private static Result<Transition> attestNamed(DrainLedger ledger, OpenDrain entry, Input.Attested attested) {
+        return attested.names(entry)
+               ? success(attested(ledger, entry))
+               : Refusal.EntryReplaced.FACTORY.apply(attested.target()).result();
     }
 
     /// AUTHORIZE (E4 section 0.3): the head, not started, whose pong reports a non-zero incarnation that is not KNOWN_DIFFERENT from its token

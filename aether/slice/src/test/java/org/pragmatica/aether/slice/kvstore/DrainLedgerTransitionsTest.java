@@ -389,7 +389,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void attested_atTheStartedHead_endsAttested_authorized() {
         var expected = startedAThenB();
-        var result = run(expected, Input.Attested.attested(A));
+        var result = run(expected, attestedEntry(expected, A));
 
         assertThat(nextOf(result).queue()).extracting(OpenDrain::target).containsExactly(B);
         assertThat(endsAfter(result, expected)).singleElement()
@@ -402,14 +402,59 @@ class DrainLedgerTransitionsTest {
     @Test
     void attested_atAnUnstartedPosition_endsAttested_notAuthorized_andOfAnAbsentTargetIsUnchanged() {
         var expected = startedAThenB();
-        var result = run(expected, Input.Attested.attested(B));
+        var result = run(expected, attestedEntry(expected, B));
 
         assertThat(endsAfter(result, expected)).singleElement()
                   .satisfies(end -> {
                                  assertThat(end.cause()).isEqualTo(EndCause.ATTESTED);
                                  assertThat(end.authorized()).isFalse();
                              });
-        assertThat(isUnchanged(run(expected, Input.Attested.attested(C)))).isTrue();
+        assertThat(isUnchanged(run(expected, Input.Attested.attested(C, AcceptId.acceptId(UUID.randomUUID()), TOKEN_A)))).isTrue();
+    }
+
+    /// P14c (v3898 F3): the statement names the entry it was made about. E1 of A ends and E2 of A opens (another attempt, the SAME process token): the
+    /// statement about E1 is refused and E2 stays open.
+    @Test
+    void attested_namingAnEntryOfAnotherAttempt_isRefused_andTheOpenEntryStays() {
+        var expected = startedAThenB();
+        var e1 = attestedEntry(expected, A);
+        var e2Open = nextOf(run(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A))), accept(A, TOKEN_A, TargetRole.WORKER, ALL_THREE)));
+
+        assertThat(refusedWith(run(e2Open, e1), Refusal.EntryReplaced.class)).isTrue();
+        assertThat(e2Open.queue()).extracting(OpenDrain::target).contains(A);
+    }
+
+    /// The same attempt under another process (a known different token) is another statement too: both halves of the identity are compared.
+    @Test
+    void attested_namingTheSameAttemptOfAnotherProcess_isRefused() {
+        var expected = startedAThenB();
+        var entry = entryOf(expected, A);
+        var other = Input.Attested.attested(A, entry.acceptId(), OTHER);
+
+        assertThat(refusedWith(run(expected, other), Refusal.EntryReplaced.class)).isTrue();
+    }
+
+    /// The statement of an entry that is still the open one is not refused: the control of the two refusals above.
+    @Test
+    void attested_namingTheOpenEntry_isNotRefused() {
+        var expected = startedAThenB();
+        var entry = entryOf(expected, A);
+
+        assertThat(run(expected, Input.Attested.attested(A, entry.acceptId(), entry.processToken())).isSuccess()).isTrue();
+    }
+
+    private static OpenDrain entryOf(DrainLedger ledger, NodeId target) {
+        return ledger.queue()
+                     .stream()
+                     .filter(entry -> entry.target().equals(target))
+                     .findFirst()
+                     .orElseThrow();
+    }
+
+    private static Input.Attested attestedEntry(DrainLedger ledger, NodeId target) {
+        var entry = entryOf(ledger, target);
+
+        return Input.Attested.attested(target, entry.acceptId(), entry.processToken());
     }
 
     // ---- END
@@ -569,7 +614,7 @@ class DrainLedgerTransitionsTest {
                               Budget.budget(Set.of(), Set.of())));
             inputs.add(Input.Settled.settled(target, TOKEN_A));
             inputs.add(Input.Settled.settled(target, OTHER));
-            inputs.add(Input.Attested.attested(target));
+            inputs.add(Input.Attested.attested(target, AcceptId.acceptId(new UUID(0L, 1L)), TOKEN_A));
             for (var kind : EndKind.values()) {
                 inputs.add(Input.End.end(target, kind));
             }

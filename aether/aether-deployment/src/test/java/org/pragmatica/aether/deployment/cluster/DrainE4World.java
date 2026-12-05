@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.environment.AutoHealConfig;
@@ -30,6 +31,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AutoHealStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.Origin;
@@ -45,6 +47,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 
@@ -88,6 +91,10 @@ final class DrainE4World {
     private final AtomicReference<Set<NodeId>> counted = new AtomicReference<>(Set.of());
     private final Map<NodeId, Long> recordedToken = new ConcurrentHashMap<>();
     private final AtomicReference<Runnable> onLivenessAsked = new AtomicReference<>(() -> {});
+    /// P14c: when set, a submit is APPLIED to the ledger as the writer does (the transition function's refusal fails the submit, an unchanged step
+    /// fails it as NotHeld, a changed one replaces the ledger), after [#beforeApply] ran: the window between the manager's last check and the apply.
+    private final AtomicBoolean applying = new AtomicBoolean(false);
+    private final AtomicReference<Runnable> beforeApply = new AtomicReference<>(() -> {});
     private final AtomicLong livenessAsks = new AtomicLong();
     /// Every read the held answer handed out, in issue order: the test completes them, the double never does.
     private final List<HeldRead> held = new CopyOnWriteArrayList<>();
@@ -204,6 +211,36 @@ final class DrainE4World {
     /// The ledger as another entry of the same pair: E1 ended, the entry of A is a new one with token `token` (row 11, row 23 arm (c)).
     void replaceEntry(long token) {
         startedHead(token, KIND, ID);
+    }
+
+    /// E1 ended and E2 opened for A (P14c): the ledger holds A as an unstarted entry of ANOTHER attempt (a new AcceptId) with process token `token`,
+    /// behind whatever else the ledger held.
+    void reopenAsAnotherAttempt(long token) {
+        ledger.updateAndGet(held -> Option.some(DrainLedger.drainLedger(Stream.concat(held.fold(List::<OpenDrain> of, DrainLedger::queue)
+                                                                                         .stream()
+                                                                                         .filter(open -> !open.target().equals(A)),
+                                                                                      Stream.of(anotherAttempt(token)))
+                                                                              .toList(),
+                                                                        List.of())));
+    }
+
+    /// E1 ended with no E2: the ledger no longer holds an entry of A.
+    void endEntryOfA() {
+        ledger.updateAndGet(held -> Option.some(DrainLedger.drainLedger(held.fold(List::<OpenDrain> of, DrainLedger::queue)
+                                                                            .stream()
+                                                                            .filter(open -> !open.target().equals(A))
+                                                                            .toList(),
+                                                                       List.of())));
+    }
+
+    /// From now on a submit is applied to the ledger the way the writer does (see [#applying]).
+    void applyingSubmits() {
+        applying.set(true);
+    }
+
+    /// Runs once, at the next applied submit, before the apply: the interleaving point of P14c.
+    void beforeApply(Runnable action) {
+        beforeApply.set(action);
     }
 
     void answerWith(Function<String, Promise<InstanceInfo>> function) {
@@ -401,6 +438,11 @@ final class DrainE4World {
 
     // ---- doubles ----
 
+    /// The E5 input naming the entry of A the world builds (its AcceptId) with process token `token`.
+    static Input.Attested attestedEntryOfA(long token) {
+        return Input.Attested.attested(A, AcceptId.acceptId(new UUID(1L, 2L)), token);
+    }
+
     private OpenDrain entry(long token, boolean started, Option<ReportedInstance> reported) {
         return OpenDrain.openDrain(A, AcceptId.acceptId(new UUID(1L, 2L)), token, Origin.OPERATOR, started, reported, 0L);
     }
@@ -409,7 +451,35 @@ final class DrainE4World {
         submits.add(input);
         submitEpochs.add(ctm.drainTenure());
 
+        return applying.get()
+               ? applied(input)
+               : Promise.success(Unit.unit());
+    }
+
+    private Promise<Unit> applied(Input input) {
+        beforeApply.getAndSet(() -> {})
+                   .run();
+
+        return DrainLedger.apply(ledger.get(), input)
+                          .fold(refusal -> refusal.<Unit> promise(), this::commit);
+    }
+
+    /// The writer's answer to a transition: a changed ledger commits, an unchanged step is not an answer (`DrainLedgerWriter#decidedWithoutCommit`, default arm).
+    private Promise<Unit> commit(Transition transition) {
+        return switch (transition) {
+            case Transition.Next next -> installed(next);
+            case Transition.Unchanged _ -> Causes.cause("The ledger does not hold the input: unchanged").<Unit> promise();
+        };
+    }
+
+    private Promise<Unit> installed(Transition.Next next) {
+        ledger.set(Option.some(next.next()));
+
         return Promise.success(Unit.unit());
+    }
+
+    private OpenDrain anotherAttempt(long token) {
+        return OpenDrain.openDrain(A, AcceptId.acceptId(new UUID(1L, 9L)), token, Origin.OPERATOR, false, Option.none(), 0L);
     }
 
     private Promise<InstanceInfo> hold(String id) {

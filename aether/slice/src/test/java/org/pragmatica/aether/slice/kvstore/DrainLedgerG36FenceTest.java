@@ -411,7 +411,7 @@ class DrainLedgerG36FenceTest {
                                                          Floor.none(),
                                                          0L),
                                      Input.Settled.settled(A, TOKEN_A),
-                                     Input.Attested.attested(A),
+                                     Input.Attested.attested(A, AcceptId.acceptId(UUID.randomUUID()), TOKEN_A),
                                      Input.End.end(A,
                                                    EndKind.CLEARED,
                                                    AcceptId.acceptId(UUID.randomUUID()),
