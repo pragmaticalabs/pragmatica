@@ -450,3 +450,34 @@ b3be7a226d8447bcb5ba7be06f46c8c0a630fee8	clean	2026-11-24T07:19:03Z	full	LeaderA
 0f8df2ff8d67e75f568a2412f5947778b37484f1	clean	2026-11-27T20:21:04Z	heavy	DirectiveReceipt	e7_composed_worker	pass	pass		1871396	2026.11.06.222357	OK	
 0f8df2ff8d67e75f568a2412f5947778b37484f1	clean	2026-11-27T22:21:06Z	heavy	DirectiveReceipt	receipt_composed	pass	error				ERROR	
 0f8df2ff8d67e75f568a2412f5947778b37484f1	clean	2026-11-27T23:24:08Z	heavy	DirectiveReceipt	receipt_composed	pass	pass		146773952	2026.11.06.222357	OK	
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:49:06Z	small	DHTDepartureDrain	headaccept	pass	pass		16831772	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:49:11Z	small	DHTDepartureDrain	wavesset	fail	fail	ReportTruthful	30284	2026.11.06.222357	OK	N=4 RF=3 MaxStale=0
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:50:28Z	small	DHTDepartureDrain	queueset	pass	pass		1233438	2026.11.06.222357	OK	N=4 RF=3 MaxStale=0
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:50:33Z	small	DHTDepartureDrain	queuereport	fail	fail	ReportTruthful	19569	2026.11.06.222357	OK	N=4 RF=3 MaxStale=0
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:56:30Z	small	DHTDepartureDrain	nocodrain	fail	fail	NoLastCopyLoss	10922483	2026.11.06.222357	OK	N=4 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:09:05Z	small	DHTDepartureDrain	waves	fail	fail	NoLastCopyLoss	38452680	2026.11.06.222357	OK	N=4 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:21:25Z	small	DHTDepartureDrain	report	pass	pass		16831772	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:56:11Z	small	DHTDepartureDrain	flapcode	pass	pass		59548124	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:58:03Z	small	DHTDepartureDrain	code	pass	pass		16831772	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:58:03Z	small	DHTDepartureDrain	live	pass	skipped				SKIPPED-HEAVY	
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:58:35Z	small	DHTDepartureDrain	livesmall	pass	pass		192497	2026.11.06.222357	OK	N=3 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T03:58:40Z	small	DHTDepartureDrain	livecodrain	pass	pass		21030	2026.11.06.222357	OK	N=3 RF=2 MaxStale=0
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:02:30Z	small	DHTDepartureDrain	flaplive	pass	pass		194201	2026.11.06.222357	OK	N=3 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:02:33Z	small	DHTDepartureDrain	removed	pass	pass		21030	2026.11.06.222357	OK	N=3 RF=2 MaxDrain=2 MaxStale=0
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:02:58Z	small	DHTDepartureDrain	emptyset	fail	fail	NoLastCopyLoss	2227798	2026.11.06.222357	OK	N=4 RF=3
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:02:59Z	small	DHTDepartureDrain	noexhaust	fail	fail	NoLastCopyLoss	420	2026.11.06.222357	OK	N=3 RF=3 MaxDrain=1 MaxStale=0
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:03:02Z	small	DHTDepartureDrain	noselfcheck	fail	fail	NoLastCopyLoss	50248	2026.11.06.222357	OK	N=4 RF=3
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:03:04Z	small	DHTDepartureDrain	nofallback	fail	fail	NoLastCopyLoss	50198	2026.11.06.222357	OK	N=4 RF=3
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:03:06Z	small	DHTDepartureDrain	abandon	fail	fail	NoLastCopyLoss	26159	2026.11.06.222357	OK	N=4 RF=3
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:03:08Z	small	DHTDepartureDrain	noview	fail	fail	ReceiverAgrees	10607	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1 MaxStale=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:03:37Z	small	DHTDepartureDrain	nopruned	fail	fail	ReplicaDegree	1745836	2026.11.06.222357	OK	N=4 RF=2 MaxStale=0
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:05:49Z	small	DHTDepartureDrain	wideaccept	pass	pass		5699456	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:05:53Z	small	DHTDepartureDrain	allnamed	pass	pass		61486	2026.11.06.222357	OK	N=3 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:05:58Z	small	DHTDepartureDrain	allnamedflap	fail	fail	NoLastCopyLoss	220572	2026.11.06.222357	OK	N=3 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:12:43Z	small	DHTDepartureDrain	strand	pass	pass		16831772	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:13:48Z	small	DHTDepartureDrain	nohaltfair	fail	fail	DrainCompletes	712269	2026.11.06.222357	OK	N=3 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:13:51Z	small	DHTDepartureDrain	allnamedpre	fail	fail	NoLastCopyLoss	3791	2026.11.06.222357	OK	N=3 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:13:53Z	small	DHTDepartureDrain	strandpre	fail	fail	ReplicaPlacement	40225	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:13:55Z	small	DHTDepartureDrain	nonamedself	fail	fail	ReceiverAgrees	3370	2026.11.06.222357	OK	N=3 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:13:57Z	small	DHTDepartureDrain	nodeliverer	fail	fail	ReportTruthful	5343	2026.11.06.222357	OK	N=3 RF=2
+228eca0572f3bb0ae057843e44c5625fe21e5f6f	clean	2026-12-05T04:14:00Z	small	DHTDepartureDrain	flap	fail	fail	ReceiverAgrees	53334	2026.11.06.222357	OK	N=4 RF=2 MaxDrain=1
