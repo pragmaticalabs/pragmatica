@@ -101,9 +101,11 @@ final class DrainE4World {
     private final AtomicBoolean timerQuiet = new AtomicBoolean(true);
     private final ClusterTopologyManagerRecord ctm;
 
-    private DrainE4World(boolean wireSubmit, boolean wireLiveness) {
+    private DrainE4World(boolean wireSubmit, boolean wireLiveness, boolean wireReader) {
         ctm = newCtm();
-        ctm.setDrainLedgerReader(this::ledgerSeenBy);
+        if (wireReader) {
+            ctm.setDrainLedgerReader(this::ledgerSeenBy);
+        }
         if (wireSubmit) {
             ctm.setDrainLedgerSubmit(this::record);
         }
@@ -123,17 +125,22 @@ final class DrainE4World {
     }
 
     static DrainE4World drainE4World() {
-        return new DrainE4World(true, true);
+        return new DrainE4World(true, true, true);
+    }
+
+    /// The ledger reader seam left at its unset default (it answers an empty ledger, which says nothing about a drain). Everything else is wired.
+    static DrainE4World drainE4WorldWithoutLedgerReader() {
+        return new DrainE4World(true, true, false);
     }
 
     /// The ledger submit seam left at its unset default (G3): a submit fails with the "no drain ledger writer" cause. Everything else is wired.
     static DrainE4World drainE4WorldWithoutSubmit() {
-        return new DrainE4World(false, true);
+        return new DrainE4World(false, true, true);
     }
 
     /// The process-liveness seam left unset: E4-5 has no liveness to ask, which refuses (a grant is only ever delayed). Everything else is wired.
     static DrainE4World drainE4WorldWithoutLiveness() {
-        return new DrainE4World(true, false);
+        return new DrainE4World(true, false, true);
     }
 
     /// The production re-check timer reads the ledger like any caller: the one test of that path (`DrainE4G31Test`, F1) opens it.
@@ -339,6 +346,11 @@ final class DrainE4World {
     }
 
     // ---- the outputs ----
+
+    /// The ledger the manager's reader answers (E5 applies the recorded input to it).
+    Option<DrainLedger> ledger() {
+        return ledger.get();
+    }
 
     List<Input> submits() {
         return List.copyOf(submits);

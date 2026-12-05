@@ -74,6 +74,7 @@ Roles are hierarchical: ADMIN has all OPERATOR permissions, and OPERATOR has all
 | Node replacement | OPERATOR | `POST /api/v1/nodes/replace/{id}`, `POST /api/v1/nodes/replacements/settle/{id}` |
 | Rolling upgrade run (pause/resume/abort) | OPERATOR | `POST /api/v1/upgrade/pause`, `POST /api/v1/upgrade/resume`, `POST /api/v1/upgrade/abort` |
 | Unconfirmed-termination clear | OPERATOR | `POST /api/v1/nodes/unconfirmed/clear/{id}` |
+| Drain attestation | OPERATOR | `POST /api/v1/nodes/drain-attest/{id}` |
 | Scaling | OPERATOR | `POST /api/v1/scale` |
 | Schema operations | OPERATOR | `POST /api/v1/schema/*` |
 | Deployment strategies | OPERATOR | `POST /api/v1/deploy`, `POST /api/v1/deploy/promote/*`, `POST /api/v1/deploy/rollback/*`, `POST /api/v1/deploy/complete/*`, `POST /api/v1/ab-tests/*` |
@@ -4784,6 +4785,7 @@ separate, still in-flight consolidation effort (spec §3.2–§3.3) owns that su
 | POST | `/api/v1/upgrade/resume` | Node Lifecycle |
 | POST | `/api/v1/upgrade/abort` | Node Lifecycle |
 | POST | `/api/v1/nodes/unconfirmed/clear/{id}` | Node Lifecycle |
+| POST | `/api/v1/nodes/drain-attest/{id}` | Node Lifecycle |
 | GET | `/api/v1/scheduled-tasks` | Scheduled Tasks |
 | GET | `/api/v1/scheduled-tasks/{section}` | Scheduled Tasks |
 | POST | `/api/v1/scheduled-tasks/pause/{section}/{artifact}/{methodName}` | Scheduled Tasks |
@@ -5068,6 +5070,27 @@ terminated), the provider still lists the instance or cannot be asked, the mark 
 before retrying), or the node is not the leader; `401`/`403` when the caller is not authorized.
 CLI: `aether cluster clear-unconfirmed <node> --instance <id|unknown> [--force]`; exit 0 cleared, 3 no such mark, 1 any other refusal or failure,
 64 a missing or blank `--instance`.
+
+### POST /api/v1/nodes/drain-attest/{id}
+
+Ends the RUNNING drain of ONE node on the operator's statement that the drain's own process runs nowhere (#3413 E5). Body `{"confirmGone": true}`;
+an absent body, an absent key or `false` is refused (`400`): the request is the statement. Route target is `LEADER`, authorization OPERATOR.
+
+Any open entry of the node in the drain ledger, started or not, is ended as `ATTESTED`; a started entry ends authorized, so the next queued drain may start.
+The cluster refuses (nothing ended) while it shows the entry's own process live: the node is live by membership evidence AND the leader has not recorded
+a different process for it. So a node that restarted (the leader recorded another process for it) is attested without stopping it, while a node whose
+process the leader does not know (for example right after a leader change, or before the leader has recorded any) is refused. The check is made at entry and
+again immediately before the commit, and only ever refuses: it can delay the end, never cause an overlap.
+
+The cluster cannot check the statement. If the drain's own process still runs and pushes, the next drain may push at the same time, and the guarantee that
+two drains never overlap no longer holds for that pair. The statement is audited: the cluster raises `drain-attested` (INFO) naming the node, the
+authenticated operator, the drain's process token and whether the drain had started. Nothing closes that event.
+
+`400` for a missing statement or an id that does not parse; `404` when the node has no open drain; `409` when the entry's process is shown live or not known
+(retry once the node is stopped, or the leader has recorded a different process for it), the entry changed while the statement was checked (read the drain
+again), or the node is not the active leader; `503` when the node has not wired a seam the statement is judged by (the drain ledger reader or the process
+liveness), which says nothing about the drain itself; `401`/`403` when the caller is not authorized.
+CLI: `aether cluster drain-attest <node> --confirm-gone`; exit 0 ended, 3 no open drain, 1 any other refusal or failure, 64 a missing `--confirm-gone`.
 
 ### POST /api/v1/cluster/communities/placement/clear/{id}
 

@@ -386,6 +386,62 @@ public interface ClusterTopologyManager extends TopologyManager {
         }
     }
 
+    /// E5 (#3413, owner question Q5): an OPERATOR ends the running drain of `node` by stating that the drain's own process runs nowhere. Any open
+    /// entry of `node`, started or not, is ended as ATTESTED. Refused, with nothing submitted: a manager that is not the active leader, a node with no
+    /// open entry, and a node whose entry's process is shown live ([MembershipLiveness.ProcessLiveness#processLive], the one predicate E4's grant
+    /// reads) or whose liveness cannot be asked; the check is made at entry and again immediately before the submit, and only ever refuses. The
+    /// refusal is scoped to the entry's process, so a node that restarted under a leader that recorded another process for it is attested without
+    /// stopping it. The cluster cannot check the statement: the audit warning records who made it. Default: not the active leader.
+    default Promise<Unit> attestDrain(NodeId node, String operator) {
+        return new DrainAttestRefusal.NotActive().promise();
+    }
+
+    /// Why [#attestDrain] ended nothing.
+    sealed interface DrainAttestRefusal extends Cause {
+        record NotActive() implements DrainAttestRefusal {
+            @Override
+            public String message() {
+                return "Only the active leader ends a drain on an operator's statement";
+            }
+        }
+
+        /// A seam the statement needs is not wired on this node. This is never a statement about the drain: an unset reader says nothing about whether a
+        /// drain is open, an unset liveness says nothing about the process.
+        record SeamUnwired(String seam) implements DrainAttestRefusal {
+            @Override
+            public String message() {
+                return "The drain ledger is not available on this node: the " + seam
+                     + " is not wired, so no statement about a drain can be judged";
+            }
+        }
+
+        record NotHeld(NodeId node) implements DrainAttestRefusal {
+            @Override
+            public String message() {
+                return "Node " + node.id() + " has no open drain entry";
+            }
+        }
+
+        /// The open entry was replaced (another attempt or another process) between the first check and the submit: the statement was about the earlier one.
+        record Changed(NodeId node) implements DrainAttestRefusal {
+            @Override
+            public String message() {
+                return "The open drain of " + node.id()
+                     + " changed while the statement was checked; nothing was ended; read the drain again before retrying";
+            }
+        }
+
+        /// The entry's own process is shown live, or the leader cannot tell which process the node runs (unknown token, no liveness wired): the statement cannot be accepted now.
+        record ProcessLive(NodeId node) implements DrainAttestRefusal {
+            @Override
+            public String message() {
+                return "The process of the open drain of " + node.id()
+                     + " is shown live, or the cluster cannot tell which process the node runs (for example right after a leader change); nothing was ended;"
+                     + " retry once the node is stopped or the cluster has recorded a different process for it";
+            }
+        }
+    }
+
     /// #3439: the choke point's two plain refusals, named once: [#drainRefusal] answers with them and [#isDrainRefusal] recognises them.
     Cause RETIREMENT_AWAITS_VOTER_HANDOFF = Causes.cause("Node retirement awaits certified voter handoff");
     Cause PAIRED_IN_NODE_REPLACEMENT = Causes.cause("Node is paired in an in-flight node replacement");

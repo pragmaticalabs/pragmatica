@@ -144,6 +144,10 @@ public enum OperatorWarningCode {
                                  WarningLevel.INFO,
                                  INSTANCE_TERMINATION_UNCONFIRMED,
                                  true),
+    /// An OPERATOR ended the running drain of a node by stating that the drain's own process runs nowhere (#3413 E5, owner question Q5). The cluster
+    /// cannot check the statement: the event names the operator, the node and the drain's process token, and is the only record of who vouched. The
+    /// subject is the node. An audit event, closed by nothing.
+    DRAIN_ATTESTED("drain-attested", "deployment", WarningLevel.INFO),
     /// A node that had a pending operator drain joined the cluster again (#2062): a new incarnation, so the pending drain was cancelled and its grace will
     /// not terminate it. The subject is the node. Re-issue the drain if it is still intended.
     NODE_DRAIN_CANCELLED_REJOINED("node-drain-cancelled-rejoined", "deployment", WarningLevel.WARNING),

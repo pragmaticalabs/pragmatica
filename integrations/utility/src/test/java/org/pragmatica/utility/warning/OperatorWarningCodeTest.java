@@ -145,6 +145,15 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED.closesAcrossNodes()).isTrue();
     }
 
+    /// #3413 E5: the operator's attestation of a drain is an audit event, announced at INFO, of the `deployment` subsystem, and it closes nothing.
+    @Test
+    void drainAttested_isAnInfoAuditEvent_thatClosesNothing() {
+        assertThat(OperatorWarningCode.DRAIN_ATTESTED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.DRAIN_ATTESTED.code()).isEqualTo("drain-attested");
+        assertThat(OperatorWarningCode.DRAIN_ATTESTED.subsystem()).isEqualTo("deployment");
+        assertThat(OperatorWarningCode.DRAIN_ATTESTED.closesAcrossNodes()).isFalse();
+    }
+
     /// N-5 (deployment FSM design 3.1): the mailbox backlog alarm and its recovery, a WARNING and an INFO of the `deployment` subsystem.
     @Test
     void deploymentFsmBacklog_isAWarning_withAnInfoRecoveryOfTheSameSubsystem() {

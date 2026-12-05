@@ -2294,6 +2294,25 @@ The clear closes the operation and nothing else: the previous worker and the rep
 reconcile pass recomputes the community from what is there. Exit codes: 0 cleared, 3 the community has no operation, 1 any other refusal (the
 operation is not parked, or the node is not the leader) or failure, 64 a missing or blank `--reason`.
 
+### `aether cluster drain-attest`
+
+End the RUNNING drain of ONE node on your statement that the drain's own process runs nowhere (#3413 E5). A running drain that nothing else can end (its
+machine was never confirmed powered off, or the node restarted or never came back) blocks every later commanded drain, and the cluster raises a warning for
+it. Wraps `POST /api/v1/nodes/drain-attest/{id}`.
+
+```bash
+aether cluster drain-attest core-1 --confirm-gone
+```
+
+| Option | Description |
+|--------|-------------|
+| `--confirm-gone` | State that the drain's own process of this node runs nowhere (required; the cluster cannot check it and records your name in the `drain-attested` event) |
+
+The cluster refuses (nothing ended) while it shows that process live, or cannot tell which process the node runs (for example right after a leader change);
+a node that restarted, so that the leader has recorded a different process for it, is accepted without stopping it. If the process in fact still runs,
+the next drain may push at the same time. Exit codes: 0 ended, 3 the node has no open drain, 1 any other refusal (the process is shown live or not known,
+the drain changed while it was checked, or the node is not the leader) or failure, 64 a missing `--confirm-gone`.
+
 ### `aether cluster node-ids reserve`
 
 Reserve node ids `<source>-<role>-<n>` for one source and role (#1715). The core leader advances a committed per-`(source, role)` high-water counter

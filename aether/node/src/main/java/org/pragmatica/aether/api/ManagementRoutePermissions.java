@@ -128,6 +128,7 @@ public sealed interface ManagementRoutePermissions {
                        ManagementRoute.UPGRADE_RESUME,
                        ManagementRoute.UPGRADE_ABORT,
                        ManagementRoute.NODE_UNCONFIRMED_CLEAR,
+                       ManagementRoute.NODE_DRAIN_ATTEST,
                        ManagementRoute.COMMUNITY_PLACEMENT_CLEAR);
     }
 
