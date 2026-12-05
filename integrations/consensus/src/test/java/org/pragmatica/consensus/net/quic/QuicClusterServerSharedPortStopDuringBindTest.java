@@ -15,7 +15,9 @@
  */
 package org.pragmatica.consensus.net.quic;
 
+import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.time.Duration;
@@ -44,6 +46,7 @@ import org.pragmatica.consensus.net.NetCodecs;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.portbind.HeldPort;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
@@ -131,6 +134,34 @@ class QuicClusterServerSharedPortStopDuringBindTest {
         server.stop().await(AWAIT_TIMEOUT).onFailure(cause -> fail("stop failed: " + cause.message()));
 
         assertThat(sharedPort.boundPort().isEmpty()).as("stop releases the channel from the shared port").isTrue();
+    }
+
+    /// The pipeline wiring, on the server's own socket: a SWIM frame sent to the port the QUIC server bound reaches the attached receiver
+    /// (tag removed, sender kept) instead of the QUIC codec. This is what pins `QuicClusterServer` putting the demux ahead of the codec.
+    @Test
+    void swimFrame_sentToTheServersSocket_reachesTheAttachedReceiver_notTheQuicCodec() throws Exception {
+        var sharedPort = SharedUdpPort.sharedUdpPort();
+        var server = quicClusterServer(sharedPort);
+        var received = new CompletableFuture<byte[]>();
+        var from = new AtomicReference<InetSocketAddress>();
+        var frame = new byte[]{4, 5, 6};
+
+        sharedPort.attach((sender, bytes) -> {
+            from.set(sender);
+            received.complete(bytes);
+        });
+        server.start(0).await(AWAIT_TIMEOUT).onFailure(cause -> fail("start failed: " + cause.message()));
+
+        try (var sender = HeldPort.udp()) {
+            var datagram = new byte[]{(byte) UdpDemux.SWIM_TAG, 4, 5, 6};
+
+            sender.send(new DatagramPacket(datagram, datagram.length, InetAddress.getLoopbackAddress(), server.boundPort().unwrap()));
+
+            assertThat(received.get(LATCH_WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(frame);
+            assertThat(from.get().getPort()).isEqualTo(sender.getLocalPort());
+        } finally {
+            server.stop().await(AWAIT_TIMEOUT);
+        }
     }
 
     private static void holdAtGate(int port,
