@@ -14,6 +14,8 @@ import org.pragmatica.aether.deployment.membership.ntt.DepartureOutcome;
 import org.pragmatica.aether.deployment.membership.ntt.DrainWindow;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewSource;
+import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushObserver;
@@ -29,23 +31,24 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 
 /// The DHT half of a draining node's departure push (#427), as `AetherNode` assembles it (#1818).
 ///
-/// The push excludes every node the leader commanded to drain alongside this one. That set is read
-/// from the collector WHEN the push runs, not when the supplier is built: the leader ping carrying the
-/// drain command records its global `drainNodes` before the drain handler fires, so the push sees every
-/// node commanded in the same ping. A node in it is not counted as a surviving holder, and its ack never
-/// proves delivery, because the entry may be stale (a live node) or true (a node that halts with the copy).
+/// The push excludes the nodes the drain ledger names as leaving: the view's delivered head, and every node whose COMPLETED end is
+/// plannedGone (#3413 P12b, r3:177). The view is read WHEN the push re-plans, never copied into a node set: the push takes a
+/// [DrainViewSource], so a wrong leaving set cannot be built from a stale ping. A node in L is not counted as a surviving holder,
+/// and its ack never proves delivery, because the entry may be stale (a live node) or true (a node that halts with the copy).
 /// The push therefore also targets the named nodes that precede the first unnamed node of the ring walk, and
 /// that first unnamed node (#3208, #3209): the copy reaches the primary of every possible final replica set,
-/// and a stale entry can cost extra copies (to a co-drainer, to an existing replica), never a missing one. A cleared set is the pre-#1818 behaviour: a
-/// co-drainer missing from it can still absorb the push or be counted as a survivor.
+/// and a stale entry can cost extra copies (to a co-drainer, to an existing replica), never a missing one. A QUEUED entry is never
+/// in L: it has not started, so its holdings are still safe where they are (`NoLastCopyLoss` of the model's queue row).
 ///
 /// #2034: the push runs inside the drain's [DrainWindow] and reports a [DepartureOutcome]. Its events carry the subject
 /// `<nodeId>@<drainStartMillis>`, one drain episode, because node ids are reused (#2063).
 public sealed interface DhtDeparturePush {
-    /// The departure push the drain procedure invokes once the node has quiesced. `observers` maps the drain-episode subject to
-    /// the observer that raises the push's events; it is read when the push runs, so a binding made after assembly is honoured.
+    /// The departure push the drain procedure invokes once the node has quiesced, over the held `drainView` and the node's
+    /// `bootTokens` (L's `plannedGone` reads them). `observers` maps the drain-episode subject to the observer that raises the
+    /// push's events; it is read when the push runs, so a binding made after assembly is honoured.
     static Function<DrainWindow, Promise<DepartureOutcome>> dhtDeparturePush(DHTRebalancer rebalancer,
-                                                                             ClusterSyncCollector drainCommands,
+                                                                             DrainViewSource drainView,
+                                                                             BootTokens bootTokens,
                                                                              NodeId self,
                                                                              Supplier<Function<String, DeparturePushObserver>> observers) {
         return window -> rebalancer.pushOnDeparture(new DepartureWindow(window.legsDeadlineNanos(),
@@ -53,10 +56,22 @@ public sealed interface DhtDeparturePush {
                                                                         window.halted(),
                                                                         window.drainStartMillis()),
                                                     DeparturePushTuning.DEFAULT,
-                                                    drainCommands::commandedDrainNodes,
+                                                    drainView,
+                                                    bootTokens,
                                                     observers.get().apply(subject(self,
                                                                                   window.drainStartMillis())))
                                    .map(DhtDeparturePush::outcome);
+    }
+
+    /// TRANSITIONAL SEAM (#3413 P12b-B1, wired by B2): the assembly still hands the collector. The view is the collector's held one,
+    /// and the token registry is an empty one (`tokenOf` is 0, which compares UNKNOWN), so every COMPLETED end reads plannedGone:
+    /// the safe direction for L (a live restart costs extra copies, never a missing one). B2 passes the node's `BootTokens` and the
+    /// holder directly, and deletes this overload.
+    static Function<DrainWindow, Promise<DepartureOutcome>> dhtDeparturePush(DHTRebalancer rebalancer,
+                                                                             ClusterSyncCollector drainCommands,
+                                                                             NodeId self,
+                                                                             Supplier<Function<String, DeparturePushObserver>> observers) {
+        return dhtDeparturePush(rebalancer, drainCommands.drainViewSource(), BootTokens.bootTokens(0L), self, observers);
     }
 
     /// The event subject of one drain episode.
@@ -117,12 +132,19 @@ public sealed interface DhtDeparturePush {
     }
 
     /// The RECEIVING side (#1818 round 3): the senders a departure push is accepted from. A node is departing
-    /// if the leader's latest drain set names it, or this node's membership saw it enter DEPARTING. Both are
-    /// read per push, so a drain commanded after the push was built is still honoured. A push from any
-    /// other node is refused and nacked, so its sender keeps the batch at risk.
+    /// if the held drain view's delivered head is it, or this node's membership saw it enter DEPARTING
+    /// ([DHTTopologyListener#inboundSenders], which keeps the FSM fact private). Both are read per push, so a
+    /// drain delivered after the push was built is still honoured. A push from any other node is refused and
+    /// nacked, so its sender keeps the batch at risk.
+    ///
+    /// TRANSITIONAL SEAM (#3413 P12b-B1, wired by B2): the assembly hands the collector, whose held view this reads.
     static Predicate<NodeId> departingSenders(ClusterSyncCollector drainCommands, DHTTopologyListener topology) {
-        return sender -> drainCommands.commandedDrainNodes()
-                                      .contains(sender) || topology.isDeparting(sender);
+        return departingSenders(drainCommands.drainViewSource(), topology);
+    }
+
+    /// As above, over the held `drainView`: the production shape.
+    static Predicate<NodeId> departingSenders(DrainViewSource drainView, DHTTopologyListener topology) {
+        return topology.inboundSenders(drainView);
     }
 
     record unused() implements DhtDeparturePush {}

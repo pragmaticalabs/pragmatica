@@ -121,7 +121,8 @@ final class DrainCluster {
         drainers.forEach(d -> pushes.add(members.get(d).rebalancer()
                                                 .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + BUDGET.nanos()),
                                                                  DeparturePushes.tuningFor(BUDGET),
-                                                                 () -> drainSet,
+                                                                 DepartureViewRuns.viewOf(drainSet),
+                                                                 DepartureViewRuns.noTokens(),
                                                                  observer)));
         release().forEach(e -> route(e.getKey(), e.getValue()));
         var bound = BUDGET.plus(TimeSpan.timeSpan(5).seconds());

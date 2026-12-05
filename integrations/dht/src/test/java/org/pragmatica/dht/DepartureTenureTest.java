@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -65,7 +66,7 @@ class DepartureTenureTest {
         var network = ScriptedNetwork.scripted((_, sent) -> carriesKey(sent, silent)
                                                             ? leaveAndReturnAtSecond(ring, target, silentSends, handle)
                                                             : Reply.ACK);
-        var run = direct(node, network, 800, 100, Set::of, handle);
+        var run = direct(node, network, 800, 100, noDrains(), handle);
 
         assertThat(silentSends).as("the target left and returned").hasValueGreaterThanOrEqualTo(2);
         assertThat(network.sends()).as("once per tenure")
@@ -106,7 +107,7 @@ class DepartureTenureTest {
         var joiner = takeover(ring, k);
         ring.addNode(joiner);
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-        var run = direct(node, network, 1_500, 100, Set::of);
+        var run = direct(node, network, 1_500, 100, noDrains());
 
         assertThat(network.targets()).containsExactly(joiner);
         assertThat(run.report().owed()).isZero();
@@ -130,7 +131,7 @@ class DepartureTenureTest {
         var script = new StaleAckScript(ring, target, handle, new AtomicReference<>(), new AtomicReference<>(), new AtomicBoolean());
         var network = ScriptedNetwork.scripted((_, sent) -> staleAckSchedule(sent, script));
         script.network().set(network);
-        var run = direct(node, network, 1_500, 100, Set::of, handle);
+        var run = direct(node, network, 1_500, 100, noDrains(), handle);
 
         assertThat(script.observed()).as("the re-entry was observed").isTrue();
         assertThat(network.sends()).as("[a, b, c] in each tenure, acked in the current one")

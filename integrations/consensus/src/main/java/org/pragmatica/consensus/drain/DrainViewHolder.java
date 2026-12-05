@@ -4,6 +4,7 @@
 package org.pragmatica.consensus.drain;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 
@@ -16,6 +17,7 @@ public final class DrainViewHolder implements DrainViewSource {
     private final AtomicReference<DrainView> held = new AtomicReference<>(DrainView.drainView(NO_REVISION,
                                                                                               List.of(),
                                                                                               List.of()));
+    private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
 
     private DrainViewHolder() {}
 
@@ -28,7 +30,15 @@ public final class DrainViewHolder implements DrainViewSource {
         return held.get();
     }
 
-    /// Replace the held view iff `view.revision()` is higher; true iff the replacement changed `queue` or `ends`.
+    @Override
+    public Runnable onContentChange(Runnable listener) {
+        listeners.add(listener);
+
+        return () -> listeners.remove(listener);
+    }
+
+    /// Replace the held view iff `view.revision()` is higher; true iff the replacement changed `queue` or `ends`, and the
+    /// content-change listeners have run before it returns.
     public boolean offer(DrainView view) {
         var current = held.get();
 
@@ -37,7 +47,17 @@ public final class DrainViewHolder implements DrainViewSource {
 
     private boolean replace(DrainView current, DrainView view) {
         return held.compareAndSet(current, view)
-               ? !current.sameContent(view)
+               ? announce(!current.sameContent(view))
                : offer(view);
+    }
+
+    private boolean announce(boolean changed) {
+        return changed && notifyListeners();
+    }
+
+    private boolean notifyListeners() {
+        listeners.forEach(Runnable::run);
+
+        return true;
     }
 }

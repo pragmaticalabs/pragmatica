@@ -27,6 +27,8 @@ import org.pragmatica.lang.io.TimeSpan;
 
 import java.util.Set;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
+import static org.pragmatica.dht.DepartureViewRuns.noTokens;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
@@ -55,7 +57,7 @@ class DepartureAtRiskOnceTest {
         var tuning = new DeparturePushTuning(ms(50), ms(200), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
         var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(400).nanos()),
                                                 tuning,
-                                                Set::of,
+                                                noDrains(), noTokens(),
                                                 recorder)
                                .await()
                                .unwrap();

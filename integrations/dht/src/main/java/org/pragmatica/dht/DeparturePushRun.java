@@ -38,6 +38,9 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.DrainViewSource;
+import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.dht.storage.KeyStamp;
 import org.pragmatica.hlc.HlcTimestamp;
@@ -83,12 +86,13 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// **Probe.** A probe that gets no answer is sent again while its window lasts and is never a lost holder (no re-push follows);
 /// only a refusal in its answer (a "draining" nack or a token mismatch) is.
 ///
-/// **Re-plan.** One serial [#reconcile] on exactly three triggers: a change of V ([#onViewChange], called after each ring change),
-/// a holder lost (a token mismatch, a "draining" nack, a refused probe), and the start and each exit attempt. Acks and nacks never
+/// **Re-plan.** One serial [#reconcile] on exactly four triggers: a change of V ([#onViewChange], called after each ring change),
+/// a holder lost (a token mismatch, a "draining" nack, a refused probe), the start and each exit attempt, and a content change of
+/// the held drain view (r3:193-195: the view's `queue` or `ends` changed; a revision bump with equal content is no trigger). Acks and nacks never
 /// trigger it: an ack records a holder and settles its page, a nack splits a page of several keys in halves after a backoff and
 /// resends a single-key page after a growing one, and an attempt timed out splits likewise without the backoff (P1); a split, a
 /// send and a resend carry only the keys not yet safe at the target, and a page with none left is not sent. A reconcile observes
-/// the ring ONCE (I1: one snapshot gives V, `L = self + drainSet`, the tenures and every target of the re-plan), computes the
+/// the ring ONCE (I1: one snapshot gives V, `L = self + view head + plannedGone`, the tenures and every target of the re-plan), computes the
 /// desired pages {(t, k): t in [#owedTargets](k)}, cancels every live page whose target is owed none of its keys (it stays
 /// registered, so its late ack still counts), and registers the missing ones.
 ///
@@ -262,7 +266,8 @@ final class DeparturePushRun {
     private final DHTNetwork network;
     private final ConcurrentHashMap<String, Page> registry;
     private final int replicationFactor;
-    private final Supplier<Set<NodeId>> drainSet;
+    private final DrainViewSource drainView;
+    private final BootTokens bootTokens;
     private final DeparturePushTuning tuning;
     private final DepartureWindow window;
     private final DeparturePushObserver observer;
@@ -296,6 +301,9 @@ final class DeparturePushRun {
     // The halt watch (#3345 P2), cancelled when the run resolves.
     private final AtomicReference<Option<ScheduledFuture<?>>> haltWatch = new AtomicReference<>(Option.none());
 
+    // The held view's content-change subscription (r3:193-195, the fifth trigger), removed when the run resolves.
+    private final AtomicReference<Option<Runnable>> contentSubscription = new AtomicReference<>(Option.none());
+
     // --- counters (tests and logs) ---
     private final AtomicInteger reconciles = new AtomicInteger();
     private final AtomicInteger viewChanges = new AtomicInteger();
@@ -310,16 +318,18 @@ final class DeparturePushRun {
                              DHTNetwork network,
                              ConcurrentHashMap<String, Page> registry,
                              int replicationFactor,
-                             Supplier<Set<NodeId>> drainSet,
+                             DrainViewSource drainView,
                              long t0,
                              DepartureWindow window,
                              DeparturePushTuning tuning,
-                             DeparturePushObserver observer) {
+                             DeparturePushObserver observer,
+                             BootTokens bootTokens) {
         this.node = node;
         this.network = network;
         this.registry = registry;
         this.replicationFactor = replicationFactor;
-        this.drainSet = drainSet;
+        this.drainView = drainView;
+        this.bootTokens = bootTokens;
         this.tuning = tuning;
         this.window = window;
         this.observer = observer;
@@ -332,12 +342,22 @@ final class DeparturePushRun {
                                              DHTNetwork network,
                                              ConcurrentHashMap<String, Page> registry,
                                              int replicationFactor,
-                                             Supplier<Set<NodeId>> drainSet,
+                                             DrainViewSource drainView,
                                              long t0,
                                              DepartureWindow window,
                                              DeparturePushTuning tuning,
-                                             DeparturePushObserver observer) {
-        return new DeparturePushRun(node, network, registry, replicationFactor, drainSet, t0, window, tuning, observer);
+                                             DeparturePushObserver observer,
+                                             BootTokens bootTokens) {
+        return new DeparturePushRun(node,
+                                    network,
+                                    registry,
+                                    replicationFactor,
+                                    drainView,
+                                    t0,
+                                    window,
+                                    tuning,
+                                    observer,
+                                    bootTokens);
     }
 
     /// Enumerate, plan, push, report. Always succeeds.
@@ -356,6 +376,7 @@ final class DeparturePushRun {
     private void cancelTimers() {
         deadlineTimer.get().onPresent(timer -> timer.cancel(false));
         haltWatch.get().onPresent(timer -> timer.cancel(false));
+        contentSubscription.get().onPresent(Runnable::run);
     }
 
     int reconciles() {
@@ -413,6 +434,7 @@ final class DeparturePushRun {
     private Unit armThenEnumerate(List<KeyStamp> stamps) {
         deadlineTimer.set(Option.some(SharedScheduler.schedule(this::onDeadline, remainingUntil(attemptsDeadline))));
         haltWatch.set(Option.some(SharedScheduler.scheduleAtFixedRate(this::onHaltWatch, haltWatchPeriod())));
+        contentSubscription.set(Option.some(drainView.onContentChange(this::reconcile)));
 
         return enumerate(stamps);
     }
@@ -472,10 +494,20 @@ final class DeparturePushRun {
         return HlcTimestamp.physicalMillis(stamp.version()) < window.drainStartMillis();
     }
 
+    /// L = {self} + {view head} + {N : plannedGone(N)} (r3:177, CTO ruling (b)): the head counts started or not, a QUEUED entry never
+    /// does, and a COMPLETED end counts unless its token is KNOWN_DIFFERENT from the one `bootTokens` holds now (a live restart). The
+    /// view is read once per call.
     private Set<NodeId> leavingSet() {
-        var leaving = new HashSet<>(drainSet.get());
+        var held = drainView.current();
+        var leaving = new HashSet<NodeId>();
 
         leaving.add(node.nodeId());
+        held.head().onPresent(leaving::add);
+        held.ends()
+            .stream()
+            .map(DrainEnd::target)
+            .filter(ended -> held.plannedGone(ended, bootTokens.tokenOf(ended)))
+            .forEach(leaving::add);
 
         return Set.copyOf(leaving);
     }

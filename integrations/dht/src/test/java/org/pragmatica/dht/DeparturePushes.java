@@ -16,11 +16,14 @@
 package org.pragmatica.dht;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewSource;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 
 import java.util.Set;
 
+import static org.pragmatica.dht.DepartureViewRuns.noTokens;
+import static org.pragmatica.dht.DepartureViewRuns.viewOf;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// The convenience shapes of a departure push the tests use (#3345 removed them from [DHTRebalancer], whose only entry is the
@@ -58,9 +61,17 @@ final class DeparturePushes {
                                              TimeSpan budget,
                                              Set<NodeId> drainSet,
                                              DeparturePushObserver observer) {
+        return push(rebalancer, budget, viewOf(drainSet), observer);
+    }
+
+    /// A push over the held `drainView`, the token registry knowing no peer.
+    static Promise<DeparturePushReport> push(DHTRebalancer rebalancer,
+                                             TimeSpan budget,
+                                             DrainViewSource drainView,
+                                             DeparturePushObserver observer) {
         var tuning = tuningFor(budget);
         var deadline = System.nanoTime() + budget.nanos() + tuning.eventDeliveryWait().nanos();
 
-        return rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline), tuning, () -> drainSet, observer);
+        return rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline), tuning, drainView, noTokens(), observer);
     }
 }

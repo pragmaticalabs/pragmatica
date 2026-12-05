@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -66,7 +67,7 @@ class DepartureProbeDeadlineTest {
         network.probesAnswer(probe -> lateAnswerSent.getAndSet(true)
                                       ? Reply.DROP
                                       : answerLater(self, probe, PROBE_ANSWER_MS));
-        var run = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+        var run = direct(node, network, WINDOW_MS, RESEND_MS, noDrains());
 
         assertThat(lateAnswerSent).as("the pre-exit probe went out").isTrue();
         assertThat(run.report().owed()).as("a probe answer after the attempts deadline covers nothing").isEqualTo(1);

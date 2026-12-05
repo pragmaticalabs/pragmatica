@@ -27,6 +27,8 @@ import org.pragmatica.lang.io.TimeSpan;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
+import static org.pragmatica.dht.DepartureViewRuns.noTokens;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
@@ -70,7 +72,7 @@ class DepartureRunReleaseTest {
         var tuning = new DeparturePushTuning(ms(100), ms(400), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
         var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(1_500).nanos()),
                                                 tuning,
-                                                Set::of,
+                                                noDrains(), noTokens(),
                                                 new EventRecorder(() -> {}))
                                .await()
                                .unwrap();
@@ -101,7 +103,7 @@ class DepartureRunReleaseTest {
         var tuning = new DeparturePushTuning(ms(100), ms(400), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
         var t0 = System.nanoTime();
         var window = DepartureWindow.departureWindow(t0 + ms(600).nanos() + tuning.eventDeliveryWait().nanos(), () -> false);
-        var run = DeparturePushRun.departurePushRun(node, network, registry, 1, Set::of, t0, window, tuning, new EventRecorder(() -> {}));
+        var run = DeparturePushRun.departurePushRun(node, network, registry, 1, noDrains(), t0, window, tuning, new EventRecorder(() -> {}), noTokens());
         network.ackVia(ack -> Option.option(registry.get(ack.requestId())).onPresent(page -> page.onAck(ack)));
         return run.run().await().unwrap();
     }

@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -74,7 +75,7 @@ class DepartureLivePageTest {
                                                                 ? joinAtFirstSend(ring, joiner, handle, Reply.DROP)
                                                                 : sent.target().equals(joiner) ? Reply.ACK : Reply.DROP);
         var started = System.nanoTime();
-        var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of, handle);
+        var direct = direct(node, network, WINDOW_MS, RESEND_MS, noDrains(), handle);
         var elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
         var toSilent = network.sends().stream().filter(sent -> sent.target().equals(silent)).toList();
 
@@ -109,7 +110,7 @@ class DepartureLivePageTest {
         var probeSends = new CopyOnWriteArrayList<TimedSend>();
         self.set(network);
         network.probesAnswer(probe -> answerEarlierProbe(probe, probeSends, self));
-        var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of, handle);
+        var direct = direct(node, network, WINDOW_MS, RESEND_MS, noDrains(), handle);
 
         assertThat(network.sends().getFirst().response().entries()).as("one two-key page to D first").hasSize(2);
         assertThat(network.sends().stream().filter(sent -> sent.target().equals(joiner))).as("control: J paged").isNotEmpty();
@@ -130,7 +131,7 @@ class DepartureLivePageTest {
         var target = delivererOf(ring, key, Set.of(LOCAL));
         node.putLocal(key, value("v1")).await();
         var network = ScriptedNetwork.scripted((index, _) -> index == 0 ? silentRingLoss(ring, target) : Reply.DROP);
-        var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+        var direct = direct(node, network, WINDOW_MS, RESEND_MS, noDrains());
 
         assertThat(network.sends().stream().filter(sent -> sent.target().equals(target))).as("D's page is resent from V, not gated on the live ring")
                                                                                          .hasSizeGreaterThan(1);
@@ -148,7 +149,7 @@ class DepartureLivePageTest {
         var target = delivererOf(ring, key, Set.of(LOCAL));
         node.putLocal(key, value("v1")).await();
         var network = ScriptedNetwork.scripted((index, _) -> index == 0 ? silentRingLoss(ring, target, Reply.ACK) : Reply.ACK);
-        var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+        var direct = direct(node, network, WINDOW_MS, RESEND_MS, noDrains());
 
         assertThat(direct.report().owed()).as("the ack of a node the ring dropped unobserved still counts").isZero();
     }
@@ -187,7 +188,7 @@ class DepartureLivePageTest {
         var probeSends = new CopyOnWriteArrayList<TimedSend>();
         self.set(network);
         network.probesAnswer(probe -> answerEarlierProbe(probe, probeSends, self));
-        var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of, handle);
+        var direct = direct(node, network, WINDOW_MS, RESEND_MS, noDrains(), handle);
 
         assertThat(network.sends().getFirst().response().entries()).as("one two-key page to D first").hasSize(2);
         assertThat(network.sends().stream().filter(sent -> sent.target().equals(joiner))).as("control: J paged").isNotEmpty();
@@ -211,7 +212,7 @@ class DepartureLivePageTest {
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         self.set(network);
         network.probesAnswer(probe -> answerEarlierProbe(probe, probeSends, self));
-        var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+        var direct = direct(node, network, WINDOW_MS, RESEND_MS, noDrains());
         var keySends = network.sends().stream().mapToLong(sent -> sent.response().entries().size()).sum();
 
         assertThat(network.probes()).as("control: the probe was re-sent before its answer").hasSizeGreaterThan(PROBE_DELAY_ROUNDS);

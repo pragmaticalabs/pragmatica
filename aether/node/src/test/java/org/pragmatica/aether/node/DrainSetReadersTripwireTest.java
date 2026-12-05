@@ -33,12 +33,12 @@ class DrainSetReadersTripwireTest {
     private static final Pattern OFFER_TO_HOLDER = Pattern.compile("drainViewHolder\\s*\\.\\s*(?:get\\(\\)\\s*\\.\\s*)?offer\\(");
     private static final String[] MODULES = {"aether/node", "aether/aether-metrics", "aether/aether-deployment", "integrations/dht", "integrations/cluster"};
 
-    /// Readers and holders of the ping's drain set on the receiving side: the getter the departure push reads, its
-    /// default, its field and the write in the ping handler (CSC:272, :411, :789, :1032; DDP:56, :124).
+    /// Readers and holders of the ping's drain set on the receiving side: the getter, its default, its field and the write in the
+    /// ping handler (CSC:272, :411, :789, :1032). The departure push no longer reads it (#3413 P12b: DDP 2 became 0, it reads the
+    /// held view), so the collector is the only holder left.
     @Test
-    void commandedDrainNodes_isReadByTheCollectorAndTheDeparturePushOnly() {
-        assertThat(occurrences("commandedDrainNodes")).containsOnly(Map.entry("ClusterSyncCollector.java", 5),
-                                                                    Map.entry("DhtDeparturePush.java", 2));
+    void commandedDrainNodes_isHeldByTheCollectorOnly() {
+        assertThat(occurrences("commandedDrainNodes")).containsOnly(Map.entry("ClusterSyncCollector.java", 5));
     }
 
     /// The alert chain's input: the collector's observer slot, its setter and the one wiring in `DrainAssembly`

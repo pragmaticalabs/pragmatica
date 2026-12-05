@@ -15,14 +15,17 @@ import org.pragmatica.lang.utils.Causes;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -30,10 +33,15 @@ import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
-/// Issue #1818: a node wrongly in the drain set must never cost the last copy. When the exclusion
+/// Issue #1818: a node wrongly in the leaving set must never cost the last copy. When the exclusion
 /// exhausts the ring, no node lies beyond the vacated slots, so the push must fall back to every
 /// remaining node instead of only the newcomers. Keys are under-replicated (one responsible replica
-/// lacks each), as run 7's joiners were; the empty-set arm is the positive control.
+/// lacks each), as run 7's joiners were; the empty-view arm is the positive control.
+///
+/// #3413 P12b (CTO ruling (7)): the drains run in the order the ledger delivers them (INV-L1, one delivered drain at a time):
+/// each drainer pushes with its own view (itself the head, every drainer that already completed as a COMPLETED end), and the
+/// receivers accept the delivered head only. Concurrent co-drainers are unreachable under the ledger, so the concurrent form this
+/// test had is deleted; the model's `emptyset` row carries that old environment.
 @Timeout(30)
 class DHTDepartureStaleDrainSetTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
@@ -66,7 +74,7 @@ class DHTDepartureStaleDrainSetTest {
 
     // ---- 4. (a): co-drain with a stale or missing drain-set entry, real ring ----
     @Test
-    void coDrain_realRing_staleEntryNeverLosesALastCopy_controlWithoutTheSetDoes() {
+    void coDrain_realRing_staleEntryNeverLosesALastCopy_controlWithoutTheCompletedEndsDoes() {
         var rnd = new Random(1820);
         int lossWithStale = 0, lossWithExact = 0, lossWithEmpty = 0, trials = 0;
 
@@ -103,9 +111,10 @@ class DHTDepartureStaleDrainSetTest {
         assertThat(lossWithStale).as("a stale extra entry loses nothing").isZero();
     }
 
-    /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the
-    /// drain set it saw; pushes landing on any drainer die with it. Returns keys with no surviving holder.
-    private static int losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, TimeSpan budget, long readStallMs) {
+    /// Production-order drain: the drainers run one after the other (by id), each pushing from its storage as it stands, with a view
+    /// whose head is itself and whose ends are the earlier drainers that `known` lists (and every node of `known` that is no drainer,
+    /// a stale entry); pushes landing on any drainer die with it. Returns keys with no surviving holder.
+    private static int losses(List<String> names, Set<NodeId> drainers, Set<NodeId> known, TimeSpan budget, long readStallMs) {
         var cluster = new Cluster(names, Set.of(), readStallMs);
         cluster.hold();
         var rf = CONFIG.effectiveReplicationFactor(names.size());
@@ -122,14 +131,9 @@ class DHTDepartureStaleDrainSetTest {
                                                          .putLocalVersioned(key, V0, 1L, 0L, 1L, 1L).await());
         }
 
-        cluster.departing.addAll(coDeparting);
-        var pushes = new ArrayList<Promise<DeparturePushReport>>();
-        drainers.forEach(d -> pushes.add(DeparturePushes.push(cluster.members.get(d).rebalancer(),
-                                                              budget,
-                                                              coDeparting,
-                                                              DeparturePushObserver.noop())));
-        cluster.flush();
-        pushes.forEach(Promise::await);
+        var order = drainers.stream().sorted(Comparator.comparing(NodeId::id)).toList();
+
+        order.forEach(drainer -> drain(cluster, order, drainer, known, budget));
 
         int lost = 0;
         for (var key : keys) {
@@ -145,11 +149,33 @@ class DHTDepartureStaleDrainSetTest {
                                                  .map(m -> m.id().id()).toList();
                     System.out.printf("LOST key=%s rf=%d current=%s ext5=%s drainers=%s set=%s holdersAfter=%s ringSize=%d%n",
                                       new String(key, StandardCharsets.UTF_8), rf, ring.nodesFor(key, rf), ring.nodesFor(key, 5),
-                                      drainers, coDeparting, holders, ring.nodeCount());
+                                      drainers, known, holders, ring.nodeCount());
                 }
             }
         }
         return lost;
+    }
+
+    /// One delivered drain: the receivers accept `drainer` alone (none at all when `known` is empty: no ledger view reached anyone, the
+    /// positive control, whose receivers refuse a push from a sender they do not know leaves), and `drainer` pushes with itself as the head and, as COMPLETED ends,
+    /// the earlier drainers `known` lists plus the nodes of `known` that never drain.
+    private static void drain(Cluster cluster, List<NodeId> order, NodeId drainer, Set<NodeId> known, TimeSpan budget) {
+        var earlier = order.subList(0, order.indexOf(drainer));
+        var ended = Stream.concat(earlier.stream().filter(known::contains),
+                                  known.stream().filter(node -> !order.contains(node)))
+                          .map(node -> DepartureViewRuns.completed(node, 0L))
+                          .toList();
+        var view = DepartureViewRuns.holding(DepartureViewRuns.view(0L, List.of(DepartureViewRuns.entry(drainer, true)), ended));
+
+        cluster.departing.clear();
+        if (!known.isEmpty()) {
+            cluster.departing.add(drainer);
+        }
+        cluster.hold();
+        var push = DeparturePushes.push(cluster.members.get(drainer).rebalancer(), budget, view, DeparturePushObserver.noop());
+
+        cluster.flush();
+        push.await();
     }
 
     static boolean DEBUG = false;
@@ -231,8 +257,8 @@ class DHTDepartureStaleDrainSetTest {
         final Map<NodeId, Member> members = new LinkedHashMap<>();
         final List<ProtocolMessage> delivered = new CopyOnWriteArrayList<>();
         final List<Map.Entry<NodeId, ProtocolMessage>> queue = new CopyOnWriteArrayList<>();
-        /// What the leader's drain set tells every receiver: the set the drainers pushed with.
-        final Set<NodeId> departing = new HashSet<>();
+        /// What the receivers accept pushes from: the delivered head of the drain in progress.
+        final Set<NodeId> departing = ConcurrentHashMap.newKeySet();
         private boolean queueing = false;
 
         Cluster(List<String> names, Set<String> partialRefusers) {

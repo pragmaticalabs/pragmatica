@@ -23,6 +23,7 @@ import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 
 import java.util.Set;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -52,7 +53,7 @@ class DepartureSendTimeoutTest {
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         network.probeSendsHang();
         var started = System.nanoTime();
-        var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+        var direct = direct(node, network, WINDOW_MS, RESEND_MS, noDrains());
         var elapsedMs = (System.nanoTime() - started) / 1_000_000;
 
         assertThat(network.ackedKeys()).as("control: the page was acked").hasSize(1);

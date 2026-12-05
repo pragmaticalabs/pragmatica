@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.DrainViewHolder;
@@ -32,9 +31,9 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// the view's head ORed with that private fact. QUEUED entries and plannedGone nodes are not accepted senders: a queued node has not
 /// started, a plannedGone node has halted.
 ///
-/// The pairs: the tripwire is [#today_theListenerExposesItsDepartingFact_asABooleanOfANodeId]; lane B enables the two real tests and
-/// deletes it, and moves `DHTTopologyListenerDepartingTest#isDeparting_...` onto `inboundSenders`. The unstarted-head case is left
-/// out on purpose [unverified: whether a head not yet started is accepted; the memo says "head"].
+/// R7 and R8 were written red by lane A and turned green by lane B1; `DHTTopologyListenerDepartingTest#isDeparting_...` moved onto
+/// `inboundSenders`. The unstarted delivered head is accepted (CTO ruling (b), r2:50, r2:157: `started` is no condition): accepting a
+/// head that never sends is harmless, refusing one that has started loses its pages.
 class DHTTopologyListenerInboundSendersTest {
     private static final NodeId LOCAL = new NodeId("local");
     private static final NodeId HEAD = new NodeId("head");
@@ -46,15 +45,6 @@ class DHTTopologyListenerInboundSendersTest {
     private static final String SET_OF_NODE = "java.util.Set<" + NodeId.class.getName() + ">";
     private static final String PREDICATE_OF_NODE = "java.util.function.Predicate<" + NodeId.class.getName() + ">";
 
-    /// TRIPWIRE for R7, R8: today the listener's departing fact is a public `boolean isDeparting(NodeId)`, read by
-    /// `DhtDeparturePush.departingSenders`. When this goes red (`isDeparting` is gone and `inboundSenders` is the only member of its
-    /// kind), enable both real tests and delete it.
-    @Test
-    void today_theListenerExposesItsDepartingFact_asABooleanOfANodeId() {
-        assertThat(membersOfTheForbiddenKinds(DHTTopologyListener.class)).as("lane B: replace isDeparting by inboundSenders; enable R7, R8")
-                                                                         .containsExactly("isDeparting");
-    }
-
     /// CONTROL (enabled): the matcher flags exactly the three kinds the memo names, on a class whose members are known, so the real
     /// assertion below cannot pass by matching nothing.
     @Test
@@ -64,7 +54,6 @@ class DHTTopologyListenerInboundSendersTest {
 
     /// R7, r3:201-206: no public member other than `inboundSenders` takes or returns a `Set<NodeId>`, a `Predicate<NodeId>` or a
     /// boolean of a `NodeId`; `inboundSenders` itself exists (it returns a `Predicate<NodeId>`, so the matcher flags it).
-    @Disabled("P12b lane B: enable once DHTTopologyListener.inboundSenders replaces isDeparting (r3:201-206)")
     @Test
     void theListener_exposesNothingButInboundSenders_ofTheForbiddenKinds() {
         assertThat(membersOfTheForbiddenKinds(DHTTopologyListener.class)).containsExactly(INBOUND_SENDERS);
@@ -72,7 +61,6 @@ class DHTTopologyListenerInboundSendersTest {
 
     /// R8, r3:212 + r2:157: accepted senders are the view's started head and the nodes the listener saw enter DEPARTING; read per
     /// call, so a later offer is honoured.
-    @Disabled("P12b lane B: enable once DHTTopologyListener.inboundSenders replaces isDeparting (r3:212)")
     @Test
     void inboundSenders_acceptTheHeadAndTheSeenDeparting_andNoOneElse_readPerCall() {
         var ring = ConsistentHashRing.<NodeId>consistentHashRing();
@@ -94,6 +82,19 @@ class DHTTopologyListenerInboundSendersTest {
 
         assertThat(accepts.test(QUEUED)).as("the view is read per call: the next head").isTrue();
         assertThat(accepts.test(HEAD)).as("the old head is plannedGone now").isFalse();
+    }
+
+    /// Ruling (b): the delivered head is an accepted sender whether or not it has started; a queued entry behind it is not.
+    @Test
+    void inboundSenders_acceptAnUnstartedDeliveredHead() {
+        var ring = ConsistentHashRing.<NodeId>consistentHashRing();
+
+        List.of(LOCAL, HEAD, QUEUED).forEach(ring::addNode);
+        var listener = DHTTopologyListener.dhtTopologyListener(dhtNode(LOCAL, memoryStorageEngine(), ring, DHTConfig.DEFAULT));
+        var accepts = inboundSenders(listener, holding(view(0, List.of(entry(HEAD, false), entry(QUEUED, false)), List.of())));
+
+        assertThat(accepts.test(HEAD)).as("a delivered head that has not started is accepted").isTrue();
+        assertThat(accepts.test(QUEUED)).as("a queued entry behind it is not").isFalse();
     }
 
     /// The public members of `type` that the memo's reflection red refuses: any that takes or returns a `Set<NodeId>` or a

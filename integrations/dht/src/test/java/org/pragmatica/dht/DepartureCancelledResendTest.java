@@ -28,6 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -64,7 +65,7 @@ class DepartureCancelledResendTest {
                                                                 : sent.target().equals(joiner) ? Reply.ACK : Reply.DROP);
         self.set(network);
         network.probesAnswer(probe -> answerEarlierProbe(probe, probeSends, self));
-        var direct = direct(node, network, 1_500, 100, Set::of, handle);
+        var direct = direct(node, network, 1_500, 100, noDrains(), handle);
 
         assertThat(network.sends().stream().filter(sent -> sent.target().equals(joiner))).as("control: J paged").isNotEmpty();
         assertThat(network.probes()).as("control: the run stayed open past the silence").hasSizeGreaterThan(PROBE_DELAY_ROUNDS);
@@ -88,7 +89,7 @@ class DepartureCancelledResendTest {
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         var probes = new AtomicInteger();
         network.probesAnswer(probe -> leaveDuringFirstProbe(probes, ring, leaving, handle));
-        var direct = direct(node, network, 1_500, 100, Set::of, handle);
+        var direct = direct(node, network, 1_500, 100, noDrains(), handle);
 
         assertThat(network.probes()).as("control: the first probe was sent").isNotEmpty();
         assertThat(ring.nodes()).as("control: the target left").doesNotContain(leaving);

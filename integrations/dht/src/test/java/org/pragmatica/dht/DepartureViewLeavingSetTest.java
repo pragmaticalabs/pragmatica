@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
@@ -14,7 +13,6 @@ import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,7 +22,6 @@ import static org.pragmatica.dht.DHTRebalancerTest.PEER_A;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_B;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_C;
 import static org.pragmatica.dht.DHTRebalancerTest.value;
-import static org.pragmatica.dht.DepartureDirectRuns.direct;
 import static org.pragmatica.dht.DepartureDirectRuns.fiveNodeRing;
 import static org.pragmatica.dht.DepartureDirectRuns.soleKey;
 import static org.pragmatica.dht.DepartureViewRuns.completed;
@@ -37,33 +34,12 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// #3413 P12b lane A, the push's departing set (r3:177, r2:188 site 7): `L = {self} + {view head} + {N : plannedGone(N)}`, QUEUED
 /// entries never in it. L is observed where the receiver reads it, the `leaving` field of the pages on the wire (DeparturePushRun:907).
 ///
-/// The pairs (owner rule: a red that cannot pass yet is an ENABLED tripwire asserting today's behaviour, its message saying what to
-/// enable, beside the `@Disabled` real assertion): the tripwire is [#today_leavingIsSelfPlusTheSuppliedDrainSet_andNoRunTakesAView];
-/// lane B enables the three real tests, deletes the tripwire and moves [DepartureDirectRuns#direct] to the view-fed overload.
+/// R1-R3 were written red by lane A and turned green by lane B1 (the run takes a [DrainViewSource], its L is read from the view);
+/// the tripwire that pinned the supplier-fed L is deleted with them.
 class DepartureViewLeavingSetTest {
     private static final DHTConfig RF1 = new DHTConfig(1, 1, 1, DHTConfig.DEFAULT_TIMEOUT);
     private static final long TOKEN = 7L;
     private static final long OTHER_TOKEN = 9L;
-
-    /// TRIPWIRE for R1-R3: today L is self plus whatever the supplier names, the run takes no view, and a QUEUED node the ping names
-    /// is in it. When this goes red, `DeparturePushRun.departurePushRun` has gained its `DrainViewSource` overload: enable
-    /// `leavingSet_isSelfPlusHeadPlusPlannedGone`, `leavingSet_neverHoldsAQueuedEntry` and
-    /// `leavingSet_leavesOutAPlannedGoneNodeWhoseTokenIsKnownDifferent`, then delete this test.
-    @Test
-    @Timeout(20)
-    void today_leavingIsSelfPlusTheSuppliedDrainSet_andNoRunTakesAView() {
-        var ring = fiveNodeRing();
-        var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
-
-        node.putLocal(soleKey(ring, "lv-today"), value("payload")).await();
-        var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-
-        direct(node, network, 600, 100, () -> Set.of(PEER_B), new AtomicReference<>());
-
-        assertThat(DepartureViewRuns.factoryTakesAView()).as("lane B adds the view-fed departurePushRun: enable R1-R3").isFalse();
-        assertThat(network.sends()).isNotEmpty()
-                                   .allSatisfy(sent -> assertThat(sent.response().leaving()).containsExactlyInAnyOrder(LOCAL, PEER_B));
-    }
 
     /// CONTROL for R1-R3 (enabled): the ledger views the reds build read the way they are meant to: a COMPLETED end whose token
     /// equals the admitted one is plannedGone, one whose token differs is not, and a queued entry is neither.
@@ -77,7 +53,6 @@ class DepartureViewLeavingSetTest {
     }
 
     /// R1, r3:177: the head and every plannedGone node join self; nothing else does.
-    @Disabled("P12b lane B: enable once DeparturePushRun takes a DrainViewSource (r3:177)")
     @Test
     @Timeout(20)
     void leavingSet_isSelfPlusHeadPlusPlannedGone() {
@@ -87,7 +62,6 @@ class DepartureViewLeavingSetTest {
     }
 
     /// R2, r3:177 "QUEUED entries are never in L": self is the head, two entries wait behind it.
-    @Disabled("P12b lane B: enable once DeparturePushRun takes a DrainViewSource (r3:177)")
     @Test
     @Timeout(20)
     void leavingSet_neverHoldsAQueuedEntry() {
@@ -98,7 +72,6 @@ class DepartureViewLeavingSetTest {
 
     /// R3, r3:177 `plannedGone(N)`: a COMPLETED end whose token is KNOWN_DIFFERENT from the one now admitted for N is the end of an
     /// earlier process; N is a live restart, so it is not in L.
-    @Disabled("P12b lane B: enable once DeparturePushRun takes a DrainViewSource (r3:177)")
     @Test
     @Timeout(20)
     void leavingSet_leavesOutAPlannedGoneNodeWhoseTokenIsKnownDifferent() {

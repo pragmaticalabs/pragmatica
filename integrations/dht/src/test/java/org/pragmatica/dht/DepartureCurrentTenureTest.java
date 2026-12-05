@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -100,7 +101,7 @@ class DepartureCurrentTenureTest {
         keys.forEach(key -> node.putLocal(key, value("payload")).await());
         var script = new Script(ring, target, new AtomicReference<>(), new AtomicLong(), new AtomicBoolean(), new AtomicInteger());
         var network = ScriptedNetwork.scripted((_, sent) -> schedule.apply(sent, script));
-        var direct = direct(node, network, 1_500, 100, Set::of, script.handle());
+        var direct = direct(node, network, 1_500, 100, noDrains(), script.handle());
         return new Outcome(direct, network.sends().stream()
                                           .filter(sent -> isTarget(sent, script) && !sent.response().entries().isEmpty())
                                           .count());

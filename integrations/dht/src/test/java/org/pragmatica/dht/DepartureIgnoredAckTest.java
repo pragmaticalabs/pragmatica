@@ -29,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -58,7 +59,7 @@ class DepartureIgnoredAckTest {
                                                                 ? ackWhileOutOfTheView(self, ring, handle, sent)
                                                                 : Reply.ACK);
         self.set(network);
-        var run = direct(node, network, 1_500, 100, Set::of, handle);
+        var run = direct(node, network, 1_500, 100, noDrains(), handle);
 
         assertThat(network.sends()).as("the ignored ack left the key to a page of the new tenure").hasSizeGreaterThanOrEqualTo(2);
         assertThat(run.report().owed()).as("the new tenure's ack delivered the key").isZero();

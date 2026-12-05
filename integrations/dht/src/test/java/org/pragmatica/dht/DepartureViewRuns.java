@@ -13,41 +13,25 @@ import org.pragmatica.consensus.drain.EndCause;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.BootTokens;
-import org.pragmatica.dht.DHTRebalancerTest.EventRecorder;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.DepartureDirectRuns.Direct;
 import org.pragmatica.lang.Option;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.lang.reflect.Parameter;
-import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-import static org.pragmatica.lang.io.TimeSpan.timeSpan;
-
-/// #3413 P12b lane A: the direct-run fixture of the view-fed push (r3:177, :193-217), and the builders of the ledger views the
-/// reds offer. The run is built through the `departurePushRun` overload that takes a [DrainViewSource]; that overload does not exist
-/// at the base, so [#direct] fails with the message that tells lane B what to add. Lane B may replace the reflective lookup by a
-/// direct call; every constructor argument is supplied by TYPE, so a new parameter type of the overload fails with its name.
+/// #3413 P12b: the direct-run fixture of the view-fed push (r3:177, :193-217) and the builders of the ledger views the tests offer.
+/// The run is built by [DepartureDirectRuns#direct] through the `departurePushRun` factory that takes a [DrainViewSource].
 final class DepartureViewRuns {
-    private static final String FACTORY = "departurePushRun";
-
     private DepartureViewRuns() {}
 
-    /// True iff `DeparturePushRun` declares a `departurePushRun` overload with a [DrainViewSource] parameter.
-    static boolean factoryTakesAView() {
-        return viewFactory().isPresent();
-    }
-
     /// As [DepartureDirectRuns#direct], over the held `view`; `tokens` answers `BootTokens.tokenOf` for `plannedGone`. `beforeRun`
-    /// sees the built run before it starts (it is where a test subscribes the holder to the run).
+    /// sees the built run before it starts.
     static Direct direct(DHTNode node,
                          ScriptedNetwork network,
                          long windowMs,
@@ -56,67 +40,62 @@ final class DepartureViewRuns {
                          BootTokens tokens,
                          AtomicReference<DeparturePushRun> handle,
                          Consumer<DeparturePushRun> beforeRun) {
-        var registry = new ConcurrentHashMap<String, DeparturePushRun.Page>();
-        var tuning = new DeparturePushTuning(timeSpan(resendMs).millis(),
-                                             timeSpan(4 * resendMs).millis(),
-                                             DeparturePushTuning.DEFAULT.reportAfter(),
-                                             timeSpan(200).millis());
-        var t0 = System.nanoTime();
-        var window = DepartureWindow.departureWindow(t0 + timeSpan(windowMs).millis().nanos() + tuning.eventDeliveryWait().nanos(),
-                                                     () -> false);
-        var supplies = Map.<Class<?>, Object>of(DHTNode.class, node,
-                                                DHTNetwork.class, network,
-                                                ConcurrentHashMap.class, registry,
-                                                int.class, 1,
-                                                long.class, t0,
-                                                DepartureWindow.class, window,
-                                                DeparturePushTuning.class, tuning,
-                                                DeparturePushObserver.class, new EventRecorder(() -> {}),
-                                                DrainViewSource.class, view,
-                                                BootTokens.class, tokens);
-        var run = build(supplies);
-
-        handle.set(run);
-        beforeRun.accept(run);
-        network.ackVia(ack -> Option.option(registry.get(ack.requestId())).onPresent(page -> page.onAck(ack)));
-        network.viewChangeVia(run::onViewChange);
-
-        return new Direct(run, run.run().await().unwrap());
+        return DepartureDirectRuns.direct(node, network, windowMs, resendMs, view, tokens, handle, () -> false, beforeRun);
     }
 
-    private static DeparturePushRun build(Map<Class<?>, Object> supplies) {
-        var factory = viewFactory().orElseThrow(() -> new AssertionError(
-            "P12b lane B: DeparturePushRun has no departurePushRun overload taking a DrainViewSource (r3:201-206, r2:186 sites 4-7);"
-            + " add it, then this fixture builds the run through it"));
-        var arguments = Arrays.stream(factory.getParameters()).map(parameter -> supply(parameter, supplies)).toArray();
+    /// A holder with an empty queue and no ends: nobody is draining but the pusher itself.
+    static DrainViewHolder noDrains() {
+        return DrainViewHolder.drainViewHolder();
+    }
 
-        try {
-            factory.setAccessible(true);
+    /// A token registry that knows no peer (`tokenOf` is 0, which compares UNKNOWN): every COMPLETED end reads plannedGone.
+    static BootTokens noTokens() {
+        return BootTokens.bootTokens(0L);
+    }
 
-            return (DeparturePushRun) factory.invoke(null, arguments);
-        } catch (InvocationTargetException e) {
-            throw new AssertionError("departurePushRun failed", e.getCause());
-        } catch (IllegalAccessException e) {
-            throw new AssertionError("departurePushRun is not reachable from the fixture", e);
+    /// The ledger view of a legacy node set (the tests written before the push read the view): the first node in id order is the
+    /// delivered head, every other node is a COMPLETED end whose token is unknown, so `L = self + leaving` as the set said. A view
+    /// holds one delivered drain at a time (INV-L1); the others are nodes that already completed, which is what a co-departing node
+    /// is to a node pushing after it.
+    static DrainViewHolder viewOf(Set<NodeId> leaving) {
+        return holding(legacyView(0L, leaving));
+    }
+
+    /// A holder whose held set the test changes while the run lives: each [SetView#set] offers a view of the new set at the next
+    /// revision, so the run sees a content change (its fifth reconcile trigger), as a ledger change reaches a node.
+    static final class SetView {
+        private final DrainViewHolder holder = DrainViewHolder.drainViewHolder();
+        private final AtomicLong revision = new AtomicLong();
+        private final AtomicReference<Set<NodeId>> held = new AtomicReference<>(Set.of());
+
+        private SetView(Set<NodeId> initial) {
+            set(initial);
+        }
+
+        static SetView setView(Set<NodeId> initial) {
+            return new SetView(initial);
+        }
+
+        DrainViewHolder holder() {
+            return holder;
+        }
+
+        /// Replace the held set; the previous one is returned (as an `AtomicReference#getAndSet` does).
+        Set<NodeId> set(Set<NodeId> leaving) {
+            var previous = held.getAndSet(leaving);
+
+            holder.offer(legacyView(revision.incrementAndGet(), leaving));
+
+            return previous;
         }
     }
 
-    private static Object supply(Parameter parameter, Map<Class<?>, Object> supplies) {
-        var value = supplies.get(parameter.getType());
+    private static DrainView legacyView(long revision, Set<NodeId> leaving) {
+        var ordered = leaving.stream().sorted(Comparator.comparing(NodeId::id)).toList();
+        var head = ordered.stream().limit(1).map(target -> entry(target, true)).toList();
+        var ended = ordered.stream().skip(1).map(target -> completed(target, 0L)).toList();
 
-        if (value == null) {
-            throw new AssertionError("P12b lane B: the fixture supplies no argument of type " + parameter.getType().getName()
-                                     + " (parameter " + parameter.getName() + " of departurePushRun); add it to DepartureViewRuns.direct");
-        }
-
-        return value;
-    }
-
-    private static Optional<Method> viewFactory() {
-        return Arrays.stream(DeparturePushRun.class.getDeclaredMethods())
-                     .filter(method -> method.getName().equals(FACTORY))
-                     .filter(method -> Arrays.asList(method.getParameterTypes()).contains(DrainViewSource.class))
-                     .findFirst();
+        return view(revision, head, ended);
     }
 
     /// A holder already holding `view`.

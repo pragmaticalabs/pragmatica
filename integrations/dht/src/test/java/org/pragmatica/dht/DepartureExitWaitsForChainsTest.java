@@ -24,6 +24,7 @@ import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 
 import java.util.Set;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -55,7 +56,7 @@ class DepartureExitWaitsForChainsTest {
         var first = delivererOf(ring, k, Set.of(LOCAL));
         node.putLocal(k, value("payload")).await();
         var network = ScriptedNetwork.scriptedOver(ring, (_, sent) -> leaveSilentlyOrAck(ring, first, sent.target()));
-        var direct = direct(node, network, 3_000, RESEND_MS, Set::of);
+        var direct = direct(node, network, 3_000, RESEND_MS, noDrains());
 
         assertThat(network.targets()).as("the first deliverer, then the next").hasSize(2).startsWith(first);
         assertThat(direct.report().owed()).isZero();
@@ -76,7 +77,7 @@ class DepartureExitWaitsForChainsTest {
         var joiner = takeover(ring, k);
         node.putLocal(k, value("payload")).await();
         var network = ScriptedNetwork.scriptedOver(ring, (index, _) -> joinSilentlyOrAck(ring, joiner, index));
-        var direct = direct(node, network, 3_000, RESEND_MS, Set::of);
+        var direct = direct(node, network, 3_000, RESEND_MS, noDrains());
 
         assertThat(network.targets()).as("the first deliverer, then the joiner").hasSize(2).startsWith(first).endsWith(joiner);
         assertThat(ring.nodes()).as("control: the first deliverer stayed in the view").contains(first);
@@ -97,7 +98,7 @@ class DepartureExitWaitsForChainsTest {
         node.putLocal(k, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ASYNC_ACK);
         var started = System.nanoTime();
-        var direct = direct(node, network, 3_000, RESEND_MS, Set::of);
+        var direct = direct(node, network, 3_000, RESEND_MS, noDrains());
         var elapsedMs = (System.nanoTime() - started) / 1_000_000;
 
         assertThat(network.sends()).as("control: one page, acked later").hasSize(1);

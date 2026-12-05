@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -87,7 +88,7 @@ class DepartureProbeLossTest {
                                                              ? Reply.ACK
                                                              : Reply.DRAINING_NACK);
         network.probesAnswer(_ -> Reply.DRAINING_NACK);
-        var direct = direct(node, network, 1_500, 100, Set::of);
+        var direct = direct(node, network, 1_500, 100, noDrains());
 
         assertThat(direct.run().holderLosses()).as("probe draining then data draining, same node: one loss").isEqualTo(1);
         assertThat(network.sends()).as("sends to the draining node: the first data page only").hasSize(1);
@@ -110,7 +111,7 @@ class DepartureProbeLossTest {
         node.putLocal(soleKey(ring, "pn"), value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         network.probesAnswer(_ -> Reply.NACK);
-        var direct = direct(node, network, 1_500, 100, Set::of);
+        var direct = direct(node, network, 1_500, 100, noDrains());
 
         assertThat(network.probes()).as("one probe round").hasSize(1);
         assertThat(direct.run().holderLosses()).isZero();
@@ -126,7 +127,7 @@ class DepartureProbeLossTest {
         network.probesAnswer(_ -> probes.getAndIncrement() == 0
                                   ? firstProbeAnswer
                                   : Reply.ACK);
-        var direct = direct(node, network, 1_500, 100, Set::of);
+        var direct = direct(node, network, 1_500, 100, noDrains());
 
         assertThat(network.probes()).as("the failed probe and the one after the re-page").hasSizeGreaterThanOrEqualTo(2);
         assertThat(direct.run().holderLosses()).as("one loss per failed probe").isEqualTo(1);

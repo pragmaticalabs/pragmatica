@@ -48,7 +48,8 @@
 /// model is the code before the ledger: `Waves = FALSE` assumes the ping that commands the first drainer names every co-drainer
 /// (DhtDeparturePush reads the drain set at push time); two operator drains issued minutes apart are the `waves` case, which is
 /// red under ReportTruthful, and `queueset` is the pass of NoLastCopyLoss, ReplicaDegree and ReplicaPlacement beside it (not ReceiverAgrees: with `Flap = "self"` an entry that pruned itself refuses the page whatever the queue, the `flap` row; `code` and `headaccept` check it with `Flap = "peer"` in the queue environment) (`queuereport`: the head's
-/// report is per-head, a QUEUED co-drainer is still a valid target, so ReportTruthful stays red with `queue` on). `Flap` says
+/// report is per-head, a QUEUED co-drainer is still a valid target, so the per-cluster ReportTruthful stays red with `queue` on,
+/// `queuereportcluster`, and the restated per-head ReportTruthfulHead passes in `queuereport`). `Flap` says
 /// which stale-entry flaps happen; `code` allows flaps seen by other nodes ("peer").
 ///
 /// Bounds: every run record (constants, distinct states, depth, and whether TLC finished with an empty queue) is in this
@@ -61,7 +62,7 @@
 ///
 /// What the passing `code` row does NOT exercise (its invariants are vacuous or its paths unreached there):
 /// - ReportTruthful without `Deadline` or `Waves`: a deliverer is a node no drainer names, so it never drains, and it stores the
-///   copy in the step that delivers the key. It has content in `report` (pass), `nodeliverer`, `wavesset` and `queuereport` (red).
+///   copy in the step that delivers the key. It has content in `report` (pass), `nodeliverer`, `wavesset` and `queuereportcluster` (red); `queuereport` restates it per head (ReportTruthfulHead, pass).
 /// - A non-holder credit: the model does not distinguish it at these bounds (#3590). A receiver that acks a page it dropped as
 ///   strays (the credit #3576 removes) leaves `code`-shaped runs green at N=4 RF=2 and RF=3 with MaxDrain=1 (a mutant of the
 ///   `Deliver` ack, probed 2026-11-23), so #3576's defect is pinned by its Java tests only.
@@ -161,9 +162,9 @@
 ///     drainers,   \* the nodes that drain (fixed in Init)
 ///     held0,      \* held0[n]: n held the key in Init (history, read only by ReplicaPlacement and ReplicaDegree)
 ///     stale,      \* drain-set entries that never drain (fixed in Init)
-///     drainSet,   \* the leader's departing set: the ping's drain set (ClusterSyncCollector.commandedDrainNodes as the leader sends it);
+///     drainSet,   \* the leader's departing set: the ping's drain set (the ClusterSyncCollector drain set as the leader sent it, before #3413 P12b);
 ///                 \* with `queue` the started head and the plannedGone nodes of the leader's ledger (#3413 P12b), stale ones included
-///     known,      \* known[n]: that set as node n last received it (DeparturePushRun.drainSet supplier; with `queue` the held DrainView)
+///     known,      \* known[n]: that set as node n last received it (the DeparturePushRun drain-set supplier before #3413 P12b; with `queue` the held DrainView, a DrainViewSource)
 ///     pruned,     \* pruned[n]: nodes removed from n's ring (DEPARTING edge or NodeRemoved); n's ring is Nodes \ pruned[n]
 ///     flapped,    \* flapped[n]: stale nodes n has already seen enter DEPARTING (one flap each)
 ///     store,      \* store[n]: n holds the key
@@ -190,10 +191,10 @@
 /// \* n's current responsible set for the key (replicaOfEntry)
 /// Cur(n) == Walk(Ring(n), RFOf(Ring(n)))
 /// \* DhtDeparturePush.departingSenders on n: named by the drain set n received, or seen entering DEPARTING. With `queue`
-/// \* (#3413 P12b, lane B) this is DHTTopologyListener.inboundSenders(source): the view's started head, or a node seen entering
-/// \* DEPARTING. The model reads `known[n]` whole, which also holds plannedGone and stale entries: the first has halted and
+/// \* (#3413 P12b) this is DHTTopologyListener.inboundSenders(source): the view's head, started or not (ruling (b): accepting a
+/// \* head that never sends is harmless, refusing one that has started loses its pages), or a node seen entering DEPARTING. The model reads `known[n]` whole, which also holds plannedGone and stale entries: the first has halted and
 /// \* sends nothing, the second is a live member that never pushes. `headaccept` narrows it to a draining or pushing drainer
-/// \* (the lower bound: the code also accepts a halted head whose completion is not yet recorded); `code` is the upper bound.
+/// \* (the lower bound: the code also accepts an unstarted delivered head and a halted head whose completion is not yet recorded); `code` is the upper bound.
 /// \* DHTTopologyListener.departing is read as pruned[n]: they differ only on a drainer n learned of by NodeRemoved alone, which
 /// \* has halted (it sends nothing) and is outside n's ring (no walk meets it), so no judgement can tell them apart.
 /// Departing(n, x) ==
@@ -364,6 +365,15 @@
 /// \* with the copy. A key not reported delivered raises the at-risk or incomplete event instead. No node that stays ever
 /// \* drops a copy in this model, so the copy that made the report true is still there.
 /// ReportTruthful == \A d \in drainers : delivered[d] => \E n \in Nodes \ drainers : store[n]
+///
+/// \* #3413 P12b, ruling (c): with the ledger the report is per head (INV-L1: one delivered drain; the report is the delivered
+/// \* run's own). At the step that makes d's report true, the copy it relies on sits on a node other than d that the head's own L
+/// \* never named: a node that never drains, or with `queue` a QUEUED co-drainer (phase "member", in no L). That QUEUED node stays
+/// \* safe through its own turn and NoLastCopyLoss, not through this report; ReportTruthful, which reads every drainer as gone
+/// \* for good, is the per-cluster form and stays red with `queue` on (`queuereportcluster`). Without `queue` the two coincide.
+/// ReportTruthfulHead ==
+///     [][\A d \in drainers : (delivered'[d] /\ ~delivered[d])
+///            => \E n \in Nodes \ {d} : store'[n] /\ (n \notin drainers \/ (Fix("queue") /\ phase'[n] = "member"))]_vars
 ///
 /// \* #1818 L1: a receiver that never drains and accepts the sender never refuses the page as a stray, so no page to a node
 /// \* that stays is nacked forever (a refusing co-drainer halts and the page is re-planned, see Deliver).
@@ -596,6 +606,15 @@
 /// ```
 ///
 /// ```tlacfg DHTDepartureDrain:queuereport
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "self"
+///           Fixed <- AllFixes
+/// PROPERTY ReportTruthfulHead
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:queuereportcluster
 /// CONSTANTS Waves = TRUE
 ///           Deadline = FALSE
 ///           HaltFair = TRUE

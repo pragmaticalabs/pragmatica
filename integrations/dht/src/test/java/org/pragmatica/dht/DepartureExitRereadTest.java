@@ -30,6 +30,7 @@ import java.lang.reflect.Proxy;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -63,7 +64,7 @@ class DepartureExitRereadTest {
         node.putLocal(removed, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         var started = System.nanoTime();
-        var direct = direct(node, network, WINDOW_MS, 100, Set::of);
+        var direct = direct(node, network, WINDOW_MS, 100, noDrains());
 
         assertThat(network.sends()).as("absent at its read, never sent").noneMatch(sent -> carriesKey(sent, removed));
         assertThat(direct.report().owed()).isZero();
@@ -86,7 +87,7 @@ class DepartureExitRereadTest {
         node.putLocal(removed, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, sent) -> carriesKey(sent, removed) ? Reply.ACK.later() : Reply.ACK);
         var started = System.nanoTime();
-        var direct = direct(node, network, WINDOW_MS, 100, Set::of);
+        var direct = direct(node, network, WINDOW_MS, 100, noDrains());
 
         assertThat(network.sends()).as("paged after the re-read").filteredOn(sent -> carriesKey(sent, removed)).hasSize(1);
         assertThat(direct.report().owed()).isZero();

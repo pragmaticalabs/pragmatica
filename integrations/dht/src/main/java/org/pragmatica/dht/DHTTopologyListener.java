@@ -17,8 +17,10 @@ package org.pragmatica.dht;
 
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewSource;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Contract;
@@ -238,9 +240,16 @@ public final class DHTTopologyListener {
         antiEntropy.onPresent(DHTAntiEntropy::synchronizeNow);
     }
 
-    /// Whether `nodeId` was seen entering DEPARTING and has not since recovered or rejoined.
-    public boolean isDeparting(NodeId nodeId) {
-        return departing.contains(nodeId);
+    /// The senders a departure push is accepted from (r3:212, r2:157): the held view's delivered head, started or not (CTO ruling
+    /// (b): accepting a head that never sends is harmless, refusing one that has started loses its pages), or a node this listener
+    /// saw enter DEPARTING (carrier (3) of r2:86: self-initiated drains have no ledger entry). A QUEUED entry has not started and a
+    /// plannedGone node has halted, so neither is accepted. The view is read per call, so an offer after the predicate was built is
+    /// honoured; the FSM fact stays private to this listener.
+    public Predicate<NodeId> inboundSenders(DrainViewSource drainView) {
+        return sender -> drainView.current()
+                                  .head()
+                                  .map(sender::equals)
+                                  .or(false) || departing.contains(sender);
     }
 
     /// Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown

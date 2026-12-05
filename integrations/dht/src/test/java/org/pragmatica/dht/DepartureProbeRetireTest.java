@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -58,7 +59,7 @@ class DepartureProbeRetireTest {
         network.probesAnswer(_ -> probes.getAndIncrement() == 0
                                   ? Reply.DROP
                                   : Reply.ackWithToken(RESTARTED));
-        var direct = direct(node, network, 1_500, 100, Set::of);
+        var direct = direct(node, network, 1_500, 100, noDrains());
 
         assertThat(network.probes()).as("the failed probe and the one after the re-page").hasSizeGreaterThanOrEqualTo(2);
         assertThat(direct.run().holderLosses()).as("only the failed probe").isEqualTo(1);

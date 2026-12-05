@@ -31,6 +31,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -65,7 +66,7 @@ class DepartureReplanExclusionTest {
                                                             : carriesKey(sent, bad)
                                                               ? Reply.refuse(id -> new WriteOutcome.EncodeFailed(id, "MigrationDataResponse"))
                                                               : Reply.ACK);
-        var run = direct(node, network, 800, 100, Set::of, handle);
+        var run = direct(node, network, 800, 100, noDrains(), handle);
 
         assertThat(silentSends).as("the re-plan was forced").hasValueGreaterThanOrEqualTo(2);
         assertThat(run.report().undeliverable()).isEqualTo(1);
@@ -89,7 +90,7 @@ class DepartureReplanExclusionTest {
         var network = ScriptedNetwork.scripted((_, sent) -> carriesKey(sent, silent)
                                                             ? replanAtSecond(silentSends, handle, () -> node.putLocal(removed, value("again")).await())
                                                             : Reply.ACK);
-        var run = direct(node, network, 800, 100, Set::of, handle);
+        var run = direct(node, network, 800, 100, noDrains(), handle);
 
         assertThat(silentSends).as("the re-plan was forced").hasValueGreaterThanOrEqualTo(2);
         assertThat(network.sends()).as("absent, so no re-plan pages it").noneMatch(sent -> carriesKey(sent, removed));

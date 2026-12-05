@@ -8,4 +8,8 @@ package org.pragmatica.consensus.drain;
 public sealed interface DrainViewSource permits DrainViewHolder {
     /// The view held now; revision [DrainViewHolder#NO_REVISION] before the first accepted offer.
     DrainView current();
+
+    /// Run `listener` after every accepted offer that changed `queue` or `ends`, never after a bare revision bump (r3:193-195, the
+    /// fifth reconcile trigger). The listener runs on the offering thread and must not throw. Returns the action that removes it.
+    Runnable onContentChange(Runnable listener);
 }

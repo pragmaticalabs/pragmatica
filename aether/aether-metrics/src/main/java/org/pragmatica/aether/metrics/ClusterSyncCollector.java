@@ -39,6 +39,7 @@ import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.DrainViewHolder;
+import org.pragmatica.consensus.drain.DrainViewSource;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.lang.Contract;
@@ -269,6 +270,13 @@ public interface ClusterSyncCollector {
     /// for test doubles; `null` resets an implementation to a private holder.
     @Contract
     default void setDrainViewHolder(DrainViewHolder holder) {}
+
+    /// The held drain view as a read-only source (#3413 P12b): the departure push reads L and the inbound senders from it, never from
+    /// a node set. Default: an empty view for test doubles. [guess: the source is the holder set by [#setDrainViewHolder] at the time of
+    /// the call; the assembly sets it before anything reads it.]
+    default DrainViewSource drainViewSource() {
+        return DrainViewHolder.drainViewHolder();
+    }
 
     /// The global `drainNodes` set carried by the latest authoritative `ClusterSyncPing` — every node
     /// the leader has commanded to drain, self included when targeted. Read by the departure push so a
@@ -1041,6 +1049,11 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         drainCommandHandler.set(handler == null
                                 ? () -> {}
                                 : handler);
+    }
+
+    @Override
+    public DrainViewSource drainViewSource() {
+        return drainViewHolder.get();
     }
 
     @Override

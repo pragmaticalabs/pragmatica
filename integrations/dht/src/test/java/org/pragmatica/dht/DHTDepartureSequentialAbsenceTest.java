@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
+import static org.pragmatica.dht.DepartureViewRuns.noTokens;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
 import static org.pragmatica.dht.DHTNode.dhtNode;
@@ -229,7 +231,7 @@ class DHTDepartureSequentialAbsenceTest {
             return members.get(DRAINER).rebalancer()
                           .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + 5_200_000_000L),
                                            TUNING,
-                                           Set::of,
+                                           noDrains(), noTokens(),
                                            DeparturePushObserver.noop());
         }
 

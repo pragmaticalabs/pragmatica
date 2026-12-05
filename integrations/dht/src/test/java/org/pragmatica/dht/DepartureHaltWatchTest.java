@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -54,7 +55,7 @@ class DepartureHaltWatchTest {
         node.putLocal(key("halt-watch"), value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.DROP);
         var reads = new AtomicInteger();
-        var run = direct(node, network, WINDOW_MS, RESEND_MS, Set::of, new AtomicReference<>(), () -> reads.incrementAndGet() < 0);
+        var run = direct(node, network, WINDOW_MS, RESEND_MS, noDrains(), new AtomicReference<>(), () -> reads.incrementAndGet() < 0);
 
         assertThat(run.report().owed()).as("the silent target never took the key").isEqualTo(1);
         assertThat(reads).as("halt-flag reads over %d ms at a %d ms watch period", WINDOW_MS, RESEND_MS)

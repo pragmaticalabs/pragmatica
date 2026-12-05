@@ -5,8 +5,10 @@ package org.pragmatica.consensus.drain;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.drain.DrainFixtures.A;
@@ -84,5 +86,46 @@ class DrainViewHolderTest {
         queue.clear();
 
         assertThat(held.queue()).hasSize(1);
+    }
+
+    @Test
+    void onContentChange_runsOnceAfterAContentChange_andNotAfterARevisionBumpWithEqualContent() {
+        var runs = new AtomicInteger();
+        var content = List.of(open(A, 7, true));
+
+        holder.onContentChange(runs::incrementAndGet);
+        holder.offer(view(5, content, List.of()));
+        holder.offer(view(6, content, List.of()));
+
+        assertThat(runs).as("one content change, one run; the bump with equal content runs none").hasValue(1);
+    }
+
+    @Test
+    void onContentChange_doesNotRunForAnOfferTheHolderRefuses() {
+        var runs = new AtomicInteger();
+
+        holder.offer(view(5, List.of(open(A, 7, false)), List.of()));
+        holder.onContentChange(runs::incrementAndGet);
+        holder.offer(view(5, List.of(open(B, 8, false)), List.of()));
+        holder.offer(view(4, List.of(), List.of()));
+
+        assertThat(runs).hasValue(0);
+    }
+
+    @Test
+    void onContentChange_theReturnedActionRemovesTheListener() {
+        var runs = new AtomicInteger();
+        var cancel = holder.onContentChange(runs::incrementAndGet);
+
+        cancel.run();
+        holder.offer(view(5, List.of(open(A, 7, false)), List.of()));
+
+        assertThat(runs).hasValue(0);
+    }
+
+    @Test
+    void head_isTheFirstQueueTarget_startedOrNot_andNoneForAnEmptyQueue() {
+        assertThat(view(1, List.of(), List.of()).head()).isEqualTo(Option.none());
+        assertThat(view(1, List.of(open(A, 7, false), open(B, 8, false)), List.of()).head()).isEqualTo(Option.some(A));
     }
 }

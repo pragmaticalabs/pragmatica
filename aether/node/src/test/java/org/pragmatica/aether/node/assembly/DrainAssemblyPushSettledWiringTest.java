@@ -53,7 +53,7 @@ class DrainAssemblyPushSettledWiringTest {
         var infrastructure = DrainAssembly.drainInfrastructure(inputs(holder, rebalancer, push, exits));
 
         infrastructure.drainProcedure().initiate(DrainReason.OPERATOR_COMMAND);
-        Mockito.verify(rebalancer, Mockito.timeout(5000)).pushOnDeparture(any(), any(), any(), any());
+        Mockito.verify(rebalancer, Mockito.timeout(5000)).pushOnDeparture(any(), any(), any(), any(), any());
         await().during(Duration.ofMillis(300)).atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(holder.current()).isNotEqualTo(NodeReportedState.SETTLED));
         assertThat(exits.get()).isZero();
 
@@ -73,7 +73,7 @@ class DrainAssemblyPushSettledWiringTest {
         var kvStore = (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class);
         when(config.self()).thenReturn(SELF);
         when(clusterNode.network()).thenReturn(Mockito.mock(ClusterNetwork.class));
-        when(rebalancer.pushOnDeparture(any(), any(), any(), any())).thenReturn(push);
+        when(rebalancer.pushOnDeparture(any(), any(), any(), any(), any())).thenReturn(push);
 
         return new DrainAssembly.InfrastructureInputs(config,
                                                       kvStore,

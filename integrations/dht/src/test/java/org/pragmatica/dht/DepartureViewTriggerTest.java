@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.drain.DrainView;
@@ -13,11 +12,7 @@ import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.testing.PollUntil;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -41,33 +36,15 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// changed, never on a bare revision bump. The holder half (`offer` reports a content change only) is `DrainViewHolderTest`'s; this is
 /// the run's half.
 ///
-/// The pairs: the tripwire is [#today_theRunHoldsNoViewAndTheHolderHasNoSubscriber]; lane B enables the two real tests, deletes the
-/// tripwire and fills [#subscribe], the one place that connects a holder to a run (a guess at the mechanism, marked: the memo
-/// fixes the trigger, not its wiring). Mutation named by the memo: trigger on revision -> `reconcile_afterARevisionBumpWithEqualContent_...` red.
+/// The connection of the holder to the run is the run's own: it subscribes to its [DrainViewSource] when it starts and cancels when it
+/// resolves (a guess at the mechanism, marked: the memo fixes the trigger, not its wiring). Mutation named by the memo: trigger on
+/// revision -> `reconcile_afterARevisionBumpWithEqualContent_...` red.
 class DepartureViewTriggerTest {
     private static final DHTConfig RF1 = new DHTConfig(1, 1, 1, DHTConfig.DEFAULT_TIMEOUT);
     private static final long TOKEN = 7L;
     private static final int SETTLE_MS = 300;
 
-    /// TRIPWIRE for R4, R5: today no run member takes or holds a drain view, and the holder has no way to tell a run of a change. When
-    /// this goes red (a `DrainView` or `DrainViewSource` parameter or field appeared on `DeparturePushRun`), enable both real tests below,
-    /// delete this one and implement [#subscribe].
-    @Test
-    void today_theRunHoldsNoViewAndTheHolderHasNoSubscriber() {
-        var mentionsAView = Arrays.stream(DeparturePushRun.class.getDeclaredFields())
-                                  .map(Field::getType)
-                                  .anyMatch(DepartureViewTriggerTest::isViewType);
-        var holderHasSubscription = Arrays.stream(DrainViewHolder.class.getDeclaredMethods())
-                                          .filter(method -> Modifier.isPublic(method.getModifiers()))
-                                          .map(Method::getName)
-                                          .anyMatch(name -> !name.equals("offer") && !name.equals("current") && !name.equals("drainViewHolder"));
-
-        assertThat(mentionsAView).as("lane B: DeparturePushRun holds the view source; enable R4, R5").isFalse();
-        assertThat(holderHasSubscription).as("lane B: the holder (or the rebalancer) carries a content-change subscription; enable R4, R5").isFalse();
-    }
-
     /// R4, r3:193-195: offer a view with a higher revision and equal content; no re-plan.
-    @Disabled("P12b lane B: enable once the run is fed by a DrainViewSource and the holder's content change reaches it (r3:193-195)")
     @Test
     @Timeout(20)
     void reconcile_afterARevisionBumpWithEqualContent_doesNotRun() {
@@ -80,7 +57,6 @@ class DepartureViewTriggerTest {
     }
 
     /// R5, r3:193-195: a content change re-plans once, and the next send carries the new L (a node now plannedGone is in `leaving`).
-    @Disabled("P12b lane B: enable once the run is fed by a DrainViewSource and the holder's content change reaches it (r3:193-195)")
     @Test
     @Timeout(20)
     void reconcile_afterAContentChange_runsOnce_andTheNextSendCarriesTheNewLeavingSet() {
@@ -96,16 +72,6 @@ class DepartureViewTriggerTest {
         assertThat(network.sends().subList(counts.sendsAtOffer.get(), network.sends().size()))
             .as("a send after the change").isNotEmpty()
             .anyMatch(sent -> sent.response().leaving().contains(PEER_A));
-    }
-
-    private static boolean isViewType(Class<?> type) {
-        return type == DrainView.class || type == DrainViewSource.class;
-    }
-
-    /// The one connection of a holder to a run: lane B writes what production does here (the holder's content change reaching the run).
-    private static void subscribe(DrainViewHolder holder, DeparturePushRun run) {
-        throw new AssertionError("P12b lane B: no content-change path from the DrainViewHolder to a run exists; connect them here as"
-                                 + " production does (r3:193-195)");
     }
 
     private static final class Counts {
@@ -127,7 +93,7 @@ class DepartureViewTriggerTest {
         networkRef.set(network);
 
         node.putLocal(soleKey(ring, "tr-silent"), value("payload")).await();
-        DepartureViewRuns.direct(node, network, 900, 100, holder, tokens(PEER_A, TOKEN), handle, run -> subscribe(holder, run));
+        DepartureViewRuns.direct(node, network, 900, 100, holder, tokens(PEER_A, TOKEN), handle, _ -> {});
 
         return network;
     }

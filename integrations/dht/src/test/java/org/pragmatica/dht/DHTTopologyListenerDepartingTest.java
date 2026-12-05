@@ -18,6 +18,7 @@ package org.pragmatica.dht;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewHolder;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.hlc.HlcTimestamp;
 
@@ -238,25 +239,26 @@ class DHTTopologyListenerDepartingTest {
     /// #1818 round 3: the listener remembers who entered DEPARTING, even after the DEAD edge prunes it — its
     /// departure push can land after the prune — and forgets it once it recovers or rejoins.
     @Test
-    void isDeparting_fromTheDepartingEdge_throughRemoval_untilRecoveryOrRejoin() {
+    void inboundSenders_fromTheDepartingEdge_throughRemoval_untilRecoveryOrRejoin() {
         var node = threeNodeNode();
         var listener = DHTTopologyListener.dhtTopologyListener(node);
+        var accepts = listener.inboundSenders(DrainViewHolder.drainViewHolder());
 
-        assertThat(listener.isDeparting(DEPARTING)).isFalse();
+        assertThat(accepts.test(DEPARTING)).isFalse();
 
         listener.onNodeDeparting(DEPARTING);
         listener.onNodeRemoved(nodeRemoved(DEPARTING));
 
-        assertThat(listener.isDeparting(DEPARTING)).as("still departing after the DEAD edge").isTrue();
-        assertThat(listener.isDeparting(PEER_A)).isFalse();
+        assertThat(accepts.test(DEPARTING)).as("still departing after the DEAD edge").isTrue();
+        assertThat(accepts.test(PEER_A)).isFalse();
 
         listener.onNodeRecovered(DEPARTING);
 
-        assertThat(listener.isDeparting(DEPARTING)).as("a recovery ends the departure").isFalse();
+        assertThat(accepts.test(DEPARTING)).as("a recovery ends the departure").isFalse();
 
         listener.onNodeDeparting(DEPARTING);
         listener.onNodeJoined(nodeJoined(DEPARTING));
 
-        assertThat(listener.isDeparting(DEPARTING)).as("a rejoin ends the departure").isFalse();
+        assertThat(accepts.test(DEPARTING)).as("a rejoin ends the departure").isFalse();
     }
 }

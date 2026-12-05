@@ -40,6 +40,7 @@ import java.util.function.Supplier;
 import java.lang.reflect.Proxy;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.pragmatica.dht.DepartureViewRuns.SetView;
 import org.pragmatica.dht.storage.StorageEngine;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
@@ -60,6 +61,10 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.pragmatica.consensus.net.WriteOutcome;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
+import static org.pragmatica.dht.DepartureViewRuns.noTokens;
+import static org.pragmatica.dht.DepartureViewRuns.SetView.setView;
+import static org.pragmatica.dht.DepartureViewRuns.viewOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.ConsistentHashRing.consistentHashRing;
 import static org.pragmatica.dht.DHTNode.dhtNode;
@@ -961,7 +966,7 @@ class DHTRebalancerTest {
             var started = System.nanoTime();
             var report = dhtRebalancer(node, network, RF1).pushOnDeparture(DepartureWindow.departureWindow(started - ms(1).nanos()),
                                                                         T(200, 300, 50).tuning(),
-                                                                        Set::of,
+                                                                        noDrains(), noTokens(),
                                                                         recorder)
                                                           .await()
                                                           .unwrap();
@@ -982,7 +987,7 @@ class DHTRebalancerTest {
             var report = dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.ACK), RF1)
                              .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(300).nanos()),
                                               T(10_000, 10_000, 50).tuning(),
-                                              Set::of,
+                                              noDrains(), noTokens(),
                                               recorder)
                              .await()
                              .unwrap();
@@ -1003,7 +1008,7 @@ class DHTRebalancerTest {
             var report = dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), RF1)
                              .pushOnDeparture(DepartureWindow.departureWindow(started + ms(2_500).nanos()),
                                               T(10_000, 10_000, 50).tuning(),
-                                              Set::of,
+                                              noDrains(), noTokens(),
                                               new EventRecorder(() -> {}))
                              .await()
                              .unwrap();
@@ -1025,7 +1030,7 @@ class DHTRebalancerTest {
 
             dhtRebalancer(node, network, RF1).pushOnDeparture(DepartureWindow.departureWindow(started + ms(60_000).nanos(), halted::get),
                                                               T(10_000, 10_000, 50).tuning(),
-                                                              Set::of,
+                                                              noDrains(), noTokens(),
                                                               new EventRecorder(() -> {}))
                                              .await();
 
@@ -1163,7 +1168,7 @@ class DHTRebalancerTest {
                 network.ackVia(rebalancer::onMigrationDataAck);
                 var push = onAnotherThread(() -> rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(60_000).nanos()),
                                                                              timing(300, 10_000, 10_000, 10_000, 200).tuning(),
-                                                                             Set::of,
+                                                                             noDrains(), noTokens(),
                                                                              recorder));
                 return new HeldAtRisk(ring, network, rebalancer, push);
             }
@@ -1376,7 +1381,7 @@ class DHTRebalancerTest {
             var report = dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), RF1)
                              .pushOnDeparture(DepartureWindow.departureWindow(started + ms(150).nanos()),
                                               timing(10_000, 10_000, 50, 200, 2_000).tuning(),
-                                              Set::of,
+                                              noDrains(), noTokens(),
                                               recorder)
                              .await()
                              .unwrap();
@@ -1403,7 +1408,7 @@ class DHTRebalancerTest {
             dhtRebalancer(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), RF1)
                 .pushOnDeparture(DepartureWindow.departureWindow(started + ms(3_000).nanos(), halted::get),
                                  timing(300, 500, 50, 200, 200).tuning(),
-                                 Set::of,
+                                 noDrains(), noTokens(),
                                  recorder)
                 .await();
 
@@ -1425,7 +1430,7 @@ class DHTRebalancerTest {
 
             dhtRebalancer(node, network, RF1).pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(60_000).nanos(), halted::get),
                                                               T(300, 1_000, 50).tuning(),
-                                                              Set::of,
+                                                              noDrains(), noTokens(),
                                                               recorder)
                                              .await();
             awaitQuietly(new CountDownLatch(1), 800);
@@ -1448,9 +1453,9 @@ class DHTRebalancerTest {
             var hungRecorder = new EventRecorder(() -> {});
             var past = System.nanoTime() - ms(1).nanos();
             var plan = dhtRebalancer(usedUp, ScriptedNetwork.scripted((_, _) -> Reply.ACK), RF1)
-                           .pushOnDeparture(DepartureWindow.departureWindow(past, () -> true), T(200, 300, 50).tuning(), Set::of, planRecorder);
+                           .pushOnDeparture(DepartureWindow.departureWindow(past, () -> true), T(200, 300, 50).tuning(), noDrains(), noTokens(), planRecorder);
             var enumeration = dhtRebalancer(hung, ScriptedNetwork.scripted((_, _) -> Reply.ACK), RF1)
-                                  .pushOnDeparture(DepartureWindow.departureWindow(past, () -> true), T(200, 300, 50).tuning(), Set::of, hungRecorder);
+                                  .pushOnDeparture(DepartureWindow.departureWindow(past, () -> true), T(200, 300, 50).tuning(), noDrains(), noTokens(), hungRecorder);
 
             plan.await();
             enumeration.await();
@@ -1503,7 +1508,7 @@ class DHTRebalancerTest {
                 var self = new AtomicReference<ScriptedNetwork>();
                 var network = ScriptedNetwork.scriptedOver(ring, (_, sent) -> earlierTenure(ring, target, sent, earlier, delivered, self));
                 self.set(network);
-                var run = direct(node, network, 1_500, 100, Set::of);
+                var run = direct(node, network, 1_500, 100, noDrains());
 
                 assertThat(delivered).as("the earlier tenure's ack arrived after the re-entry").isTrue();
                 assertThat(network.sends()).as("paged again in the new tenure")
@@ -1540,7 +1545,7 @@ class DHTRebalancerTest {
                 var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, "h2-late")
                                                                     ? Reply.DROP
                                                                     : writeOnceThenAck(node, late, written));
-                var run = direct(node, network, 1_000, 100, Set::of);
+                var run = direct(node, network, 1_000, 100, noDrains());
 
                 assertThat(written).as("the late key was written during the drain").isTrue();
                 assertThat(node.storage().stamps().await().unwrap()).anyMatch(stamp -> Arrays.equals(stamp.key(), late));
@@ -1579,7 +1584,7 @@ class DHTRebalancerTest {
                 write(node, late, "late");
                 Pause.pause(Duration.ofNanos(ms(5).nanos()));
                 var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-                var run = direct(node, network, 1_500, 100, Set::of);
+                var run = direct(node, network, 1_500, 100, noDrains());
 
                 assertThat(reads.get()).as("the inventory was re-read").isGreaterThanOrEqualTo(2);
                 assertThat(network.sends()).anyMatch(sent -> carries(sent, "h3-late"));
@@ -1603,7 +1608,7 @@ class DHTRebalancerTest {
                 var network = ScriptedNetwork.scriptedOver(ring,
                                                            (_, sent) -> cancelledThenLate(ring, target, joiner, sent, cancelled, delivered, self, Reply.ACK));
                 self.set(network);
-                var run = direct(node, network, 1_500, 100, Set::of);
+                var run = direct(node, network, 1_500, 100, noDrains());
 
                 assertThat(delivered).as("the cancelled page's ack arrived late").isTrue();
                 assertThat(network.sends()).anyMatch(sent -> sent.target().equals(joiner));
@@ -1641,7 +1646,7 @@ class DHTRebalancerTest {
                 write(node, k, "v1");
                 var written = new AtomicBoolean();
                 var network = ScriptedNetwork.scripted((_, _) -> writeOnceThenAck(node, k, written));
-                var run = direct(node, network, 1_500, 100, Set::of);
+                var run = direct(node, network, 1_500, 100, noDrains());
 
                 assertThat(network.sends()).as("the newer stamp was paged again").hasSizeGreaterThanOrEqualTo(2);
                 assertThat(network.sends()).allMatch(sent -> isOnly(sent, new String(k, StandardCharsets.UTF_8)));
@@ -1660,7 +1665,7 @@ class DHTRebalancerTest {
                 var probes = new AtomicInteger();
                 network.probesAnswer(_ -> probes.getAndIncrement() == 0 ? Reply.DROP : Reply.ACK);
                 var started = System.nanoTime();
-                var run = direct(node, network, 3_000, 100, Set::of);
+                var run = direct(node, network, 3_000, 100, noDrains());
 
                 assertThat(run.run().holderLosses()).isZero();
                 assertThat(network.probes()).as("the silent probe was sent again").hasSizeGreaterThanOrEqualTo(2);
@@ -1686,7 +1691,7 @@ class DHTRebalancerTest {
                 self.set(network);
                 var probes = new AtomicInteger();
                 network.probesAnswer(probe -> lossDuringFirstProbe(probes, cancelled, self));
-                var run = direct(node, network, 3_000, 100, Set::of);
+                var run = direct(node, network, 3_000, 100, noDrains());
 
                 assertThat(cancelled.get()).isNotNull();
                 assertThat(run.run().holderLosses()).isEqualTo(1);
@@ -1727,9 +1732,9 @@ class DHTRebalancerTest {
                 node.putLocal(k, value("payload")).await();
                 var target = delivererOf(ring, k, Set.of(LOCAL));
                 var next = delivererOf(ring, k, Set.of(LOCAL, target));
-                var drainSet = new AtomicReference<Set<NodeId>>(Set.of());
+                var drainSet = setView(Set.of());
                 var network = ScriptedNetwork.scripted((_, sent) -> drainingAt(target, sent, drainSet));
-                var run = direct(node, network, 1_500, 100, drainSet::get);
+                var run = direct(node, network, 1_500, 100, drainSet.holder());
 
                 assertThat(run.run().holderLosses()).isEqualTo(1);
                 assertThat(network.sends().stream().filter(sent -> sent.target().equals(target))).as("the draining target: paged once, never again")
@@ -1738,7 +1743,7 @@ class DHTRebalancerTest {
                 assertThat(run.report().owed()).isZero();
             }
 
-            private static Reply drainingAt(NodeId target, TimedSend sent, AtomicReference<Set<NodeId>> drainSet) {
+            private static Reply drainingAt(NodeId target, TimedSend sent, SetView drainSet) {
                 if (sent.target().equals(target)) {
                     drainSet.set(Set.of(target));
                     return Reply.DRAINING_NACK;
@@ -1756,7 +1761,7 @@ class DHTRebalancerTest {
                 var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
                 node.putLocal(soleKey(ring, "h9"), value("payload")).await();
                 var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-                var run = direct(node, network, 500, 100, () -> Set.of(PEER_A));
+                var run = direct(node, network, 500, 100, viewOf(Set.of(PEER_A)));
 
                 assertThat(network.ackedKeys()).as("the co-drainer acked the key").isNotEmpty();
                 assertThat(run.report().owed()).isEqualTo(1);
@@ -1774,7 +1779,7 @@ class DHTRebalancerTest {
                 node.putLocal(removed, value("payload")).await();
                 node.putLocal(soleKey(ring, "h10-kept"), value("payload")).await();
                 var network = ScriptedNetwork.scripted((_, _) -> Reply.DROP);
-                var run = direct(node, network, 800, 100, Set::of);
+                var run = direct(node, network, 800, 100, noDrains());
 
                 assertThat(network.sends()).isNotEmpty().noneMatch(sent -> carries(sent, new String(removed, StandardCharsets.UTF_8)));
                 assertThat(run.report().enumeratedKeys()).isEqualTo(2);
@@ -1796,7 +1801,7 @@ class DHTRebalancerTest {
                 var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, badText)
                                                                     ? Reply.refuse(id -> new WriteOutcome.EncodeFailed(id, "MigrationDataResponse"))
                                                                     : Reply.ACK);
-                var run = direct(node, network, 800, 100, Set::of);
+                var run = direct(node, network, 800, 100, noDrains());
 
                 assertThat(network.sends().getFirst().response().entries()).as("one page of both keys first").hasSize(2);
                 assertThat(network.sends()).filteredOn(sent -> isOnly(sent, badText)).hasSize(1);
@@ -1819,7 +1824,7 @@ class DHTRebalancerTest {
                 node.putLocal(acked, value("payload")).await();
                 node.putLocal(unacked, value("payload")).await();
                 var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, unackedText) ? Reply.DROP : Reply.ACK);
-                var run = direct(node, network, 800, 100, Set::of);
+                var run = direct(node, network, 800, 100, noDrains());
 
                 assertThat(run.report().owed()).as("exactly the key never acked").isEqualTo(1);
                 assertThat(network.ackedKeys()).contains(ackedText).doesNotContain(unackedText);
@@ -1844,7 +1849,7 @@ class DHTRebalancerTest {
                 node.putLocal(unacked, value("payload")).await();
                 var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, unackedText) ? Reply.DROP : Reply.ACK);
                 network.probesAnswer(_ -> Reply.DROP);
-                var run = direct(node, network, 800, 100, Set::of);
+                var run = direct(node, network, 800, 100, noDrains());
 
                 assertThat(network.ackedKeys()).as("control: the holder acked").contains(ackedText);
                 assertThat(network.probes()).as("control: the deadline probe was sent").isNotEmpty();
@@ -1866,7 +1871,7 @@ class DHTRebalancerTest {
                 var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, unackedText) ? Reply.DROP : Reply.ACK);
                 network.probesAnswer(_ -> Reply.DROP);
                 var started = System.nanoTime();
-                var run = direct(node, network, 600, 300, Set::of);
+                var run = direct(node, network, 600, 300, noDrains());
                 var elapsed = System.nanoTime() - started;
 
                 assertThat(network.probes()).as("control: probed at the deadline, not before")
@@ -1894,7 +1899,7 @@ class DHTRebalancerTest {
                 var unackedSends = new AtomicInteger();
                 var network = ScriptedNetwork.scripted((_, sent) -> haltAtSecondSoloSend(sent, unackedText, unackedSends, halted));
                 var started = System.nanoTime();
-                var run = direct(node, network, 3_000, 100, Set::of, new AtomicReference<>(), halted::get);
+                var run = direct(node, network, 3_000, 100, noDrains(), new AtomicReference<>(), halted::get);
 
                 assertThat(halted.get()).as("control: the run was halted").isTrue();
                 assertThat(network.ackedKeys()).as("control: a key was acked, so a probe would be due").contains(ackedText);
@@ -1917,7 +1922,7 @@ class DHTRebalancerTest {
                 var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
                 node.putLocal(soleKey(ring, "h12"), value("payload")).await();
                 var network = ScriptedNetwork.scripted((index, _) -> index < 5 ? Reply.NACK : Reply.ACK);
-                var run = direct(node, network, 2_000, 20, Set::of);
+                var run = direct(node, network, 2_000, 20, noDrains());
 
                 assertThat(network.sends()).hasSize(6);
                 assertThat(run.report().owed()).isZero();
@@ -1935,7 +1940,7 @@ class DHTRebalancerTest {
                 node.putLocal(k, value("payload")).await();
                 var flapper = bystander(ring, k);
                 var network = ScriptedNetwork.scriptedOver(ring, (index, _) -> index < 50 ? flap(ring, flapper) : Reply.ACK);
-                var run = direct(node, network, 6_000, 10, Set::of);
+                var run = direct(node, network, 6_000, 10, noDrains());
 
                 assertThat(run.run().viewChanges()).isGreaterThanOrEqualTo(50);
                 assertThat(run.report().owed()).isZero();
@@ -1969,7 +1974,7 @@ class DHTRebalancerTest {
                 var probes = new AtomicInteger();
                 var handle = new AtomicReference<DeparturePushRun>();
                 network.probesAnswer(_ -> joinAtFirstProbe(ring, joiner, probes, handle));
-                var run = direct(node, network, 1_500, 100, Set::of, handle);
+                var run = direct(node, network, 1_500, 100, noDrains(), handle);
 
                 assertThat(network.sends()).anyMatch(sent -> sent.target().equals(joiner));
                 assertThat(run.report().owed()).isZero();
@@ -1999,10 +2004,10 @@ class DHTRebalancerTest {
                 node.putLocal(k, value("payload")).await();
                 var coDrainer = delivererOf(ring, k, Set.of(LOCAL));
                 var next = delivererOf(ring, k, Set.of(LOCAL, coDrainer));
-                var drainSet = new AtomicReference<Set<NodeId>>(Set.of(coDrainer));
+                var drainSet = setView(Set.of(coDrainer));
                 var handle = new AtomicReference<DeparturePushRun>();
                 var network = ScriptedNetwork.scripted((_, sent) -> withdrawAtFirstPage(coDrainer, sent, drainSet, handle));
-                var run = direct(node, network, 1_500, 100, drainSet::get, handle);
+                var run = direct(node, network, 1_500, 100, drainSet.holder(), handle);
 
                 assertThat(network.sends()).as("while it drained, the next node was the deliverer").anyMatch(sent -> sent.target().equals(next));
                 assertThat(network.sends()).anyMatch(sent -> sent.target().equals(coDrainer));
@@ -2012,12 +2017,12 @@ class DHTRebalancerTest {
             /// The co-drainer withdraws at the first page (to another node) and the ring changes, as the view update delivers it.
             private static Reply withdrawAtFirstPage(NodeId coDrainer,
                                                      TimedSend sent,
-                                                     AtomicReference<Set<NodeId>> drainSet,
+                                                     SetView drainSet,
                                                      AtomicReference<DeparturePushRun> handle) {
                 if (sent.target().equals(coDrainer)) {
                     return Reply.ACK;
                 }
-                if (!drainSet.getAndSet(Set.of()).isEmpty()) {
+                if (!drainSet.set(Set.of()).isEmpty()) {
                     Thread.ofVirtual().start(handle.get()::onViewChange);
                 }
                 return Reply.DROP;
@@ -2043,7 +2048,8 @@ class DHTRebalancerTest {
             var started = System.nanoTime();
             var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(started + timing.windowNanos()),
                                                     timing.tuning(),
-                                                    () -> coDeparting,
+                                                    viewOf(coDeparting),
+                                                    noTokens(),
                                                     recorder)
                                    .await()
                                    .unwrap();

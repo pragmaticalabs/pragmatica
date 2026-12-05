@@ -17,6 +17,8 @@
 package org.pragmatica.dht;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewSource;
+import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.dht.DHTRebalancerTest.EventRecorder;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
@@ -29,7 +31,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
-import java.util.function.Supplier;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -38,6 +40,7 @@ import static org.pragmatica.dht.DHTRebalancerTest.PEER_B;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_C;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_D;
 import static org.pragmatica.dht.DHTRebalancerTest.key;
+import static org.pragmatica.dht.DepartureViewRuns.noTokens;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// The direct-run fixture of the departure-holder tests (#3345): a [DeparturePushRun] driven without a [DHTRebalancer], its acks
@@ -47,8 +50,8 @@ final class DepartureDirectRuns {
 
     record Direct(DeparturePushRun run, DeparturePushReport report) {}
 
-    static Direct direct(DHTNode node, ScriptedNetwork network, long windowMs, long resendMs, Supplier<Set<NodeId>> drainSet) {
-        return direct(node, network, windowMs, resendMs, drainSet, new AtomicReference<>());
+    static Direct direct(DHTNode node, ScriptedNetwork network, long windowMs, long resendMs, DrainViewSource drainView) {
+        return direct(node, network, windowMs, resendMs, drainView, new AtomicReference<>());
     }
 
     /// A run over RF 1 with a `windowMs` attempts window; acks are routed by correlation id as [DHTRebalancer] does.
@@ -56,9 +59,9 @@ final class DepartureDirectRuns {
                          ScriptedNetwork network,
                          long windowMs,
                          long resendMs,
-                         Supplier<Set<NodeId>> drainSet,
+                         DrainViewSource drainView,
                          AtomicReference<DeparturePushRun> handle) {
-        return direct(node, network, windowMs, resendMs, drainSet, handle, () -> false);
+        return direct(node, network, windowMs, resendMs, drainView, handle, () -> false);
     }
 
     /// As above, with the node's halt flag `halted`.
@@ -66,15 +69,38 @@ final class DepartureDirectRuns {
                          ScriptedNetwork network,
                          long windowMs,
                          long resendMs,
-                         Supplier<Set<NodeId>> drainSet,
+                         DrainViewSource drainView,
                          AtomicReference<DeparturePushRun> handle,
                          BooleanSupplier halted) {
+        return direct(node, network, windowMs, resendMs, drainView, noTokens(), handle, halted, _ -> {});
+    }
+
+    /// As above, over the node's `tokens` (`plannedGone` compares against them); `beforeRun` sees the built run before it starts.
+    static Direct direct(DHTNode node,
+                         ScriptedNetwork network,
+                         long windowMs,
+                         long resendMs,
+                         DrainViewSource drainView,
+                         BootTokens tokens,
+                         AtomicReference<DeparturePushRun> handle,
+                         BooleanSupplier halted,
+                         Consumer<DeparturePushRun> beforeRun) {
         var registry = new ConcurrentHashMap<String, DeparturePushRun.Page>();
         var tuning = new DeparturePushTuning(ms(resendMs), ms(4 * resendMs), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
         var t0 = System.nanoTime();
         var window = DepartureWindow.departureWindow(t0 + ms(windowMs).nanos() + tuning.eventDeliveryWait().nanos(), halted);
-        var run = DeparturePushRun.departurePushRun(node, network, registry, 1, drainSet, t0, window, tuning, new EventRecorder(() -> {}));
+        var run = DeparturePushRun.departurePushRun(node,
+                                                    network,
+                                                    registry,
+                                                    1,
+                                                    drainView,
+                                                    t0,
+                                                    window,
+                                                    tuning,
+                                                    new EventRecorder(() -> {}),
+                                                    tokens);
         handle.set(run);
+        beforeRun.accept(run);
         network.ackVia(ack -> Option.option(registry.get(ack.requestId())).onPresent(page -> page.onAck(ack)));
         network.viewChangeVia(run::onViewChange);
         return new Direct(run, run.run().await().unwrap());

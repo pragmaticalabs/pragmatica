@@ -6,8 +6,8 @@ package org.pragmatica.aether.node;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -15,9 +15,15 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.deployment.membership.ntt.DepartureOutcome;
 import org.pragmatica.aether.deployment.membership.ntt.DrainWindow;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
-import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainEnd;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.DrainViewHolder;
+import org.pragmatica.consensus.drain.EndCause;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Broadcast;
 import org.pragmatica.consensus.net.NetworkServiceMessage.ConnectNode;
@@ -47,10 +53,11 @@ import org.pragmatica.lang.io.TimeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
-/// Pins the wiring that carries the leader's co-drain set to the DHT departure push (#1818): the
-/// collector that received the drain ping, and the rebalancer that pushes, are joined only by
-/// [DhtDeparturePush] — the piece `AetherNode` assembles. Two holders of one key drain in the same
-/// ping; the push must stock BOTH slots they vacate, which it can do only if it sees the co-drainer.
+/// Pins the wiring that carries the drain ledger's view to the DHT departure push (#1818, #3413 P12b): the
+/// collector that holds the leader's view, and the rebalancer that pushes, are joined only by
+/// [DhtDeparturePush] — the piece `AetherNode` assembles. Two holders of one key drain one after the other (one
+/// delivered drain at a time); the push must stock BOTH slots they vacate, which it can do only if it sees the
+/// co-drainer that already completed as plannedGone.
 class DhtDeparturePushTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final NodeId SELF = new NodeId("node-0");
@@ -61,7 +68,7 @@ class DhtDeparturePushTest {
                                                               .toList();
 
     @Test
-    void departurePush_seesTheCoDrainerFromTheDrainPing_andStocksBothVacatedSlots() {
+    void departurePush_seesTheCompletedCoDrainerInTheHeldView_andStocksBothVacatedSlots() {
         var ring = ConsistentHashRing.<NodeId>consistentHashRing();
         RING_MEMBERS.forEach(ring::addNode);
         var key = keyHeldByBoth(ring);
@@ -73,7 +80,7 @@ class DhtDeparturePushTest {
         node.putLocal(key, "payload".getBytes(StandardCharsets.UTF_8)).await();
         collector.setMetricsProducerEligibility(_ -> true);
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
-        collector.onClusterSyncPing(drainPing(Set.of(SELF, CO_DRAINER)));
+        collector.setDrainViewHolder(coDrained());
 
         // #2034: the push resends an unacked page until its window ends, so it is awaited and the targets are read as a set. The
         // default tuning keeps the last 2 s for event delivery, so 3 s leaves 1 s of sending.
@@ -116,7 +123,7 @@ class DhtDeparturePushTest {
         node.putLocal(key, "payload".getBytes(StandardCharsets.UTF_8)).await();
         collector.setMetricsProducerEligibility(_ -> true);
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
-        collector.onClusterSyncPing(drainPing(Set.of(SELF, CO_DRAINER)));
+        collector.setDrainViewHolder(coDrained());
 
         var window = DrainWindow.drainWindow(System.nanoTime() + TimeSpan.timeSpan(3).seconds().nanos(),
                                              System.currentTimeMillis(),
@@ -143,7 +150,7 @@ class DhtDeparturePushTest {
         node.putLocal("floor".getBytes(StandardCharsets.UTF_8), "payload".getBytes(StandardCharsets.UTF_8)).await();
         collector.setMetricsProducerEligibility(_ -> true);
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
-        collector.onClusterSyncPing(drainPing(Set.of(SELF, CO_DRAINER)));
+        collector.setDrainViewHolder(coDrained());
 
         var started = System.nanoTime();
         var window = new DrainWindow(started + TimeSpan.timeSpan(150).millis().nanos(),
@@ -194,31 +201,53 @@ class DhtDeparturePushTest {
         assertThat(DhtDeparturePush.outcome(DeparturePushReport.COMPLETE)).isEqualTo(DepartureOutcome.COMPLETED);
     }
 
-    /// #1818 round 3, the receiving side: a departure push is accepted from a node the leader's drain ping
-    /// named, or that this node's membership saw enter DEPARTING — and from no one else.
+    /// #1818 round 3, the receiving side: a departure push is accepted from the view's delivered head, or from a node this node's
+    /// membership saw enter DEPARTING (r3:212) — and from no one else, a queued entry or a plannedGone node included.
     @Test
-    void departingSenders_areTheDrainSetAndTheMembershipDeparting_andNoOneElse() {
+    void departingSenders_areTheViewHeadAndTheMembershipDeparting_andNoOneElse() {
         var ring = ConsistentHashRing.<NodeId>consistentHashRing();
         RING_MEMBERS.forEach(ring::addNode);
         var node = DHTNode.dhtNode(SELF, memoryStorageEngine(), ring, CONFIG);
         var topology = DHTTopologyListener.dhtTopologyListener(node);
         var collector = ClusterSyncCollector.clusterSyncCollector(SELF, new SilentClusterNetwork());
+        var holder = DrainViewHolder.drainViewHolder();
         var membershipDeparting = new NodeId("node-3");
         var bystander = new NodeId("node-4");
+        var queued = new NodeId("node-5");
 
-        collector.setMetricsProducerEligibility(_ -> true);
-        collector.setPingAuthority(LEADER::equals, LEADER::equals);
+        collector.setDrainViewHolder(holder);
 
         var accepts = DhtDeparturePush.departingSenders(collector, topology);
 
-        assertThat(accepts.test(CO_DRAINER)).as("nothing commanded yet").isFalse();
+        assertThat(accepts.test(CO_DRAINER)).as("nothing delivered yet").isFalse();
 
-        collector.onClusterSyncPing(drainPing(Set.of(CO_DRAINER)));
+        holder.offer(DrainView.drainView(0L, List.of(open(CO_DRAINER), open(queued)), List.of()));
         topology.onNodeDeparting(membershipDeparting);
 
-        assertThat(accepts.test(CO_DRAINER)).as("named by the leader's drain set").isTrue();
+        assertThat(accepts.test(CO_DRAINER)).as("the view's delivered head").isTrue();
         assertThat(accepts.test(membershipDeparting)).as("seen entering DEPARTING").isTrue();
+        assertThat(accepts.test(queued)).as("a queued entry has not started").isFalse();
         assertThat(accepts.test(bystander)).isFalse();
+    }
+
+    /// The view of two drains one after the other: SELF is the delivered head, CO_DRAINER completed before it (plannedGone, its token
+    /// unknown), so L = {SELF, CO_DRAINER} as the old ping's drain set read.
+    private static DrainViewHolder coDrained() {
+        var holder = DrainViewHolder.drainViewHolder();
+
+        holder.offer(DrainView.drainView(0L,
+                                         List.of(open(SELF)),
+                                         List.of(DrainEnd.drainEnd(CO_DRAINER, acceptId(CO_DRAINER), 0L, EndCause.COMPLETED, true, 0L))));
+
+        return holder;
+    }
+
+    private static OpenDrain open(NodeId target) {
+        return OpenDrain.openDrain(target, acceptId(target), 0L, Origin.OPERATOR, true, Option.none(), 0L);
+    }
+
+    private static AcceptId acceptId(NodeId target) {
+        return AcceptId.acceptId(UUID.nameUUIDFromBytes(target.id().getBytes(StandardCharsets.UTF_8)));
     }
 
     private static byte[] keyHeldByBoth(ConsistentHashRing<NodeId> ring) {
@@ -238,21 +267,6 @@ class DhtDeparturePushTest {
         if (message instanceof DHTMessage.MigrationDataResponse) {
             pushedTo.add(target);
         }
-    }
-
-    private static ClusterSyncPing drainPing(Set<NodeId> drainNodes) {
-        return new ClusterSyncPing(LEADER,
-                                   Map.of(),
-                                   0L,
-                                   0L,
-                                   0L,
-                                   0L,
-                                   Set.of(),
-                                   drainNodes,
-                                   Map.of(),
-                                   Set.of(),
-                                   true,
-                                   true);
     }
 
     private static final class SilentClusterNetwork implements ClusterNetwork {

@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -91,7 +92,7 @@ class DepartureResendBoundTest {
         var gate = new RoundGate((int) resendsBeforeTheFirstAck, self, handle);
         var network = ScriptedNetwork.scripted((_, sent) -> gate.onSend(sent));
         self.set(network);
-        var run = direct(node, network, 3_000, RESEND_MS, Set::of, handle);
+        var run = direct(node, network, 3_000, RESEND_MS, noDrains(), handle);
         var keySends = network.sends().stream().mapToLong(sent -> sent.response().entries().size()).sum();
 
         assertThat(network.sends().getFirst().response().entries()).as("one page of all keys first").hasSize(KEYS);

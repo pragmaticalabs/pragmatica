@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainViewSource;
+import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.dht.storage.KeyStamp;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -111,13 +113,15 @@ public final class DHTRebalancer {
     ///
     /// @param window   absolute drain-clock deadline, event floor, halt flag and the drain's fence time
     /// @param tuning   the resend cadence and the event wait
-    /// @param drainSet nodes named or seen draining, re-read at each re-plan (issue #1818, #3345); self need not be in it
+    /// @param drainView the held drain view, read at each re-plan: L = self + the view's head + the plannedGone nodes (r3:177)
+    /// @param bootTokens the node's token registry, the `plannedGone` token comparison reads it
     /// @param observer receives the at-risk, delivered and incomplete events
     ///
     /// @return what was left owed when the push resolved
     public Promise<DeparturePushReport> pushOnDeparture(DepartureWindow window,
                                                         DeparturePushTuning tuning,
-                                                        Supplier<Set<NodeId>> drainSet,
+                                                        DrainViewSource drainView,
+                                                        BootTokens bootTokens,
                                                         DeparturePushObserver observer) {
         var t0 = System.nanoTime();
 
@@ -129,11 +133,12 @@ public final class DHTRebalancer {
                                                             pendingPushes,
                                                             config.get()
                                                                   .effectiveReplicationFactor(node.ring().nodeCount()),
-                                                            drainSet,
+                                                            drainView,
                                                             t0,
                                                             window,
                                                             tuning,
-                                                            observer));
+                                                            observer,
+                                                            bootTokens));
     }
 
     private Promise<DeparturePushReport> startRun(DeparturePushRun run) {

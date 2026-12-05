@@ -6,6 +6,7 @@ package org.pragmatica.consensus.drain;
 import java.util.List;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.Codec;
 
 
@@ -25,6 +26,14 @@ public record DrainView(long revision, List<OpenDrain> queue, List<DrainEnd> end
     /// True iff `other` carries the same `queue` and `ends`, whatever its revision.
     public boolean sameContent(DrainView other) {
         return queue.equals(other.queue) && ends.equals(other.ends);
+    }
+
+    /// The target of the delivered drain, `queue.get(0)` (r2:50): absent when the queue is empty. Started or not: the delivered
+    /// head counts (CTO ruling (b), r2:157).
+    public Option<NodeId> head() {
+        return queue.isEmpty()
+               ? Option.none()
+               : Option.some(queue.getFirst().target());
     }
 
     /// `node` left by a planned drain: `ends` holds a COMPLETED end of it whose token is not KNOWN_DIFFERENT from

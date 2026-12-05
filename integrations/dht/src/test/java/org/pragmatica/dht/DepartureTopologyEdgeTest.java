@@ -32,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import static org.pragmatica.dht.DepartureViewRuns.noDrains;
+import static org.pragmatica.dht.DepartureViewRuns.noTokens;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
@@ -129,7 +131,7 @@ class DepartureTopologyEdgeTest {
         network.ackVia(rebalancer::onMigrationDataAck);
         var window = DepartureWindow.departureWindow(System.nanoTime() + ms(2_000).nanos());
         var tuning = new DeparturePushTuning(ms(100), ms(400), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
-        var report = rebalancer.pushOnDeparture(window, tuning, Set::of, new EventRecorder(() -> {})).await().unwrap();
+        var report = rebalancer.pushOnDeparture(window, tuning, noDrains(), noTokens(), new EventRecorder(() -> {})).await().unwrap();
 
         assertThat(raised).as("the edge was raised").isTrue();
         assertThat(network.targets()).as("the edge re-planned the key to %s", expected).contains(expected);
