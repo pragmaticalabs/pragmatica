@@ -143,12 +143,19 @@ class QuicClusterServerSharedPortStopDuringBindTest {
         var sharedPort = SharedUdpPort.sharedUdpPort();
         var server = quicClusterServer(sharedPort);
 
-        ((QuicClusterServerInstance) server).beforeSharedPublishForTest(() -> server.stop());
+        ((QuicClusterServerInstance) server).beforeSharedPublishForTest(() -> stopAndAwaitClosedSlot(server));
 
         server.start(0).await(AWAIT_TIMEOUT);
 
-        assertThat(sharedPort.boundPort().isEmpty()).as("a server stopped before its publish leaves nothing published").isTrue();
+        pollUntil(() -> sharedPort.boundPort().isEmpty(), empty -> empty, RECLAIM_WAIT)
+            .assertMet("a server stopped before its publish leaves nothing published");
         assertThat(sharedPort.send(SWIM_TARGET, new byte[]{1}).isFailure()).as("SWIM cannot send through it").isTrue();
+    }
+
+    /// `stop()` runs on its own thread: wait until it has closed the slot, so the publish that follows is deterministically the late one.
+    private static void stopAndAwaitClosedSlot(QuicClusterServer server) {
+        server.stop();
+        pollUntil(server::boundPort, port -> port.isEmpty(), RECLAIM_WAIT).assertMet("stop() closed the server's slot");
     }
 
     /// The pipeline wiring, on the server's own socket: a SWIM frame sent to the port the QUIC server bound reaches the attached receiver
