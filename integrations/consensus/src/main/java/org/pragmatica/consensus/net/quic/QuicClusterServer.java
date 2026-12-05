@@ -486,7 +486,9 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             @Override
             @Contract
             protected void initChannel(NioDatagramChannel channel) {
-                channel.pipeline().addLast(sharedPort.demux(), codec);
+                channel.pipeline()
+                       .addLast(sharedPort.demux(),
+                                codec);
             }
         };
     }

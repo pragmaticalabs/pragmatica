@@ -421,9 +421,7 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
 
         return createTransport(sharedUdpPort, gossipEncryptor).onSuccess(this::observeDecryption)
                               .onSuccessRun(transportCreations::incrementAndGet)
-                              .flatMap(transport -> createAndStartProtocol(transport,
-                                                                           selfAddress,
-                                                                           gossipEncryptor))
+                              .flatMap(transport -> createAndStartProtocol(transport, selfAddress, gossipEncryptor))
                               .async()
                               .withSuccess(context::dispatch)
                               .withFailure(_ -> context.dispatch(new SwimHealthEvents.StartFailed()))
@@ -862,7 +860,8 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
 
     private static void addSeedMember(SwimProtocol protocol, NodeInfo node) {
         var host = node.address().host();
-        var swimAddress = InetSocketAddress.createUnresolved(host, node.address().port());
+        var swimAddress = InetSocketAddress.createUnresolved(host,
+                                                             node.address().port());
 
         protocol.addSeedMember(node.id(), swimAddress);
     }

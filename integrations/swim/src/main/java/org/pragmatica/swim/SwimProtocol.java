@@ -2812,7 +2812,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// QUIC, so the address is `NodeInfo.address()` itself. Applied uniformly at every site that learns a peer's address
     /// from a SWIM control message (ANNOUNCE/Ping/Ack).
     private InetSocketAddress swimAddressFor(NodeInfo nodeInfo) {
-        return new InetSocketAddress(nodeInfo.address().host(), nodeInfo.address().port());
+        return new InetSocketAddress(nodeInfo.address().host(),
+                                     nodeInfo.address().port());
     }
 
     /// FIX B — SWIM probe target for an announcing peer, derived from the ANNOUNCE

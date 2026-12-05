@@ -245,8 +245,7 @@ public sealed interface SwimAssembly {
                                         .filter(n -> !n.id()
                                                        .equals(announceTopology.self()))
                                         .map(n -> InetSocketAddress.createUnresolved(n.address().host(),
-                                                                                     n.address()
-                                                                                      .port()))
+                                                                                     n.address().port()))
                                         .toList();
         Runnable announceJoinTrigger = selfNodeInfo == null
                                        ? () -> {}

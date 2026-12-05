@@ -126,12 +126,7 @@ public record WorkerConfig(List<String> coreNodes,
                                                     int clusterPort,
                                                     SwimSettings swimSettings,
                                                     SliceConfig sliceConfig) {
-        return workerConfig(coreNodes,
-                            clusterPort,
-                            swimSettings,
-                            sliceConfig,
-                            DEFAULT_GROUP_NAME,
-                            DEFAULT_ZONE);
+        return workerConfig(coreNodes, clusterPort, swimSettings, sliceConfig, DEFAULT_GROUP_NAME, DEFAULT_ZONE);
     }
 
     private static Result<List<String>> checkCoreNodes(List<String> coreNodes) {

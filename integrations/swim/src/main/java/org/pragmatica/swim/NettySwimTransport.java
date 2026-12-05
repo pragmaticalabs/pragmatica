@@ -167,11 +167,7 @@ public final class NettySwimTransport implements SwimTransport {
                                                            Deserializer deserializer,
                                                            GossipEncryptor encryptor,
                                                            EventLoopGroup eventLoopGroup) {
-        return Result.success(new NettySwimTransport(serializer,
-                                                     deserializer,
-                                                     encryptor,
-                                                     none(),
-                                                     option(eventLoopGroup)));
+        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, none(), option(eventLoopGroup)));
     }
 
     /// Factory creating a SWIM transport on the cluster's shared UDP socket (#3899). `start` attaches to `sharedPort` and fails
@@ -180,11 +176,7 @@ public final class NettySwimTransport implements SwimTransport {
                                                            Deserializer deserializer,
                                                            GossipEncryptor encryptor,
                                                            SharedUdpPort sharedPort) {
-        return Result.success(new NettySwimTransport(serializer,
-                                                     deserializer,
-                                                     encryptor,
-                                                     option(sharedPort),
-                                                     none()));
+        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, option(sharedPort), none()));
     }
 
     @Override
@@ -350,7 +342,8 @@ public final class NettySwimTransport implements SwimTransport {
     private Result<Unit> attachToShared(SharedUdpPort shared, SwimMessageHandler handler) {
         return shared.eventLoop()
                      .toResult(SwimError.General.TRANSPORT_NOT_STARTED)
-                     .flatMap(loop -> Result.lift(SwimError.TransportFailure::new, () -> attach(shared, loop, handler)));
+                     .flatMap(loop -> Result.lift(SwimError.TransportFailure::new,
+                                                  () -> attach(shared, loop, handler)));
     }
 
     private Result<Unit> bindStandalone(SwimMessageHandler handler) {
@@ -540,19 +533,15 @@ public final class NettySwimTransport implements SwimTransport {
     /// Runs on the receive executor, never on an event loop: decrypts, then hands the message to the protocol. A frame
     /// that fails anywhere is logged and dropped; the executor's thread survives it.
     private void receiveFrame(SwimMessageHandler handler, InetSocketAddress sender, byte[] frame) {
-        Result.lift(SwimError.TransportFailure::new, () -> handleIncoming(handler, sender, frame))
-              .onFailure(cause -> LOG.warn("SWIM datagram from {} failed: {}",
-                                           sender,
-                                           cause.message()));
+        Result.lift(SwimError.TransportFailure::new, () -> handleIncoming(handler, sender, frame)).onFailure(cause -> LOG.warn("SWIM datagram from {} failed: {}",
+                                                                                                                               sender,
+                                                                                                                               cause.message()));
     }
 
     private void handleIncoming(SwimMessageHandler handler, InetSocketAddress sender, byte[] frame) {
         encryptor.decrypt(frame)
-                 .onSuccess(decrypted -> dispatchDecrypted(handler,
-                                                           sender,
-                                                           decrypted))
-                 .onFailure(cause -> reportDecryptFailure(sender,
-                                                          cause));
+                 .onSuccess(decrypted -> dispatchDecrypted(handler, sender, decrypted))
+                 .onFailure(cause -> reportDecryptFailure(sender, cause));
     }
 
     private void reportDecryptFailure(InetSocketAddress sender, Cause cause) {

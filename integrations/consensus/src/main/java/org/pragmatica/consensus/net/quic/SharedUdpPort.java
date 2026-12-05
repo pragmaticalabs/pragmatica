@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Unit.unit;
 
+
 /// The cluster's one UDP socket as SWIM sees it (#3899): a stable seam the transport owns, in front of whichever
 /// [QuicClusterServer] instance currently holds the bound channel.
 ///
@@ -116,7 +117,7 @@ public final class SharedUdpPort {
     /// The UDP port of the published channel; empty before the bind settled and after the channel was released or closed.
     public Option<Integer> boundPort() {
         return activeChannel().map(Channel::localAddress)
-                             .map(address -> ((InetSocketAddress) address).getPort());
+                            .map(address -> ((InetSocketAddress) address).getPort());
     }
 
     /// The event loop of the published channel (the DNS resolver of the SWIM transport runs on it).
@@ -128,8 +129,8 @@ public final class SharedUdpPort {
     /// was handed to the channel; UDP delivers nothing further, and a failed write is logged.
     public Result<Unit> send(InetSocketAddress target, byte[] frame) {
         return activeChannel().flatMap(UdpDemuxHandler::contextOf)
-                             .map(context -> write(context, target, frame))
-                             .toResult(QuicTransportError.General.SHARED_PORT_NOT_BOUND);
+                            .map(context -> write(context, target, frame))
+                            .toResult(QuicTransportError.General.SHARED_PORT_NOT_BOUND);
     }
 
     /// Datagrams the demux discarded because neither protocol owns them.
@@ -145,7 +146,7 @@ public final class SharedUdpPort {
     @Contract
     void deliver(InetSocketAddress sender, byte[] frame) {
         option(receiver.get()).onPresent(current -> current.onDatagram(sender, frame))
-                              .onEmpty(unattached::incrementAndGet);
+              .onEmpty(unattached::incrementAndGet);
     }
 
     @Contract
@@ -158,7 +159,8 @@ public final class SharedUdpPort {
     }
 
     private static Unit write(ChannelHandlerContext context, InetSocketAddress target, byte[] frame) {
-        context.writeAndFlush(new DatagramPacket(tagged(context, frame), target))
+        context.writeAndFlush(new DatagramPacket(tagged(context, frame),
+                                                 target))
                .addListener(future -> logSendFailure(future, target));
 
         return unit();
