@@ -136,6 +136,21 @@ class QuicClusterServerSharedPortStopDuringBindTest {
         assertThat(sharedPort.boundPort().isEmpty()).as("stop releases the channel from the shared port").isTrue();
     }
 
+    /// The window the gate above cannot reach: the slot has accepted the channel, `stop()` runs, and only then does the publish to the
+    /// shared port happen. The start succeeded (it was accepted before the stop), but the stopped server must leave nothing visible.
+    @Test
+    void stopBetweenAcceptAndSharedPublish_leavesTheSharedPortEmpty() {
+        var sharedPort = SharedUdpPort.sharedUdpPort();
+        var server = quicClusterServer(sharedPort);
+
+        server.beforeSharedPublishForTest(() -> server.stop());
+
+        server.start(0).await(AWAIT_TIMEOUT);
+
+        assertThat(sharedPort.boundPort().isEmpty()).as("a server stopped before its publish leaves nothing published").isTrue();
+        assertThat(sharedPort.send(SWIM_TARGET, new byte[]{1}).isFailure()).as("SWIM cannot send through it").isTrue();
+    }
+
     /// The pipeline wiring, on the server's own socket: a SWIM frame sent to the port the QUIC server bound reaches the attached receiver
     /// (tag removed, sender kept) instead of the QUIC codec. This is what pins `QuicClusterServer` putting the demux ahead of the codec.
     @Test

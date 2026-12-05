@@ -87,6 +87,18 @@ class SharedUdpPortTest {
     }
 
     @Test
+    void send_afterThePublishedChannelClosedWithoutARelease_failsNotBound() {
+        var port = SharedUdpPort.sharedUdpPort();
+        var channel = new EmbeddedChannel(port.demux());
+
+        port.publish(channel);
+        channel.close();
+
+        assertThat(port.send(TARGET, FRAME).isFailure()).as("a channel closed behind the port's back is not a send path").isTrue();
+        assertThat(port.boundPort().isEmpty()).isTrue();
+    }
+
+    @Test
     void detach_removesOnlyTheReceiverItNames() {
         var port = SharedUdpPort.sharedUdpPort();
         SharedUdpPort.Receiver first = (_, _) -> {};

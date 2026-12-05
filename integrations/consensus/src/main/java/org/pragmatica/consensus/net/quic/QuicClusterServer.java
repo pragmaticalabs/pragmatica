@@ -295,6 +295,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// attach its observer to the start promise before it can resolve. No-op unless a test installs a hook.
     private volatile Runnable beforeBindFailureReport = () -> {};
 
+    /// #3899 test seam: runs after `serverChannel` accepted the bound channel and before it is published to the shared port, so a test
+    /// can call `stop()` in the one window the [#beforePublish] gate cannot reach. No-op unless a test installs a hook.
+    private volatile Runnable beforeSharedPublish = () -> {};
+
     /// The bound on a stream's preamble/Hello. A field only so a test can shorten it; production leaves the default.
     private volatile long helloTimeoutMs = DEFAULT_HELLO_TIMEOUT_MS;
 
@@ -347,6 +351,12 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     @Contract
     void beforePublishForTest(IntConsumer hook) {
         beforePublish = hook;
+    }
+
+    /// #3899 test seam — see [#beforeSharedPublish].
+    @Contract
+    void beforeSharedPublishForTest(Runnable hook) {
+        beforeSharedPublish = hook;
     }
 
     /// #3635 test seam — see [#beforeBindFailureReport].
@@ -453,6 +463,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// after the publish: whichever of the two lands second clears the channel, and a stopped server never leaves one visible.
     @Contract
     private void publishToSharedPort(Channel channel) {
+        beforeSharedPublish.run();
         sharedPort.publish(channel);
         if (serverChannel.isClosed()) {
             sharedPort.release(channel);
