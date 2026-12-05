@@ -17,6 +17,7 @@ import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.DepartureDirectRuns.Direct;
 import org.pragmatica.lang.Option;
 
+import java.lang.reflect.Proxy;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
@@ -51,6 +52,22 @@ final class DepartureViewRuns {
     /// A token registry that knows no peer (`tokenOf` is 0, which compares UNKNOWN): every COMPLETED end reads plannedGone.
     static BootTokens noTokens() {
         return BootTokens.bootTokens(0L);
+    }
+
+    /// A token registry that knows no peer and runs `atRead` at each `tokenOf`: the run asks it while it computes L, right after its ring
+    /// snapshot, so a test can change the ring at that point. Only `tokenOf` is implemented.
+    static BootTokens tokensReadBy(Runnable atRead) {
+        return (BootTokens) Proxy.newProxyInstance(BootTokens.class.getClassLoader(),
+                                                   new Class<?>[]{BootTokens.class},
+                                                   (_, method, _) -> answer(method.getName(), atRead));
+    }
+
+    private static Object answer(String method, Runnable atRead) {
+        if ("tokenOf".equals(method)) {
+            atRead.run();
+            return 0L;
+        }
+        return null;
     }
 
     /// The ledger view of a legacy node set (the tests written before the push read the view): the first node in id order is the

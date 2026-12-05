@@ -17,6 +17,7 @@ public final class DrainViewHolder implements DrainViewSource {
     private final AtomicReference<DrainView> held = new AtomicReference<>(DrainView.drainView(NO_REVISION,
                                                                                               List.of(),
                                                                                               List.of()));
+
     private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
 
     private DrainViewHolder() {}

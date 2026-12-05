@@ -22,11 +22,12 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
+import org.pragmatica.dht.DepartureViewRuns.SetView;
 
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
+import static org.pragmatica.dht.DepartureViewRuns.SetView.setView;
 import static org.pragmatica.dht.DepartureViewRuns.noDrains;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
@@ -54,10 +55,10 @@ class DepartureProbeLossTest {
         node.putLocal(key, value("payload")).await();
         var target = delivererOf(ring, key, Set.of(LOCAL));
         var next = delivererOf(ring, key, Set.of(LOCAL, target));
-        var drainSet = new AtomicReference<Set<NodeId>>(Set.of());
+        var drainSet = setView(Set.of());
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         network.probesAnswer(sent -> drainingProbe(target, sent, drainSet));
-        var direct = direct(node, network, 1_500, 100, drainSet::get);
+        var direct = direct(node, network, 1_500, 100, drainSet.holder());
         var holderLosses = direct.run().holderLosses();
 
         assertThat(holderLosses).as("one loss for the draining probe").isEqualTo(1);
@@ -68,7 +69,7 @@ class DepartureProbeLossTest {
         assertThat(direct.report().owed()).as("owed excludes the draining target, the next deliverer holds the key").isZero();
     }
 
-    private static Reply drainingProbe(NodeId target, TimedSend sent, AtomicReference<Set<NodeId>> drainSet) {
+    private static Reply drainingProbe(NodeId target, TimedSend sent, SetView drainSet) {
         if (sent.target().equals(target)) {
             drainSet.set(Set.of(target));
             return Reply.DRAINING_NACK;

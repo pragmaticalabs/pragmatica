@@ -30,6 +30,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.pragmatica.dht.DepartureViewRuns.noDrains;
+import static org.pragmatica.dht.DepartureViewRuns.tokensReadBy;
+import static org.pragmatica.dht.DepartureViewRuns.viewOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
@@ -48,6 +50,8 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// re-plan's observation gets no page from that re-plan, so every page it gets carries its current tenure.
 class DepartureTenureTest {
     private static final DHTConfig RF1 = new DHTConfig(1, 1, 1, DHTConfig.DEFAULT_TIMEOUT);
+    private static final NodeId GONE_A = new NodeId("gone-a");
+    private static final NodeId GONE_B = new NodeId("gone-b");
 
     /// The target acks the key, then leaves V and returns (each change observed by a re-plan); the copy of its earlier tenure
     /// does not make the key safe, so the key is paged to it again. Another target stays silent, so no exit closes the run first.
@@ -89,7 +93,8 @@ class DepartureTenureTest {
         var joiner = takeover(ring, k);
         var entered = new AtomicBoolean();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-        var run = direct(node, network, 1_500, 100, () -> enterDuringObservation(ring, joiner, entered));
+        var tokens = tokensReadBy(() -> enterDuringObservation(ring, joiner, entered));
+        var run = direct(node, network, 1_500, 100, viewOf(Set.of(GONE_A, GONE_B)), tokens, new AtomicReference<>(), () -> false, _ -> {});
 
         assertThat(entered).as("the joiner entered inside the first observation").isTrue();
         assertThat(network.targets()).containsExactly(observed, joiner);
@@ -169,13 +174,12 @@ class DepartureTenureTest {
         return Reply.DROP;
     }
 
-    /// The drain set is read inside the re-plan's observation, right after its ring snapshot: the joiner enters there, once.
-    private static Set<NodeId> enterDuringObservation(ConsistentHashRing<NodeId> ring, NodeId joiner, AtomicBoolean entered) {
+    /// The view's ends are priced inside the re-plan's observation (`tokenOf`), right after its ring snapshot: the joiner enters there, once.
+    private static void enterDuringObservation(ConsistentHashRing<NodeId> ring, NodeId joiner, AtomicBoolean entered) {
         if (StackWalker.getInstance().walk(frames -> frames.anyMatch(frame -> frame.getMethodName().equals("observeView")))
             && entered.compareAndSet(false, true)) {
             ring.addNode(joiner);
         }
-        return Set.of();
     }
 
     private static Reply leaveAndReturnAtSecond(ConsistentHashRing<NodeId> ring,

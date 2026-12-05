@@ -506,7 +506,8 @@ final class DeparturePushRun {
         held.ends()
             .stream()
             .map(DrainEnd::target)
-            .filter(ended -> held.plannedGone(ended, bootTokens.tokenOf(ended)))
+            .filter(ended -> held.plannedGone(ended,
+                                              bootTokens.tokenOf(ended)))
             .forEach(leaving::add);
 
         return Set.copyOf(leaving);
