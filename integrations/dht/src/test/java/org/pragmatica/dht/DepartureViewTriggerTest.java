@@ -74,6 +74,30 @@ class DepartureViewTriggerTest {
             .anyMatch(sent -> sent.response().leaving().contains(PEER_A));
     }
 
+    /// The subscription ends with the run (r3:193-195, a guess at the mechanism): a content change offered after the run resolved
+    /// re-plans nothing.
+    @Test
+    @Timeout(20)
+    void reconcile_afterTheRunResolved_doesNotRun() {
+        var holder = holding(view(0, List.of(entry(LOCAL, true)), List.of()));
+        var ring = fiveNodeRing();
+        var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
+        var network = ScriptedNetwork.scripted((_, _) -> Reply.DROP);
+
+        node.putLocal(soleKey(ring, "tr-resolved"), value("payload")).await();
+
+        var direct = DepartureViewRuns.direct(node, network, 400, 100, holder, tokens(PEER_A, TOKEN), new AtomicReference<>(), _ -> {});
+        var resolved = direct.run().reconciles();
+
+        holder.offer(view(1, List.of(entry(LOCAL, true), entry(PEER_B, false)), List.of(completed(PEER_A, TOKEN))));
+
+        var polled = PollUntil.pollUntil(() -> direct.run().reconciles(),
+                                         reconciles -> reconciles > resolved,
+                                         Duration.ofMillis(SETTLE_MS));
+
+        assertThat(polled.met()).as("a content change after the run resolved: the reconcile count stays at " + resolved).isFalse();
+    }
+
     private static final class Counts {
         final AtomicInteger before = new AtomicInteger();
         final AtomicReference<PollUntil.Report<Integer>> polled = new AtomicReference<>();
