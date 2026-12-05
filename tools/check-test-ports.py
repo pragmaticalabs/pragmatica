@@ -39,7 +39,6 @@ SKIP_DIRS = ("target", "bin", "out", "build", "node_modules")
 
 def prune(dirs):
     dirs[:] = [x for x in dirs if not x.startswith(".") and x not in SKIP_DIRS]
-SWIM_PORT_OFFSET = 100
 NUMBER = re.compile(r"(?<![\w.])(\d{4,5})(?![\w.])")
 
 
@@ -83,7 +82,7 @@ def parse_row(cells, lineno):
     span = int(off_cell) + int(nodes_m.group(1)) + int(nodes_m.group(2) or 0)
     scan = re.fullmatch(r"(\d+)\s*-\s*(\d+)\s+scan", base_cell)
     if scan:
-        lo, hi = int(scan.group(1)), int(scan.group(2)) + SWIM_PORT_OFFSET + span - 1
+        lo, hi = int(scan.group(1)), int(scan.group(2)) + span - 1
         return {"name": name, "line": lineno, "ranges": [("udp", lo, hi, "scan"), ("tcp", lo, hi, "scan")]}
     if not re.fullmatch(r"\d+", base_cell):
         raise RowError("%s: Base Port %r is neither a number nor 'a-b scan'" % (where, base_cell))
@@ -97,9 +96,6 @@ def parse_row(cells, lineno):
 
     mgmt = rel(mgmt_cell, "Base Mgmt Port")
     ranges = [("udp", base, base + span - 1, "cluster")]
-    swim = re.search(r"SWIM UDP (\d+)\s*-\s*(\d+)", notes)
-    ranges.append(("udp", int(swim.group(1)), int(swim.group(2)), "swim") if swim
-                  else ("udp", base + SWIM_PORT_OFFSET, base + SWIM_PORT_OFFSET + span - 1, "swim"))
     ranges.append(("tcp", mgmt, mgmt + span - 1, "mgmt"))
     app = re.search(r"app-http (base\s*\+\s*\d+|\d+)", notes)
     if app:

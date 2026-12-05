@@ -626,7 +626,7 @@ class SwimObservationStreamTest {
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        @Override public Promise<Unit> start(SwimMessageHandler handler) {
             this.handler.set(handler);
             return Promise.success(Unit.unit());
         }

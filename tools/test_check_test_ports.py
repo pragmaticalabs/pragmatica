@@ -57,25 +57,25 @@ class OverlapTest(unittest.TestCase):
         rows = ctp.parse_table(table(("A", "5000", "5100", "80", "3 nodes"), ("B", "5083", "5300", "0", "3 nodes")))
         self.assertFalse(any(a[5] == b[5] == "cluster" for a, b in ctp.overlaps(rows)), "adjacent is not overlapping")
 
-    def test_swim_plus_100_collides_with_a_neighbours_cluster_block(self):
-        # A's SWIM is UDP 6100..6102; B's cluster (QUIC) is UDP 6100..6102
+    def test_swim_shares_the_cluster_range_and_claims_no_range_of_its_own(self):
+        # #3899: A's SWIM rides its QUIC UDP port, so A (6000..6002) and B (6100..6102) do not collide and no "swim" range exists
         rows = ctp.parse_table(table(("A", "6000", "6300", "0", "3 nodes"), ("B", "6100", "6400", "0", "3 nodes")))
-        self.assertIn(("swim", "cluster"), {(a[5], b[5]) for a, b in ctp.overlaps(rows)})
+        self.assertEqual([], ctp.overlaps(rows))
+        self.assertNotIn("swim", {rng[3] for r in rows for rng in r["ranges"]})
 
     def test_same_number_on_tcp_and_udp_is_not_a_collision(self):
         # A's mgmt is TCP 7100..; B's cluster is UDP 7100.. -- different protocols
         rows = ctp.parse_table(table(("A", "7000", "7100", "0", "3 nodes"), ("B", "7100", "7500", "0", "3 nodes")))
         self.assertNotIn(("mgmt", "cluster"), {(a[5], b[5]) for a, b in ctp.overlaps(rows)})
 
-    def test_explicit_swim_range_and_relative_mgmt_are_honoured(self):
-        row = ctp.parse_table(table(("A", "24300", "base+20", "0", "5 nodes (app-http base+40, SWIM UDP 24400-24404)")))[0]
-        self.assertIn(("udp", 24400, 24404, "swim"), row["ranges"])
+    def test_relative_mgmt_and_app_http_are_honoured(self):
+        row = ctp.parse_table(table(("A", "24300", "base+20", "0", "5 nodes (app-http base+40)")))[0]
         self.assertIn(("tcp", 24320, 24324, "mgmt"), row["ranges"])
         self.assertIn(("tcp", 24340, 24344, "app-http"), row["ranges"])
 
     def test_scan_row_reserves_its_whole_span_on_both_protocols(self):
         rows = ctp.parse_table(table(("S", "23000-23300 scan", "base+40", "5", "3 nodes + relaunch"),
-                                     ("B", "23350", "23800", "0", "3 nodes")))
+                                     ("B", "23305", "23800", "0", "3 nodes")))
         self.assertTrue(any("scan" in (a[5], b[5]) for a, b in ctp.overlaps(rows)))
 
     def test_unparseable_row_is_an_error_not_a_skip(self):

@@ -1241,7 +1241,6 @@ class SwimProtocolTest {
                 8,
                 timeSpan(30).millis(),
                 "",
-                0,
                 timeSpan(10).millis()
             );
             var localTransport = new RecordingTransport();
@@ -1285,7 +1284,6 @@ class SwimProtocolTest {
                 8,
                 timeSpan(30).millis(),
                 "",
-                0,
                 timeSpan(10).millis()
             );
             var localTransport = new RecordingTransport();
@@ -1382,7 +1380,6 @@ class SwimProtocolTest {
                                     8,                        // maxPiggyback
                                     timeSpan(10).millis(),    // startupDelay
                                     "",                       // clusterName
-                                    0,                        // swimPortOffset
                                     timeSpan(60).seconds());  // joinGrace (≫ test window)
             var localTransport = new RecordingTransport();
             var localListener = new RecordingListener();
@@ -1432,7 +1429,7 @@ class SwimProtocolTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             this.handler.set(handler);
             return Promise.success(Unit.unit());
         }

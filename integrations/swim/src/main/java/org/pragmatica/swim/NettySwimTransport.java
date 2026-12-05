@@ -19,11 +19,16 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.net.quic.SharedUdpPort;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -35,17 +40,14 @@ import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
 import io.netty.bootstrap.Bootstrap;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.FixedRecvByteBufAllocator;
-import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.DatagramChannel;
-import io.netty.channel.socket.DatagramPacket;
 import io.netty.channel.socket.nio.NioDatagramChannel;
 import io.netty.resolver.DefaultHostsFileEntriesResolver;
 import io.netty.resolver.dns.DnsNameResolver;
@@ -60,7 +62,18 @@ import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
-/// Netty-based UDP transport for SWIM protocol messages with async DNS resolution.
+/// Netty-based SWIM transport over the cluster's shared UDP socket (#3899), with async DNS resolution.
+///
+/// SWIM has no UDP port of its own: it rides the QUIC server's socket through a [SharedUdpPort], split off by the first byte
+/// of each datagram ahead of the QUIC codec. This transport sends through that port and attaches ONE receiver to it; the
+/// receiver copies each frame off the socket's event loop onto a single bounded executor, where it is decrypted and handed
+/// to the protocol, so gossip crypto never delays QUIC on the loop it shares. A frame the executor has no room for is
+/// dropped and counted: SWIM tolerates loss, QUIC must not be starved.
+///
+/// The transport never binds, closes or owns the shared socket; [#start] fails with `TRANSPORT_NOT_STARTED` until the QUIC
+/// server has bound it, which is what orders SWIM after the bind. The one exception is the STANDALONE form (no port given): it binds
+/// its own ephemeral UDP socket with only the demux in the pipeline, for callers that have no QUIC server (the boot-time
+/// self-address reflection probe, tests). That socket is not a SWIM listen port: nothing is told to dial it.
 ///
 /// Member addresses are stored unresolved (hostname + port). DNS resolution happens
 /// asynchronously at send time via Netty's built-in DnsNameResolver, with TTL-based caching.
@@ -68,11 +81,13 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// whose DNS entries appear after SWIM starts.
 public final class NettySwimTransport implements SwimTransport {
     private static final Logger LOG = LoggerFactory.getLogger(NettySwimTransport.class);
-    /// ANNOUNCE rate: 10 per second per source IP.
-    /// Per-datagram receive buffer, set explicitly (it equals Netty's default, which used to be implicit):
-    /// a datagram longer than this is truncated. Senders stay under [PiggybackBuffer#MAX_DATAGRAM_BYTES],
-    /// well below it.
+    /// Per-datagram receive buffer of a STANDALONE socket, set explicitly (it equals Netty's default, which used to be implicit).
+    /// Senders stay under [PiggybackBuffer#MAX_DATAGRAM_BYTES], well below it.
     static final int RECEIVE_BUFFER_BYTES = 2048;
+    /// Frames the receive executor holds before it drops the next one. A frame is at most
+    /// [PiggybackBuffer#MAX_DATAGRAM_BYTES], so the queue is bounded at a few MB.
+    static final int RECEIVE_QUEUE_CAPACITY = 4096;
+    /// ANNOUNCE rate: 10 per second per source IP.
     private static final int ANNOUNCE_RATE_PER_SECOND = 10;
     /// Evict per-source rate limiter entries idle longer than this.
     private static final long ANNOUNCE_LIMITER_IDLE_EVICT_MS = 5 * 60 * 1_000L;
@@ -91,10 +106,22 @@ public final class NettySwimTransport implements SwimTransport {
     private final Serializer serializer;
     private final Deserializer deserializer;
     private final GossipEncryptor encryptor;
+    /// The shared cluster socket to ride; empty = the STANDALONE form, which binds an ephemeral socket of its own.
+    private final Option<SharedUdpPort> sharedPort;
+    /// STANDALONE form only: a group supplied by the caller, which this transport never shuts down.
     private final Option<EventLoopGroup> externalGroup;
+    /// The port this transport is attached to; empty before `start` and after `stop`.
+    private final AtomicReference<Option<SharedUdpPort>> port = new AtomicReference<>(none());
+    /// The receiver attached to [#port], so `stop` detaches exactly the one this transport attached.
+    private final AtomicReference<Option<SharedUdpPort.Receiver>> attached = new AtomicReference<>(none());
+    /// The single thread that decrypts and dispatches (#3899): never an event-loop thread.
+    private final AtomicReference<Option<ExecutorService>> receiveExecutor = new AtomicReference<>(none());
+    /// STANDALONE form only: the socket and group this transport bound and must close.
     private final AtomicReference<Option<Channel>> channel = new AtomicReference<>(none());
     private final AtomicReference<Option<EventLoopGroup>> group = new AtomicReference<>(none());
     private final AtomicReference<Option<DnsNameResolver>> nettyResolver = new AtomicReference<>(none());
+    /// Frames the receive executor had no room for (or no longer accepted).
+    private final AtomicLong receiveDropped = new AtomicLong();
     /// Test-only silent-death fault injection for the SWIM UDP plane. Mirrors
     /// `QuicClusterNetwork.blackholed`: when true, outbound sends are dropped and inbound
     /// datagrams are discarded before dispatch, so this node neither acks nor observes SWIM
@@ -114,32 +141,50 @@ public final class NettySwimTransport implements SwimTransport {
     private NettySwimTransport(Serializer serializer,
                                Deserializer deserializer,
                                GossipEncryptor encryptor,
+                               Option<SharedUdpPort> sharedPort,
                                Option<EventLoopGroup> externalGroup) {
         this.serializer = serializer;
         this.deserializer = deserializer;
         this.encryptor = encryptor;
+        this.sharedPort = sharedPort;
         this.externalGroup = externalGroup;
     }
 
-    /// Factory creating a SWIM transport with gossip encryption.
+    /// Factory creating a STANDALONE SWIM transport (own ephemeral socket) with gossip encryption.
     public static Result<SwimTransport> nettySwimTransport(Serializer serializer,
                                                            Deserializer deserializer,
                                                            GossipEncryptor encryptor) {
-        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, none()));
+        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, none(), none()));
     }
 
-    /// Factory creating a SWIM transport without encryption.
+    /// Factory creating a STANDALONE SWIM transport without encryption.
     public static Result<SwimTransport> nettySwimTransport(Serializer serializer, Deserializer deserializer) {
         return nettySwimTransport(serializer, deserializer, GossipEncryptor.none());
     }
 
-    /// Factory creating a SWIM transport using a shared EventLoopGroup.
-    /// Netty's DnsNameResolver is created internally during bind using this event loop.
+    /// Factory creating a STANDALONE SWIM transport on a caller-owned EventLoopGroup (never shut down by the transport).
     public static Result<SwimTransport> nettySwimTransport(Serializer serializer,
                                                            Deserializer deserializer,
                                                            GossipEncryptor encryptor,
                                                            EventLoopGroup eventLoopGroup) {
-        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, option(eventLoopGroup)));
+        return Result.success(new NettySwimTransport(serializer,
+                                                     deserializer,
+                                                     encryptor,
+                                                     none(),
+                                                     option(eventLoopGroup)));
+    }
+
+    /// Factory creating a SWIM transport on the cluster's shared UDP socket (#3899). `start` attaches to `sharedPort` and fails
+    /// until the owner of the socket has bound it; the transport never binds or closes the socket.
+    public static Result<SwimTransport> nettySwimTransport(Serializer serializer,
+                                                           Deserializer deserializer,
+                                                           GossipEncryptor encryptor,
+                                                           SharedUdpPort sharedPort) {
+        return Result.success(new NettySwimTransport(serializer,
+                                                     deserializer,
+                                                     encryptor,
+                                                     option(sharedPort),
+                                                     none()));
     }
 
     @Override
@@ -148,15 +193,20 @@ public final class NettySwimTransport implements SwimTransport {
             return Promise.unitPromise();
         }
 
-        return channel.get()
-                      .map(ch -> resolveAndSend(ch, target, message))
-                      .or(SwimError.General.TRANSPORT_NOT_STARTED.promise());
+        return port.get()
+                   .map(shared -> resolveAndSend(shared, target, message))
+                   .or(SwimError.General.TRANSPORT_NOT_STARTED.promise());
+    }
+
+    /// Frames dropped because the receive executor was full or stopped (#3899).
+    long receiveDroppedCount() {
+        return receiveDropped.get();
     }
 
     @Override
     public Option<Integer> boundPort() {
-        return channel.get()
-                      .map(ch -> ((InetSocketAddress) ch.localAddress()).getPort());
+        return port.get()
+                   .flatMap(SharedUdpPort::boundPort);
     }
 
     @Override
@@ -171,8 +221,8 @@ public final class NettySwimTransport implements SwimTransport {
     }
 
     @Override
-    public Promise<Unit> start(int port, SwimMessageHandler handler) {
-        return Promise.resolved(doBind(port, handler));
+    public Promise<Unit> start(SwimMessageHandler handler) {
+        return Promise.resolved(doStart(handler));
     }
 
     @Contract
@@ -206,24 +256,24 @@ public final class NettySwimTransport implements SwimTransport {
     }
 
     /// Resolve DNS asynchronously if target is unresolved, then send.
-    private Promise<Unit> resolveAndSend(Channel ch, InetSocketAddress target, SwimMessage message) {
+    private Promise<Unit> resolveAndSend(SharedUdpPort shared, InetSocketAddress target, SwimMessage message) {
         if (!target.isUnresolved()) {
-            return Promise.lift(SwimError.TransportFailure::new, () -> doSend(ch, target, message));
+            return Promise.lift(SwimError.TransportFailure::new, () -> doSend(shared, target, message));
         }
 
         return nettyResolver.get()
-                            .map(resolver -> resolveWithNetty(resolver, ch, target, message))
-                            .or(() -> resolveSynchronously(ch, target, message));
+                            .map(resolver -> resolveWithNetty(resolver, shared, target, message))
+                            .or(() -> resolveSynchronously(shared, target, message));
     }
 
     /// Async DNS resolution via Netty's built-in DnsNameResolver.
     private Promise<Unit> resolveWithNetty(DnsNameResolver resolver,
-                                           Channel ch,
+                                           SharedUdpPort shared,
                                            InetSocketAddress target,
                                            SwimMessage message) {
         return Promise.promise(promise -> resolver.resolve(target.getHostString())
                                                   .addListener((Future<InetAddress> f) -> completeResolution(f,
-                                                                                                             ch,
+                                                                                                             shared,
                                                                                                              target,
                                                                                                              message,
                                                                                                              promise)));
@@ -231,7 +281,7 @@ public final class NettySwimTransport implements SwimTransport {
 
     @SuppressWarnings("JBCT-EX-01")  // Adapter boundary: bridging Netty Future callback to Promise
     private void completeResolution(Future<InetAddress> future,
-                                    Channel ch,
+                                    SharedUdpPort shared,
                                     InetSocketAddress target,
                                     SwimMessage message,
                                     Promise<Unit> promise) {
@@ -239,7 +289,7 @@ public final class NettySwimTransport implements SwimTransport {
             var resolved = new InetSocketAddress(future.getNow(), target.getPort());
 
             try {
-                doSend(ch, resolved, message);
+                doSend(shared, resolved, message);
                 promise.succeed(unit());
             } catch (Exception e) {
                 promise.fail(new SwimError.TransportFailure(e));
@@ -253,7 +303,7 @@ public final class NettySwimTransport implements SwimTransport {
     }
 
     /// Fallback: synchronous DNS resolution when no Netty resolver is available.
-    private Promise<Unit> resolveSynchronously(Channel ch, InetSocketAddress target, SwimMessage message) {
+    private Promise<Unit> resolveSynchronously(SharedUdpPort shared, InetSocketAddress target, SwimMessage message) {
         var resolved = new InetSocketAddress(target.getHostString(), target.getPort());
 
         if (resolved.isUnresolved()) {
@@ -262,19 +312,19 @@ public final class NettySwimTransport implements SwimTransport {
             return SwimError.General.TRANSPORT_NOT_STARTED.promise();
         }
 
-        return Promise.lift(SwimError.TransportFailure::new, () -> doSend(ch, resolved, message));
+        return Promise.lift(SwimError.TransportFailure::new, () -> doSend(shared, resolved, message));
     }
 
-    private void doSend(Channel ch, InetSocketAddress target, SwimMessage message) {
+    private void doSend(SharedUdpPort shared, InetSocketAddress target, SwimMessage message) {
         var bytes = serializer.encode(message);
 
         encryptor.encrypt(bytes)
-                 .onSuccess(encrypted -> sendEncrypted(ch, target, encrypted))
+                 .onSuccess(encrypted -> sendEncrypted(shared, target, encrypted))
                  .onFailure(cause -> LOG.error("Failed to encrypt gossip message: {}",
                                                cause.message()));
     }
 
-    private static void sendEncrypted(Channel ch, InetSocketAddress target, byte[] encrypted) {
+    private static void sendEncrypted(SharedUdpPort shared, InetSocketAddress target, byte[] encrypted) {
         if (encrypted.length > PiggybackBuffer.MAX_DATAGRAM_BYTES) {
             LOG.warn("SWIM datagram to {} is {} B, over the {} B budget — a receiver may drop it",
                      target,
@@ -282,35 +332,39 @@ public final class NettySwimTransport implements SwimTransport {
                      PiggybackBuffer.MAX_DATAGRAM_BYTES);
         }
 
-        var packet = new DatagramPacket(Unpooled.wrappedBuffer(encrypted), target);
-
-        ch.writeAndFlush(packet).addListener(future -> logSendFailure(future, target));
+        shared.send(target, encrypted)
+              .onFailure(cause -> LOG.warn("UDP send failed to {}: {}",
+                                           target,
+                                           cause.message()));
     }
 
-    private static void logSendFailure(Future<?> future, InetSocketAddress target) {
-        if (!future.isSuccess()) {
-            LOG.warn("UDP send failed to {}: {}",
-                     target,
-                     future.cause().getMessage());
-        }
+    /// Serialised with [#doStop]: a stop that races a start either runs wholly before it (the start then attaches a fresh
+    /// receiver, as a start after a stop always did) or wholly after it (the stop detaches what the start attached). No
+    /// receiver, executor or resolver can be left behind by an interleaving of the two.
+    private synchronized Result<Unit> doStart(SwimMessageHandler handler) {
+        return sharedPort.map(shared -> attachToShared(shared, handler))
+                         .or(() -> bindStandalone(handler));
     }
 
-    private Result<Unit> doBind(int port, SwimMessageHandler handler) {
-        return Result.lift(SwimError.TransportFailure::new, () -> bindChannel(port, handler));
+    /// Attach to the cluster's socket: only once the QUIC server has bound it (its event loop is then known).
+    private Result<Unit> attachToShared(SharedUdpPort shared, SwimMessageHandler handler) {
+        return shared.eventLoop()
+                     .toResult(SwimError.General.TRANSPORT_NOT_STARTED)
+                     .flatMap(loop -> Result.lift(SwimError.TransportFailure::new, () -> attach(shared, loop, handler)));
     }
 
+    private Result<Unit> bindStandalone(SwimMessageHandler handler) {
+        return Result.lift(SwimError.TransportFailure::new, () -> bindChannel(handler));
+    }
+
+    /// STANDALONE form: an ephemeral UDP socket whose pipeline holds only the demux. A QUIC-looking datagram reaches no
+    /// codec and is discarded by the tail of the pipeline.
     @SuppressWarnings("JBCT-EX-01")  // Adapter boundary: Netty bind().sync() throwing supplier for Result.lift
-    private void bindChannel(int port, SwimMessageHandler handler) throws InterruptedException {
+    private void bindChannel(SwimMessageHandler handler) throws InterruptedException {
         var eventLoopGroup = externalGroup.or(() -> new NioEventLoopGroup(1));
+        var standalonePort = SharedUdpPort.sharedUdpPort();
 
         group.set(option(eventLoopGroup));
-        var dnsResolver = new DnsNameResolverBuilder(eventLoopGroup.next()).channelType(NioDatagramChannel.class)
-                                                                           .negativeTtl(0)
-                                                                           .ndots(1)
-                                                                           .hostsFileEntriesResolver(new DefaultHostsFileEntriesResolver())
-                                                                           .build();
-
-        nettyResolver.set(option(dnsResolver));
         var bootstrap = new Bootstrap().group(eventLoopGroup)
                                        .channel(NioDatagramChannel.class)
                                        .option(ChannelOption.RCVBUF_ALLOCATOR,
@@ -319,14 +373,77 @@ public final class NettySwimTransport implements SwimTransport {
                                                     @Override
                                                     @Contract
                                                     protected void initChannel(DatagramChannel ch) {
-                                                        ch.pipeline().addLast(inboundHandler(handler));
+                                                        ch.pipeline().addLast(standalonePort.demux());
                                                     }
                                                 });
-        var bound = bootstrap.bind(port).sync().channel();
+        var bound = bootstrap.bind(0).sync().channel();
 
         channel.set(option(bound));
-        LOG.info("SWIM transport started on port {}",
+        standalonePort.publish(bound);
+        attach(standalonePort, bound.eventLoop(), handler);
+        LOG.info("SWIM transport started standalone on ephemeral UDP port {}",
                  ((InetSocketAddress) bound.localAddress()).getPort());
+    }
+
+    @Contract
+    private void attach(SharedUdpPort shared, EventLoop loop, SwimMessageHandler handler) {
+        var executor = newReceiveExecutor();
+        var receiver = receiverFor(handler, executor);
+
+        nettyResolver.set(option(newResolver(loop)));
+        receiveExecutor.set(option(executor));
+        port.set(option(shared));
+        attached.set(option(receiver));
+        shared.attach(receiver);
+        LOG.info("SWIM transport attached to the shared cluster UDP port {}",
+                 shared.boundPort().or(0));
+    }
+
+    private static DnsNameResolver newResolver(EventLoop loop) {
+        return new DnsNameResolverBuilder(loop).channelType(NioDatagramChannel.class)
+                                               .negativeTtl(0)
+                                               .ndots(1)
+                                               .hostsFileEntriesResolver(new DefaultHostsFileEntriesResolver())
+                                               .build();
+    }
+
+    /// One daemon thread, a bounded queue, and a rejection that counts instead of throwing: the shared socket's event loop must
+    /// never block or fail because gossip is behind.
+    private ExecutorService newReceiveExecutor() {
+        return new ThreadPoolExecutor(1,
+                                      1,
+                                      0L,
+                                      TimeUnit.MILLISECONDS,
+                                      new ArrayBlockingQueue<>(RECEIVE_QUEUE_CAPACITY),
+                                      NettySwimTransport::receiveThread,
+                                      (_, _) -> receiveDropped.incrementAndGet());
+    }
+
+    private static Thread receiveThread(Runnable runnable) {
+        var thread = new Thread(runnable, "swim-receive");
+
+        thread.setDaemon(true);
+
+        return thread;
+    }
+
+    /// Runs on the socket's event loop: a cheap fault-injection check, then the frame goes to the executor. Nothing here decrypts.
+    private SharedUdpPort.Receiver receiverFor(SwimMessageHandler handler, ExecutorService executor) {
+        return (sender, frame) -> acceptFrame(handler, executor, sender, frame);
+    }
+
+    @Contract
+    private void acceptFrame(SwimMessageHandler handler,
+                             ExecutorService executor,
+                             InetSocketAddress sender,
+                             byte[] frame) {
+        if (blackholed || droppedPeers.test(sender)) {
+            // Silent death: drop the inbound datagram before decrypt/dispatch so this node
+            // never observes peers' probes nor acks them — mirroring QuicClusterNetwork.
+            return;
+        }
+
+        executor.execute(() -> receiveFrame(handler, sender, frame));
     }
 
     /// Exception lifting restored (#929 verification round 1). `stopChannel` calls
@@ -334,7 +451,7 @@ public final class NettySwimTransport implements SwimTransport {
     /// [`#awaitBounded`] catches only `InterruptedException` — so without this an unchecked exception
     /// from either would leave `stop()` as a THROWN exception rather than a `Result` failure. The
     /// inner `Result` is flattened so the two error channels stay one.
-    private Result<Unit> doStop() {
+    private synchronized Result<Unit> doStop() {
         return Result.<Result<Unit>> lift(SwimError.TransportFailure::new, this::stopChannel).flatMap(inner -> inner);
     }
 
@@ -352,6 +469,8 @@ public final class NettySwimTransport implements SwimTransport {
     /// success line — never as well as it. Expect this to surface teardown failures that previously
     /// read as clean: those are correctly red, not a regression.
     private Result<Unit> stopChannel() {
+        detachReceiver();
+        receiveExecutor.getAndSet(none()).onPresent(ExecutorService::shutdownNow);
         nettyResolver.getAndSet(none()).onPresent(DnsNameResolver::close);
         var channelClosed = channel.getAndSet(none()).map(NettySwimTransport::closeChannel).or(SHUTDOWN_OK);
         var groupStopped = externalGroup.isPresent()
@@ -362,6 +481,16 @@ public final class NettySwimTransport implements SwimTransport {
                             .onSuccess(_ -> LOG.info("SWIM transport stopped"))
                             .onFailure(cause -> LOG.warn("SWIM transport shutdown did NOT complete: {}",
                                                          cause.message()));
+    }
+
+    /// Leaves the shared port exactly as found: only the receiver THIS transport attached is detached, and a newer
+    /// registration (a restarted transport) stays in place.
+    @Contract
+    private void detachReceiver() {
+        var attachedPort = port.getAndSet(none());
+        var receiver = attached.getAndSet(none());
+
+        attachedPort.onPresent(shared -> receiver.onPresent(shared::detach));
     }
 
     private static Result<Unit> closeChannel(Channel ch) {
@@ -408,41 +537,21 @@ public final class NettySwimTransport implements SwimTransport {
         droppedPeers = drop;
     }
 
-    private SimpleChannelInboundHandler<DatagramPacket> inboundHandler(SwimMessageHandler handler) {
-        return new SimpleChannelInboundHandler<>() {
-            @Override
-            @Contract
-            protected void channelRead0(ChannelHandlerContext ctx, DatagramPacket packet) {
-                handleIncoming(handler, packet);
-            }
-        };
+    /// Runs on the receive executor, never on an event loop: decrypts, then hands the message to the protocol. A frame
+    /// that fails anywhere is logged and dropped; the executor's thread survives it.
+    private void receiveFrame(SwimMessageHandler handler, InetSocketAddress sender, byte[] frame) {
+        Result.lift(SwimError.TransportFailure::new, () -> handleIncoming(handler, sender, frame))
+              .onFailure(cause -> LOG.warn("SWIM datagram from {} failed: {}",
+                                           sender,
+                                           cause.message()));
     }
 
-    private void handleIncoming(SwimMessageHandler handler, DatagramPacket packet) {
-        if (blackholed || droppedPeers.test(packet.sender())) {
-            // Silent death: drop the inbound datagram before decrypt/dispatch so this node
-            // never observes peers' probes nor acks them — mirroring QuicClusterNetwork.
-            return;
-        }
-
-        var buf = packet.content();
-
-        if (buf.readableBytes() >= RECEIVE_BUFFER_BYTES) {
-            LOG.error("SWIM datagram from {} filled the whole {} B receive buffer — it was probably truncated and"
-                     + " will fail to decrypt; the sender packed more than the {} B datagram budget",
-                      packet.sender(),
-                      RECEIVE_BUFFER_BYTES,
-                      PiggybackBuffer.MAX_DATAGRAM_BYTES);
-        }
-
-        var bytes = new byte[buf.readableBytes()];
-
-        buf.readBytes(bytes);
-        encryptor.decrypt(bytes)
+    private void handleIncoming(SwimMessageHandler handler, InetSocketAddress sender, byte[] frame) {
+        encryptor.decrypt(frame)
                  .onSuccess(decrypted -> dispatchDecrypted(handler,
-                                                           packet.sender(),
+                                                           sender,
                                                            decrypted))
-                 .onFailure(cause -> reportDecryptFailure(packet.sender(),
+                 .onFailure(cause -> reportDecryptFailure(sender,
                                                           cause));
     }
 

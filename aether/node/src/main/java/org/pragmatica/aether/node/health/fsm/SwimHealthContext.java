@@ -292,18 +292,19 @@ public final class SwimHealthContext {
         }
     }
 
-    public Option<InetSocketAddress> resolveSwimAddress(NodeId nodeId, int swimPortOffset) {
+    public Option<InetSocketAddress> resolveSwimAddress(NodeId nodeId) {
         return Option.from(topologyConfig.coreNodes()
                                          .stream()
                                          .filter(node -> node.id()
                                                              .equals(nodeId))
-                                         .map(node -> toSwimAddress(node, swimPortOffset))
+                                         .map(SwimHealthContext::toSwimAddress)
                                          .findFirst());
     }
 
-    public static InetSocketAddress toSwimAddress(NodeInfo node, int swimPortOffset) {
+    /// SWIM shares the cluster port (#3899): a peer's SWIM address is its advertised cluster address.
+    public static InetSocketAddress toSwimAddress(NodeInfo node) {
         return InetSocketAddress.createUnresolved(node.address().host(),
-                                                  node.address().port() + swimPortOffset);
+                                                  node.address().port());
     }
 
     public Option<NodeInfo> findSelfNode() {

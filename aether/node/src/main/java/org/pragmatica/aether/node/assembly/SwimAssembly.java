@@ -132,7 +132,6 @@ public sealed interface SwimAssembly {
         var swimConfig = SwimConfig.fromTimeouts(swimTimeouts.period(),
                                                  swimTimeouts.probeTimeout(),
                                                  swimTimeouts.suspectTimeout())
-                                   .withSwimPortOffset(CoreSwimHealthDetector.SWIM_PORT_OFFSET)
                                    // Arm the cross-cluster ANNOUNCE gate. `fromTimeouts` inherits
                                    // DEFAULT's empty cluster name, and empty means "no gating" — so
                                    // until this call the guard existed, was wired, and rejected
@@ -247,7 +246,7 @@ public sealed interface SwimAssembly {
                                                        .equals(announceTopology.self()))
                                         .map(n -> InetSocketAddress.createUnresolved(n.address().host(),
                                                                                      n.address()
-                                                                                      .port() + CoreSwimHealthDetector.SWIM_PORT_OFFSET))
+                                                                                      .port()))
                                         .toList();
         Runnable announceJoinTrigger = selfNodeInfo == null
                                        ? () -> {}

@@ -3,8 +3,8 @@ version: "3.9"
 # Aether Cluster Local Development Environment
 #
 # Inter-node communication uses QUIC (UDP) on port 8090 for cluster transport
-# (consensus, KV-Store, HTTP forwarding, DHT) and UDP port 8190 for SWIM failure
-# detection. Host-mapped cluster ports use /udp suffix for explicit protocol binding.
+# (consensus, KV-Store, HTTP forwarding, DHT) and for SWIM failure
+# detection (SWIM shares the cluster UDP port, #3899). Host-mapped cluster ports use /udp suffix for explicit protocol binding.
 #
 # Usage:
 #   export AETHER_CLUSTER_SECRET=<your-secret>    # required, no default is shipped

@@ -84,15 +84,14 @@ class SwimLateJoinerLabelsTest {
                                            timeSpan(3).seconds(),
                                            8,
                                            timeSpan(2000).millis(),
-                                           "c",
-                                           0);
+                                           "c");
         var address = new InetSocketAddress("127.0.0.1", port);
         var transport = new MemoryTransport(address);
         var protocol = SwimTestProtocols.swimProtocol(config, transport, new SwimProtocolTest.RecordingListener(), new NodeId(id), address)
                                    .unwrap();
         var seedAddresses = new ArrayList<InetSocketAddress>();
 
-        transport.start(port, protocol::onMessage);
+        transport.start(protocol::onMessage);
         protocol.start();
         seeds.forEach(seed -> seedAddresses.add(new InetSocketAddress("127.0.0.1", seed)));
         seeds.forEach(seed -> protocol.addSeedMember(new NodeId(seedName(seed)), new InetSocketAddress("127.0.0.1", seed)));
@@ -140,7 +139,7 @@ class SwimLateJoinerLabelsTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             net.put(self, handler);
 
             return Promise.success(Unit.unit());

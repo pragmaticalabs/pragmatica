@@ -17,7 +17,6 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 @SuppressWarnings({"JBCT-ZONE-02", "JBCT-ZONE-03"})
 public record WorkerConfig(List<String> coreNodes,
                            int clusterPort,
-                           int swimPort,
                            SwimSettings swimSettings,
                            SliceConfig sliceConfig,
                            String groupName,
@@ -27,7 +26,6 @@ public record WorkerConfig(List<String> coreNodes,
                            String advertiseAddress,
                            TimeSpan metricsAggregation) {
     public static final int DEFAULT_CLUSTER_PORT = 7100;
-    public static final int DEFAULT_SWIM_PORT = 7200;
     public static final String DEFAULT_GROUP_NAME = "default";
     public static final String DEFAULT_ZONE = "local";
     public static final TimeSpan DEFAULT_HEARTBEAT_INTERVAL = timeSpan(500).millis();
@@ -63,14 +61,12 @@ public record WorkerConfig(List<String> coreNodes,
 
     public static Result<WorkerConfig> workerConfig(List<String> coreNodes,
                                                     int clusterPort,
-                                                    int swimPort,
                                                     SwimSettings swimSettings,
                                                     SliceConfig sliceConfig,
                                                     String groupName,
                                                     String zone) {
         return workerConfig(coreNodes,
                             clusterPort,
-                            swimPort,
                             swimSettings,
                             sliceConfig,
                             groupName,
@@ -83,7 +79,6 @@ public record WorkerConfig(List<String> coreNodes,
 
     public static Result<WorkerConfig> workerConfig(List<String> coreNodes,
                                                     int clusterPort,
-                                                    int swimPort,
                                                     SwimSettings swimSettings,
                                                     SliceConfig sliceConfig,
                                                     String groupName,
@@ -92,7 +87,6 @@ public record WorkerConfig(List<String> coreNodes,
                                                     TimeSpan heartbeatTimeout) {
         return workerConfig(coreNodes,
                             clusterPort,
-                            swimPort,
                             swimSettings,
                             sliceConfig,
                             groupName,
@@ -105,7 +99,6 @@ public record WorkerConfig(List<String> coreNodes,
 
     public static Result<WorkerConfig> workerConfig(List<String> coreNodes,
                                                     int clusterPort,
-                                                    int swimPort,
                                                     SwimSettings swimSettings,
                                                     SliceConfig sliceConfig,
                                                     String groupName,
@@ -115,12 +108,10 @@ public record WorkerConfig(List<String> coreNodes,
                                                     String advertiseAddress,
                                                     TimeSpan metricsAggregation) {
         return checkCoreNodes(coreNodes).flatMap(_ -> checkPort("clusterPort", clusterPort))
-                             .flatMap(_ -> checkPort("swimPort", swimPort))
                              .flatMap(_ -> checkNotBlank("groupName", groupName))
                              .flatMap(_ -> checkNotBlank("zone", zone))
                              .map(_ -> new WorkerConfig(List.copyOf(coreNodes),
                                                         clusterPort,
-                                                        swimPort,
                                                         swimSettings,
                                                         sliceConfig,
                                                         groupName,
@@ -133,12 +124,10 @@ public record WorkerConfig(List<String> coreNodes,
 
     public static Result<WorkerConfig> workerConfig(List<String> coreNodes,
                                                     int clusterPort,
-                                                    int swimPort,
                                                     SwimSettings swimSettings,
                                                     SliceConfig sliceConfig) {
         return workerConfig(coreNodes,
                             clusterPort,
-                            swimPort,
                             swimSettings,
                             sliceConfig,
                             DEFAULT_GROUP_NAME,

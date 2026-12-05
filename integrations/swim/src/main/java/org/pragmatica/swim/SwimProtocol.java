@@ -2808,28 +2808,23 @@ public final class SwimProtocol implements SwimMessageHandler {
                      .or(nodeInfo.address());
     }
 
-    /// Derive the authoritative SWIM listen address for a peer from its `NodeInfo`.
-    /// `NodeInfo.address()` carries the cluster's primary transport port (e.g. QUIC);
-    /// SWIM listens on `port + swimPortOffset`. Applied uniformly at every site that
-    /// learns a peer's address from a SWIM control message (ANNOUNCE/Ping/Ack).
-    /// Defaults preserve legacy behavior (offset == 0).
+    /// Derive the authoritative SWIM address for a peer from its `NodeInfo` (#3899): SWIM shares the cluster port with
+    /// QUIC, so the address is `NodeInfo.address()` itself. Applied uniformly at every site that learns a peer's address
+    /// from a SWIM control message (ANNOUNCE/Ping/Ack).
     private InetSocketAddress swimAddressFor(NodeInfo nodeInfo) {
-        return new InetSocketAddress(nodeInfo.address().host(),
-                                     nodeInfo.address().port() + config.swimPortOffset());
+        return new InetSocketAddress(nodeInfo.address().host(), nodeInfo.address().port());
     }
 
     /// FIX B — SWIM probe target for an announcing peer, derived from the ANNOUNCE
-    /// SOURCE IP (resolved by the kernel) combined with the SWIM port. The SWIM port
-    /// keeps the existing `swimPortOffset` derivation (`advertised QUIC port + offset`),
-    /// identical to [#swimAddressFor], so the dial/probe port math stays consistent with
-    /// [#dialInfoFor]'s inverse. The source IP is asymmetry-proof: it is the address the
+    /// SOURCE IP (resolved by the kernel) combined with the advertised cluster port, which
+    /// is also the SWIM port (#3899), as in [#swimAddressFor]. The source IP is asymmetry-proof: it is the address the
     /// datagram physically arrived from, so the very next probe targets a proven-reachable
     /// IP rather than re-resolving the gossiped hostname through async DNS. Falls back to
     /// the advertised host when no source IP is available (cold-boot static seeds and
     /// NAT/non-Docker envs where source-IP != advertised host) — resolution is never
     /// mandatory.
     private InetSocketAddress swimProbeAddressFor(InetSocketAddress sender, NodeInfo nodeInfo) {
-        var swimPort = nodeInfo.address().port() + config.swimPortOffset();
+        var swimPort = nodeInfo.address().port();
 
         return Option.option(sender.getAddress())
                      .map(resolvedIp -> new InetSocketAddress(resolvedIp.getHostAddress(),
@@ -2901,7 +2896,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     }
 
     /// Derive the peer's QUIC `NodeInfo` from its SWIM probe address: the QUIC port is the
-    /// SWIM port minus `swimPortOffset` (inverse of [swimAddressFor]); prefer the kernel-resolved
+    /// SWIM port (one shared socket, #3899; inverse of [swimAddressFor]); prefer the kernel-resolved
     /// IP when present (DNS-free dial), else fall back to the address host string. The member's
     /// stored labels (role/source learned via ANNOUNCE) are hydrated into the reconstructed
     /// `NodeInfo`; an empty label map yields an address-only `NodeInfo` exactly as before. The quorum report (#2936)
@@ -2909,7 +2904,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// two identities across a report change.
     private NodeInfo dialInfoFor(SwimMember member) {
         var swimAddr = member.address();
-        var quicPort = swimAddr.getPort() - config.swimPortOffset();
+        var quicPort = swimAddr.getPort();
         var host = Option.option(swimAddr.getAddress()).map(InetAddress::getHostAddress).or(swimAddr.getHostString());
 
         return NodeInfo.nodeInfo(member.nodeId(),

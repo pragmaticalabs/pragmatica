@@ -7,20 +7,19 @@ multiplexing, built-in TLS 1.3, and zero head-of-line blocking between message t
 
 | Port | Protocol | Purpose |
 |------|----------|---------|
-| 8090 | UDP | Cluster transport (QUIC -- consensus, KV-Store, HTTP forwarding, DHT) |
-| 8190 | UDP | SWIM failure detection |
+| 8090 | UDP | Cluster transport (QUIC -- consensus, KV-Store, HTTP forwarding, DHT) and SWIM failure detection (one shared UDP port, #3899) |
 | 8080 | TCP (+ optional UDP for HTTP/3) | Management API |
 | 8070 | TCP (+ optional UDP for HTTP/3) | App HTTP (slice endpoints) |
 
 ## Firewall Rules
 
-All cluster nodes must be able to reach each other on **UDP ports 8090 and 8190**.
+All cluster nodes must be able to reach each other on **UDP port 8090**.
 Ensure your firewall, security groups, or network policies allow bidirectional UDP
-traffic between all nodes on these ports.
+traffic between all nodes on this port.
 
-This is the same UDP requirement that SWIM health detection already has. With QUIC
-transport, all inter-node communication (consensus, state replication, HTTP forwarding)
-also uses UDP on port 8090.
+SWIM health detection shares this port with QUIC (#3899): there is no separate SWIM port, and
+a config that still sets `swim_port` or `[operations.ports] swim` is refused. All inter-node
+communication (consensus, state replication, HTTP forwarding, failure detection) uses UDP on port 8090.
 
 ## Cloud Provider Notes
 
@@ -30,7 +29,6 @@ Security group inbound rules:
 
 ```
 Type: Custom UDP    Port: 8090    Source: <cluster security group>
-Type: Custom UDP    Port: 8190    Source: <cluster security group>
 Type: Custom TCP    Port: 8080    Source: <management CIDR>
 Type: Custom TCP    Port: 8070    Source: <load balancer security group>
 ```
@@ -41,7 +39,7 @@ Firewall rule:
 
 ```bash
 gcloud compute firewall-rules create aether-cluster \
-    --allow udp:8090,udp:8190 \
+    --allow udp:8090 \
     --source-tags aether-node \
     --target-tags aether-node
 ```
