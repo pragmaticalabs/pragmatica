@@ -405,6 +405,16 @@ public interface ClusterTopologyManager extends TopologyManager {
             }
         }
 
+        /// A seam the statement needs is not wired on this node. This is never a statement about the drain: an unset reader says nothing about whether a
+        /// drain is open, an unset liveness says nothing about the process.
+        record SeamUnwired(String seam) implements DrainAttestRefusal {
+            @Override
+            public String message() {
+                return "The drain ledger is not available on this node: the " + seam
+                     + " is not wired, so no statement about a drain can be judged";
+            }
+        }
+
         record NotHeld(NodeId node) implements DrainAttestRefusal {
             @Override
             public String message() {

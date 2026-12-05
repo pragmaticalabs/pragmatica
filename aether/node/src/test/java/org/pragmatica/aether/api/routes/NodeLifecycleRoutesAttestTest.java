@@ -111,13 +111,14 @@ class NodeLifecycleRoutesAttestTest {
     }
 
     @Test
-    void refusals_answer404ForNoOpenDrain_and409ForTheRest() {
+    void refusals_answer404ForNoOpenDrain_503ForAnUnwiredSeam_and409ForTheRest() {
         var node = new NodeId("core-1");
 
         assertThat(statusOf(new DrainAttestRefusal.NotHeld(node))).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(statusOf(new DrainAttestRefusal.ProcessLive(node))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(statusOf(new DrainAttestRefusal.Changed(node))).isEqualTo(HttpStatus.CONFLICT);
         assertThat(statusOf(new DrainAttestRefusal.NotActive())).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(statusOf(new DrainAttestRefusal.SeamUnwired("drain ledger reader"))).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     @Test

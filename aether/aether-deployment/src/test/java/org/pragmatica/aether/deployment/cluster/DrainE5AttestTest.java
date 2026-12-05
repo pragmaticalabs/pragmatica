@@ -143,15 +143,31 @@ class DrainE5AttestTest {
         assertThat(world.submits()).isEmpty();
     }
 
-    /// An unwired liveness refuses, as E4's grant does (a grant is only ever delayed).
+    /// F2 (#3898 review): an unwired seam is never answered as a domain fact. The reader unset reads as an empty ledger, which would say "no open drain
+    /// entry" about a drain that may well be open; the refusal names the missing seam instead.
     @Test
-    void unwiredLiveness_refused() {
+    void unsetLedgerReader_refusedSeamUnwired_notNotHeld() {
+        var unwired = DrainE4World.drainE4WorldWithoutLedgerReader();
+
+        unwired.activate();
+        unwired.startedHead(T0, KIND, ID);
+        try {
+            assertRefusedWith(unwired.ctm().attestDrain(A, OPERATOR).await(), DrainAttestRefusal.SeamUnwired.class);
+            assertThat(unwired.submits()).isEmpty();
+        } finally {
+            unwired.ctm().deactivate();
+        }
+    }
+
+    /// The same invariant for the liveness seam: an unset liveness is not "the process is live".
+    @Test
+    void unwiredLiveness_refusedSeamUnwired_notProcessLive() {
         var unwired = DrainE4World.drainE4WorldWithoutLiveness();
 
         unwired.activate();
         unwired.startedHead(T0, KIND, ID);
         try {
-            assertRefusedWith(unwired.ctm().attestDrain(A, OPERATOR).await(), DrainAttestRefusal.ProcessLive.class);
+            assertRefusedWith(unwired.ctm().attestDrain(A, OPERATOR).await(), DrainAttestRefusal.SeamUnwired.class);
             assertThat(unwired.submits()).isEmpty();
         } finally {
             unwired.ctm().deactivate();
