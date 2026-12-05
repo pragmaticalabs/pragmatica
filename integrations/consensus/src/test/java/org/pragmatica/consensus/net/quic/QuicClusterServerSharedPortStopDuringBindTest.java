@@ -143,7 +143,7 @@ class QuicClusterServerSharedPortStopDuringBindTest {
         var sharedPort = SharedUdpPort.sharedUdpPort();
         var server = quicClusterServer(sharedPort);
 
-        server.beforeSharedPublishForTest(() -> server.stop());
+        ((QuicClusterServerInstance) server).beforeSharedPublishForTest(() -> server.stop());
 
         server.start(0).await(AWAIT_TIMEOUT);
 
