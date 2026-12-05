@@ -36,12 +36,12 @@ class HoldWireTripwireTest {
 
     // --- the pong loses its heldReport component (CSM:123) ---
 
-    /// the pong ends at `directory`, 14 components. Mutation: keep the component.
+    /// the pong has 15 components, without `heldReport`, ending at `directory` then `reported` (#3413 P7a appended `reported`). Mutation: keep the component.
     @Test
     void pongCarriesNoHeldReport() {
         assertThat(componentNames(ClusterSyncPong.class)).doesNotContain("heldReport")
-                                                         .hasSize(14)
-                                                         .endsWith("observedDirectoryGeneration", "directory");
+                                                         .hasSize(15)
+                                                         .endsWith("observedDirectoryGeneration", "directory", "reported");
     }
 
     // --- the types are deleted (HeldReport.java, HeldEnd.java) ---

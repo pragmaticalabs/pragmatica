@@ -32,6 +32,7 @@ import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.lang.Option;
@@ -150,12 +151,26 @@ class ReplicaFeedWireRoundTripTest {
     void clusterSyncPong_survives_withAndWithoutADirectory() {
         var observation = MetricObservation.metricObservation(1L, 1L, 1_000L, Map.of());
         var held = directory().version();
-        var without = new ClusterSyncPong(SENDER, observation, 1L, 5L, 1L, 5L, 0L, "READY", List.of(), List.of(), List.of(), Option.none(), DirectoryVersion.NONE, Option.none());
-        var with = new ClusterSyncPong(SENDER, observation, 1L, 5L, 1L, 5L, 0L, "READY", List.of(), List.of(), List.of(), Option.none(), held, Option.some(directory()));
+        var without = new ClusterSyncPong(SENDER, observation, 1L, 5L, 1L, 5L, 0L, "READY", List.of(), List.of(), List.of(), Option.none(), DirectoryVersion.NONE, Option.none(), Option.none());
+        var with = new ClusterSyncPong(SENDER, observation, 1L, 5L, 1L, 5L, 0L, "READY", List.of(), List.of(), List.of(), Option.none(), held, Option.some(directory()), Option.none());
 
         assertThat(roundTrip(without)).isEqualTo(without);
         assertThat(roundTrip(with)).isEqualTo(with);
         assertThat(roundTrip(with).observedDirectoryGeneration()).isEqualTo(held);
+    }
+
+    /// #3413 P7a. A pong carrying the node's `reported` answer keeps it across the codec, and one carrying none keeps none.
+    /// Mutation: drop `reported` from the wire (the decoded pong reports none).
+    @Test
+    void clusterSyncPong_survives_withAndWithoutAReportedInstance() {
+        var observation = MetricObservation.metricObservation(1L, 1L, 1_000L, Map.of());
+        var instance = ReportedInstance.reportedInstance("aws", "i-1").unwrap();
+        var reporting = new ClusterSyncPong(SENDER, observation, 1L, 5L, 1L, 5L, 0L, "READY", List.of(), List.of(), List.of(), Option.none(), DirectoryVersion.NONE, Option.none(), Option.some(instance));
+        var silent = new ClusterSyncPong(SENDER, observation, 1L, 5L, 1L, 5L, 0L, "READY", List.of(), List.of(), List.of(), Option.none(), DirectoryVersion.NONE, Option.none(), Option.none());
+
+        assertThat(roundTrip(reporting)).isEqualTo(reporting);
+        assertThat(roundTrip(reporting).reported()).isEqualTo(Option.some(instance));
+        assertThat(roundTrip(silent).reported().isEmpty()).isTrue();
     }
 
     /// #2543. The leader's electorate rides the directory to the worker: a directory that carries one survives the codec with the epoch
