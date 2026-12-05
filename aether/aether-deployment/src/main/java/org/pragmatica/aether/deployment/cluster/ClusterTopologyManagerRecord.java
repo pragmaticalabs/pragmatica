@@ -3843,8 +3843,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// E5 (#3413, Q5): the operator's statement that the drain's own process of `nodeId` runs nowhere ends its open entry, started or not. The
     /// statement is judged by `processLive` ([#processShownLive], the predicate E4's grant reads) at entry and again immediately before the submit,
     /// only ever in the refusing direction: it can delay the end, never cause an overlap. The submit is the ledger's `Attested` input; the audit
-    /// warning is raised once it committed. The cluster cannot check the statement, and the input names the node, not the entry, so an entry that
-    /// was replaced between the second check and the ledger's apply is not fenced here [unverified: no test pins that window].
+    /// warning is raised once it committed. The cluster cannot check the statement. The input names the entry (its AcceptId and process token), and the
+    /// ledger's apply ends only that entry (P14c): an entry replaced between the second check and the apply is refused there, answered as `Changed`.
     @Override
     public Promise<Unit> attestDrain(NodeId nodeId, String operator) {
         return tenure.current() == 0
@@ -3892,8 +3892,19 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return processShownLive(entry)
                ? new DrainAttestRefusal.ProcessLive(entry.target()).<Unit> promise()
                : drainLedgerSubmit.get()
-                                  .apply(DrainLedgerTransitions.Input.Attested.attested(entry.target()))
+                                  .apply(DrainLedgerTransitions.Input.Attested.attested(entry.target(),
+                                                                                        entry.acceptId(),
+                                                                                        entry.processToken()))
+                                  .mapError(cause -> attestRefusal(cause,
+                                                                   entry.target()))
                                   .onSuccess(_ -> auditAttested(entry, operator));
+    }
+
+    /// The ledger's refusal of a statement about an entry that is no longer the open one is the route's `Changed`; any other cause passes unchanged.
+    private static Cause attestRefusal(Cause cause, NodeId target) {
+        return cause instanceof DrainLedgerTransitions.Refusal.EntryReplaced
+               ? new DrainAttestRefusal.Changed(target)
+               : cause;
     }
 
     private static boolean sameEntry(OpenDrain held, OpenDrain entry) {

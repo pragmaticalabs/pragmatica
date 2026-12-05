@@ -474,14 +474,24 @@ class DrainLedgerTransitionsRowsTest {
         }
 
         for (var leaving : List.<Input> of(Input.Settled.settled(A, T1),
-                                           Input.Attested.attested(A),
+                                           attestedEntry(expected, A),
                                            Input.Terminated.terminated(A, T1, INSTANCE))) {
             assertThat(queueTargets(nextOf(run(expected, leaving)))).as("%s", leaving).containsExactly(B);
         }
     }
 
     // ---- T5 arm (d): started => processToken != 0, over random sequences of every input kind
-    private static Input randomInput(Random random) {
+    /// The E5 statement about the open entry of `target` in `ledger` (a statement about no entry when none is open: the target's own attempt, never an entry's).
+    private static Input.Attested attestedEntry(DrainLedger ledger, NodeId target) {
+        return ledger.queue()
+                     .stream()
+                     .filter(entry -> entry.target().equals(target))
+                     .findFirst()
+                     .map(entry -> Input.Attested.attested(target, entry.acceptId(), entry.processToken()))
+                     .orElseGet(() -> Input.Attested.attested(target, AcceptId.acceptId(UUID.randomUUID()), 0L));
+    }
+
+    private static Input randomInput(Random random, DrainLedger current) {
         var target = List.of(A, B, C, W).get(random.nextInt(4));
         var token = new long[]{0L, T0, T1, T2}[random.nextInt(4)];
         var role = target.equals(W)
@@ -504,7 +514,7 @@ class DrainLedgerTransitionsRowsTest {
                                                    ? Option.some(INSTANCE)
                                                    : Option.none());
             case 3 -> Input.Settled.settled(target, token);
-            case 4 -> Input.Attested.attested(target);
+            case 4 -> attestedEntry(current, target);
             case 5 -> Input.End.end(target,
                                     EndKind.values() [random.nextInt(EndKind.values().length)]);
             case 6 -> Input.TokenRetired.tokenRetired(target, token);
@@ -537,7 +547,7 @@ class DrainLedgerTransitionsRowsTest {
             var current = DrainLedger.drainLedger(List.of(), List.of());
 
             for (var step = 0; step < 40; step++) {
-                current = stepped(current, randomInput(random));
+                current = stepped(current, randomInput(random, current));
                 for (var entry : current.queue()) {
                     assertThat(!entry.started() || entry.processToken() != 0L).as("%s", current).isTrue();
                     startedSeen += entry.started()

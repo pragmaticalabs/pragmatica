@@ -438,6 +438,11 @@ final class DrainE4World {
 
     // ---- doubles ----
 
+    /// The E5 input naming the entry of A the world builds (its AcceptId) with process token `token`.
+    static Input.Attested attestedEntryOfA(long token) {
+        return Input.Attested.attested(A, AcceptId.acceptId(new UUID(1L, 2L)), token);
+    }
+
     private OpenDrain entry(long token, boolean started, Option<ReportedInstance> reported) {
         return OpenDrain.openDrain(A, AcceptId.acceptId(new UUID(1L, 2L)), token, Origin.OPERATOR, started, reported, 0L);
     }

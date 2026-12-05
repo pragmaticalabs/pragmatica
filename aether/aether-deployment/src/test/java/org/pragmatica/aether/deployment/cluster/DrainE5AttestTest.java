@@ -64,7 +64,7 @@ class DrainE5AttestTest {
         var outcome = world.ctm().attestDrain(A, OPERATOR).await();
 
         assertThat(outcome.isSuccess()).as("R11 arm 1 (memo r5:722-724): accepted: %s", outcome).isTrue();
-        assertThat(world.submits()).as("R11 arm 1: one E5 input").containsExactly(Input.Attested.attested(A));
+        assertThat(world.submits()).as("R11 arm 1: one E5 input").containsExactly(DrainE4World.attestedEntryOfA(T0));
         var next = ((Transition.Next) DrainLedger.apply(world.ledger(), world.submits().getFirst()).unwrap()).next();
 
         assertThat(next.queue()).as("R11 arm 1: the ledger reads [B]").extracting(OpenDrain::target).containsExactly(B);
@@ -168,7 +168,7 @@ class DrainE5AttestTest {
         var outcome = world.ctm().attestDrain(A, OPERATOR).await();
 
         assertThat(outcome.isSuccess()).as("r5:586-588 any open entry: %s", outcome).isTrue();
-        assertThat(world.submits()).containsExactly(Input.Attested.attested(A));
+        assertThat(world.submits()).containsExactly(DrainE4World.attestedEntryOfA(T0));
     }
 
     @Test
