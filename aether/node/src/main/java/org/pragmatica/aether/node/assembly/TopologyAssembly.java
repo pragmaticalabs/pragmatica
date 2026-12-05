@@ -304,12 +304,7 @@ public sealed interface TopologyAssembly {
                                                                               readyCoreCandidates(stableCdmReadyNodesSupplier.get(),
                                                                                                   membershipFsmRef::get),
                                                                               node));
-        // E4 and E5 (#3413 P14c): the manager reads the ledger the node's writer reads, submits through that writer, and asks the membership
-        // liveness bound to the leader's token source (the writer's BootTokens). attestDrain refuses an unwired seam, so a production node that
-        // forgot one would answer 503 to every attest.
-        clusterTopologyManager.setDrainLedgerReader(drainLedgerWriter.ledger());
-        clusterTopologyManager.setDrainLedgerSubmit(drainLedgerWriter::submitInput);
-        clusterTopologyManager.setProcessLiveness(ctmLiveness.withTokenOf(drainLedgerWriter.tokens()::tokenOf));
+        wireDrainSeams(clusterTopologyManager, drainLedgerWriter, ctmLiveness);
         // #1526: configured cores are bootstrap identities and keep core admission intent after a fresh
         // genesis that did not include them (a cold restart forms genesis from the cores present), so a
         // configured core that comes back late is admitted and voted in through a Rabia §4 add.
@@ -387,6 +382,17 @@ public sealed interface TopologyAssembly {
                                           clusterTopologyManager,
                                           coreAdmission,
                                           stuckSyncingVoters);
+    }
+
+    /// E4 and E5 (#3413 P14c): the manager reads the ledger the node's writer reads, submits through that writer, and asks the membership liveness bound
+    /// to the leader's token source (the writer's `BootTokens`). `attestDrain` refuses an unwired seam, so a production node that forgot one would answer
+    /// 503 to every attest. The one place the three seams are set; [#topologyManager] calls it, and so does the test that drives the node's wiring.
+    static Unit wireDrainSeams(ClusterTopologyManager manager, DrainLedgerWriter writer, MembershipLiveness liveness) {
+        manager.setDrainLedgerReader(writer.ledger());
+        manager.setDrainLedgerSubmit(writer::submitInput);
+        manager.setProcessLiveness(liveness.withTokenOf(writer.tokens()::tokenOf));
+
+        return Unit.unit();
     }
 
     /// What `placementReconciler` reads from the assembly built so far.
