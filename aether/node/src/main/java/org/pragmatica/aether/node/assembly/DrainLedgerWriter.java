@@ -431,6 +431,13 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         return attempt(target, () -> Input.End.end(target, kind, opened, life), 1, ALWAYS);
     }
 
+    /// The manager's submit seam (E4's `Terminated`, E5's `Attested`, #3413 P14c): `input` as a step of this writer, so it is committed by the same
+    /// attempts as an ACCEPT or an END (read, transition, one leader transaction, re-run on a lost compare-and-set). A step the ledger does not
+    /// change (the entry it concerns is gone) fails with [Failure.NotHeld]: the manager's submit never reads a no-op as a commit.
+    public Promise<Unit> submitInput(Input input) {
+        return attempt(input.target(), () -> input, 1, ALWAYS);
+    }
+
     private Promise<Unit> attempt(NodeId target, Supplier<Input> input, int number, BooleanSupplier current) {
         var expected = ledger.get();
         var step = input.get();
