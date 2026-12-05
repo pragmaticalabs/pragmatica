@@ -1012,6 +1012,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     @Override
     @Contract
     public void setReportedInstanceSupplier(Supplier<Option<ReportedInstance>> supplier) {
+        // The invariant "the supplier is never null" is enforced HERE: the parameter type cannot exclude null and `buildPong` dereferences it
+        // on the ping path. A null means "unwired" (as setNodeReportedStateSupplier does); pinned by ClusterSyncReportedInstanceTest.
         reportedInstanceSupplier.set(supplier == null
                                      ? Option::none
                                      : supplier);

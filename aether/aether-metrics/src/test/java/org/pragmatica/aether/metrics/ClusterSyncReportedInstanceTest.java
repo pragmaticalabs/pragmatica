@@ -68,4 +68,19 @@ class ClusterSyncReportedInstanceTest {
         assertThat(network.sentTo(CORE, ClusterSyncPong.class)).extracting(ClusterSyncPong::reported)
                                                                .containsExactly(Option.some(first), Option.some(second));
     }
+
+    /// The seam is `@Contract` (callers outside the type system), so a null supplier is refused at the setter and reads as "unwired"
+    /// (the sibling `setNodeReportedStateSupplier` treats null the same way); a null kept would throw inside the ping handler and the node
+    /// would stop answering pings. Mutation: remove the null guard in `ClusterSyncCollector.setReportedInstanceSupplier`.
+    @Test
+    void aNullSupplier_isRefused_andThePongCarriesNone() {
+        var instance = ReportedInstance.reportedInstance("aws", "i-7").unwrap();
+
+        collector.setReportedInstanceSupplier(() -> Option.some(instance));
+        collector.setReportedInstanceSupplier(null);
+        collector.onClusterSyncPing(ping(CORE, 5, false, DirectoryVersion.NONE, Option.none()));
+
+        assertThat(network.sentTo(CORE, ClusterSyncPong.class)).singleElement()
+                                                               .satisfies(pong -> assertThat(pong.reported().isEmpty()).isTrue());
+    }
 }
