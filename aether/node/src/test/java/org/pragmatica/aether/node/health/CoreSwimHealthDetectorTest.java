@@ -6,6 +6,7 @@
 package org.pragmatica.aether.node.health;
 
 import org.pragmatica.aether.node.ClusterTestPorts;
+import org.pragmatica.aether.node.SharedPortFixture;
 import org.pragmatica.aether.node.health.fsm.SwimHealthEvents;
 import org.pragmatica.aether.node.health.fsm.SwimHealthState;
 import org.pragmatica.consensus.NodeId;
@@ -35,9 +36,7 @@ import org.mockito.Mockito;
 
 import org.pragmatica.swim.SwimObservation;
 
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
-import java.net.SocketException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -97,7 +96,7 @@ class CoreSwimHealthDetectorTest {
 
     private static final class StubTransport implements SwimTransport {
         @Override public Promise<Unit> send(InetSocketAddress target, SwimMessage message) { return Promise.unitPromise(); }
-        @Override public Promise<Unit> start(int port, SwimMessageHandler handler) { return Promise.unitPromise(); }
+        @Override public Promise<Unit> start(SwimMessageHandler handler) { return Promise.unitPromise(); }
         @Override public Promise<Unit> stop() { return Promise.unitPromise(); }
     }
 
@@ -170,15 +169,13 @@ class CoreSwimHealthDetectorTest {
         @Test
         void listenerAttachedBeforeStart_isInvokedByLiveProtocol() throws InterruptedException {
             var router = MessageRouter.mutable();
-            // start() BINDS the SWIM UDP port (self port + SWIM_PORT_OFFSET) on the wildcard address. A
-            // fixed 9001 made that 9101, which collides with any concurrent aether/node test JVM on the
-            // same host (#1289): the bind fails, the detector correctly ends Stopped, and the old
-            // poll-then-cast turned that into a ClassCastException. Derive the self port from a free
-            // ephemeral UDP port instead.
-            var swimPort = freeUdpPort();
+            // start() ATTACHES to the cluster's shared UDP port (#3899), which here is bound on a free cluster
+            // port by SharedPortFixture, as the QUIC server binds it. A fixed 9001 collides with any concurrent
+            // aether/node test JVM on the same host (#1289): take the port from ClusterTestPorts instead.
+            var clusterPort = ClusterTestPorts.freeClusterPort();
+            var fixture = SharedPortFixture.boundOn(clusterPort);
             var nodeA = NodeInfo.nodeInfo(SELF,
-                                          NodeAddress.nodeAddress("127.0.0.1",
-                                                                  swimPort - CoreSwimHealthDetector.SWIM_PORT_OFFSET)
+                                          NodeAddress.nodeAddress("127.0.0.1", clusterPort)
                                                      .unwrap());
             var nodeB = NodeInfo.nodeInfo(PEER_A, NodeAddress.nodeAddress("127.0.0.2", 9001).unwrap());
             var topologyConfig = new TopologyConfig(SELF, 2, timeSpan(1).seconds(), timeSpan(10).seconds(),
@@ -201,7 +198,7 @@ class CoreSwimHealthDetectorTest {
             // SwimProtocol via createAndStartProtocol → seedAndWrap. The fix in
             // seedAndWrap re-attaches every pending listener to the freshly-created
             // protocol.
-            var started = freshDetector.start(org.pragmatica.lang.Option.none(), GossipEncryptor.none()).await();
+            var started = freshDetector.start(org.pragmatica.lang.Option.some(fixture.port()), GossipEncryptor.none()).await();
 
             try {
                 // A failed start (e.g. the SWIM port is taken) resolves the promise as a failure and the
@@ -233,25 +230,13 @@ class CoreSwimHealthDetectorTest {
                                     .anyMatch(o -> o instanceof SwimObservation.HealthyObserved h
                                                    && h.peer().equals(PEER_A));
             } finally {
-                // Release the bound SWIM port; the previous body leaked it for the rest of the JVM.
+                // Detach from the shared port; the previous body leaked its transport for the rest of the JVM.
                 freshDetector.stop();
+                fixture.close();
             }
 
-            assertThat(rebindable(swimPort)).as("SWIM UDP %d must be released once the detector stops", swimPort)
-                                            .isTrue();
-        }
-
-        /// Transport stop is asynchronous, so poll briefly for the port to become bindable again.
-        private static boolean rebindable(int port) throws InterruptedException {
-            for (int i = 0; i < 100; i++) {
-                try (var socket = new DatagramSocket(port)) {
-                    return true;
-                } catch (SocketException taken) {
-                    Thread.sleep(50);
-                }
-            }
-
-            return false;
+            assertThat(fixture.port().hasReceiver()).as("the shared UDP port must hold no SWIM receiver once the detector stops")
+                                                    .isFalse();
         }
 
         private static String stateName(CoreSwimHealthDetector detector) {
@@ -260,11 +245,6 @@ class CoreSwimHealthDetectorTest {
                            .getSimpleName();
         }
 
-        /// The SWIM port of a node whose cluster port [ClusterTestPorts] issued: cluster UDP, cluster TCP and this SWIM UDP port are probed
-        /// free and locked for the JVM's life, so nothing takes it between this call and the detector's bind (#1826).
-        private static int freeUdpPort() {
-            return ClusterTestPorts.freeClusterPort() + CoreSwimHealthDetector.SWIM_PORT_OFFSET;
-        }
     }
 
     /// #2936: a quorum-loss report made before SWIM starts is kept and replayed onto the protocol `start()` creates,
@@ -273,9 +253,9 @@ class CoreSwimHealthDetectorTest {
     class SelfQuorumReport {
         @Test
         void reportSelfQuorum_beforeStart_isReplayedOntoTheStartedProtocol() throws InterruptedException {
-            var swimPort = ObservationListenerPreRegistration.freeUdpPort();
+            var clusterPort = ClusterTestPorts.freeClusterPort();
             var self = NodeInfo.nodeInfo(SELF,
-                                         NodeAddress.nodeAddress("127.0.0.1", swimPort - CoreSwimHealthDetector.SWIM_PORT_OFFSET)
+                                         NodeAddress.nodeAddress("127.0.0.1", clusterPort)
                                                     .unwrap());
             var peer = NodeInfo.nodeInfo(PEER_A, NodeAddress.nodeAddress("127.0.0.2", 9001).unwrap());
             var topologyConfig = new TopologyConfig(SELF, 2, timeSpan(1).seconds(), timeSpan(10).seconds(),

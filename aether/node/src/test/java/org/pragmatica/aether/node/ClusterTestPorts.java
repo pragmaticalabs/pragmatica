@@ -5,7 +5,6 @@
 package org.pragmatica.aether.node;
 
 import java.util.Locale;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
@@ -36,7 +35,7 @@ import static org.pragmatica.lang.Result.success;
 
 /// #2016 / #2731: ports for node tests that boot a real [AetherNode].
 ///
-/// A node binds QUIC on its cluster port and SWIM on `port + SWIM_PORT_OFFSET`, both UDP, on the wildcard address.
+/// A node binds QUIC and SWIM on its one cluster port (UDP, shared since #3899), plus the same number over TCP, on the wildcard address.
 /// The port is configuration, known to every peer before any node boots, so "bind port 0 and read it back" is not
 /// available here; the port has to be chosen first and bound later. #2731: the old helper drew candidates from
 /// `DatagramSocket(0)`, i.e. the kernel ephemeral range, and released them, so every outgoing socket on the host
@@ -53,7 +52,7 @@ import static org.pragmatica.lang.Result.success;
 ///   released. The OS drops the lock when the process dies (also on `kill -9`), so there is no stale-lock cleanup.
 ///   POSIX trap: closing ANY descriptor of a locked file drops this process's lock on it, so a file is opened at most
 ///   once per JVM (the `HELD` map, under the class monitor).
-/// - **No socket held it at issue time:** cluster UDP, cluster TCP and SWIM UDP are probed on the wildcard address,
+/// - **No socket held it at issue time:** cluster UDP and cluster TCP are probed on the wildcard address,
 ///   the address the node binds.
 ///
 /// Residual, stated: a process that does not use the lock directory and binds an explicit port inside the window can
@@ -61,7 +60,6 @@ import static org.pragmatica.lang.Result.success;
 /// `M1StreamLoadTest`'s default base 63000, which #2741 moved to 44000). The lock directory is a fixed path, not `java.io.tmpdir`, so forks with a
 /// redirected tmpdir still meet.
 public final class ClusterTestPorts {
-    private static final int SWIM_OFFSET = CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     private static final int MAX_PORT = 65_535;
     private static final int ATTEMPTS = 200;
     /// Everything up to the Linux ephemeral floor belongs to fixed and probed test ports: Ember's fixed span
@@ -181,7 +179,7 @@ public final class ClusterTestPorts {
     /// control reads a skip as "a free port was refused" only through [ProbeBusy]; a skip for any other reason is a different
     /// mechanism and is never read as a refused free port.
     sealed interface SkipCause {
-        /// The candidate (or its SWIM port) lies outside the [#WINDOW]; no lock was taken, no probe ran.
+        /// The candidate lies outside the [#WINDOW]; no lock was taken, no probe ran.
         record OutsideWindow() implements SkipCause {
             static OutsideWindow outsideWindow() {
                 return new OutsideWindow();
@@ -229,7 +227,7 @@ public final class ClusterTestPorts {
         }
     }
 
-    /// A cluster port whose cluster UDP, cluster TCP and SWIM UDP ports are locked for this JVM and were free at the call.
+    /// A cluster port whose cluster UDP and cluster TCP ports are locked for this JVM and were free at the call.
     public static int freeClusterPort() {
         return freeClusterPort(ClusterTestPorts::windowCandidate, false, new ArrayList<>());
     }
@@ -249,18 +247,18 @@ public final class ClusterTestPorts {
         for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
             var candidate = candidates.getAsInt();
 
-            if (!(WINDOW.contains(candidate) && WINDOW.contains(candidate + SWIM_OFFSET))) {
+            if (!WINDOW.contains(candidate)) {
                 skips.add(Skip.skip(candidate, SkipCause.OutsideWindow.outsideWindow()));
-            } else if (claimAll(adoptReserved, skips, candidate, candidate + SWIM_OFFSET)) {
+            } else if (claimAll(adoptReserved, skips, candidate)) {
                 return candidate;
             }
         }
-        throw new IllegalStateException("no cluster port with free UDP, TCP and SWIM UDP in " + WINDOW.first() + "-"
+        throw new IllegalStateException("no cluster port with free UDP and TCP in " + WINDOW.first() + "-"
                                         + WINDOW.last() + " after " + ATTEMPTS + " attempts (locks: " + LOCK_DIR + ")");
     }
 
     /// A port free on BOTH TCP and UDP, for a listener whose protocol (H1, H3, BOTH) the test does not fix. Not for a
-    /// cluster port: that one also needs the SWIM port, see [#freeClusterPort].
+    /// cluster port, see [#freeClusterPort].
     public static int freeTcpAndUdpPort() {
         return freeTcpAndUdpPort(ClusterTestPorts::windowCandidate, false, new ArrayList<>());
     }
@@ -290,7 +288,7 @@ public final class ClusterTestPorts {
 
     /// True when every port a node on `clusterPort` binds is free right now.
     public static boolean isFreeClusterPort(int clusterPort) {
-        return udpFree(clusterPort) && tcpFree(clusterPort) && udpFree(clusterPort + SWIM_OFFSET);
+        return udpFree(clusterPort) && tcpFree(clusterPort);
     }
 
     static boolean udpFree(int port) {

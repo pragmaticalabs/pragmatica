@@ -56,7 +56,7 @@ class EmberSameIdentityRelaunchTest {
     private static final int APP_HTTP_OFFSET = 80;
     /// The shared probed pool ([EmberTestPorts#POOL_FIRST]..[EmberTestPorts#POOL_LAST], registered in forge-tests'
     /// `TEST_PORT_ALLOCATION.md`), like every other Ember class that starts clusters. The class used to scan four private
-    /// blocks at 23000-23300, step 100: SWIM binds UDP at the QUIC port plus `EmberTestPorts.SWIM_PORT_OFFSET` (100), so every
+    /// blocks at 23000-23300, step 100: SWIM bound UDP at the QUIC port plus 100 (it now shares the QUIC port, #3899), so every
     /// neighbouring pair overlapped, and with this class starting five or more clusters (a refused or force-killed node's
     /// sockets can stay bound until the JVM exits) the four candidates ran out ("no free port block ... after 90000 ms"). The pool
     /// has 17 candidates, and its probe binds every port of a candidate, so a candidate overlapping a live or leaked cluster is

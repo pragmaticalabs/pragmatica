@@ -17,7 +17,6 @@ import java.util.function.IntFunction;
 import java.util.function.ToIntFunction;
 
 import org.pragmatica.aether.ember.ports.BindProbe;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -37,12 +36,9 @@ import static org.assertj.core.api.Assertions.fail;
 /// port it never chose. A start failure that is not a bind collision fails at once.
 ///
 /// A block is `slots` consecutive ports from `base` for QUIC, the same slots at `base + mgmtOffset` (management) and
-/// `base + appOffset` (app HTTP), all TCP, plus SWIM's UDP port at QUIC port + [#SWIM_PORT_OFFSET].
+/// `base + appOffset` (app HTTP), all TCP. SWIM shares each node's QUIC port as UDP (#3899), so it adds none.
 final class EmberTestPorts {
     private static final Logger log = LoggerFactory.getLogger(EmberTestPorts.class);
-    /// SWIM binds UDP at the node's cluster port plus this: the production constant itself (AetherNode binds SWIM at
-    /// `port + CoreSwimHealthDetector.SWIM_PORT_OFFSET`), so the probe cannot drift from the bind (#1698's CI flake).
-    static final int SWIM_PORT_OFFSET = CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     static final int START_ATTEMPTS = 5;
     /// Longer than TCP TIME_WAIT (60 s) on Linux, so a pool whose every base is dirty becomes free again within it.
     static final long EXHAUSTION_WAIT_MS = 90_000L;
@@ -285,13 +281,12 @@ final class EmberTestPorts {
                     .allMatch(offset -> tcpFree(base + offset) && udpFree(base + offset));
     }
 
-    /// One node's ports in the block: QUIC (TCP and UDP), SWIM UDP, management and app HTTP.
+    /// One node's ports in the block: QUIC (TCP and UDP, SWIM shares the UDP port), management and app HTTP.
     static boolean slotFree(Block block, int base, int slot) {
         var quic = base + slot;
 
         return tcpFree(quic)
                && udpFree(quic)
-               && udpFree(quic + SWIM_PORT_OFFSET)
                && tcpFree(base + block.mgmtOffset() + slot)
                && tcpFree(base + block.appOffset() + slot);
     }

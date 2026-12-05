@@ -55,9 +55,6 @@ class NettySwimTransportBoundedShutdownTest {
     private static final String LOGGER_NAME = NettySwimTransport.class.getName();
     private static final String SUCCESS_LINE = "SWIM transport stopped";
     private static final String FAILURE_LINE = "SWIM transport shutdown did NOT complete";
-    /// Port 0: the OS picks a free ephemeral port per bind, so concurrent runs on one host cannot collide (#3609). The
-    /// tests never address the socket after binding, so the bound port is not read back (the transport exposes no accessor).
-    private static final int EPHEMERAL_PORT = 0;
     /// Mirror of `NettySwimTransport.SHUTDOWN_TIMEOUT_MS` (private there; this PR changes no production code). A change
     /// to the production bound without this value goes red on the elapsed-time pin below, which is its purpose.
     private static final long SHUTDOWN_BOUND_MS = 5_000L;
@@ -99,7 +96,7 @@ class NettySwimTransportBoundedShutdownTest {
         var group = eventLoopGroup();
         var transport = externalGroupTransport(group);
 
-        assertThat(transport.start(EPHEMERAL_PORT, (_, _) -> {}).await().isSuccess())
+        assertThat(transport.start((_, _) -> {}).await().isSuccess())
                 .as("instrument check: the transport must bind before the loop is wedged")
                 .isTrue();
 
@@ -135,7 +132,7 @@ class NettySwimTransportBoundedShutdownTest {
     void healthyShutdown_succeedsAndLogsSuccess() {
         var transport = ownGroupTransport();
 
-        assertThat(transport.start(EPHEMERAL_PORT, (_, _) -> {}).await().isSuccess()).isTrue();
+        assertThat(transport.start((_, _) -> {}).await().isSuccess()).isTrue();
 
         var result = transport.stop().await();
 

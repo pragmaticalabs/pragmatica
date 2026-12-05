@@ -23,7 +23,6 @@ import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.node.backup.RestoreGate;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Cause;
@@ -143,7 +142,7 @@ class RestoreWindowMintForgeTest {
 
     private static boolean blockIsFree(int base) {
         for (int slot = 0; slot < NODES; slot++) {
-            if (! (udpFree(base + slot) && tcpFree(base + slot) && udpFree(base + slot + CoreSwimHealthDetector.SWIM_PORT_OFFSET) && tcpFree(base + MGMT_OFFSET + slot) && tcpFree(base + APP_OFFSET + slot))) {
+            if (! (udpFree(base + slot) && tcpFree(base + slot) && tcpFree(base + MGMT_OFFSET + slot) && tcpFree(base + APP_OFFSET + slot))) {
                 return false;
             }
         }

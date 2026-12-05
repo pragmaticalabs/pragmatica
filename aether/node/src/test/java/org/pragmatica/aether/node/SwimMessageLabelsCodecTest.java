@@ -236,7 +236,7 @@ class SwimMessageLabelsCodecTest {
         final List<SwimMessage> sent = new CopyOnWriteArrayList<>();
 
         @Override public Promise<Unit> send(InetSocketAddress target, SwimMessage message) {sent.add(message); return Promise.success(Unit.unit());}
-        @Override public Promise<Unit> start(int port, SwimMessageHandler handler) {return Promise.success(Unit.unit());}
+        @Override public Promise<Unit> start(SwimMessageHandler handler) {return Promise.success(Unit.unit());}
         @Override public Promise<Unit> stop() {return Promise.success(Unit.unit());}
     }
 
