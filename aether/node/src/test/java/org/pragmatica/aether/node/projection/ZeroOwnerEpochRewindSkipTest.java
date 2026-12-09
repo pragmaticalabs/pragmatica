@@ -223,7 +223,7 @@ class ZeroOwnerEpochRewindSkipTest {
             wakeChannel.publishLocal(STREAM, PARTITION, ("wake-" + tick.incrementAndGet()).getBytes(UTF_8), tick.get());
 
             return delivered.size();
-        }, done::test, java.time.Duration.ofSeconds(4));
+        }, done::test, java.time.Duration.ofSeconds(4)).assertMet("the expected deliveries were not reached, delivered=" + delivered);
     }
 
     private static final ConsumerFence FENCE = new ConsumerFence() {

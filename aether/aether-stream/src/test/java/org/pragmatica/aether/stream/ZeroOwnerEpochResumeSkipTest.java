@@ -109,13 +109,27 @@ class ZeroOwnerEpochResumeSkipTest {
         assertThat(sentEpochs.getLast()).as("answered by the owner, the group reads under the owner's epoch").isEqualTo(E2);
     }
 
-    /// The enforcer's other side: a group that was never positioned from a cursor has no position to doubt, and reads as it always did.
+    /// A group that was never positioned from a cursor reads as an unknown lineage too (F-A1): no read of any consumer carries ZERO.
+    /// Offset 0 is never above a bound, so the group is admitted as before: no refusal, no rewind below 0, the log from its start.
     @Test
-    void noCursor_readsWithoutAClaim_fromTheStartOfTheLog() {
+    void noCursor_neverPutsZeroOnTheWire_andReadsTheLogFromItsStart() {
         consume(fenced(Option.none()));
 
-        assertThat(sentEpochs.getFirst()).as("no cursor, no lineage to doubt").isEqualTo(Epoch.ZERO);
-        assertThat(delivered.getFirst()).isEqualTo("0:r-0");
+        assertThat(sentEpochs.getFirst()).as("no cursor, a lineage that was never recorded").isEqualTo(EpochValidation.UNKNOWN_LINEAGE);
+        assertThat(sentEpochs).as("a read of a consumer never carries ZERO").doesNotContain(Epoch.ZERO);
+        assertThat(delivered.subList(0, 5)).as("admitted at 0, read from the start").containsExactly("0:r-0", "1:r-1", "2:r-2", "3:r-3", "4:r-4");
+    }
+
+    /// Why the enforcer is the consumer's read epoch and not [EpochValidation#admit]: ZERO is also what a reader that makes NO
+    /// lineage claim sends (a plain forwarded read, the DLQ inspection), at any offset. The owner still serves it as before, so
+    /// the claim "a consumer never reads under ZERO" is made where the consumer's read epoch is produced.
+    @Test
+    void aReaderThatMakesNoClaim_atAnOffsetAboveTheLowestStart_isStillServed() {
+        var read = owner.readServing(STREAM, PARTITION, CURSOR, 10, Epoch.ZERO);
+
+        int served = read.fold(cause -> -1, answer -> answer.events().size());
+
+        assertThat(served).as("offsets 5..7 served, not EpochDiverged").isEqualTo(3);
     }
 
     // ---- T3: the unfenced resume (Cursor::unrewound, owner epoch ZERO by construction, CRS:772-774)
@@ -198,7 +212,7 @@ class ZeroOwnerEpochResumeSkipTest {
             wakeChannel.publishLocal(STREAM, PARTITION, ("wake-" + tick.incrementAndGet()).getBytes(UTF_8), tick.get());
 
             return delivered.size();
-        }, done::test, java.time.Duration.ofSeconds(4));
+        }, done::test, java.time.Duration.ofSeconds(4)).assertMet("the expected deliveries were not reached, delivered=" + delivered);
     }
 
     private static final ConsumerFence FENCE = new ConsumerFence() {
