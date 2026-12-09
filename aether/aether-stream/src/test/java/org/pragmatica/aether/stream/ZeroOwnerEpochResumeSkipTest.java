@@ -132,6 +132,17 @@ class ZeroOwnerEpochResumeSkipTest {
         assertThat(served).as("offsets 5..7 served, not EpochDiverged").isEqualTo(3);
     }
 
+    /// The DLQ inspection (`DlqStreamSink#readFrom`, restarting at the earliest held offset after `CursorExpired`) reads through
+    /// the TIERED validated read with ZERO, at an offset above the lowest start: served the same way.
+    @Test
+    void theDlqInspectionRead_atAnOffsetAboveTheLowestStart_isStillServed() {
+        var read = owner.readServingTiered(STREAM, PARTITION, CURSOR, 10, Epoch.ZERO).await();
+
+        int served = read.fold(cause -> -1, answer -> answer.events().size());
+
+        assertThat(served).as("offsets 5..7 served, not EpochDiverged").isEqualTo(3);
+    }
+
     // ---- T3: the unfenced resume (Cursor::unrewound, owner epoch ZERO by construction, CRS:772-774)
 
     @Test
