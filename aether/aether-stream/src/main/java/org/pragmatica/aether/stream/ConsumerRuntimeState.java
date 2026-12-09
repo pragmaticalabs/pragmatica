@@ -265,7 +265,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         this.dlHandler = dlHandler;
         this.cursorStore = cursorStore;
         this.transactionalCommit = transactionalCommit;
-        this.reader = reader;
+        this.reader = StreamConsumerRuntime.refusingZeroReadEpoch(reader);
         this.deadLetterAppendTimeout = deadLetterAppendTimeout;
         this.clockMs = clockMs;
         this.delayedTasks = delayedTasks;

@@ -11,6 +11,7 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.stream.consumer.TransactionalCursorCommit;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
 import org.pragmatica.aether.stream.segment.ConsumerCursorStore;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -213,6 +214,44 @@ public interface StreamConsumerRuntime extends AutoCloseable {
                                                                       int maxEvents,
                                                                       Epoch consumerEpoch) {
                 return validated.read(streamName, partition, fromOffset, maxEvents, consumerEpoch);
+            }
+        };
+    }
+
+    /// A consumer's read was about to leave with [Epoch#ZERO], the "no lineage claim" value that only a non-consumer reader
+    /// (a plain forwarded read, the DLQ inspection) may send. A consumer's read epoch comes from `ConsumerState#readEpoch`,
+    /// which maps a stored ZERO to [EpochValidation#UNKNOWN_LINEAGE]; this is the refusal when a site builds its epoch elsewhere.
+    record ZeroConsumerReadEpoch(String streamName, int partition) implements Cause {
+        @Override
+        public String message() {
+            return "Consumer read of %s[%d] refused: it carries the ZERO epoch, which means no lineage claim; a consumer reads under its readEpoch"
+                   .formatted(streamName, partition);
+        }
+    }
+
+    /// The consumer read boundary: every read the consumer runtime issues passes here, and one that carries [Epoch#ZERO] fails
+    /// with [ZeroConsumerReadEpoch] instead of reaching the reader, where [EpochValidation#admit] would admit it unchecked.
+    /// Enforces the invariant by mechanism, so a future consumer site that bypasses `ConsumerState#readEpoch` fails in its
+    /// first test rather than waiting for a grep. The plain `read` is not a consumer's lineage-carrying read and passes through.
+    static PartitionReader refusingZeroReadEpoch(PartitionReader inner) {
+        return new PartitionReader() {
+            @Override
+            public Promise<List<OffHeapRingBuffer.RawEvent>> read(String streamName,
+                                                                  int partition,
+                                                                  long fromOffset,
+                                                                  int maxEvents) {
+                return inner.read(streamName, partition, fromOffset, maxEvents);
+            }
+
+            @Override
+            public Promise<StreamPartitionManager.EpochRead> readFrom(String streamName,
+                                                                      int partition,
+                                                                      long fromOffset,
+                                                                      int maxEvents,
+                                                                      Epoch consumerEpoch) {
+                return consumerEpoch.equals(Epoch.ZERO)
+                       ? new ZeroConsumerReadEpoch(streamName, partition).promise()
+                       : inner.readFrom(streamName, partition, fromOffset, maxEvents, consumerEpoch);
             }
         };
     }
