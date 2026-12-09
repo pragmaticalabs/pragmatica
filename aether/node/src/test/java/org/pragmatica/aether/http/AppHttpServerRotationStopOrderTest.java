@@ -22,38 +22,14 @@ import java.security.cert.X509Certificate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #3952: the order the flaky `AppHttpServerRotationRaceTest#rotate_overtakenByStop_closesTheRotatedListener` hits under
-/// load, forced here without timing. That test reads `rotation.isResolved()` BEFORE it calls `stop()` and treats the value
-/// as "the stop lands mid-rotation". Between the read and `stop()`'s dispatch of `StopRequested` the rotation may resolve
-/// (a descheduled test thread is enough), and then the stop lands AFTER the rotation was applied. `rotation.await` stands in
-/// for that stall: the rotation is resolved before `stop()` is called, while the witness read before it still says
-/// "unresolved".
-///
-/// Two tests, two claims:
-/// - the contract the flaky test asserts (a failed rotation) is red in this order, with the flake's own message;
-/// - the control shows the product is correct in this order (applied, then the stop closes the listener), so the red is the
-///   test's contract and not a product race.
+/// #3952, the opposite order to `AppHttpServerRotationRaceTest#rotate_overtakenByStop_isReportedDiscardedAndClosesTheRotatedListener`:
+/// the stop lands AFTER the rotation resolved. The product's contract in this order is "applied": the rotation succeeded and
+/// its listener served until the stop closed it. The race test used to read `rotation.isResolved()` before `stop()` and infer
+/// "the stop lands mid-rotation" from it; a stall between the read and `stop()` let this order happen and the race test then
+/// asserted the discarded contract here (the flake). The race test now forces its order with a gate, so this order can no
+/// longer reach it; this test pins what the product does when it does happen.
 class AppHttpServerRotationStopOrderTest {
     private static final long CLOSE_BUDGET_MS = 10_000;
-
-    @Test
-    @Timeout(120)
-    void stopLandingAfterTheRotationResolved_flakyTestContractIsRedInThisOrder() throws Exception {
-        int port = TlsProbe.freeTcpPort();
-        var server = appHttpServer(port);
-        var rotated = TlsProbe.validBundle("rotation-order-node");
-
-        TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()), "app TLS listener");
-        var rotation = server.rotateCertificate(rotated);
-        var unresolved = !rotation.isResolved();
-        var outcome = rotation.await(timeSpan(60).seconds());
-
-        server.stop().await(timeSpan(30).seconds());
-        assertThat(unresolved).as("the witness read before the stall says the stop lands mid-rotation").isTrue();
-
-        // The flaky test's own assertion (AppHttpServerRotationRaceTest.java:81), unchanged.
-        assertThat(outcome.isFailure()).as("a rotation whose new listeners were closed is not reported as applied").isTrue();
-    }
 
     @Test
     @Timeout(120)
