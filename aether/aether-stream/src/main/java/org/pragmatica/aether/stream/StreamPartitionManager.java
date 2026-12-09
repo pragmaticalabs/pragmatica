@@ -1407,7 +1407,8 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                                                                                                          partition,
                                                                                                                                          fromOffset,
                                                                                                                                          events))
-                                                       .map(events -> new EpochRead(events, epoch)));
+                                                       .map(events -> new EpochRead(events, epoch))
+                                                       .mapError(cause -> answeredUnder(cause, epoch)));
     }
 
     /// [#readServing(String, int, long, int, Epoch)] that falls back to the sealed tier below the ring tail (#2201 C-16, I-09):
@@ -1440,7 +1441,18 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                                                                           events))
                         .map(events -> new EpochRead(events, epoch))
                         .fold(cause -> belowTheRing(cause, streamName, partition, fromOffset, maxEvents, epoch),
-                              Promise::success);
+                              Promise::success)
+                        .mapError(cause -> answeredUnder(cause, epoch));
+    }
+
+    /// The ONE site that attaches the admitted owner epoch to an expiry (r2b): every `CursorExpired` a consumer read can raise
+    /// (the ring's below-tail answer, its removal ledger, the WAL's sealed prefix, the sealed tier's) is produced below
+    /// this call, which runs after admission produced `epoch`, so the consumer's new position and its lineage arrive in
+    /// the one answer, as a delivered read's do. Any other failure passes unchanged.
+    private static Cause answeredUnder(Cause cause, Epoch epoch) {
+        return cause instanceof StreamError.CursorExpired expired
+               ? expired.withOwnerEpoch(epoch)
+               : cause;
     }
 
     private Promise<EpochRead> belowTheRing(Cause cause,

@@ -29,6 +29,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarning;
@@ -204,6 +205,61 @@ class ConsumerBehindTheRingComponentTest {
         } finally {
             detach.run();
         }
+    }
+
+    /// r2b: the expiry that moves a consumer past reclaimed offsets carries the owner epoch the read was ADMITTED under, so the
+    /// consumer's new position and its lineage arrive together. The owner's record names E2 as the committed epoch; a consumer
+    /// of E1 below E2's start is admitted and the expiry comes back stamped E2, on the local read and across the forward.
+    @Test
+    void expiryOfAReclaimedRange_carriesTheAdmittedOwnerEpoch_locally_andAcrossTheForward() {
+        reclaimBelowTen();
+        manager.ownerLease(OwnerLease.TEST_VALID);
+        manager.ownershipRecords((_, _) -> Option.some(record(List.of(EpochStart.epochStart(E1, 0L, Option.none()), EpochStart.epochStart(E2, 25L, Option.none())))));
+        var local = StreamReadRouter.localOnly(manager);
+        var assignee = assigneeOf(manager);
+
+        try {
+            var localExpiry = local.readValidated(STREAM, PARTITION, 3L, 5, E1).await();
+            var forwardedExpiry = assignee.readValidated(STREAM, PARTITION, 3L, 5, E1).await();
+
+            assertExpiredUnder(localExpiry, E2);
+            assertExpiredUnder(forwardedExpiry, E2);
+        } finally {
+            assigneeManager.get().close();
+        }
+    }
+
+    /// r2b: no committed ownership record, nothing to admit under: the expiry carries no lineage (ZERO), locally and across the
+    /// forward, and the consumer reads it as an unknown lineage.
+    @Test
+    void expiryOfAReclaimedRange_withNoOwnershipRecord_carriesNoLineage() {
+        reclaimBelowTen();
+        manager.ownerLease(OwnerLease.TEST_VALID);
+        manager.ownershipRecords((_, _) -> Option.none());
+        var local = StreamReadRouter.localOnly(manager);
+        var assignee = assigneeOf(manager);
+
+        try {
+            assertExpiredUnder(local.readValidated(STREAM, PARTITION, 3L, 5, Epoch.ZERO).await(), Epoch.ZERO);
+            assertExpiredUnder(assignee.readValidated(STREAM, PARTITION, 3L, 5, Epoch.ZERO).await(), Epoch.ZERO);
+        } finally {
+            assigneeManager.get().close();
+        }
+    }
+
+    private void reclaimBelowTen() {
+        tier.seal(STREAM, PARTITION, 0, 9);
+        tier.seal(STREAM, PARTITION, 10, 19);
+        tier.reclaim(STREAM, PARTITION, 0);
+    }
+
+    private static void assertExpiredUnder(Result<StreamPartitionManager.EpochRead> read, Epoch expected) {
+        assertThat(read.isFailure()).as("the read below the reclaimed range is refused, got %s", read).isTrue();
+        read.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(StreamError.CursorExpired.class,
+                                                                         expired -> {
+                                                                             assertThat(expired.tailOffset()).as("moved to the earliest retained offset").isEqualTo(10L);
+                                                                             assertThat(expired.ownerEpoch()).as("the epoch the read was admitted under").isEqualTo(expected);
+                                                                         }));
     }
 
     /// B5 on the tier path: a copy that is not the owner and has not been compared with its owner holds back what it has at

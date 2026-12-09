@@ -162,12 +162,15 @@ class ConsumerBehindTheRingTest {
     }
 
     /// An epoch rewind below the offset an expiry moved the cursor to, before any read from it, ends the episode as moved: the
-    /// read that later succeeds is from the rewound offset, not from the one the expiry moved to.
+    /// read that later succeeds is from the rewound offset, not from the one the expiry moved to. The expiry is answered under E1
+    /// (r2b: the position and its lineage arrive together), so the read at 7 carries E1 and E2's start at 3, after E1, is below it.
     @Test
     void rewindBeforeAReadFromTheExpiredCursor_endsTheEpisodeAsMoved() throws InterruptedException {
         start((from, epoch) -> switch (from.intValue()) {
-            case 0 -> new StreamError.CursorExpired(0L, 7L).<StreamPartitionManager.EpochRead> promise();
-            case 7 -> new StreamError.EpochDiverged(E2, 3L, StreamError.EpochDiverged.NO_PROVEN_LOSS).<StreamPartitionManager.EpochRead> promise();
+            case 0 -> new StreamError.CursorExpired(0L, 7L).withOwnerEpoch(E1).<StreamPartitionManager.EpochRead> promise();
+            case 7 -> epoch.equals(E1)
+                      ? new StreamError.EpochDiverged(E2, 3L, StreamError.EpochDiverged.NO_PROVEN_LOSS).<StreamPartitionManager.EpochRead> promise()
+                      : ring(List.of(), epoch);
             case 3 -> tier(events(3, 3), E2);
             default -> ring(List.of(), epoch);
         });
@@ -226,21 +229,22 @@ class ConsumerBehindTheRingTest {
         return warningsOf(STREAM_CONSUMER_CURSOR_EXPIRED).getFirst().subject().replaceAll("@\\d+$", "") + "@" + offset;
     }
 
-    /// NT-07: a divergence rewinds and never resets; an expiry after the rewind resets from the REWOUND cursor and leaves the
-    /// owner epoch the rewind adopted in place (the read at the new position still carries E2).
+    /// NT-07: a divergence rewinds and never resets; an expiry after the rewind resets from the REWOUND cursor, answered under
+    /// the owner epoch the rewind adopted (r2b: the answer that moves the position carries its lineage), so the read at the new
+    /// position still carries E2.
     @Test
     void epochDivergence_rewindsWithoutAReset_andALaterExpiryKeepsTheRewoundEpoch() throws InterruptedException {
         var epochAtFour = new java.util.concurrent.atomic.AtomicReference<Epoch>();
 
         start((from, epoch) -> {
-            if (from == 0L && epoch.equals(Epoch.ZERO)) {
+            if (NewGroupFirstRead.isServed(from, epoch)) {
                 return ring(events(0, 2), E1);
             }
             if (from == 3L && epoch.equals(E1)) {
                 return new StreamError.EpochDiverged(E2, 1L, StreamError.EpochDiverged.NO_PROVEN_LOSS).promise();
             }
             if (from == 1L && epoch.equals(E2)) {
-                return new StreamError.CursorExpired(1L, 4L).promise();
+                return new StreamError.CursorExpired(1L, 4L).withOwnerEpoch(E2).promise();
             }
             if (from == 4L) {
                 epochAtFour.set(epoch);
@@ -259,7 +263,7 @@ class ConsumerBehindTheRingTest {
     }
 
     /// NT-07, the interleaving itself: an expiry for the offset a read was issued at, handled after a rewind moved the
-    /// cursor, must not move it, and no reset ever touches the rewind epoch or the owner epoch.
+    /// cursor, must not move it, and no reset touches the rewind epoch; the owner epoch changes only to the one the answer carries.
     @Test
     void resetForward_afterARewindMovedTheCursor_isRefused_andNeverTouchesTheEpochs() {
         var state = ConsumerRuntimeState.ConsumerState.consumerState(ConsumerConfig.consumerConfig(GROUP),
@@ -269,12 +273,12 @@ class ConsumerBehindTheRingTest {
 
         state.rewindTo(3L, E2);
 
-        assertThat(state.resetForward(10L, 20L)).as("the expiry was for the pre-rewind cursor").isFalse();
+        assertThat(state.resetForward(10L, 20L, E2)).as("the expiry was for the pre-rewind cursor").isFalse();
         assertThat(state.cursor()).isEqualTo(3L);
-        assertThat(state.resetForward(3L, 3L)).as("never a reset that does not move forward").isFalse();
-        assertThat(state.resetForward(3L, 20L)).isTrue();
+        assertThat(state.resetForward(3L, 3L, E2)).as("never a reset that does not move forward").isFalse();
+        assertThat(state.resetForward(3L, 20L, E2)).isTrue();
         assertThat(state.cursor()).isEqualTo(20L);
-        assertThat(state.resetForward(3L, 25L)).as("one reset per expiry").isFalse();
+        assertThat(state.resetForward(3L, 25L, E2)).as("one reset per expiry").isFalse();
         assertThat(state.epoch()).as("no rewind epoch is minted").isEqualTo(RewindEpoch.NONE);
         assertThat(state.storedOwnerEpoch()).isEqualTo(E2);
     }
@@ -320,7 +324,7 @@ class ConsumerBehindTheRingTest {
     @Test
     void rewindOffAHole_endsTheHoleEpisodeAsMoved() throws InterruptedException {
         start((from, epoch) -> switch (from.intValue()) {
-            case 0 -> epoch.equals(Epoch.ZERO)
+            case 0 -> NewGroupFirstRead.isServed(from, epoch)
                       ? ring(events(0, 4), E1)
                       : ring(List.of(), epoch);
             case 5 -> reads(5L) <= 2
