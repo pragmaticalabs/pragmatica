@@ -2,11 +2,12 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-
 package org.pragmatica.aether.http;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
+import java.io.ByteArrayInputStream;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
 import org.pragmatica.aether.update.DeploymentManager;
@@ -15,12 +16,12 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.CertificateBundle;
 
-import java.io.ByteArrayInputStream;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3952, the opposite order to `AppHttpServerRotationRaceTest#rotate_overtakenByStop_isReportedDiscardedAndClosesTheRotatedListener`:
 /// the stop lands AFTER the rotation resolved. The product's contract in this order is "applied": the rotation succeeded and
@@ -38,23 +39,22 @@ class AppHttpServerRotationStopOrderTest {
         var server = appHttpServer(port);
         var rotated = TlsProbe.validBundle("rotation-order-node");
 
-        TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()), "app TLS listener");
+        TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()),
+                                "app TLS listener");
         var outcome = server.rotateCertificate(rotated).await(timeSpan(60).seconds());
 
         assertThat(outcome.isSuccess()).as("a rotation that finished before the stop is applied").isTrue();
         assertThat(TlsProbe.httpsStatus(port)).as("the rotated listener serves until the stop").isPositive();
-
         server.stop().await(timeSpan(30).seconds());
-
-        assertThat(TlsProbe.eventually(() -> !servesCertificate(port, rotated), CLOSE_BUDGET_MS))
-            .as("after stop(), the listener the rotation bound is closed").isTrue();
+        assertThat(TlsProbe.eventually(() -> !servesCertificate(port, rotated),
+                                       CLOSE_BUDGET_MS)).as("after stop(), the listener the rotation bound is closed")
+                  .isTrue();
     }
 
     /// Same predicate as `AppHttpServerRotationRaceTest`: true only while the SUBJECT's rotated listener answers.
     private static boolean servesCertificate(int port, CertificateBundle bundle) {
         try {
-            var expected = (X509Certificate) CertificateFactory.getInstance("X.509")
-                                                               .generateCertificate(new ByteArrayInputStream(bundle.certificatePem()));
+            var expected = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(bundle.certificatePem()));
 
             return TlsProbe.sameCertificate(expected, TlsProbe.presentedCertificate(port));
         } catch (Exception notTheSubject) {

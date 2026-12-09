@@ -2,11 +2,15 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-
 package org.pragmatica.aether.http;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
+import java.io.ByteArrayInputStream;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
 import org.pragmatica.aether.update.DeploymentManager;
@@ -19,15 +23,12 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.security.CertificateBundle;
 import org.pragmatica.net.tcp.TlsConfig;
 
-import java.io.ByteArrayInputStream;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #2418, through the real adapter: a certificate rotation that is overtaken by a quorum drop or by a stop must not leave
 /// the listeners it bound alive. The rotation re-binds the CONFIGURED port, so a fixed port tells the new listener apart
@@ -54,8 +55,8 @@ class AppHttpServerRotationRaceTest {
 
         ((AppHttpServerAdapter) server).beforeRotationReportForTest(() -> quorumDropInsideTheRotation(server, gateRan));
         try {
-            TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()), "app TLS listener");
-
+            TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()),
+                                    "app TLS listener");
             var outcome = server.rotateCertificate(rotated).await(timeSpan(60).seconds());
 
             assertThat(gateRan.get()).as("the quorum drop must have landed mid-rotation").isTrue();
@@ -65,8 +66,9 @@ class AppHttpServerRotationRaceTest {
             server.stop().await(timeSpan(30).seconds());
         }
 
-        assertThat(TlsProbe.eventually(() -> !servesCertificate(port, rotated), CLOSE_BUDGET_MS))
-            .as("after stop(), the listener the rotation bound is closed").isTrue();
+        assertThat(TlsProbe.eventually(() -> !servesCertificate(port, rotated),
+                                       CLOSE_BUDGET_MS)).as("after stop(), the listener the rotation bound is closed")
+                  .isTrue();
     }
 
     @Test
@@ -78,17 +80,18 @@ class AppHttpServerRotationRaceTest {
         var stopAtGate = new AtomicReference<Promise<Unit>>();
 
         ((AppHttpServerAdapter) server).beforeRotationReportForTest(() -> stopAtGate.set(server.stop()));
-        TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()), "app TLS listener");
-
+        TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()),
+                                "app TLS listener");
         var outcome = server.rotateCertificate(rotated).await(timeSpan(60).seconds());
 
         assertThat(stopAtGate.get()).as("the stop must have landed mid-rotation").isNotNull();
         assertThat(stopAtGate.get().await(timeSpan(30).seconds()).isSuccess()).as("the stop itself succeeds").isTrue();
-        assertThat(outcome.isFailure()).as("a rotation whose new listeners were closed is not reported as applied").isTrue();
+        assertThat(outcome.isFailure()).as("a rotation whose new listeners were closed is not reported as applied")
+                  .isTrue();
         outcome.onFailure(cause -> assertThat(cause).isSameAs(AppHttpRotationError.General.ROTATION_DISCARDED));
-
-        assertThat(TlsProbe.eventually(() -> !servesCertificate(port, rotated), CLOSE_BUDGET_MS))
-            .as("the listener the rotation bound after stop() is closed").isTrue();
+        assertThat(TlsProbe.eventually(() -> !servesCertificate(port, rotated),
+                                       CLOSE_BUDGET_MS)).as("the listener the rotation bound after stop() is closed")
+                  .isTrue();
     }
 
     /// The verdict of a rotation is the outcome of ITS report. A stop lands before the report (the pair is closed by the
@@ -107,8 +110,8 @@ class AppHttpServerRotationRaceTest {
         adapter.beforeRotationReportForTest(() -> stopAtGate.set(server.stop()));
         adapter.afterRotationReportForTest(() -> restartOnceTheRotatedListenerIsClosed(server, port, rotated, restarted));
         try {
-            TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()), "app TLS listener");
-
+            TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()),
+                                    "app TLS listener");
             var outcome = server.rotateCertificate(rotated).await(timeSpan(60).seconds());
 
             assertThat(stopAtGate.get()).as("the stop must have landed before the report").isNotNull();
@@ -140,9 +143,11 @@ class AppHttpServerRotationRaceTest {
         try {
             TlsProbe.eventually(() -> !servesCertificate(port, rotated), CLOSE_BUDGET_MS);
 
-            return server.start().await(timeSpan(30).seconds());
+            return server.start()
+                         .await(timeSpan(30).seconds());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+
             throw new IllegalStateException("interrupted while waiting for the rotated listener to close", e);
         }
     }
@@ -152,8 +157,7 @@ class AppHttpServerRotationRaceTest {
     /// no such process can present this certificate, so a rival cannot turn the "closed" verdict red.
     private static boolean servesCertificate(int port, CertificateBundle bundle) {
         try {
-            var expected = (X509Certificate) CertificateFactory.getInstance("X.509")
-                                                               .generateCertificate(new ByteArrayInputStream(bundle.certificatePem()));
+            var expected = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(bundle.certificatePem()));
 
             return TlsProbe.sameCertificate(expected, TlsProbe.presentedCertificate(port));
         } catch (Exception notTheSubject) {

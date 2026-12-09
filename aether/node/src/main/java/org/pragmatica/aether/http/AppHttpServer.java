@@ -379,10 +379,12 @@ class AppHttpServerAdapter implements AppHttpServer {
     /// sub-millisecond in production, which is why the race is only reachable deterministically from
     /// here. No-op unless a test installs a hook.
     private volatile Runnable beforePublish = () -> {};
+
     /// #3952 test seam: runs after a rotation bound its new listeners and before it reports them to the FSM, so a test
     /// can land `stop()` (or a quorum drop) in that window by program order instead of by a timing guess. No-op unless
     /// a test installs a hook.
     private volatile Runnable beforeRotationReport = () -> {};
+
     /// #3952 test seam: runs after the rotation report was dispatched and before its verdict is read, so a test can
     /// land a stop and a restart in the window between the two. No-op unless a test installs a hook.
     private volatile Runnable afterRotationReport = () -> {};
