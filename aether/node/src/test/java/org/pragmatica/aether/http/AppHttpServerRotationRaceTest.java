@@ -6,7 +6,8 @@ package org.pragmatica.aether.http;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.net.ServerSocket;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.concurrent.CompletableFuture;
@@ -142,7 +143,7 @@ class AppHttpServerRotationRaceTest {
 
     private static Result<Unit> restartAfterClose(AppHttpServer server, int port, CertificateBundle rotated) {
         try {
-            TlsProbe.eventually(() -> portIsFree(port), CLOSE_BUDGET_MS);
+            TlsProbe.eventually(() -> nothingListens(port), CLOSE_BUDGET_MS);
 
             return server.start()
                          .await(timeSpan(30).seconds());
@@ -153,13 +154,16 @@ class AppHttpServerRotationRaceTest {
         }
     }
 
-    /// The restart binds the same port, so it waits for the port itself to be released: a refused handshake only says the
-    /// listener stopped answering, not that its socket is gone.
-    private static boolean portIsFree(int port) {
-        try (var socket = new ServerSocket(port)) {
-            return socket.isBound();
-        } catch (IOException taken) {
+    /// The restart binds the same port, so it waits until nothing listens on it: a refused TLS handshake only says the
+    /// listener stopped answering (it can be mid-close), a refused TCP connect says its socket is gone. A connect is not a
+    /// bind, so the port-bind gate does not apply.
+    private static boolean nothingListens(int port) {
+        try (var socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
+
             return false;
+        } catch (IOException refused) {
+            return true;
         }
     }
 
