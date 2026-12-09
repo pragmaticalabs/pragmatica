@@ -111,10 +111,11 @@ class ResetForwardLineageTest {
         assertThat(delivered).as("re-read from the lowest kept start (reads %s)", reads).contains(3L, 4L);
     }
 
-    /// The same order across a mixed-version wire: an expiry from an owner that predates the carried epoch is a refusal whose
-    /// epoch slots are both ZERO. It decodes to the same unknown-lineage expiry and is handled identically.
+    /// An expiry refusal whose epoch slots are both ZERO (what a node that predates the carried epoch sends) decodes to an expiry
+    /// with no lineage, and nothing else is claimed: pre-GA there is no mixed-version support for this wire change, so no test
+    /// here says what a consumer does against such an owner.
     @Test
-    void oldFormatForwardedExpiry_decodesAsNoLineage_andMayReReadFromTheLowestKeptStart() {
+    void oldFormatForwardedExpiry_decodesAsAnExpiryWithNoLineage() {
         var oldFormat = new ReadRefusal(ReadRefusal.Kind.CURSOR_EXPIRED,
                                         "",
                                         0,
@@ -127,12 +128,12 @@ class ResetForwardLineageTest {
                                         Epoch.ZERO,
                                         Epoch.ZERO);
 
-        consume((from, sent) -> from == 0L
-                                ? oldFormat.toCause("")
-                                           .promise()
-                                : unknownLineageScript(from, sent));
-        keepWaking(() -> delivered.contains(3L));
-        assertThat(delivered).as("re-read from the lowest kept start (reads %s)", reads).contains(3L, 4L);
+        assertThat(oldFormat.toCause("")).isInstanceOfSatisfying(StreamError.CursorExpired.class,
+                                                                 expired -> {
+                                                                     assertThat(expired.requestedOffset()).isEqualTo(0L);
+                                                                     assertThat(expired.tailOffset()).isEqualTo(7L);
+                                                                     assertThat(expired.ownerEpoch()).isEqualTo(Epoch.ZERO);
+                                                                 });
     }
 
     private Promise<StreamPartitionManager.EpochRead> unknownLineageScript(long from, Epoch sent) {
