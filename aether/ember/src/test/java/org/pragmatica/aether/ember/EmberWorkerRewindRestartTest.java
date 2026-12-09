@@ -125,7 +125,9 @@ class EmberWorkerRewindRestartTest {
         assertThat(ReplicaFilter.replicaFilter().excludes(cursorKey)).as("premise, structural: the replica filter every worker store is built with (AetherNode, ReplicaFeedAssembly) excludes the checkpoint family, so the worker never holds a checkpoint and the epoch can only come through the consensus read")
                                                                     .isTrue();
         var token = assignment(assignmentKey).unwrap().token();
-        var written = leader().<Object> apply(List.of(ClusterCursorStore.checkpointCommand(cursorKey, 0L, token, REWOUND)))
+        // The owner epoch of the partition's committed ownership record: the epoch a worker's read is admitted under, which the production commit stamps.
+        var ownerEpoch = StreamTripwireSupport.awaitFullIsr(cluster, ENGINE_KEY, WAIT_BOUND_MS).ownerEpoch();
+        var written = leader().<Object> apply(List.of(ClusterCursorStore.checkpointCommand(cursorKey, 0L, token, REWOUND, ownerEpoch)))
                               .await(COMMIT_BOUND);
 
         assertThat(written.isSuccess()).as("the rewind checkpoint is applied: %s", written).isTrue();
