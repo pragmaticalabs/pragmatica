@@ -55,6 +55,8 @@ class ReadServingExpiryEpochTest {
                    .onFailure(cause -> fail("publish: " + cause.message()));
         }
         assertThat(manager.partitionBuffer(STREAM, 0).map(OffHeapRingBuffer::tailOffset).or(-1L)).as("control: ring tail").isEqualTo(20L);
+        assertThat(manager.partitionBuffer(STREAM, 0).map(OffHeapRingBuffer::visibleOffset).or(-1L)).as("control: the whole ring is visible").isEqualTo(29L);
+        assertThat(manager.partitionBuffer(STREAM, 0).map(ring -> ring.read(3L, 5).isFailure()).or(false)).as("control: the ring itself refuses a read below its tail").isTrue();
     }
 
     @AfterEach
