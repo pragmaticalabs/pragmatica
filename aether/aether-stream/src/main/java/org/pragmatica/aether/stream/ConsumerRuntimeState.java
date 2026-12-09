@@ -1194,7 +1194,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
                                                 state.cursor(),
                                                 fence.epoch(),
                                                 state.epoch(),
-                                                state.ownerEpoch()));
+                                                state.storedOwnerEpoch()));
     }
 
     /// #654 round 2 / #1239: `commit(...)` settled successfully but its cluster checkpoint did not land —
@@ -1639,7 +1639,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
                                key.partition(),
                                state.cursor(),
                                MAX_POLL_BATCH,
-                               state.ownerEpoch())
+                               state.readEpoch())
                      .fold(result -> lifted(() -> result.fold(cause -> pollFailed(key, state, cause),
                                                               read -> pollSucceeded(key, state, read))));
     }
@@ -2520,9 +2520,12 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         private volatile InFlightAdvance inFlightAdvanceRef = InFlightAdvance.NONE;
         /// #1333: the rewind epoch the cursor was fetched under; every commit of this consumer carries it.
         private volatile RewindEpoch epoch = RewindEpoch.NONE;
-        /// #1873 (KIP-320): the OWNER epoch this consumer last read under. Zero before the first read; every read carries it
-        /// and the serving owner checks the cursor against it.
+        /// #1873 (KIP-320): the OWNER epoch this consumer last read under, as it is checkpointed: ZERO before the first read
+        /// and for a cursor that recorded none ("lineage unknown", never a claim to read under; see [#readEpoch]).
         private volatile Epoch ownerEpoch = Epoch.ZERO;
+        /// Set by [#resumeAt]: the position came from a fetched cursor, so a ZERO [#ownerEpoch] is a lineage that was never
+        /// recorded, not a consumer that has read nothing.
+        private volatile boolean positionedFromCursor = false;
         /// #1333: resumed under a rewound epoch and not yet checkpointed at the head — armed by
         /// [#resumeAt], consumed once by [ConsumerRuntimeState#commitRewoundCatchUp].
         private final AtomicBoolean rewoundCatchUp = new AtomicBoolean(false);
@@ -2626,8 +2629,22 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
             return cursor.get();
         }
 
-        Epoch ownerEpoch() {
+        /// The owner epoch as it is checkpointed: ZERO stays ZERO, the one stored meaning of "lineage unknown". Never the
+        /// epoch of a read; a read takes [#readEpoch].
+        Epoch storedOwnerEpoch() {
             return ownerEpoch;
+        }
+
+        /// A ZERO owner epoch never becomes a consumer's read epoch (A-06, owner ruling Q2 (a)). The owner admits a ZERO consumer
+        /// epoch unchecked, so a position resumed from a cursor that recorded no owner epoch (a rebuild's rewind record, a legacy
+        /// or offset-only cursor) reads as [EpochValidation#UNKNOWN_LINEAGE]: the owner judges it as older than every kept start
+        /// and sends the group back to the lowest one, so the records a later lineage assigned below the cursor are delivered.
+        /// A consumer never positioned from a cursor has no position to doubt and reads as it always did. THE enforcer; the
+        /// only epoch a read carries.
+        Epoch readEpoch() {
+            return positionedFromCursor && ownerEpoch.equals(Epoch.ZERO)
+                   ? EpochValidation.UNKNOWN_LINEAGE
+                   : ownerEpoch;
         }
 
         /// A zero epoch is "the reader reported none" and changes nothing.
@@ -2755,6 +2772,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         void resumeAt(Cursor fetched) {
             epoch = fetched.epoch();
             ownerEpoch = fetched.ownerEpoch();
+            positionedFromCursor = true;
             rewoundCatchUp.set(!fetched.epoch().isNone());
             advanceCursor(fetched.offset());
         }

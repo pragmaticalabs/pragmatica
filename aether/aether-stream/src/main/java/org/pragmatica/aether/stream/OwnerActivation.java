@@ -85,7 +85,8 @@ import org.slf4j.LoggerFactory;
 ///     (`StreamPartitionManager#repairDivergence`); re-injecting them (follow-up tooling) assigns new offsets, so consumers may see
 ///     duplicates or reordering;
 ///   - with ephemeral storage there is nothing to retain, and the escape changes nothing there except availability;
-///   - `confirmation_factor` 1 acknowledges at the owner alone and keeps its documented loss window.
+///   - `confirmation_factor` 1 acknowledges at the owner alone (one copy, no ack-time re-check of lease or ownership) and keeps
+///     its documented loss window; its appends and owner reads still pass this gate.
 /// A candidate outside the in-sync set, a record with no committed set (`isrVersion` 0) and a first owner with no record at all
 /// keep waiting and raise the unreachable-members block ([ActivationBlock.HoldersUnreachable]) as before.
 ///
@@ -136,7 +137,8 @@ import org.slf4j.LoggerFactory;
 ///
 /// Residual (accepted, #1555 decision c): an append admitted on the previous owner in the instant before the
 /// ownership flip reaches it is not seen by this catch-up, whose probe is a snapshot. At `confirmation_factor` 1 the
-/// acknowledgement is owner-local by definition, so this is part of that documented loss window. At
+/// acknowledgement is owner-local by definition (durability is one copy; the ack skips the lease and the ownership re-check),
+/// so this is part of that documented loss window. At
 /// `confirmation_factor` >= 2 such an append is acknowledged only if the new owner holds it, and only because the new
 /// owner is a member of the ISR the previous owner acknowledges on: the acknowledgement waits for every member of that
 /// ISR (its maximal form, `IsrMonitor`), and a member that has applied the newer record refuses the older owner epoch.
@@ -874,6 +876,11 @@ public final class OwnerActivation {
     /// started (a lapse must not send consensus rounds and probes at the quorum whose slowness caused it) and `activated` is left
     /// as it was, so the next renewal restores admission without a re-gate. An ADMISSION check, not a read-freshness guarantee: a
     /// read admitted under a valid lease may be served after the lease lapsed.
+    ///
+    /// Confirmation factor 1 keeps the activation gate for appends and owner reads alike: the node must be activated for exactly
+    /// the ownership its applied record names, or the action is refused. It skips the node lease only, so nothing bounds by
+    /// time how long a partitioned deposed owner stays activated: it loses the activation on a PASSIVE quorum notification
+    /// ([#onQuorumStateChange]) or when it applies the new record.
     public Result<Unit> admit(String stream, int partition) {
         if (leaseLapsed(stream)) {
             return new StreamError.OwnerLeaseLapsed(stream, partition).result();

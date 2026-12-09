@@ -25,6 +25,13 @@ import org.pragmatica.lang.Result;
 /// Pure: the committed epoch and its recorded starts in, the verdict out. The single check site is
 /// `StreamPartitionManager#readServing`, which serves both the forwarded and the colocated read.
 public final class EpochValidation {
+    /// The read epoch of a consumer positioned from a cursor that recorded no owner epoch ("lineage unknown", stored as
+    /// [Epoch#ZERO]). Not ZERO, so [#admit] judges it instead of admitting it unchecked, and below every epoch an owner can hold:
+    /// incarnation `NO_INCARNATION` is never minted (`Epoch#mintable`), so no ownership record or start carries it. [#resumeBound]
+    /// therefore answers the lowest kept start, exactly as for ZERO. Only a read carries it, never a cursor: the stored meaning
+    /// stays one, [Epoch#ZERO].
+    public static final Epoch UNKNOWN_LINEAGE = Epoch.epoch(Epoch.NO_INCARNATION, 0L, 1L);
+
     private EpochValidation() {}
 
     /// The epoch the consumer adopts when admitted, or the typed reason it may not read.
@@ -102,8 +109,16 @@ public final class EpochValidation {
     /// and lies below its cursor. The new owner began assigning there, so the offsets the consumer read from it on are not in the
     /// new lineage. Judged on the start that supersedes the consumer's epoch, not on the oldest one: a folded oldest start proves
     /// nothing for a consumer that began after the epoch it folded from, while a later exact start still does. Offsets increase
-    /// along the list, so the first match is the lowest.
+    /// along the list, so the first match is the lowest. An [#UNKNOWN_LINEAGE] consumer proves nothing: the group may re-read
+    /// records that were never lost.
     private static long provenLossFrom(List<EpochStart> starts, Epoch consumerEpoch, long cursor) {
+        return consumerEpoch.equals(UNKNOWN_LINEAGE)
+               ? StreamError.EpochDiverged.NO_PROVEN_LOSS
+               : provenLossAfter(starts, consumerEpoch, cursor);
+    }
+
+    /// The scan of [#provenLossFrom] for a consumer whose epoch is known.
+    private static long provenLossAfter(List<EpochStart> starts, Epoch consumerEpoch, long cursor) {
         return starts.stream()
                      .filter(start -> start.provesAfter(consumerEpoch) && start.startOffset() < cursor)
                      .findFirst()

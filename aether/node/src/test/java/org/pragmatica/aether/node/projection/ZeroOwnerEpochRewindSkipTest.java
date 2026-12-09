@@ -42,7 +42,6 @@ import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -68,7 +67,6 @@ class ZeroOwnerEpochRewindSkipTest {
     private static final Epoch ASSIGNMENT_EPOCH = Epoch.epoch(0L, 1L, 1L);
     private static final Epoch E1 = Epoch.epoch(1L, 1L, 1L);
     private static final RewindToken TOKEN = new RewindToken(1L, 1L, 1L);
-    private static final String ENABLE = " -- lane B: the fix makes the @Disabled sibling pass; enable it, delete this tripwire";
 
     private StreamPartitionManager owner;
     private StreamPartitionManager wakeChannel;
@@ -102,22 +100,15 @@ class ZeroOwnerEpochRewindSkipTest {
         wakeChannel.close();
     }
 
-    @Test
-    void tripwire_rebuildRewind_resumesWithAZeroOwnerEpoch_andSkipsTheOffsetsE2Assigned() {
-        rewindThenResume(false);
-
-        assertThat(rewindRecord.map(StreamCursorCheckpointValue::ownerEpoch).or(E1))
-            .as("control: the rewind record the rebuild committed carries the owner epoch ZERO (AetherValue.rewindRecord)" + ENABLE)
-            .isEqualTo(Epoch.ZERO);
-        assertThat(delivered.getFirst()).as("A-06 today: the group resumes at the rewind offset and offsets 3 and 4 are skipped" + ENABLE)
-                                        .isEqualTo("5:r-5");
-    }
-
-    @Disabled("lane B: a ZERO owner epoch must never be a consumer's read epoch (A-06, owner ruling Q2 (a)); enable with the fix")
+    /// The fixture precondition is pinned in the same test: the rewind record the rebuild committed carries the owner epoch ZERO
+    /// (`AetherValue.rewindRecord`), so the group resumes from a ZERO cursor and the red comes from it, not from the fixture.
     @Test
     void rebuildRewind_doesNotSkipTheOffsetsE2Assigned() {
         rewindThenResume(true);
 
+        assertThat(rewindRecord.map(StreamCursorCheckpointValue::ownerEpoch).or(E1))
+            .as("precondition: the rewind record the rebuild committed carries the owner epoch ZERO (AetherValue.rewindRecord)")
+            .isEqualTo(Epoch.ZERO);
         assertThat(delivered).as("no skip: offsets 3 and 4, assigned by E2 below the rewind offset, are delivered")
                              .contains("3:r-3", "4:r-4");
     }

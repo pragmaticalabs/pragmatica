@@ -3541,10 +3541,14 @@ public final class StreamPartitionManager implements AutoCloseable {
         return holds;
     }
 
-    /// Whether this node may act on the owner path of `(streamName, partition)` now: the lease is read FIRST (it reads the
-    /// clock), then the applied record must name this node (present, no remote committed owner) and the node must be activated
-    /// for it. Confirmation factor 1 and a manager with both the lease and the ownership-record seams unwired keep the pre-lease
-    /// owner rule; a half-wired manager fails closed (an unwired lease is never valid, an unwired record source holds none).
+    /// Whether the owner's VISIBLE advance may run now: the lease is read FIRST (it reads the clock), then the applied record
+    /// must name this node (present, no remote committed owner) and the node must be activated for it. Confirmation factor 1
+    /// bypasses this role check (so does a manager with both the lease and the ownership-record seams unwired): at CF 1 the
+    /// visible advance is not held back by the lease or by the role, which is harmless because `replicatedThrough` answers
+    /// `Long.MAX_VALUE` for no required acks, so the bound is already durable on the owner. Appends and owner reads at CF 1 are
+    /// NOT ungated: they pass the activation gate in [OwnerActivation#admit] (`admitOwnerWrite`, `ownerRoleGate`), which at CF 1
+    /// skips only the node lease. A half-wired manager fails closed (an unwired lease is never valid, an unwired record source
+    /// holds none).
     private boolean ownerRoleHolds(String streamName, int partition, int confirmationFactor) {
         return ownerChecksBypassed(confirmationFactor) || ownerLease.valid() && namesThisNodeActivated(streamName,
                                                                                                        partition);
@@ -5331,7 +5335,9 @@ public final class StreamPartitionManager implements AutoCloseable {
                : Promise.resolved(settled(waiter, verdict));
     }
 
-    /// The lease is read BEFORE the ownership (design §2.2: `now` first).
+    /// The ack-time re-check of the lease AND the ownership, the lease read BEFORE the ownership (design §2.2: `now` first).
+    /// Confirmation factor 1 has no re-check: the append was admitted at the activation gate and is acknowledged outright, on
+    /// the owner's single copy.
     private AckVerdict ackVerdict(AckWaiter waiter) {
         return ownerChecksBypassed(confirmationFactorFor(waiter.streamName()))
                ? AckVerdict.ACKNOWLEDGED

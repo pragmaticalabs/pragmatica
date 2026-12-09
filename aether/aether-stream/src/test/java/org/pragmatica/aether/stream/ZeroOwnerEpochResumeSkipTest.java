@@ -23,7 +23,6 @@ import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -38,22 +37,23 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 ///
 /// Fixture: the owner's ring holds r-0..r-7 and its committed record says E1 began at 0 and E2 (the restarted owner) at 3, so
 /// offsets 3.. are E2's. The group's cursor is at 5. Under E1 the owner answers the divergence and the group re-reads from 3
-/// (the control). Under ZERO the group is admitted and reads from 5: offsets 3 and 4 of E2 are never delivered.
+/// (the control). A ZERO cursor epoch is "lineage unknown": it must not be admitted unchecked at 5, which skips offsets 3 and 4 of E2.
 ///
-/// Each scenario has an ENABLED tripwire asserting today's behaviour and a `@Disabled` assertion of the invariant for lane B.
+/// Each scenario asserts the invariant; the control pins that the fixture delivers E2's records when the cursor names its lineage.
 class ZeroOwnerEpochResumeSkipTest {
     private static final String STREAM = "orders";
     private static final int PARTITION = 0;
     private static final NodeId SELF = NodeId.randomNodeId();
     private static final Epoch E1 = Epoch.epoch(1L, 1L, 1L);
+    private static final Epoch E2 = E1.nextCounter();
     private static final RewindEpoch REWIND = RewindEpoch.rewindEpoch(1L, 1L, 1L);
     private static final long CURSOR = 5L;
-    private static final String ENABLE = " -- lane B: the fix makes the @Disabled sibling pass; enable it, delete this tripwire";
 
     private StreamPartitionManager owner;
     private StreamPartitionManager wakeChannel;
     private StreamConsumerRuntime consumer;
     private final List<String> delivered = new CopyOnWriteArrayList<>();
+    private final List<Epoch> sentEpochs = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -82,7 +82,7 @@ class ZeroOwnerEpochResumeSkipTest {
 
     @Test
     void control_cursorUnderE1_isToldWhereE2Began_andReadsFromThere() {
-        consume(fenced(Option.some(ConsumerCursorStore.Cursor.cursor(CURSOR, REWIND, E1))), true);
+        consume(fenced(Option.some(ConsumerCursorStore.Cursor.cursor(CURSOR, REWIND, E1))));
 
         assertThat(delivered.subList(0, 5)).as("control: a cursor that names its lineage re-reads E2's records from the start of E2")
                                            .containsExactly("3:r-3", "4:r-4", "5:r-5", "6:r-6", "7:r-7");
@@ -91,42 +91,44 @@ class ZeroOwnerEpochResumeSkipTest {
     // ---- T2: the rewind cursor (offset, rewind epoch, owner epoch ZERO) -- A-06 steps 3-5 at the runtime level
 
     @Test
-    void tripwire_zeroOwnerEpochCursor_skipsTheOffsetsE2Assigned() {
-        consume(fenced(Option.some(ConsumerCursorStore.Cursor.cursor(CURSOR, REWIND, Epoch.ZERO))), false);
-
-        assertThat(delivered.getFirst()).as("A-06 today: the ZERO cursor is admitted and reads from its offset, offsets 3 and 4 are skipped" + ENABLE)
-                                        .isEqualTo("5:r-5");
-    }
-
-    @Disabled("lane B: a ZERO owner epoch must never be a consumer's read epoch (A-06, owner ruling Q2 (a)); enable with the fix")
-    @Test
     void zeroOwnerEpochCursor_doesNotSkipTheOffsetsE2Assigned() {
-        consume(fenced(Option.some(ConsumerCursorStore.Cursor.cursor(CURSOR, REWIND, Epoch.ZERO))), true);
+        consume(fenced(Option.some(ConsumerCursorStore.Cursor.cursor(CURSOR, REWIND, Epoch.ZERO))));
 
         assertThat(delivered).as("no skip: offsets 3 and 4, assigned by E2 below the cursor, are delivered")
                              .contains("3:r-3", "4:r-4");
+    }
+
+    /// The enforcer's own contract: what a resumed group puts on the wire. A ZERO cursor epoch is sent as [EpochValidation#UNKNOWN_LINEAGE],
+    /// never ZERO, and once the owner has answered the group reads under the owner's epoch.
+    @Test
+    void zeroOwnerEpochCursor_neverPutsZeroOnTheWire_andAdoptsTheOwnersEpochOnceAnswered() {
+        consume(fenced(Option.some(ConsumerCursorStore.Cursor.cursor(CURSOR, REWIND, Epoch.ZERO))));
+
+        assertThat(sentEpochs.getFirst()).as("the first read of a group resumed from a ZERO cursor").isEqualTo(EpochValidation.UNKNOWN_LINEAGE);
+        assertThat(sentEpochs).as("a read of a resumed group never carries ZERO").doesNotContain(Epoch.ZERO);
+        assertThat(sentEpochs.getLast()).as("answered by the owner, the group reads under the owner's epoch").isEqualTo(E2);
+    }
+
+    /// The enforcer's other side: a group that was never positioned from a cursor has no position to doubt, and reads as it always did.
+    @Test
+    void noCursor_readsWithoutAClaim_fromTheStartOfTheLog() {
+        consume(fenced(Option.none()));
+
+        assertThat(sentEpochs.getFirst()).as("no cursor, no lineage to doubt").isEqualTo(Epoch.ZERO);
+        assertThat(delivered.getFirst()).isEqualTo("0:r-0");
     }
 
     // ---- T3: the unfenced resume (Cursor::unrewound, owner epoch ZERO by construction, CRS:772-774)
 
     @Test
-    void tripwire_unfencedResume_skipsTheOffsetsE2Assigned() {
-        consume(unfenced(CURSOR), false);
-
-        assertThat(delivered.getFirst()).as("A-06 today: an unfenced consumer always resumes with a ZERO owner epoch and skips offsets 3 and 4" + ENABLE)
-                                        .isEqualTo("5:r-5");
-    }
-
-    @Disabled("lane B: a ZERO owner epoch must never be a consumer's read epoch (A-06, owner ruling Q2 (a)); enable with the fix")
-    @Test
     void unfencedResume_doesNotSkipTheOffsetsE2Assigned() {
-        consume(unfenced(CURSOR), true);
+        consume(unfenced(CURSOR));
 
         assertThat(delivered).as("no skip: offsets 3 and 4, assigned by E2 below the cursor, are delivered")
                              .contains("3:r-3", "4:r-4");
     }
 
-    private void consume(Consumption consumption, boolean expectFromE2Start) {
+    private void consume(Consumption consumption) {
         consumer = StreamConsumerRuntime.streamConsumerRuntime(wakeChannel,
                                                                DeadLetterHandler.deadLetterHandler(),
                                                                consumption.store(),
@@ -142,7 +144,7 @@ class ZeroOwnerEpochResumeSkipTest {
                                       fence -> consumer.subscribe(STREAM, PARTITION, config, callback, StreamConsumerRuntime.IdlePolicy.REAP_WHEN_IDLE, fence));
 
         result.onFailure(cause -> fail(cause.message()));
-        keepWaking(size -> size >= (expectFromE2Start ? 5 : 3));
+        keepWaking(size -> size >= 5);
     }
 
     record Consumption(ConsumerCursorStore store, Option<ConsumerFence> fence) {}
@@ -181,6 +183,8 @@ class ZeroOwnerEpochResumeSkipTest {
 
             @Override
             public Promise<StreamPartitionManager.EpochRead> readFrom(String stream, int partition, long from, int max, Epoch consumerEpoch) {
+                sentEpochs.add(consumerEpoch);
+
                 return owner.readServing(stream, partition, from, max, consumerEpoch).async();
             }
         };
