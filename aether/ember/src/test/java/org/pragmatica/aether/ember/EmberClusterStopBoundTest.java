@@ -225,6 +225,60 @@ class EmberClusterStopBoundTest {
         assertThat(cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
     }
 
+    /// #3791: killNode resolves successfully only when the node has stopped. A forced kill whose stop outlasts its 1 s bound is
+    /// a node that may still be running, so the result FAILS naming the node and the bound. Red at the tip (the expiry is swallowed);
+    /// lane B flips [#killNode_succeeds_whenTheStopNeverResolves], which pins the old behaviour.
+    @Test
+    @Timeout(40)
+    void killNode_forced_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
+
+        var outcome = cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds());
+
+        assertThat(outcome.isFailure()).as("a stop that outlasted its bound is a node that may still run, got %s", outcome).isTrue();
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(1).seconds().toString()));
+    }
+
+    /// The graceful kill bounds the stop at the node timeout; same invariant, the other bound.
+    @Test
+    @Timeout(40)
+    void killNode_graceful_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
+
+        var outcome = cluster.killNode("sb-1").await(PAST_THE_BOUND);
+
+        assertThat(outcome.isFailure()).as("a stop that outlasted its bound is a node that may still run, got %s", outcome).isTrue();
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
+    }
+
+    /// A stop that FAILS (the sequence could not complete) is a node that did not stop (#3565), so the kill fails too.
+    @Test
+    @Timeout(40)
+    void killNode_fails_whenTheStopFails() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, () -> Causes.cause("stop sequence could not complete").promise());
+
+        var outcome = cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds());
+
+        assertThat(outcome.isFailure()).as("a stop that failed is a node that did not stop, got %s", outcome).isTrue();
+    }
+
+    /// Positive control for the three tests above: a stop that resolves inside its bound still makes the kill succeed.
+    @Test
+    @Timeout(40)
+    void killNode_succeeds_whenTheStopResolvesInsideItsBound() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
+
+        assertThat(cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
+    }
+
     @Test
     @Timeout(40)
     void selfExit_whoseStopExpires_logsAWarningNamingTheNode() {
