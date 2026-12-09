@@ -4,10 +4,12 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.storage.ContentFixture.failureOf;
 import static org.pragmatica.storage.ContentFixture.payload;
@@ -62,6 +64,23 @@ class ContentStoreDeleteAtomicityTest {
         assertThat(fixture.storage.resolveRef(entryRef)).as("entry untouched").isEqualTo(entryBefore);
         assertThat(entryBefore).as("entry existed").isNotEqualTo(none());
         assertThat(fixture.refCountOf(manifest)).as("no manifest credit released").isEqualTo(creditsBefore);
+    }
+
+    /// The real assertion of #1425 for the name-binding record kind, beside the tripwire above that pins today's behaviour.
+    /// Enable it, and delete the tripwire, when delete stops consulting the binding of the entry's name.
+    @Disabled("#1425: delete consults the entry's name binding (LocalCatalog.stat confirmedName, dropNames) and fails on an unreadable one")
+    @Test
+    void delete_ofAnObjectWithAnUnreadableNameBinding_removesTheObject() {
+        var store = fixture.store("alpha");
+        var info = uploaded(store, payload(40, 9));
+        var entryRef = "o/alpha/" + info.ref().id().asString();
+
+        store.bind(ObjectName.objectName("x").unwrap(), info.ref().id(), Precondition.nameFree()).await().unwrap();
+        fixture.storage.swapRef("n/alpha/x", ContentEnvelope.wrap(ContentEnvelope.NAME, new byte[3])).await().unwrap();
+
+        store.delete(info.ref().id()).await().onFailure(cause -> fail("delete failed: " + cause.message()));
+
+        assertThat(fixture.storage.resolveRef(entryRef)).as("entry gone").isEqualTo(none());
     }
 
     /// A store over the fixture's instance whose first read of the manifest block first renames the object (binds `NEW`
