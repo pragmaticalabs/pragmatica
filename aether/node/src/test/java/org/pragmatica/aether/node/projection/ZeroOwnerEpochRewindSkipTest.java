@@ -114,7 +114,7 @@ class ZeroOwnerEpochRewindSkipTest {
     }
 
     private void rewindThenResume(boolean expectFromE2Start) {
-        var assignment = ConsumerAssignmentValue.consumerAssignmentValue(SELF, ASSIGNMENT_EPOCH, 1L, HlcTimestamp.ZERO);
+        var assignment = ConsumerAssignmentValue.consumerAssignmentValue(SELF, ASSIGNMENT_EPOCH, 1L, HlcTimestamp.ZERO, Option.none());
         CommittedAssignments assignments = (_, _, _) -> Option.some(assignment);
         var witness = acceptedWitness();
         var rewind = new NodeReplayCursor(STREAM,
