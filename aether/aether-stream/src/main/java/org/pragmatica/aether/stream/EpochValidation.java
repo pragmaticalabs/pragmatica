@@ -25,8 +25,8 @@ import org.pragmatica.lang.Result;
 /// Pure: the committed epoch and its recorded starts in, the verdict out. The single check site is
 /// `StreamPartitionManager#readServing`, which serves both the forwarded and the colocated read.
 public final class EpochValidation {
-    /// The read epoch of a consumer positioned from a cursor that recorded no owner epoch ("lineage unknown", stored as
-    /// [Epoch#ZERO]). Not ZERO, so [#admit] judges it instead of admitting it unchecked, and below every epoch an owner can hold:
+    /// The read epoch of a consumer whose stored owner epoch is [Epoch#ZERO] ("lineage unknown": a cursor that recorded none, or
+    /// no read answered under an owner epoch yet). Not ZERO, so [#admit] judges it instead of admitting it unchecked, and below every epoch an owner can hold:
     /// incarnation `NO_INCARNATION` is never minted (`Epoch#mintable`), so no ownership record or start carries it. [#resumeBound]
     /// therefore answers the lowest kept start, exactly as for ZERO. Only a read carries it, never a cursor: the stored meaning
     /// stays one, [Epoch#ZERO].
@@ -35,6 +35,11 @@ public final class EpochValidation {
     private EpochValidation() {}
 
     /// The epoch the consumer adopts when admitted, or the typed reason it may not read.
+    ///
+    /// A [Epoch#ZERO] consumer epoch is "the reader makes no lineage claim", admitted at any cursor and answered with the owner's
+    /// epoch: a plain forwarded read and the DLQ inspection send it at any offset and have no lineage to be judged. A CONSUMER never
+    /// sends it: its read epoch is [#UNKNOWN_LINEAGE] while its stored epoch is ZERO (`ConsumerState#readEpoch`, the one place a
+    /// consumer's read epoch is produced), which is judged here.
     public static Result<Epoch> admit(String stream,
                                       int partition,
                                       Epoch ownerEpoch,

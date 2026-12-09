@@ -2520,12 +2520,10 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         private volatile InFlightAdvance inFlightAdvanceRef = InFlightAdvance.NONE;
         /// #1333: the rewind epoch the cursor was fetched under; every commit of this consumer carries it.
         private volatile RewindEpoch epoch = RewindEpoch.NONE;
-        /// #1873 (KIP-320): the OWNER epoch this consumer last read under, as it is checkpointed: ZERO before the first read
-        /// and for a cursor that recorded none ("lineage unknown", never a claim to read under; see [#readEpoch]).
+        /// #1873 (KIP-320): the OWNER epoch this consumer last read under, as it is checkpointed: ZERO until a read has been
+        /// answered under an owner epoch, and for a cursor that recorded none ("lineage unknown", never a claim to read under;
+        /// see [#readEpoch]).
         private volatile Epoch ownerEpoch = Epoch.ZERO;
-        /// Set by [#resumeAt]: the position came from a fetched cursor, so a ZERO [#ownerEpoch] is a lineage that was never
-        /// recorded, not a consumer that has read nothing.
-        private volatile boolean positionedFromCursor = false;
         /// #1333: resumed under a rewound epoch and not yet checkpointed at the head — armed by
         /// [#resumeAt], consumed once by [ConsumerRuntimeState#commitRewoundCatchUp].
         private final AtomicBoolean rewoundCatchUp = new AtomicBoolean(false);
@@ -2635,14 +2633,16 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
             return ownerEpoch;
         }
 
-        /// A ZERO owner epoch never becomes a consumer's read epoch (A-06, owner ruling Q2 (a)). The owner admits a ZERO consumer
-        /// epoch unchecked, so a position resumed from a cursor that recorded no owner epoch (a rebuild's rewind record, a legacy
-        /// or offset-only cursor) reads as [EpochValidation#UNKNOWN_LINEAGE]: the owner judges it as older than every kept start
-        /// and sends the group back to the lowest one, so the records a later lineage assigned below the cursor are delivered.
-        /// A consumer never positioned from a cursor has no position to doubt and reads as it always did. THE enforcer; the
-        /// only epoch a read carries.
+        /// A ZERO owner epoch never becomes a consumer's read epoch (A-06 and F-A1, owner ruling Q2 (a)): the one place a
+        /// consumer's read epoch is produced, so the one place the invariant is enforced. [EpochValidation#admit] answers ZERO
+        /// as "the reader makes no lineage claim" (a plain forwarded read, the DLQ inspection send it at any offset), so a
+        /// consumer whose stored epoch is ZERO reads as [EpochValidation#UNKNOWN_LINEAGE]: judged as older than every kept
+        /// start, sent back to the lowest one when its cursor is above it (it may re-read, it never skips). ZERO is stored for
+        /// a cursor that recorded no owner epoch (a rebuild's rewind record, a legacy or offset-only cursor) AND for a consumer
+        /// whose every read so far was answered with no committed record, positioned from a cursor or not: the lineage of what
+        /// it has read is unknown either way. A new group at offset 0 is never above a bound, so it is admitted as before.
         Epoch readEpoch() {
-            return positionedFromCursor && ownerEpoch.equals(Epoch.ZERO)
+            return ownerEpoch.equals(Epoch.ZERO)
                    ? EpochValidation.UNKNOWN_LINEAGE
                    : ownerEpoch;
         }
@@ -2772,7 +2772,6 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         void resumeAt(Cursor fetched) {
             epoch = fetched.epoch();
             ownerEpoch = fetched.ownerEpoch();
-            positionedFromCursor = true;
             rewoundCatchUp.set(!fetched.epoch().isNone());
             advanceCursor(fetched.offset());
         }
