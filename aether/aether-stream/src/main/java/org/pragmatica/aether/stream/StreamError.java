@@ -137,8 +137,9 @@ public sealed interface StreamError extends Cause {
     /// earliest retained offset it is moved to) belongs to, produced together with that position by the one owner answer
     /// that moves it, as a delivered read's epoch is. It is attached at one site, after admission, by
     /// `StreamPartitionManager` (every producer of this error below it leaves it [Epoch#ZERO]), and it rides `ReadRefusal`'s
-    /// `epochFirst` slot. [Epoch#ZERO] means "no lineage": the owner held no ownership record, or the refusal came from a node
-    /// that predates the slot, and a consumer reads it as an unknown lineage (it may re-read, it never skips).
+    /// `epochFirst` slot. [Epoch#ZERO] means "no lineage": the answering node held no ownership record, so no epoch start was
+    /// judged, and a consumer reads it as an unknown lineage (it may re-read, it never skips). Pre-GA there is no mixed-version
+    /// support for the slot: a refusal from a node that predates it decodes as ZERO, and nothing more is claimed for it.
     record CursorExpired(long requestedOffset,
                          long tailOffset,
                          Reason reason,

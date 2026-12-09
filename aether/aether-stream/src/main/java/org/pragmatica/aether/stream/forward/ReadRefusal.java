@@ -43,8 +43,9 @@ import static org.pragmatica.lang.Option.some;
 ///
 /// `CURSOR_EXPIRED` carries the owner epoch the refused read was admitted under in `epochFirst` (r2b: the consumer's new
 /// position and its lineage are produced together by the one answer that moves it); `epochSecond` stays at its default. A
-/// refusal from a node that predates the slot has `epochFirst` at [Epoch#ZERO], which decodes to an expiry with no lineage
-/// (the consumer reads it as unknown: it may re-read, it never skips). The slot already existed, so the wire format is unchanged.
+/// refusal from a node that predates the slot has `epochFirst` at [Epoch#ZERO], which decodes to an expiry with no lineage.
+/// The slot already existed, so the wire format is unchanged; pre-GA there is no mixed-version support for it, and nothing more
+/// is claimed for such a refusal than that decode.
 ///
 /// `epochDiverged` is not here: it already travels typed in its own response slots.
 @Codec

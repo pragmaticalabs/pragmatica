@@ -1735,8 +1735,8 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// the range, and closed by `stream-consumer-cursor-resumed` once the cursor is re-established (owner ruling 2026-10-28 on
     /// Q11). Not a rewind: no rewind epoch is minted. The new position and its lineage arrive together (r2b): the expiry carries the
     /// owner epoch the refused read was admitted under, and the consumer adopts it in the same step that moves the cursor,
-    /// as a delivered read does; an expiry that carries none (ZERO: no ownership record, or an owner that predates the slot)
-    /// leaves the position with no recorded lineage, which reads as unknown and may re-read, never skip. The move is made only from the
+    /// as a delivered read does; an expiry that carries none (ZERO: the answering node held no ownership record, so no epoch start was
+    /// judged) leaves the position with no recorded lineage, which reads as unknown and may re-read, never skip. The move is made only from the
     /// offset the failed read was issued at, so a rewind or an epoch re-seek that moved the cursor meanwhile wins and the
     /// stale expiry is a failed pass. The new cursor is checkpointed at once (I-10), so a restart or a failover resumes at it
     /// instead of at the reclaimed offset, which would expire and be raised again.
