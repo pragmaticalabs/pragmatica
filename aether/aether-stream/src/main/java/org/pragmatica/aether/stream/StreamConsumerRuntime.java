@@ -224,8 +224,8 @@ public interface StreamConsumerRuntime extends AutoCloseable {
     record ZeroConsumerReadEpoch(String streamName, int partition) implements Cause {
         @Override
         public String message() {
-            return "Consumer read of %s[%d] refused: it carries the ZERO epoch, which means no lineage claim; a consumer reads under its readEpoch"
-                   .formatted(streamName, partition);
+            return "Consumer read of %s[%d] refused: it carries the ZERO epoch, which means no lineage claim; a consumer reads under its readEpoch".formatted(streamName,
+                                                                                                                                                              partition);
         }
     }
 

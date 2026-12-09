@@ -27,9 +27,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
+
 
 /// r2a 3b (s0 cursor-zero-epoch, round 2): a NEW group with no cursor whose start is the ring tail. Offsets 0..19 were reclaimed
 /// (the ring holds 20..29), so its first read from 0 is answered `CursorExpired(20)` and the group starts at 20. Its stored
@@ -56,16 +57,25 @@ class NewGroupAtTailUnknownLineageTest {
         manager = streamPartitionManager();
         manager.createStream(config()).onFailure(cause -> fail(cause.message()));
         manager.ownerLease(OwnerLease.TEST_VALID);
-
-        var committed = StreamPartitionOwnershipValue.streamPartitionOwnershipValue(SELF, E1, 1L, HlcTimestamp.ZERO, List.of(SELF), 1L)
+        var committed = StreamPartitionOwnershipValue.streamPartitionOwnershipValue(SELF,
+                                                                                    E1,
+                                                                                    1L,
+                                                                                    HlcTimestamp.ZERO,
+                                                                                    List.of(SELF),
+                                                                                    1L)
                                                      .withEpochStart(0L);
 
         manager.ownershipRecords((_, _) -> Option.some(committed));
         for (var i = 0; i < 30; i++) {
-            manager.publishLocal(STREAM, PARTITION, new byte[]{(byte) i}, 1_000L + i).onFailure(cause -> fail(cause.message()));
+            manager.publishLocal(STREAM,
+                                 PARTITION,
+                                 new byte[]{(byte) i},
+                                 1_000L + i)
+                   .onFailure(cause -> fail(cause.message()));
         }
+
         assertThat(manager.partitionBuffer(STREAM, PARTITION).map(OffHeapRingBuffer::tailOffset).or(-1L)).as("control: ring tail")
-                                                                                                         .isEqualTo(RING_TAIL);
+                  .isEqualTo(RING_TAIL);
     }
 
     @AfterEach
@@ -80,18 +90,20 @@ class NewGroupAtTailUnknownLineageTest {
         awaitUntil(() -> delivered.contains(29L), "delivered the whole ring");
         manager.publishLocal(STREAM, PARTITION, new byte[]{30}, 2_000L).onFailure(cause -> fail(cause.message()));
         awaitUntil(() -> delivered.contains(30L), "delivered an offset published after the first reads");
-
         var firstAtTail = readOffsets.indexOf(RING_TAIL);
 
-        assertThat(firstAtTail).as("the group reached its start, the ring tail; reads=" + readOffsets).isGreaterThanOrEqualTo(0);
-        assertThat(readOffsets.subList(firstAtTail, readOffsets.size())).as("no read below the start the group began at; reads=" + readOffsets)
-                                                                        .allMatch(offset -> offset >= RING_TAIL);
+        assertThat(firstAtTail).as("the group reached its start, the ring tail; reads=" + readOffsets)
+                  .isGreaterThanOrEqualTo(0);
+        assertThat(readOffsets.subList(firstAtTail,
+                                       readOffsets.size())).as("no read below the start the group began at; reads=" + readOffsets)
+                  .allMatch(offset -> offset >= RING_TAIL);
         assertThat(delivered).as("from its start, each offset once, in order")
-                             .containsExactlyElementsOf(LongStream.rangeClosed(RING_TAIL, 30L).boxed().toList());
+                  .containsExactlyElementsOf(LongStream.rangeClosed(RING_TAIL, 30L).boxed().toList());
         assertThat(sentEpochs).as("a consumer read never carries ZERO").isNotEmpty().doesNotContain(Epoch.ZERO);
-        assertThat(warnings.stream().filter(warning -> warning.code() == OperatorWarningCode.STREAM_CONSUMER_CURSOR_EXPIRED).count())
-            .as("the reclaimed range is reported once, not again by a rewind below the start")
-            .isEqualTo(1L);
+        assertThat(warnings.stream()
+                           .filter(warning -> warning.code() == OperatorWarningCode.STREAM_CONSUMER_CURSOR_EXPIRED)
+                           .count()).as("the reclaimed range is reported once, not again by a rewind below the start")
+                  .isEqualTo(1L);
     }
 
     private void consume() {
@@ -101,15 +113,29 @@ class NewGroupAtTailUnknownLineageTest {
                                                                DeadLetterHandler.deadLetterHandler(),
                                                                new EmptyCursorStore(),
                                                                StreamConsumerRuntime.validatingReader((_, _, _, _) -> Promise.success(List.of()),
-                                                                                                      (stream, partition, from, max, epoch) -> recorded(router, stream, partition, from, max, epoch)));
+                                                                                                      (stream, partition, from, max, epoch) -> recorded(router,
+                                                                                                                                                        stream,
+                                                                                                                                                        partition,
+                                                                                                                                                        from,
+                                                                                                                                                        max,
+                                                                                                                                                        epoch)));
         consumer.operatorWarnings(OperatorWarningSink.handingOffTo(warnings::add));
-        consumer.subscribe(STREAM, PARTITION, ConsumerConfig.consumerConfig(GROUP), (offset, _, _) -> {
-            delivered.add(offset);
-            return Promise.unitPromise();
-        });
+        consumer.subscribe(STREAM,
+                           PARTITION,
+                           ConsumerConfig.consumerConfig(GROUP),
+                           (offset, _, _) -> {
+                               delivered.add(offset);
+
+                               return Promise.unitPromise();
+                           });
     }
 
-    private Promise<StreamPartitionManager.EpochRead> recorded(StreamReadRouter router, String stream, int partition, long from, int max, Epoch epoch) {
+    private Promise<StreamPartitionManager.EpochRead> recorded(StreamReadRouter router,
+                                                               String stream,
+                                                               int partition,
+                                                               long from,
+                                                               int max,
+                                                               Epoch epoch) {
         readOffsets.add(from);
         sentEpochs.add(epoch);
 
@@ -122,13 +148,20 @@ class NewGroupAtTailUnknownLineageTest {
         while (!done.getAsBoolean() && System.currentTimeMillis() < deadline) {
             Thread.onSpinWait();
         }
-        assertThat(done.getAsBoolean()).as("%s within 10 s (delivered %s, reads %s)", what, delivered, readOffsets).isTrue();
+
+        assertThat(done.getAsBoolean()).as("%s within 10 s (delivered %s, reads %s)",
+                                           what,
+                                           delivered,
+                                           readOffsets)
+                  .isTrue();
     }
 
     private static StreamConfig config() {
         return HotWindowFixture.declaredHot(StreamConfig.streamConfig(STREAM,
                                                                       1,
-                                                                      RetentionPolicy.retentionPolicy(10, 1_048_576L, 600_000L),
+                                                                      RetentionPolicy.retentionPolicy(10,
+                                                                                                      1_048_576L,
+                                                                                                      600_000L),
                                                                       "earliest",
                                                                       256 * 1024L),
                                             10,

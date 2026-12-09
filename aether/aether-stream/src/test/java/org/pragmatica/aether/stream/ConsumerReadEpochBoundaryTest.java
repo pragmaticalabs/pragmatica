@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// r2a (s0 cursor-zero-epoch, round 2): the consumer read boundary refuses to send [Epoch#ZERO]. ZERO is the "no lineage claim"
 /// value of a non-consumer reader ([EpochValidation#admit] admits it unchecked), so a consumer site that builds its epoch
 /// elsewhere than `ConsumerState#readEpoch` would silently skip the lineage check; the boundary turns that into a failed read.
@@ -21,6 +22,7 @@ class ConsumerReadEpochBoundaryTest {
     private static final Epoch E1 = Epoch.epoch(1L, 1L, 1L);
 
     private final List<Epoch> reached = new CopyOnWriteArrayList<>();
+
     private final StreamConsumerRuntime.PartitionReader boundary = StreamConsumerRuntime.refusingZeroReadEpoch(recordingReader());
 
     @Test
@@ -40,7 +42,8 @@ class ConsumerReadEpochBoundaryTest {
 
         assertThat(unknown.isSuccess()).isTrue();
         assertThat(known.isSuccess()).isTrue();
-        assertThat(reached).as("both reads reached the reader, in order").containsExactly(EpochValidation.UNKNOWN_LINEAGE, E1);
+        assertThat(reached).as("both reads reached the reader, in order")
+                  .containsExactly(EpochValidation.UNKNOWN_LINEAGE, E1);
     }
 
     @Test
@@ -58,7 +61,11 @@ class ConsumerReadEpochBoundaryTest {
             }
 
             @Override
-            public Promise<StreamPartitionManager.EpochRead> readFrom(String stream, int partition, long from, int max, Epoch consumerEpoch) {
+            public Promise<StreamPartitionManager.EpochRead> readFrom(String stream,
+                                                                      int partition,
+                                                                      long from,
+                                                                      int max,
+                                                                      Epoch consumerEpoch) {
                 reached.add(consumerEpoch);
 
                 return Promise.success(new StreamPartitionManager.EpochRead(List.of(), E1));
