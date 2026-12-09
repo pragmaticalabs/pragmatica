@@ -14,6 +14,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.storage.PrefetchConfig.prefetchConfig;
@@ -27,6 +28,10 @@ class PrefetchWarmTest {
     /// Deliberately not the default (4): the tests must be reading the configured cap, not a constant.
     private static final int CAP = 3;
     private static final int HINT_COUNT = CAP + 2;
+    /// Ceiling on the slot bound, not its value: whoever acquires a slot guarantees its release, so a warm that never resolves
+    /// must give the slot back inside this window. [unverified: the bound lane B picks; 60 s is a marked guess, lower it to the real bound]
+    private static final long SLOT_BOUND_CEILING_MS = 60_000L;
+    private static final long POLL_MS = 250L;
 
     /// A storage instance whose `warm` stays pending until the test resolves it; everything else it refuses.
     private static final class PendingWarmStorage {
@@ -154,6 +159,31 @@ class PrefetchWarmTest {
             assertThat(manager.stats().droppedInFlight()).isEqualTo(1);
         }
 
+        /// Red at the tip: a warm that never resolves holds its slot for ever (no bound on the warm path), so after the cap is
+        /// full of them every later hint is dropped. Lane B: the bound frees the slot on expiry and counts the expiry next to
+        /// droppedInFlight (the count's accessor does not exist yet, so it is asserted there, not here).
+        @Test
+        @Timeout(90)
+        void processHints_afterAnAttemptNeverResolves_itsSlotIsFreeAgainOnceTheBoundPasses() {
+            manager.processHints(IntStream.range(0, CAP).mapToObj(PrefetchWarmTest::hintFor).toList());
+            manager.processHints(List.of(hintFor(HINT_COUNT)));
+
+            assertThat(manager.stats().droppedInFlight()).as("control: every slot is held by a warm that never resolves").isEqualTo(1);
+            assertThat(storage.unresolved()).as("control: none of the held warms was resolved by the test").isEqualTo(CAP);
+
+            var deadline = System.currentTimeMillis() + SLOT_BOUND_CEILING_MS;
+            var next = HINT_COUNT + 1;
+
+            while (storage.warmed.size() == CAP && System.currentTimeMillis() < deadline) {
+                pause();
+                manager.processHints(List.of(hintFor(next++)));
+            }
+
+            assertThat(storage.warmed).as("a slot held by a warm that never resolved was given back within %d ms: a later hint started",
+                                          SLOT_BOUND_CEILING_MS)
+                                      .hasSizeGreaterThan(CAP);
+        }
+
         @Test
         void processHints_afterAnAttemptFails_itsSlotIsFreeAgain() {
             manager.processHints(IntStream.range(0, CAP).mapToObj(PrefetchWarmTest::hintFor).toList());
@@ -243,6 +273,15 @@ class PrefetchWarmTest {
             assertThat(manager.stats().active()).isFalse();
             assertThat(PrefetchManager.NOOP.stats()).isEqualTo(PrefetchStats.empty());
             assertThat(PrefetchStats.empty().active()).as("a manager that does not exist is not active").isFalse();
+        }
+    }
+
+    private static void pause() {
+        try {
+            Thread.sleep(POLL_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted", e);
         }
     }
 }
