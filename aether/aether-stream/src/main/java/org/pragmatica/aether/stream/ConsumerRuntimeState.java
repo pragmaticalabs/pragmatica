@@ -1997,10 +1997,14 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// failover to a replica that held less): it began its epoch at `resumeAt` and assigned the offsets above it again. The
     /// consumer re-reads from there under the new epoch, so the new records at those offsets are delivered instead of
     /// skipped. Records this group processed in the replaced lineage are gone from the log, and the operator is told once
-    /// per lineage. The next pass runs at once: the cursor moved, so more may be waiting.
+    /// per lineage. The next pass runs at once: the cursor moved, so more may be waiting. The re-read never goes below the
+    /// consumer's [ConsumerState#rewindFloor]: a group that began at the ring tail (reset forward past reclaimed offsets, nothing
+    /// processed) is judged under an unknown lineage like any other, and the owner's bound for it is the lowest kept start, which
+    /// is below the start it chose.
     private Promise<Boolean> rewind(ConsumerKey key, ConsumerState state, StreamError.EpochDiverged diverged) {
         var from = state.cursor();
-        var resume = Math.min(from, diverged.resumeAt());
+        var resume = Math.max(state.rewindFloor(),
+                              Math.min(from, diverged.resumeAt()));
 
         state.rewindTo(resume, diverged.ownerEpoch());
         if (resume < from) {
@@ -2524,6 +2528,12 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         /// answered under an owner epoch, and for a cursor that recorded none ("lineage unknown", never a claim to read under;
         /// see [#readEpoch]).
         private volatile Epoch ownerEpoch = Epoch.ZERO;
+        /// r2a 3b: the lowest offset this consumer may have processed, so the lowest a rewind may move it to. 0 for a consumer that
+        /// began at the start of the log or resumed from a checkpoint (the records below its cursor were processed in an earlier
+        /// run, under a lineage it may have to re-read). Raised to the earliest retained offset when a consumer that has processed
+        /// nothing is reset forward ([#resetForward]): it began there, so a divergence under an unknown lineage (whose bound is
+        /// the lowest kept start) has nothing below that start to re-read and must not carry it back to offsets it never held.
+        private final AtomicLong startFloor = new AtomicLong(0L);
         /// #1333: resumed under a rewound epoch and not yet checkpointed at the head — armed by
         /// [#resumeAt], consumed once by [ConsumerRuntimeState#commitRewoundCatchUp].
         private final AtomicBoolean rewoundCatchUp = new AtomicBoolean(false);
@@ -2640,7 +2650,8 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         /// start, sent back to the lowest one when its cursor is above it (it may re-read, it never skips). ZERO is stored for
         /// a cursor that recorded no owner epoch (a rebuild's rewind record, a legacy or offset-only cursor) AND for a consumer
         /// whose every read so far was answered with no committed record, positioned from a cursor or not: the lineage of what
-        /// it has read is unknown either way. A new group at offset 0 is never above a bound, so it is admitted as before.
+        /// it has read is unknown either way. A new group at offset 0 is never above a bound, so it is admitted as before; a
+        /// group that began at the ring tail is above it, and a rewind never takes it below its start ([#rewindFloor]).
         Epoch readEpoch() {
             return ownerEpoch.equals(Epoch.ZERO)
                    ? EpochValidation.UNKNOWN_LINEAGE
@@ -2668,7 +2679,24 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         /// at `requested` (a rewind or a re-seek moved it after the read was issued) or when `earliest` is not above it. The
         /// rewind epoch and the owner epoch are untouched.
         boolean resetForward(long requested, long earliest) {
-            return earliest > requested && cursor.compareAndSet(requested, earliest);
+            var moved = earliest > requested && cursor.compareAndSet(requested, earliest);
+
+            raiseStartFloor(moved, requested, earliest);
+
+            return moved;
+        }
+
+        /// A consumer still at its start floor has processed nothing: its reset forward moves the floor with the cursor.
+        @Contract
+        private void raiseStartFloor(boolean moved, long requested, long earliest) {
+            if (moved) {
+                startFloor.compareAndSet(requested, earliest);
+            }
+        }
+
+        /// The lowest offset a rewind may move this consumer to ([#startFloor]).
+        long rewindFloor() {
+            return startFloor.get();
         }
 
         /// The offset of the open hole episode, or [#NO_HOLE].
