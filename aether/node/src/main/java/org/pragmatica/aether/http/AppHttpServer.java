@@ -823,11 +823,15 @@ class AppHttpServerAdapter implements AppHttpServer {
     private Promise<AppHttpContext.ServerPair> recordRotationApplied(AppHttpContext.ServerPair pair,
                                                                      RouteTable currentRoutes) {
         beforeRotationReport.run();
-        context.dispatch(new AppHttpEvents.CertRotationApplied(pair.server(), pair.h3(), currentRoutes));
+        var report = new AppHttpEvents.CertRotationApplied(pair.server(), pair.h3(), currentRoutes);
+
+        context.dispatch(report);
         afterRotationReport.run();
         // A report that Stopped or Starting discarded closed the new pair: the certificate is not applied, so the
         // rotation must not resolve as applied (cert automation would otherwise record a rotation that never took effect).
-        return context.isRotationDiscarded()
+        // The verdict is the report's own mark, written by the handler during the dispatch (#3952): reading the machine's
+        // state here would see a later stop or restart instead of the state that handled this report.
+        return report.wasDiscarded()
                ? AppHttpRotationError.General.ROTATION_DISCARDED.promise()
                : Promise.success(pair);
     }

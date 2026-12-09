@@ -67,9 +67,7 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
                                                                                       Option.some(server),
                                                                                       Option.none()));
                 case H3Ready(HttpServer h3) -> tx.handle(() -> stopOrphanedServer(ctx, Option.none(), Option.some(h3)));
-                case CertRotationApplied(var newServer, var newH3, _) -> tx.handle(() -> stopOrphanedServer(ctx,
-                                                                                                            newServer,
-                                                                                                            newH3));
+                case CertRotationApplied report -> tx.handle(() -> discardOrphanedReport(ctx, report));
                 default -> tx.ignore();
             }
         }
@@ -86,6 +84,21 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
     private static void stopOrphanedServer(AppHttpContext ctx, Option<HttpServer> server, Option<HttpServer> h3) {
         LOG.info("App HTTP listener bound after stop() had already run — closing the orphan (#1456)");
         ctx.stopServers(server, h3);
+    }
+
+    /// A rotation report reaching Stopped: the stop overtook the rotation, so the pair it bound is closed and the report is
+    /// marked discarded. The mark is the verdict the rotation's caller reads: it is written by the handler that decided,
+    /// inside the dispatch, so a state change after the dispatch cannot change it (#3952).
+    private static void discardOrphanedReport(AppHttpContext ctx, CertRotationApplied report) {
+        report.discard();
+        stopOrphanedServer(ctx, report.newServer(), report.newH3());
+    }
+
+    /// A rotation report reaching Starting: the pair is closed and the report is marked discarded, as in
+    /// [#discardOrphanedReport].
+    private static void discardSurplusReport(AppHttpContext ctx, CertRotationApplied report) {
+        report.discard();
+        stopSurplusServer(ctx, report.newServer(), report.newH3());
     }
 
     /// A listener reported to a state that already holds, or is about to hold, its own. The reporter
@@ -119,9 +132,7 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
             switch (event) {
                 case H1Ready(HttpServer server) -> tx.transitionTo(new H1Only(ctx, server), ctx::republishStateAfterBind);
                 case H3Ready(HttpServer server) -> tx.transitionTo(new H3Only(ctx, server), ctx::republishStateAfterBind);
-                case CertRotationApplied(var newServer, var newH3, _) -> tx.handle(() -> stopSurplusServer(ctx,
-                                                                                                           newServer,
-                                                                                                           newH3));
+                case CertRotationApplied report -> tx.handle(() -> discardSurplusReport(ctx, report));
                 case StopRequested _, ClusterFsmEvent.Shutdown _ -> tx.transitionTo(ctx.stopped());
                 default -> tx.ignore();
             }
@@ -137,10 +148,12 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
                 case H1Ready(HttpServer extra) -> tx.handle(() -> stopSurplusServer(ctx,
                                                                                     Option.some(extra),
                                                                                     Option.none()));
-                case CertRotationApplied(var newServer, var newH3, _) -> tx.transitionTo(adopted(ctx, newServer, newH3),
-                                                                                         () -> retireAndRepublish(ctx,
-                                                                                                                  Option.some(server),
-                                                                                                                  Option.none()));
+                case CertRotationApplied(var newServer, var newH3, _, _) -> tx.transitionTo(adopted(ctx,
+                                                                                                    newServer,
+                                                                                                    newH3),
+                                                                                            () -> retireAndRepublish(ctx,
+                                                                                                                     Option.some(server),
+                                                                                                                     Option.none()));
                 case RouteTablePublished(RouteTable routes) -> tx.transitionTo(new RouteReady(ctx,
                                                                                               Option.some(server),
                                                                                               Option.none(),
@@ -166,10 +179,12 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
                 case H3Ready(HttpServer extra) -> tx.handle(() -> stopSurplusServer(ctx,
                                                                                     Option.none(),
                                                                                     Option.some(extra)));
-                case CertRotationApplied(var newServer, var newH3, _) -> tx.transitionTo(adopted(ctx, newServer, newH3),
-                                                                                         () -> retireAndRepublish(ctx,
-                                                                                                                  Option.none(),
-                                                                                                                  Option.some(h3)));
+                case CertRotationApplied(var newServer, var newH3, _, _) -> tx.transitionTo(adopted(ctx,
+                                                                                                    newServer,
+                                                                                                    newH3),
+                                                                                            () -> retireAndRepublish(ctx,
+                                                                                                                     Option.none(),
+                                                                                                                     Option.some(h3)));
                 case RouteTablePublished(RouteTable routes) -> tx.transitionTo(new RouteReady(ctx,
                                                                                               Option.none(),
                                                                                               Option.some(h3),
@@ -197,10 +212,12 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
                 case H3Ready(HttpServer extra) -> tx.handle(() -> stopSurplusServer(ctx,
                                                                                     Option.none(),
                                                                                     Option.some(extra)));
-                case CertRotationApplied(var newServer, var newH3, _) -> tx.transitionTo(adopted(ctx, newServer, newH3),
-                                                                                         () -> retireAndRepublish(ctx,
-                                                                                                                  Option.some(server),
-                                                                                                                  Option.some(h3)));
+                case CertRotationApplied(var newServer, var newH3, _, _) -> tx.transitionTo(adopted(ctx,
+                                                                                                    newServer,
+                                                                                                    newH3),
+                                                                                            () -> retireAndRepublish(ctx,
+                                                                                                                     Option.some(server),
+                                                                                                                     Option.some(h3)));
                 case RouteTablePublished(RouteTable routes) -> tx.transitionTo(new RouteReady(ctx,
                                                                                               Option.some(server),
                                                                                               Option.some(h3),
@@ -228,12 +245,12 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
                                                                                      h3,
                                                                                      routes));
                 case H3Ready(HttpServer newH3) -> tx.transitionTo(new RouteReady(ctx, server, Option.some(newH3), routes));
-                case CertRotationApplied(var newServer, var newH3, _) -> tx.transitionTo(new RouteReady(ctx,
-                                                                                                        newServer,
-                                                                                                        newH3,
-                                                                                                        routes),
-                                                                                         () -> ctx.stopServers(server,
-                                                                                                               h3));
+                case CertRotationApplied(var newServer, var newH3, _, _) -> tx.transitionTo(new RouteReady(ctx,
+                                                                                                           newServer,
+                                                                                                           newH3,
+                                                                                                           routes),
+                                                                                            () -> ctx.stopServers(server,
+                                                                                                                  h3));
                 case ClusterFsmEvent.QuorumEstablished _ -> tx.ignore();
                 case ClusterFsmEvent.QuorumDisappeared _ -> tx.transitionTo(new Quiesced(ctx, server, h3));
                 case CertRotationRequested(var bundle) -> tx.transitionTo(new CertRotating(ctx,
@@ -257,12 +274,12 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
         @Contract
         public void handle(ClusterFsmEvent event, TransitionRequest<AppHttpState, ClusterFsmEvent> tx) {
             switch (event) {
-                case CertRotationApplied(var newServer, var newH3, var updated) -> tx.transitionTo(new RouteReady(ctx,
-                                                                                                                  newServer,
-                                                                                                                  newH3,
-                                                                                                                  updated),
-                                                                                                   () -> ctx.stopServers(prevServer,
-                                                                                                                         prevH3));
+                case CertRotationApplied(var newServer, var newH3, var updated, _) -> tx.transitionTo(new RouteReady(ctx,
+                                                                                                                     newServer,
+                                                                                                                     newH3,
+                                                                                                                     updated),
+                                                                                                      () -> ctx.stopServers(prevServer,
+                                                                                                                            prevH3));
                 case RouteTablePublished(RouteTable updated) -> tx.transitionTo(new CertRotating(ctx,
                                                                                                  prevServer,
                                                                                                  prevH3,
@@ -296,11 +313,11 @@ public sealed interface AppHttpState extends FsmState<AppHttpState, ClusterFsmEv
                 case RouteTablePublished _, ClusterFsmEvent.QuorumDisappeared _ -> tx.ignore();
                 case H1Ready(HttpServer newServer) -> tx.transitionTo(new Quiesced(ctx, Option.some(newServer), h3));
                 case H3Ready(HttpServer newH3) -> tx.transitionTo(new Quiesced(ctx, server, Option.some(newH3)));
-                case CertRotationApplied(var newServer, var newH3, _) -> tx.transitionTo(new Quiesced(ctx,
-                                                                                                      newServer,
-                                                                                                      newH3),
-                                                                                         () -> ctx.stopServers(server,
-                                                                                                               h3));
+                case CertRotationApplied(var newServer, var newH3, _, _) -> tx.transitionTo(new Quiesced(ctx,
+                                                                                                         newServer,
+                                                                                                         newH3),
+                                                                                            () -> ctx.stopServers(server,
+                                                                                                                  h3));
                 case StopRequested _, ClusterFsmEvent.Shutdown _ -> tx.transitionTo(ctx.stopped(),
                                                                                     () -> ctx.stopServers(server, h3));
                 default -> tx.ignore();
