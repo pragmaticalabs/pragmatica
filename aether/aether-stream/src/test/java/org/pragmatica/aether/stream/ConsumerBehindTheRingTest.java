@@ -276,7 +276,7 @@ class ConsumerBehindTheRingTest {
         assertThat(state.cursor()).isEqualTo(20L);
         assertThat(state.resetForward(3L, 25L)).as("one reset per expiry").isFalse();
         assertThat(state.epoch()).as("no rewind epoch is minted").isEqualTo(RewindEpoch.NONE);
-        assertThat(state.ownerEpoch()).isEqualTo(E2);
+        assertThat(state.storedOwnerEpoch()).isEqualTo(E2);
     }
 
     /// NT-08: one WARNING per episode, at the first read served from the tier, and one INFO recovery at the first read served
