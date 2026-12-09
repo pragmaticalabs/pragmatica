@@ -5,12 +5,8 @@
 package org.pragmatica.aether.http;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -19,9 +15,11 @@ import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
+import org.pragmatica.aether.http.fsm.AppHttpContext;
+import org.pragmatica.aether.http.fsm.AppHttpEvents;
+import org.pragmatica.http.server.HttpServer;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.security.CertificateBundle;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -47,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// `AppHttpServerRotationStopOrderTest`, and the window between the report and its verdict by the last test here.
 class AppHttpServerRotationRaceTest {
     private static final long CLOSE_BUDGET_MS = 10_000;
+    private static final int RESTARTED_PORT = 1;
 
     @Test
     @Timeout(120)
@@ -99,6 +98,10 @@ class AppHttpServerRotationRaceTest {
     /// The verdict of a rotation is the outcome of ITS report. A stop lands before the report (the pair is closed by the
     /// stopped state), and a restart completes between the report and the read of its verdict: the verdict must not follow
     /// the state the restart produced, or the rotation is reported applied with its listeners closed.
+    ///
+    /// The restart is made over the FSM (`StartRequested`, then the listener's `H1Ready`) with a stand-in listener, not by a
+    /// real `start()`: the gate runs on the rotated listener's own event loop, which has to stay free for the stop's close
+    /// of that listener to run, and a real restart would bind the port that close has not released yet.
     @Test
     @Timeout(120)
     void rotate_stopThenRestartAroundTheReport_isStillReportedDiscarded() throws Exception {
@@ -106,22 +109,25 @@ class AppHttpServerRotationRaceTest {
         var server = appHttpServer(port);
         var rotated = TlsProbe.validBundle("rotation-race-node");
         var stopAtGate = new AtomicReference<Promise<Unit>>();
-        var restarted = new AtomicReference<Result<Unit>>();
+        var restartedIn = new AtomicReference<AppHttpContext>();
         var adapter = (AppHttpServerAdapter) server;
 
         adapter.beforeRotationReportForTest(() -> stopAtGate.set(server.stop()));
-        adapter.afterRotationReportForTest(() -> restartOnceTheRotatedListenerIsClosed(server, port, rotated, restarted));
+        adapter.afterRotationReportForTest(context -> restartOverTheFsm(context, restartedIn));
         try {
             TlsProbe.requireStarted(server.start().await(timeSpan(30).seconds()),
                                     "app TLS listener");
             var outcome = server.rotateCertificate(rotated).await(timeSpan(60).seconds());
 
             assertThat(stopAtGate.get()).as("the stop must have landed before the report").isNotNull();
-            assertThat(restarted.get()).as("the restart must have run between the report and its verdict").isNotNull();
-            TlsProbe.requireStarted(restarted.get(), "restarted app TLS listener");
+            assertThat(restartedIn.get()).as("the restart must have run between the report and its verdict").isNotNull();
+            assertThat(restartedIn.get().boundPort().or(-1)).as("control: the machine serves again after the restart")
+                      .isEqualTo(RESTARTED_PORT);
             assertThat(outcome.isFailure()).as("the rotation's listeners were closed by the stop: not applied").isTrue();
             outcome.onFailure(cause -> assertThat(cause).isSameAs(AppHttpRotationError.General.ROTATION_DISCARDED));
-            assertThat(servesCertificate(port, rotated)).as("the rotated certificate is not served").isFalse();
+            assertThat(TlsProbe.eventually(() -> !servesCertificate(port, rotated),
+                                           CLOSE_BUDGET_MS)).as("the listener the rotation bound is closed")
+                      .isTrue();
         } finally {
             server.stop().await(timeSpan(30).seconds());
         }
@@ -132,38 +138,22 @@ class AppHttpServerRotationRaceTest {
         server.onQuorumStateChange(ClusterStateNotification.passive());
     }
 
-    /// Runs on the rotation's own thread, off a separate thread for the bind: the rotated listener is closed by the
-    /// report (asynchronously), so the port is polled free before the restart binds it again.
-    private static void restartOnceTheRotatedListenerIsClosed(AppHttpServer server,
-                                                              int port,
-                                                              CertificateBundle rotated,
-                                                              AtomicReference<Result<Unit>> restarted) {
-        CompletableFuture.runAsync(() -> restarted.set(restartAfterClose(server, port, rotated))).join();
+    private static void restartOverTheFsm(AppHttpContext context, AtomicReference<AppHttpContext> restartedIn) {
+        context.dispatch(new AppHttpEvents.StartRequested());
+        context.dispatch(new AppHttpEvents.H1Ready(new StandInListener()));
+        restartedIn.set(context);
     }
 
-    private static Result<Unit> restartAfterClose(AppHttpServer server, int port, CertificateBundle rotated) {
-        try {
-            TlsProbe.eventually(() -> nothingListens(port), CLOSE_BUDGET_MS);
-
-            return server.start()
-                         .await(timeSpan(30).seconds());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-
-            throw new IllegalStateException("interrupted while waiting for the rotated listener to close", e);
+    /// The listener a restart would have bound: the machine only needs its port and a stop.
+    private static final class StandInListener implements HttpServer {
+        @Override
+        public int port() {
+            return RESTARTED_PORT;
         }
-    }
 
-    /// The restart binds the same port, so it waits until nothing listens on it: a refused TLS handshake only says the
-    /// listener stopped answering (it can be mid-close), a refused TCP connect says its socket is gone. A connect is not a
-    /// bind, so the port-bind gate does not apply.
-    private static boolean nothingListens(int port) {
-        try (var socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
-
-            return false;
-        } catch (IOException refused) {
-            return true;
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.success(Unit.unit());
         }
     }
 

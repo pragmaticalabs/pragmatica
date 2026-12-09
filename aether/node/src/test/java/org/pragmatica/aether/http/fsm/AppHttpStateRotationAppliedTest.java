@@ -236,7 +236,8 @@ class AppHttpStateRotationAppliedTest {
         harness.dispatch(report);
         harness.dispatch(new AppHttpEvents.StartRequested());
         harness.dispatch(new AppHttpEvents.H1Ready(new FakeServer(5)));
-        assertThat(harness.state()).as("restarted").isInstanceOf(AppHttpState.H1Only.class);
+        assertThat(harness.state()).as("restarted: serving again, in a state that keeps a report")
+                  .isInstanceOf(AppHttpState.RouteReady.class);
         assertThat(report.wasDiscarded()).as("the report Stopped closed stays discarded").isTrue();
     }
 

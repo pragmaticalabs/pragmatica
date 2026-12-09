@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.pragmatica.aether.invoke.InvocationAdmission;
@@ -387,7 +388,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     /// #3952 test seam: runs after the rotation report was dispatched and before its verdict is read, so a test can
     /// land a stop and a restart in the window between the two. No-op unless a test installs a hook.
-    private volatile Runnable afterRotationReport = () -> {};
+    private volatile Consumer<AppHttpContext> afterRotationReport = _ -> {};
 
     AppHttpServerAdapter(AppHttpConfig config,
                          ForwardingTimeouts forwardingTimeouts,
@@ -620,7 +621,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     /// #3952 test seam — see [#afterRotationReport].
     @Contract
-    void afterRotationReportForTest(Runnable hook) {
+    void afterRotationReportForTest(Consumer<AppHttpContext> hook) {
         afterRotationReport = hook;
     }
 
@@ -826,7 +827,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         var report = new AppHttpEvents.CertRotationApplied(pair.server(), pair.h3(), currentRoutes);
 
         context.dispatch(report);
-        afterRotationReport.run();
+        afterRotationReport.accept(context);
         // A report that Stopped or Starting discarded closed the new pair: the certificate is not applied, so the
         // rotation must not resolve as applied (cert automation would otherwise record a rotation that never took effect).
         // The verdict is the report's own mark, written by the handler during the dispatch (#3952): reading the machine's
