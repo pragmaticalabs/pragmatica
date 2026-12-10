@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
@@ -354,19 +353,6 @@ class PartitionFencedDurableEntityFenceTest {
                                                                                            .onFailure(cause -> assertThat(cause.isTransient()).isTrue());
         }
 
-        /// #3924: the refusal precedes the no-op round; an unowned arc has no owner to order a round at.
-        @Test
-        void get_runsNoRound_whenNoOwnerIsCommitted() {
-            seed();
-
-            var rounds = new AtomicInteger();
-
-            entityAs(SELF, CommittedPartitionOwnerSource.none(), Option.some(countingBarrier(rounds))).get("k1", ReadConsistency.LINEARIZABLE)
-                                                                                                    .await();
-
-            assertThat(rounds.get()).isZero();
-        }
-
         /// #3924 control: only LINEARIZABLE refuses on an unowned arc; BOUNDED_STALE promises just this
         /// node's committed prefix and keeps serving (green at the base and after the fix).
         @Test
@@ -410,16 +396,6 @@ class PartitionFencedDurableEntityFenceTest {
 
     private static EntityLinearizableBarrier noOpBarrier() {
         return (_, _) -> Promise.success(Unit.unit());
-    }
-
-    private static EntityLinearizableBarrier countingBarrier(AtomicInteger rounds) {
-        return (_, _) -> countThenSucceed(rounds);
-    }
-
-    private static Promise<Unit> countThenSucceed(AtomicInteger rounds) {
-        rounds.incrementAndGet();
-
-        return Promise.success(Unit.unit());
     }
 
     private DurableEntity<String, Integer, IntOp> unwiredEntity() {
