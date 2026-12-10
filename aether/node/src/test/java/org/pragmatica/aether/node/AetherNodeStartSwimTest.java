@@ -8,6 +8,7 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -16,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
@@ -23,6 +25,8 @@ import org.pragmatica.aether.node.health.fsm.SwimHealthState;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.net.quic.SharedUdpPort;
+import org.pragmatica.consensus.net.quic.UdpDemux;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -67,25 +71,29 @@ class AetherNodeStartSwimTest {
     private final AtomicInteger failures = new AtomicInteger();
     private final CountDownLatch announced = new CountDownLatch(1);
     private final CountDownLatch failed = new CountDownLatch(1);
+    private final List<SharedPortFixture> fixtures = new ArrayList<>();
 
+    @AfterEach
+    void closeFixtures() {
+        fixtures.forEach(SharedPortFixture::close);
+    }
+
+    /// #3899: SWIM has no port of its own to bind; it attaches to the cluster's shared UDP socket, which only the QUIC server binds.
+    /// A start before that bind is a start failure (the node cannot answer probes), not a late attach nobody would notice.
     @Test
-    void startSwim_swimPortAlreadyBound_failsTheNodeAndDoesNotAnnounce() throws Exception {
-        var swimPort = freeUdpPort();
-        var detector = detectorWithSwimPort(swimPort);
+    void startSwim_sharedPortNotBound_failsTheNodeAndDoesNotAnnounce() throws Exception {
+        var detector = detectorFor(ClusterTestPorts.freeClusterPort());
 
-        try (var holder = new DatagramSocket(swimPort)) {
-            AetherNode.startSwim(detector, network(), encryptor(), this::announce, this::fail, this::diverge, Promise.promise());
+        AetherNode.startSwim(detector, network(SharedUdpPort.sharedUdpPort()), encryptor(), this::announce, this::fail, this::diverge, Promise.promise());
 
-            assertThat(failed.await(WAIT_SECONDS, TimeUnit.SECONDS))
-                .as("a SWIM start that cannot bind UDP %d must fail the node", swimPort)
-                .isTrue();
-            // start() returns a resolved promise, so both callbacks have already run inline by now;
-            // the window only gives a wrongly-asynchronous announcement a chance to show up.
-            assertThat(announced.await(500, TimeUnit.MILLISECONDS))
-                .as("a node without a SWIM listener must not announce its join")
-                .isFalse();
-        }
-
+        assertThat(failed.await(WAIT_SECONDS, TimeUnit.SECONDS))
+            .as("a SWIM start before the shared UDP port is bound must fail the node")
+            .isTrue();
+        // start() returns a resolved promise, so both callbacks have already run inline by now;
+        // the window only gives a wrongly-asynchronous announcement a chance to show up.
+        assertThat(announced.await(500, TimeUnit.MILLISECONDS))
+            .as("a node without a SWIM listener must not announce its join")
+            .isFalse();
         assertThat(failures.get()).isEqualTo(1);
         assertThat(announcements.get()).isZero();
         assertThat(detector.lifecycleState()).isInstanceOf(SwimHealthState.Stopped.class);
@@ -95,7 +103,7 @@ class AetherNodeStartSwimTest {
     /// of the node) must not run, the node's start outcome stays unsettled, and no join is announced.
     @Test
     void startSwim_detectorClosedByEarlyStop_doesNotFailTheNodeOrAnnounce() throws Exception {
-        var detector = detectorWithSwimPort(freeUdpPort());
+        var detector = detectorFor(ClusterTestPorts.freeClusterPort());
         var outcome = Promise.<Unit>promise();
 
         detector.stop();
@@ -109,9 +117,9 @@ class AetherNodeStartSwimTest {
     }
 
     @Test
-    void startSwim_swimPortFree_announcesTheJoinAndDoesNotFailTheNode() throws Exception {
-        var started = startOnFreePort((detector, failNode) -> AetherNode.startSwim(detector,
-                                                                                   network(),
+    void startSwim_sharedPortBound_announcesTheJoinAndDoesNotFailTheNode() throws Exception {
+        var started = startOnFreePort((detector, network, failNode) -> AetherNode.startSwim(detector,
+                                                                                   network,
                                                                                    encryptor(),
                                                                                    this::announce,
                                                                                    failNode,
@@ -137,14 +145,16 @@ class AetherNodeStartSwimTest {
     /// dispatched later would be caught here rather than as a lost join.
     @Test
     void start_resolvedSuccess_detectorIsAlreadyRunning() throws Exception {
-        var detector = detectorWithSwimPort(freeUdpPort());
+        var clusterPort = ClusterTestPorts.freeClusterPort();
+        var detector = detectorFor(clusterPort);
+        var shared = boundFixture(clusterPort);
 
         try {
-            var stateAtResolution = detector.start(Option.none(), GossipEncryptor.none())
+            var stateAtResolution = detector.start(Option.some(shared), GossipEncryptor.none())
                                             .map(_ -> detector.lifecycleState())
                                             .await();
 
-            assertThat(stateAtResolution.isSuccess()).as("start() on a free port, result %s", stateAtResolution)
+            assertThat(stateAtResolution.isSuccess()).as("start() on a bound shared port, result %s", stateAtResolution)
                                                      .isTrue();
             assertThat(stateAtResolution.unwrap())
                 .as("lifecycle the moment start() resolves")
@@ -156,20 +166,16 @@ class AetherNodeStartSwimTest {
 
     @Test
     void start_resolvedFailure_detectorIsAlreadyStopped() throws Exception {
-        var swimPort = freeUdpPort();
-        var detector = detectorWithSwimPort(swimPort);
+        var detector = detectorFor(ClusterTestPorts.freeClusterPort());
+        var stateAtResolution = detector.start(Option.some(SharedUdpPort.sharedUdpPort()), GossipEncryptor.none())
+                                        .fold(result -> Promise.success(result.map(_ -> detector.lifecycleState())
+                                                                              .or(detector::lifecycleState)))
+                                        .await()
+                                        .unwrap();
 
-        try (var holder = new DatagramSocket(swimPort)) {
-            var stateAtResolution = detector.start(Option.none(), GossipEncryptor.none())
-                                            .fold(result -> Promise.success(result.map(_ -> detector.lifecycleState())
-                                                                                  .or(detector::lifecycleState)))
-                                            .await()
-                                            .unwrap();
-
-            assertThat(stateAtResolution)
-                .as("lifecycle the moment a failed start() resolves")
-                .isInstanceOf(SwimHealthState.Stopped.class);
-        }
+        assertThat(stateAtResolution)
+            .as("lifecycle the moment a failed start() resolves")
+            .isInstanceOf(SwimHealthState.Stopped.class);
     }
 
     /// rev1343 NIT-R2 — a failed SWIM start fails the node's start outcome BEFORE `failNode` runs.
@@ -179,31 +185,28 @@ class AetherNodeStartSwimTest {
     /// `failNode` here records whether the outcome was already settled when it ran. Reverting the
     /// order (registering `startOutcome::fail` after `refuseToRunWithoutSwim`) turns this red.
     @Test
-    void startSwim_swimPortAlreadyBound_failsTheStartOutcomeBeforeFailNodeRuns() throws Exception {
-        var swimPort = freeUdpPort();
-        var detector = detectorWithSwimPort(swimPort);
+    void startSwim_sharedPortNotBound_failsTheStartOutcomeBeforeFailNodeRuns() throws Exception {
+        var detector = detectorFor(ClusterTestPorts.freeClusterPort());
         var outcome = Promise.<Unit> promise();
         var outcomeSettledWhenFailNodeRan = new AtomicBoolean();
 
-        try (var holder = new DatagramSocket(swimPort)) {
-            AetherNode.startSwim(detector,
-                                 network(),
-                                 encryptor(),
-                                 this::announce,
-                                 () -> outcomeSettledWhenFailNodeRan.set(outcome.isResolved()),
-                                 this::diverge,
-                                 outcome);
+        AetherNode.startSwim(detector,
+                             network(SharedUdpPort.sharedUdpPort()),
+                             encryptor(),
+                             this::announce,
+                             () -> outcomeSettledWhenFailNodeRan.set(outcome.isResolved()),
+                             this::diverge,
+                             outcome);
 
-            var settled = outcome.await(timeSpan(WAIT_SECONDS).seconds());
+        var settled = outcome.await(timeSpan(WAIT_SECONDS).seconds());
 
-            assertThat(settled.isFailure()).as("the start outcome carries the SWIM failure: %s", settled).isTrue();
-            assertThat(settled.fold(Cause::message, _ -> "success"))
-                .as("the cause names the bind failure, not a timeout")
-                .contains("Address already in use");
-            assertThat(outcomeSettledWhenFailNodeRan)
-                .as("the outcome must be settled by the time failNode runs, or formation can win the race")
-                .isTrue();
-        }
+        assertThat(settled.isFailure()).as("the start outcome carries the SWIM failure: %s", settled).isTrue();
+        assertThat(settled.fold(Cause::message, _ -> "success"))
+            .as("the cause names the unbound shared port, not a timeout")
+            .contains("Transport has not been started");
+        assertThat(outcomeSettledWhenFailNodeRan)
+            .as("the outcome must be settled by the time failNode runs, or formation can win the race")
+            .isTrue();
     }
 
     /// #1312 — the gossip-key divergence gate exits through the node's own `gossipKeyDivergedExit`, never
@@ -218,8 +221,8 @@ class AetherNodeStartSwimTest {
         var detectors = new CopyOnWriteArrayList<CoreSwimHealthDetector>();
 
         try (var sender = HeldPort.udp()) {
-            var started = startOnFreePort((detector, failNode) -> AetherNode.startSwim(detector,
-                                                                                       network(),
+            var started = startOnFreePort((detector, network, failNode) -> AetherNode.startSwim(detector,
+                                                                                       network,
                                                                                        RotatingGossipEncryptor.rotatingGossipEncryptor(aesGcm(NODE_KEY,
                                                                                                                                               NODE_KEY_ID)),
                                                                                        this::announce,
@@ -227,7 +230,7 @@ class AetherNodeStartSwimTest {
                                                                                        this::diverge,
                                                                                        gateClock::get,
                                                                                        Promise.promise()));
-            var swimPort = started.swimPort();
+            var swimPort = started.clusterPort();
 
             detectors.add(started.detector());
             assertThat(announced.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("SWIM started").isTrue();
@@ -237,7 +240,7 @@ class AetherNodeStartSwimTest {
                                                               .unwrap();
 
             for (var i = 0; i < GossipKeyDivergenceGuard.UNKNOWN_KEY_THRESHOLD * 2; i++) {
-                sender.send(new DatagramPacket(datagram, datagram.length, InetAddress.getLoopbackAddress(), swimPort));
+                send(sender, swimPort, datagram);
             }
 
             assertThat(diverged.await(WAIT_SECONDS, TimeUnit.SECONDS))
@@ -259,8 +262,8 @@ class AetherNodeStartSwimTest {
         var detectors = new CopyOnWriteArrayList<CoreSwimHealthDetector>();
 
         try (var sender = HeldPort.udp()) {
-            var started = startOnFreePort((detector, failNode) -> startPublishingTo(published, detector, failNode));
-            var swimPort = started.swimPort();
+            var started = startOnFreePort((detector, network, failNode) -> startPublishingTo(published, detector, network, failNode));
+            var swimPort = started.clusterPort();
 
             detectors.add(started.detector());
             assertThat(announced.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("SWIM started").isTrue();
@@ -294,7 +297,9 @@ class AetherNodeStartSwimTest {
     /// seed, is what turns `EmberGossipKeyRotatedJoinTest` red.
     @Test
     void start_configuredCores_areSeededAsDiscoveredMembers_beforeAnyDatagramDecrypts() throws Exception {
-        var detector = detectorWithSwimPort(freeUdpPort());
+        var clusterPort = ClusterTestPorts.freeClusterPort();
+        var detector = detectorFor(clusterPort);
+        var shared = boundFixture(clusterPort);
         var discovered = new java.util.concurrent.CopyOnWriteArrayList<NodeId>();
 
         detector.addObservationListener(observation -> {
@@ -304,7 +309,7 @@ class AetherNodeStartSwimTest {
         });
 
         try {
-            assertThat(detector.start(Option.none(), GossipEncryptor.none()).await().isSuccess()).isTrue();
+            assertThat(detector.start(Option.some(shared), GossipEncryptor.none()).await().isSuccess()).isTrue();
             assertThat(discovered).as("the configured peer, announced as discovered, with nothing received").contains(PEER);
             assertThat(discovered).as("never self").doesNotContain(SELF);
         } finally {
@@ -316,7 +321,9 @@ class AetherNodeStartSwimTest {
     /// BEFORE the start is seeded when the protocol starts, and one observed AFTER it is seeded at once. Neither needs a datagram to decrypt.
     @Test
     void peerDirectory_isSeededAsDiscoveredMembers_whetherObservedBeforeOrAfterTheStart() throws Exception {
-        var detector = detectorWithSwimPort(freeUdpPort());
+        var clusterPort = ClusterTestPorts.freeClusterPort();
+        var detector = detectorFor(clusterPort);
+        var shared = boundFixture(clusterPort);
         var discovered = new java.util.concurrent.CopyOnWriteArrayList<NodeId>();
         var before = new NodeId("node-3");
         var after = new NodeId("node-4");
@@ -329,7 +336,7 @@ class AetherNodeStartSwimTest {
         detector.observePeerDirectory(List.of(directoryEntry(before, 9003)));
 
         try {
-            assertThat(detector.start(Option.none(), GossipEncryptor.none()).await().isSuccess()).isTrue();
+            assertThat(detector.start(Option.some(shared), GossipEncryptor.none()).await().isSuccess()).isTrue();
             assertThat(discovered).as("observed before the start").contains(before);
 
             detector.observePeerDirectory(List.of(directoryEntry(before, 9003), directoryEntry(after, 9004)));
@@ -345,7 +352,11 @@ class AetherNodeStartSwimTest {
     }
 
     private static void send(DatagramSocket sender, int port, byte[] datagram) throws Exception {
-        sender.send(new DatagramPacket(datagram, datagram.length, InetAddress.getLoopbackAddress(), port));
+        var tagged = new byte[datagram.length + 1];
+
+        tagged[0] = (byte) UdpDemux.SWIM_TAG;
+        System.arraycopy(datagram, 0, tagged, 1, datagram.length);
+        sender.send(new DatagramPacket(tagged, tagged.length, InetAddress.getLoopbackAddress(), port));
     }
 
     private static void awaitWarnings(java.util.List<?> published, int expected) throws InterruptedException {
@@ -413,26 +424,41 @@ class AetherNodeStartSwimTest {
     /// promise), so by the time `start` returns the attempt's outcome is already in the returned counter.
     private StartedSwim startOnFreePort(SwimStart start) {
         for (var attempt = 1; attempt <= BIND_ATTEMPTS; attempt++) {
-            var swimPort = freeUdpPort();
-            var detector = detectorWithSwimPort(swimPort);
+            var clusterPort = ClusterTestPorts.freeClusterPort();
+            var detector = detectorFor(clusterPort);
             var failNodeRuns = new AtomicInteger();
+            var shared = boundFixture(clusterPort);
 
-            start.start(detector, failNodeRuns::incrementAndGet);
+            start.start(detector, network(shared), failNodeRuns::incrementAndGet);
 
             if (failNodeRuns.get() == 0) {
-                return startedSwim(detector, swimPort, failNodeRuns);
+                return startedSwim(detector, clusterPort, failNodeRuns);
             }
             detector.stop();
         }
         throw new AssertionError("SWIM start failed on " + BIND_ATTEMPTS + " consecutive free UDP ports; not a bind collision");
     }
 
+    /// The cluster's shared UDP socket on `clusterPort`, bound as the QUIC server binds it and closed after the test.
+    private SharedUdpPort boundFixture(int clusterPort) {
+        try {
+            var fixture = SharedPortFixture.boundOn(clusterPort);
+
+            fixtures.add(fixture);
+            return fixture.port();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while binding the shared port", e);
+        }
+    }
+
     private void startPublishingTo(List<org.pragmatica.utility.warning.OperatorWarning> published,
                                    CoreSwimHealthDetector detector,
+                                   ClusterNetwork network,
                                    Runnable failNode) {
         detector.setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(published::add));
         AetherNode.startSwim(detector,
-                             network(),
+                             network,
                              RotatingGossipEncryptor.rotatingGossipEncryptor(aesGcm(NODE_KEY, NODE_KEY_ID)),
                              this::announce,
                              failNode,
@@ -442,13 +468,13 @@ class AetherNodeStartSwimTest {
 
     @FunctionalInterface
     private interface SwimStart {
-        void start(CoreSwimHealthDetector detector, Runnable failNode);
+        void start(CoreSwimHealthDetector detector, ClusterNetwork network, Runnable failNode);
     }
 
-    private record StartedSwim(CoreSwimHealthDetector detector, int swimPort, AtomicInteger failNodeRuns) {}
+    private record StartedSwim(CoreSwimHealthDetector detector, int clusterPort, AtomicInteger failNodeRuns) {}
 
-    private static StartedSwim startedSwim(CoreSwimHealthDetector detector, int swimPort, AtomicInteger failNodeRuns) {
-        return new StartedSwim(detector, swimPort, failNodeRuns);
+    private static StartedSwim startedSwim(CoreSwimHealthDetector detector, int clusterPort, AtomicInteger failNodeRuns) {
+        return new StartedSwim(detector, clusterPort, failNodeRuns);
     }
 
     private void announce() {
@@ -466,10 +492,8 @@ class AetherNodeStartSwimTest {
         failed.countDown();
     }
 
-    private static CoreSwimHealthDetector detectorWithSwimPort(int swimPort) {
-        var self = NodeInfo.nodeInfo(SELF,
-                                     NodeAddress.nodeAddress("127.0.0.1", swimPort - CoreSwimHealthDetector.SWIM_PORT_OFFSET)
-                                                .unwrap());
+    private static CoreSwimHealthDetector detectorFor(int clusterPort) {
+        var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("127.0.0.1", clusterPort).unwrap());
         var peer = NodeInfo.nodeInfo(PEER, NodeAddress.nodeAddress("127.0.0.2", 9001).unwrap());
         var topology = new TopologyConfig(SELF, 2, timeSpan(1).seconds(), timeSpan(10).seconds(), List.of(self, peer));
 
@@ -479,10 +503,21 @@ class AetherNodeStartSwimTest {
                                                              Mockito.mock(Deserializer.class));
     }
 
+    /// A network that owns no shared UDP socket (the detector's transport is then standalone).
     private static ClusterNetwork network() {
         var network = Mockito.mock(ClusterNetwork.class);
 
         Mockito.when(network.server()).thenReturn(Option.none());
+        Mockito.when(network.sharedUdpPort()).thenReturn(Option.none());
+
+        return network;
+    }
+
+    private static ClusterNetwork network(SharedUdpPort shared) {
+        var network = Mockito.mock(ClusterNetwork.class);
+
+        Mockito.when(network.server()).thenReturn(Option.none());
+        Mockito.when(network.sharedUdpPort()).thenReturn(Option.some(shared));
 
         return network;
     }
@@ -501,11 +536,5 @@ class AetherNodeStartSwimTest {
         java.util.Arrays.fill(bytes, value);
 
         return bytes;
-    }
-
-    /// The SWIM port of a node whose cluster port [ClusterTestPorts] issued: cluster UDP, cluster TCP and this SWIM UDP port are probed
-    /// free and locked for the JVM's life, so nothing takes it between this call and the detector's bind (#1826).
-    private static int freeUdpPort() {
-        return ClusterTestPorts.freeClusterPort() + CoreSwimHealthDetector.SWIM_PORT_OFFSET;
     }
 }

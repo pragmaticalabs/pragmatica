@@ -78,7 +78,7 @@ sequenceDiagram
 - Backpressure is per lane stream. The CONSENSUS lane stream has a Netty write watermark of 256 KiB low and 1 MiB high; other lanes use Netty's default. A write to a stream that is not writable is refused on every lane except CONSENSUS and DHT; a CONSENSUS frame, and a DHT frame to a peer whose channel is still active, is retried up to 200 times at 25 ms and, if the retries run out, dropped with a debug log line. A write reported as sent means the transport accepted it locally: there is no acknowledgement, and delivery is earned by the layer above (Rabia retransmit, the DHT quorum collector, caller deadlines).
 - Frames for a peer that is not connected go to a per-peer offline buffer of at most 10,000 frames, each held at most the offline-buffer cap (30 s by default, taken from the cluster timeout configuration); when the buffer is full the oldest frame is dropped.
 - Automatic certificate rotation: renewal fires after 40% of the remaining validity has passed (40% of the lifetime elapsed for a fresh certificate, 60% remaining) and restarts the QUIC server with the new certificate
-- SWIM health detection on separate UDP port (cluster port + 100)
+- SWIM health detection shares the cluster UDP port with QUIC (#3899): one socket, one demultiplexer on the first byte of each datagram (a QUIC packet always has the fixed bit 0x40 set and goes to the QUIC codec; a SWIM frame starts with the tag byte 0x2A, whose 0x40 bit is clear, and goes to SWIM; any other datagram is dropped and counted). SWIM decryption and dispatch run on a dedicated thread, off the QUIC event loop. There is no `swim_port`: a config that sets it is refused. Operators open one UDP port per node, the cluster port.
 
 ### Quorum Detection
 

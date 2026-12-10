@@ -96,7 +96,6 @@ zone-b = "fsn1-dc15"
 cluster = 6000                                # default: 8090 (PortsConfig.DEFAULT_CLUSTER_PORT)
 management = 5150                             # default: 8080 (PortsConfig.DEFAULT_MANAGEMENT_PORT)
 app-http = 8070                               # default: 8070
-swim = 6100                                   # default: cluster + 100
 
 [deployment.tls]                              # REQ-CFG-09: TLS configuration
 auto_generate = true                          # default: true when tls section present
@@ -1459,7 +1458,6 @@ AETHER_NODE_ID="{{node_id}}"
 AETHER_CLUSTER_SECRET="{{cluster_secret}}"
 AETHER_CLUSTER_PORT={{cluster_port}}
 AETHER_MANAGEMENT_PORT={{management_port}}
-AETHER_SWIM_PORT={{swim_port}}
 AETHER_SEED_PEERS="{{seed_peers}}"
 AETHER_TLS_ENABLED={{tls_enabled}}
 
@@ -1518,7 +1516,6 @@ echo "Aether node ${AETHER_NODE_ID} starting on ports: cluster=${AETHER_CLUSTER_
 | `{{cluster_secret}}` | Resolved from `deployment.tls.cluster_secret` | `base64-encoded-secret` |
 | `{{cluster_port}}` | `deployment.ports.cluster` | `6000` |
 | `{{management_port}}` | `deployment.ports.management` | `5150` |
-| `{{swim_port}}` | `deployment.ports.swim` | `6100` |
 | `{{seed_peers}}` | Comma-separated `host:port` of all other nodes | `10.0.1.2:6000,10.0.1.3:6000` |
 | `{{tls_enabled}}` | `true` if `deployment.tls` section present | `true` |
 | `{{core_count}}` | `cluster.core.count` | `5` |

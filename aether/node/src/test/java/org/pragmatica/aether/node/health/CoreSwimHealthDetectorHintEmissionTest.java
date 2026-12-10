@@ -101,7 +101,7 @@ class CoreSwimHealthDetectorHintEmissionTest {
 
     private static final class StubTransport implements SwimTransport {
         @Override public Promise<Unit> send(InetSocketAddress target, SwimMessage message) { return Promise.unitPromise(); }
-        @Override public Promise<Unit> start(int port, SwimMessageHandler handler) { return Promise.unitPromise(); }
+        @Override public Promise<Unit> start(SwimMessageHandler handler) { return Promise.unitPromise(); }
         @Override public Promise<Unit> stop() { return Promise.unitPromise(); }
     }
 

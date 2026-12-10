@@ -336,7 +336,7 @@ class CoreSwimHealthDetectorAssignedAnnounceTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             return Promise.unitPromise();
         }
 
