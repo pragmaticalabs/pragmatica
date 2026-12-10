@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
@@ -339,6 +340,42 @@ class PartitionFencedDurableEntityFenceTest {
                                                                          .onFailure(PartitionFencedDurableEntityFenceTest::assertNotCurrentOwner);
         }
 
+        /// #3924: no committed owner means nobody can prove it is the owner, so a `LINEARIZABLE` read has
+        /// no authority to serve it. The value exists locally (written while SELF owned the arc), so a
+        /// degrade-to-local would answer the stronger guarantee with this node's unfenced copy. Refuses
+        /// with a retryable cause instead; the same absence already refuses the write path.
+        @Test
+        void get_refusesTransiently_whenNoOwnerIsCommitted() {
+            seed();
+
+            entityAs(SELF, CommittedPartitionOwnerSource.none(), Option.some(noOpBarrier())).get("k1", ReadConsistency.LINEARIZABLE)
+                                                                                           .await()
+                                                                                           .onSuccess(state -> fail("a LINEARIZABLE read with no committed owner must refuse, got " + state))
+                                                                                           .onFailure(cause -> assertThat(cause.isTransient()).isTrue());
+        }
+
+        /// #3924: the refusal precedes the no-op round; an unowned arc has no owner to order a round at.
+        @Test
+        void get_runsNoRound_whenNoOwnerIsCommitted() {
+            seed();
+
+            var rounds = new AtomicInteger();
+
+            entityAs(SELF, CommittedPartitionOwnerSource.none(), Option.some(countingBarrier(rounds))).get("k1", ReadConsistency.LINEARIZABLE)
+                                                                                                    .await();
+
+            assertThat(rounds.get()).isZero();
+        }
+
+        /// #3924 control: only LINEARIZABLE refuses on an unowned arc; BOUNDED_STALE promises just this
+        /// node's committed prefix and keeps serving (green at the base and after the fix).
+        @Test
+        void get_servesBoundedStale_whenNoOwnerIsCommitted() {
+            seed();
+
+            assertThat(read(entityAs(SELF, CommittedPartitionOwnerSource.none()), "k1")).isEqualTo(Option.some(1));
+        }
+
         /// Barrier absent: `LINEARIZABLE` refuses per-READ rather than quietly serving the local copy.
         @Test
         void get_rejectsLinearizableUnavailable_whenNoBarrierWired() {
@@ -373,6 +410,16 @@ class PartitionFencedDurableEntityFenceTest {
 
     private static EntityLinearizableBarrier noOpBarrier() {
         return (_, _) -> Promise.success(Unit.unit());
+    }
+
+    private static EntityLinearizableBarrier countingBarrier(AtomicInteger rounds) {
+        return (_, _) -> countThenSucceed(rounds);
+    }
+
+    private static Promise<Unit> countThenSucceed(AtomicInteger rounds) {
+        rounds.incrementAndGet();
+
+        return Promise.success(Unit.unit());
     }
 
     private DurableEntity<String, Integer, IntOp> unwiredEntity() {

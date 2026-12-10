@@ -80,16 +80,16 @@ class EntityLinearizableReadTest {
                     .onFailure(cause -> assertThat(cause).isInstanceOf(EntityError.NotCurrentOwner.class));
         }
 
-        /// No committed record (legacy / unowned arc): LINEARIZABLE degrades to the local read. This
-        /// absence is benign — with no committed owner there is nothing to route to and nothing to fence
-        /// against — unlike an absent BARRIER, which refuses (see [MissingBarrier]).
+        /// No committed record (cold start / unowned arc): LINEARIZABLE REFUSES with a retryable cause
+        /// (#3924). With no committed owner nothing can order the read, so a local copy would answer the
+        /// stronger guarantee with unfenced data — the same absence already refuses the write path.
         @Test
-        void get_fallsBackToLocal_whenNoCommittedRecord() {
-            seeded(CommittedPartitionOwnerSource.none(), noHighWater(), Option.none())
+        void get_refusesTransiently_whenNoCommittedRecord() {
+            seeded(CommittedPartitionOwnerSource.none(), noHighWater(), someBarrier())
                     .get(KEY, ReadConsistency.LINEARIZABLE)
                     .await(AWAIT)
-                    .onFailure(EntityLinearizableReadTest::failCause)
-                    .onSuccess(state -> assertThat(state.or(-1)).isEqualTo(7));
+                    .onSuccess(state -> fail("a LINEARIZABLE read with no committed owner must refuse, got " + state))
+                    .onFailure(cause -> assertThat(cause.isTransient()).isTrue());
         }
     }
 
