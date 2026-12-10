@@ -265,7 +265,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         this.dlHandler = dlHandler;
         this.cursorStore = cursorStore;
         this.transactionalCommit = transactionalCommit;
-        this.reader = reader;
+        this.reader = StreamConsumerRuntime.refusingZeroReadEpoch(reader);
         this.deadLetterAppendTimeout = deadLetterAppendTimeout;
         this.clockMs = clockMs;
         this.delayedTasks = delayedTasks;
@@ -1194,7 +1194,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
                                                 state.cursor(),
                                                 fence.epoch(),
                                                 state.epoch(),
-                                                state.ownerEpoch()));
+                                                state.storedOwnerEpoch()));
     }
 
     /// #654 round 2 / #1239: `commit(...)` settled successfully but its cluster checkpoint did not land —
@@ -1639,7 +1639,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
                                key.partition(),
                                state.cursor(),
                                MAX_POLL_BATCH,
-                               state.ownerEpoch())
+                               state.readEpoch())
                      .fold(result -> lifted(() -> result.fold(cause -> pollFailed(key, state, cause),
                                                               read -> pollSucceeded(key, state, read))));
     }
@@ -1733,7 +1733,10 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// single carve-out of `865e181df5` (redelivery, never skip), recorded by the owner's ruling `e3aa3b9b94` (Q9 A): the
     /// reclaimed range is never delivered, and the skip is raised as `stream-consumer-cursor-expired` (CRITICAL, Q11 A) naming
     /// the range, and closed by `stream-consumer-cursor-resumed` once the cursor is re-established (owner ruling 2026-10-28 on
-    /// Q11). Not a rewind: no rewind epoch is minted and the owner epoch is unchanged. The move is made only from the
+    /// Q11). Not a rewind: no rewind epoch is minted. The new position and its lineage arrive together (r2b): the expiry carries the
+    /// owner epoch the refused read was admitted under, and the consumer adopts it in the same step that moves the cursor,
+    /// as a delivered read does; an expiry that carries none (ZERO: the answering node held no ownership record, so no epoch start was
+    /// judged) leaves the position with no recorded lineage, which reads as unknown and may re-read, never skip. The move is made only from the
     /// offset the failed read was issued at, so a rewind or an epoch re-seek that moved the cursor meanwhile wins and the
     /// stale expiry is a failed pass. The new cursor is checkpointed at once (I-10), so a restart or a failover resumes at it
     /// instead of at the reclaimed offset, which would expire and be raised again.
@@ -1741,7 +1744,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         var requested = expired.requestedOffset();
         var earliest = expired.tailOffset();
 
-        if (!state.resetForward(requested, earliest)) {
+        if (!state.resetForward(requested, earliest, expired.ownerEpoch())) {
             return failedPass(state, expired);
         }
 
@@ -1997,7 +2000,10 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// failover to a replica that held less): it began its epoch at `resumeAt` and assigned the offsets above it again. The
     /// consumer re-reads from there under the new epoch, so the new records at those offsets are delivered instead of
     /// skipped. Records this group processed in the replaced lineage are gone from the log, and the operator is told once
-    /// per lineage. The next pass runs at once: the cursor moved, so more may be waiting.
+    /// per lineage. The next pass runs at once: the cursor moved, so more may be waiting. How far back is the owner's bound
+    /// for the lineage the position belongs to (r2b): the start of the first epoch after it, or the lowest kept start for a
+    /// position with no recorded lineage. A group that began at the ring tail was positioned under the owner's epoch by the
+    /// expiry that moved it, so no later epoch's start lies below it unless the lineage really changed after it began.
     private Promise<Boolean> rewind(ConsumerKey key, ConsumerState state, StreamError.EpochDiverged diverged) {
         var from = state.cursor();
         var resume = Math.min(from, diverged.resumeAt());
@@ -2520,8 +2526,9 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         private volatile InFlightAdvance inFlightAdvanceRef = InFlightAdvance.NONE;
         /// #1333: the rewind epoch the cursor was fetched under; every commit of this consumer carries it.
         private volatile RewindEpoch epoch = RewindEpoch.NONE;
-        /// #1873 (KIP-320): the OWNER epoch this consumer last read under. Zero before the first read; every read carries it
-        /// and the serving owner checks the cursor against it.
+        /// #1873 (KIP-320): the OWNER epoch this consumer last read under, as it is checkpointed: ZERO until a read has been
+        /// answered under an owner epoch, and for a cursor that recorded none ("lineage unknown", never a claim to read under;
+        /// see [#readEpoch]).
         private volatile Epoch ownerEpoch = Epoch.ZERO;
         /// #1333: resumed under a rewound epoch and not yet checkpointed at the head — armed by
         /// [#resumeAt], consumed once by [ConsumerRuntimeState#commitRewoundCatchUp].
@@ -2626,8 +2633,26 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
             return cursor.get();
         }
 
-        Epoch ownerEpoch() {
+        /// The owner epoch as it is checkpointed: ZERO stays ZERO, the one stored meaning of "lineage unknown". Never the
+        /// epoch of a read; a read takes [#readEpoch].
+        Epoch storedOwnerEpoch() {
             return ownerEpoch;
+        }
+
+        /// A ZERO owner epoch never becomes a consumer's read epoch (A-06 and F-A1, owner ruling Q2 (a)): the one place a
+        /// consumer's read epoch is produced, so the one place the invariant is enforced. [EpochValidation#admit] answers ZERO
+        /// as "the reader makes no lineage claim" (a plain forwarded read, the DLQ inspection send it at any offset), so a
+        /// consumer whose stored epoch is ZERO reads as [EpochValidation#UNKNOWN_LINEAGE]: judged as older than every kept
+        /// start, sent back to the lowest one when its cursor is above it (it may re-read, it never skips). ZERO is stored for
+        /// a cursor that recorded no owner epoch (a rebuild's rewind record, a legacy or offset-only cursor) AND for a consumer
+        /// whose every read so far was answered with no committed record, positioned from a cursor or not: the lineage of what
+        /// it has read is unknown either way. A new group at offset 0 is never above a bound, so it is admitted as before; a
+        /// group that began at the ring tail was positioned by an expiry that carried the owner's epoch ([#resetForward]), so it is not
+        /// unknown.
+        Epoch readEpoch() {
+            return ownerEpoch.equals(Epoch.ZERO)
+                   ? EpochValidation.UNKNOWN_LINEAGE
+                   : ownerEpoch;
         }
 
         /// A zero epoch is "the reader reported none" and changes nothing.
@@ -2647,11 +2672,24 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         }
 
         /// #2201 C-16: the one place the cursor jumps FORWARD past records it never delivered: from `requested`, the offset the
-        /// failed read was issued at, to `earliest`, the earliest retained offset. Refused (false) when the cursor is no longer
-        /// at `requested` (a rewind or a re-seek moved it after the read was issued) or when `earliest` is not above it. The
-        /// rewind epoch and the owner epoch are untouched.
-        boolean resetForward(long requested, long earliest) {
-            return earliest > requested && cursor.compareAndSet(requested, earliest);
+        /// failed read was issued at, to `earliest`, the earliest retained offset, under `ownerEpoch`, the owner epoch the
+        /// refused read was admitted under (r2b: the position and its lineage move together, as a delivered read's do). A ZERO
+        /// `ownerEpoch` is no lineage: the stored epoch becomes ZERO, which reads as unknown ([#readEpoch]). Refused (false)
+        /// when the cursor is no longer at `requested` (a rewind or a re-seek moved it after the read was issued) or when
+        /// `earliest` is not above it. The rewind epoch is untouched.
+        boolean resetForward(long requested, long earliest, Epoch ownerEpoch) {
+            var moved = earliest > requested && cursor.compareAndSet(requested, earliest);
+
+            adoptLineageOfMove(moved, ownerEpoch);
+
+            return moved;
+        }
+
+        @Contract
+        private void adoptLineageOfMove(boolean moved, Epoch lineage) {
+            if (moved) {
+                ownerEpoch = lineage;
+            }
         }
 
         /// The offset of the open hole episode, or [#NO_HOLE].

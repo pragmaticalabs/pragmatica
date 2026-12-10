@@ -178,7 +178,7 @@ class ConsumerBehindTheRingDeviationTest {
                        : new StreamError.EpochDiverged(E2, 3L, StreamError.EpochDiverged.NO_PROVEN_LOSS).promise();
             }
             if (from == 3L && epoch.equals(E2)) {
-                return new StreamError.CursorExpired(3L, 8L).promise();
+                return new StreamError.CursorExpired(3L, 8L).withOwnerEpoch(E2).promise();
             }
             if (from == 8L) {
                 epochAtEight.set(epoch);
