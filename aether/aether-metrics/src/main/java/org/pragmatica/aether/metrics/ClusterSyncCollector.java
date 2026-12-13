@@ -425,9 +425,9 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
     private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
+
     /// Whether the WARN for a view-less drain command was logged in the current drain episode (self in `drainNodes`); reset when self leaves the set or a view arrives.
     private final AtomicBoolean viewlessWarned = new AtomicBoolean();
-
     /// Global drain set of the latest authoritative ping (issue #1818), recorded before the
     /// self-check so a drainer can see the nodes commanded to leave with it.
     private final AtomicReference<Set<NodeId>> commandedDrainNodes = new AtomicReference<>(Set.of());
@@ -820,6 +820,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         drainSetObserver.get().accept(ping.drainNodes());
         if (!ping.drainNodes().contains(self)) {
             viewlessWarned.set(false);
+
             return;
         }
 
@@ -833,20 +834,23 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     private boolean mayDrain(ClusterSyncPing ping) {
         return ping.drainView()
-                   .fold(() -> viewAbsent(ping), this::headsView);
+                   .fold(() -> viewAbsent(ping),
+                         this::headsView);
     }
 
     private boolean headsView(DrainView view) {
         viewlessWarned.set(false);
 
         return Option.from(view.queue().stream().findFirst())
-                     .filter(head -> head.target().equals(self))
+                     .filter(head -> head.target()
+                                         .equals(self))
                      .isPresent();
     }
 
     private boolean viewAbsent(ClusterSyncPing ping) {
         if (viewlessWarned.compareAndSet(false, true)) {
-            log.warn("ClusterSync: drain view absent, receiver head check skipped (drainNodes from {} names self)", ping.sender());
+            log.warn("ClusterSync: drain view absent, receiver head check skipped (drainNodes from {} names self)",
+                     ping.sender());
         }
 
         return true;

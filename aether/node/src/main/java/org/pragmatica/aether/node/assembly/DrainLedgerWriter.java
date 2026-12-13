@@ -550,8 +550,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     private void mirror(NodeId target) {
         mirrorAs(target, headEntry(ledger.get(), target));
         headTarget(ledger.get()).filter(head -> !head.equals(target))
-                                .filter(head -> !registry.isDrainRequested(head))
-                                .onPresent(this::mirror);
+                  .filter(head -> !registry.isDrainRequested(head))
+                  .onPresent(this::mirror);
     }
 
     /// The projection is the ENTRY's requester and life (G44 F4): the pin of the entry of life L is of life L whatever life the node is at now.
@@ -584,9 +584,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     }
 
     private static Option<OpenDrain> headOf(Option<DrainLedger> ledger) {
-        return ledger.flatMap(l -> Option.from(l.queue()
-                                                .stream()
-                                                .findFirst()));
+        return ledger.flatMap(l -> Option.from(l.queue().stream().findFirst()));
     }
 
     private static DrainCommandRegistry.Requester requesterOf(Origin origin) {
