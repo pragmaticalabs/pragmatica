@@ -3,8 +3,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.metrics;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -17,8 +19,13 @@ import org.pragmatica.aether.metrics.fsm.ClusterSyncState;
 import org.pragmatica.aether.metrics.observation.PeerObservationStore;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
+import org.pragmatica.cluster.metrics.DirectoryVersion;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Broadcast;
@@ -280,8 +287,30 @@ class DrainCommandPlumbingTest {
         }
     }
 
+    /// The leader's authority ping naming SELF, with a view whose head is SELF (#3980 D1: the receiver acts only on the head of the ping's own view).
     private static ClusterSyncPing drainPing() {
-        return new ClusterSyncPing(LEADER, Map.of(), 0L, 0L, 0L, 0L, Set.of(), Set.of(SELF), Map.of(), Set.of(), true, true);
+        return withView(LEADER, Set.of(SELF), SELF);
+    }
+
+    /// A ping carrying `drainNodes` and a one-entry view headed by `head`.
+    private static ClusterSyncPing withView(NodeId sender, Set<NodeId> drainNodes, NodeId head) {
+        var entry = OpenDrain.openDrain(head, AcceptId.acceptId(UUID.randomUUID()), 7L, Origin.OPERATOR, true, Option.none(), 1L);
+
+        return new ClusterSyncPing(sender,
+                                   Map.of(),
+                                   0L,
+                                   0L,
+                                   0L,
+                                   0L,
+                                   Set.of(),
+                                   drainNodes,
+                                   Map.of(),
+                                   Set.of(),
+                                   true,
+                                   true,
+                                   DirectoryVersion.NONE,
+                                   Option.none(),
+                                   Option.some(DrainView.drainView(1L, List.of(entry), List.of())));
     }
 
     private static ClusterSyncPing otherDrainPing() {
@@ -300,18 +329,7 @@ class DrainCommandPlumbingTest {
     }
 
     private static ClusterSyncPing coDrainPing(NodeId sender) {
-        return new ClusterSyncPing(sender,
-                                   Map.of(),
-                                   0L,
-                                   0L,
-                                   0L,
-                                   0L,
-                                   Set.of(),
-                                   Set.of(SELF, PEER_A),
-                                   Map.of(),
-                                   Set.of(),
-                                   true,
-                                   true);
+        return withView(sender, Set.of(SELF, PEER_A), SELF);
     }
 
     private static ClusterSyncPing nonePing() {

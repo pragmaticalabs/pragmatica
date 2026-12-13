@@ -6,8 +6,6 @@ package org.pragmatica.aether.node;
 
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -95,6 +93,6 @@ class AetherNodePromotionDrainBootTest {
     }
 
     private ClusterSyncPing drainPing() {
-        return new ClusterSyncPing(node.self(), Map.of(), 1L, 0L, 0L, 0L, Set.of(), Set.of(node.self()), Map.of(), Set.of(), true, true);
+        return DrainPings.commandingHead(node.self(), node.self());
     }
 }

@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -57,13 +56,14 @@ import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 ///     -> DrainAssembly.commandedDrain (metrics drain-command handler, DrainAssembly:285) -> DrainProcedure.initiate(COMMANDED)
 /// ```
 ///
-/// Nothing on the chain consults the view head; `commandedDrain` is handed no view at all.
+/// The collector consults the head of the ping's own view before it runs the handler (#3980 D1, R2); the ping here is the stale-leader case, whose
+/// `drainNodes` still names this queued node.
 ///
 /// Invariant (#3980 D1): at most one commanded drain is delivered; only the ledger view head is ever commanded, a QUEUED entry never is.
 /// Failure input: ledger [head d OPEN, q QUEUED] with q = this node: q must not start a `DrainProcedure`.
 ///
 /// Control for the real assertion: the ping WAS processed (`commandedDrainNodes()` holds self, written before the drain check), and the
-/// same ping with this node as the HEAD does start the drain (the tripwire's twin is the head case, so the instrument can fire).
+/// same ping with this node as the HEAD does start the drain (the head case is the positive control, so the instrument can fire).
 /// The node is booted with an injected `jvmExit`, so a drain running to completion does not halt the test JVM.
 class DrainHeadGateWiringBootTest {
     @TempDir
@@ -99,7 +99,6 @@ class DrainHeadGateWiringBootTest {
     }
 
     @Test
-    @Disabled("enable with #3980 fix")
     @Timeout(value = 180, unit = SECONDS)
     void aQueuedNodeNamedInTheDrainSet_neverStartsADrainProcedure() {
         boot();
@@ -116,22 +115,6 @@ class DrainHeadGateWiringBootTest {
                    .as("#3980 D1: this node is QUEUED behind head d in the ping's view; it must not start a DrainProcedure")
                    .isZero());
         assertThat(jvmExits.get()).as("a queued node must not drain to exit").isZero();
-    }
-
-    /// Tripwire for the red above: today the QUEUED node starts its DrainProcedure. When #3980 D1 is fixed this fails: enable the
-    /// `@Disabled` test above and delete this one. The head case below is the positive control that the instrument can fire at all.
-    @Test
-    @Timeout(value = 180, unit = SECONDS)
-    void tripwire_today_aQueuedNodeNamedInTheDrainSet_startsADrainProcedure() {
-        boot();
-        commitDrainAuthority();
-        delegateRouter.route(pingNamingSelf(false));
-
-        await().atMost(LINE_BOUND)
-               .untilAsserted(() -> assertThat(count(DRAINING))
-                   .as("#3980 D1 tripwire: rc6 starts a DrainProcedure on a QUEUED node; if this timed out the head gate landed: "
-                       + "enable DrainHeadGateWiringBootTest.aQueuedNodeNamedInTheDrainSet_neverStartsADrainProcedure and delete this tripwire")
-                   .isEqualTo(1));
     }
 
     @Test
@@ -174,7 +157,7 @@ class DrainHeadGateWiringBootTest {
         return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), 7L, Origin.OPERATOR, started, Option.none(), 1L);
     }
 
-    /// The leader's heartbeat: `drainNodes` is every open entry, the view is [head, queued]; this node is the head or the queued one.
+    /// A stale leader's heartbeat: `drainNodes` is every open entry (the producer now names only the head), the view is [head, queued]; this node is the head or the queued one.
     private ClusterSyncPing pingNamingSelf(boolean selfIsHead) {
         var other = NodeId.nodeId("other-" + UUID.randomUUID()).unwrap();
         var queue = selfIsHead

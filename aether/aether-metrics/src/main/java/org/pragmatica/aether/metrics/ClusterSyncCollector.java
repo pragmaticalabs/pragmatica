@@ -803,17 +803,28 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     /// Membership v2 (B5a) — invoke the wired drain handler when the inbound ping's GLOBAL
     /// `drainNodes` set targets THIS node. The leader broadcasts one uniform ping carrying the
     /// global drain set; each receiver self-checks `drainNodes.contains(self)`.
+    ///
+    /// #3980 D1 (INV-L1): the command is acted on only when this node is also the HEAD of the drain view carried in the SAME ping. The leader's
+    /// drain set is already the head alone; this is the second reader, and it guards a stale leader whose set outlived its view. The view is read,
+    /// never recomputed, and a ping with no view commands nothing (fail closed: the next exact view stamps one).
     private void handleDrainCommand(ClusterSyncPing ping) {
         ping.drainView().onPresent(view -> drainViewHolder.get()
                                                           .offer(view));
         commandedDrainNodes.set(ping.drainNodes());
         drainSetObserver.get().accept(ping.drainNodes());
-        if (!ping.drainNodes().contains(self)) {
+        if (!ping.drainNodes().contains(self) || !headsView(ping)) {
             return;
         }
 
         log.info("ClusterSync: drainNodes from {} includes self — invoking local drain handler", ping.sender());
         drainCommandHandler.get().run();
+    }
+
+    private boolean headsView(ClusterSyncPing ping) {
+        return ping.drainView()
+                   .flatMap(view -> Option.from(view.queue().stream().findFirst()))
+                   .filter(head -> head.target().equals(self))
+                   .isPresent();
     }
 
     /// RC1 (S01 fix) — when SWIM says the suggested-evicted peer is observed locally as

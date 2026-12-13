@@ -76,8 +76,8 @@ import static org.pragmatica.lang.Option.option;
 /// END decision, and never reports a request as done while its commit is in flight or refused.
 ///
 /// The [DrainCommandRegistry] is a DERIVED mirror of the committed ledger (G24.2, G37), and this is its only writer: after a request
-/// succeeded, [#mirror] makes the target's registry entry the projection of the ledger entry the STORE holds at that moment (an open entry
-/// is requested under the requester its origin names, no entry clears every pin of the target), read there and never taken from a
+/// succeeded, [#mirror] makes the target's registry entry the projection of the ledger entry the STORE holds at that moment (the HEAD entry
+/// is requested under the requester its origin names; a queued entry or no entry clears every pin of the target, #3980 D1), read there and never taken from a
 /// transition or an answer. It is written only after the ledger answered, so it never shows a drain the ledger does not hold at the end of
 /// the last mirror; a mirror write the process does not survive is re-derived by the next request for the target. Readers of the registry
 /// (ping export, alerts, the DEAD-edge clear) move to the ledger in P10b, P10c and P11c; the registry is deleted by the last of them, and
@@ -540,9 +540,18 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// the store and repeated while the store moved under it, so of two interleaved mirrors the last write is the projection of the entry
     /// the store holds at its end, and a continuation that runs late (an ACCEPT's after a committed END) projects what the store holds
     /// now, not what its own step wrote.
+    ///
+    /// Only the ledger HEAD is projected (#3980 D1, INV-L1): the registry is the one source of the drain set the leader commands, so a
+    /// QUEUED entry is pinned in no slot and a target is commanded only while it is the head. A step on `target` can change which entry is
+    /// the head (the end of the head promotes the next entry), so the stored head is projected too when the registry holds no pin of it: the
+    /// old head's pin leaves with its own entry, the new head's is made here. A head already pinned is left as it is, so a step on another
+    /// target never drops the head's pin or its released slot.
     @Contract
     private void mirror(NodeId target) {
-        mirrorAs(target, openEntry(ledger.get(), target));
+        mirrorAs(target, headEntry(ledger.get(), target));
+        headTarget(ledger.get()).filter(head -> !head.equals(target))
+                                .filter(head -> !registry.isDrainRequested(head))
+                                .onPresent(this::mirror);
     }
 
     /// The projection is the ENTRY's requester and life (G44 F4): the pin of the entry of life L is of life L whatever life the node is at now.
@@ -551,7 +560,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         registry.project(target,
                          projected.map(entry -> requesterOf(entry.origin())),
                          projected.map(OpenDrain::incarnation).or(0L));
-        if (!projected.equals(openEntry(ledger.get(), target))) {
+        if (!projected.equals(headEntry(ledger.get(), target))) {
             mirror(target);
         }
     }
@@ -561,6 +570,22 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                 .stream()
                                                 .filter(entry -> entry.target()
                                                                       .equals(target))
+                                                .findFirst()));
+    }
+
+    /// The entry of `target` when it is the head of the queue (`queue.getFirst()`), none when it is queued behind another entry or absent.
+    private static Option<OpenDrain> headEntry(Option<DrainLedger> ledger, NodeId target) {
+        return headOf(ledger).filter(entry -> entry.target()
+                                                   .equals(target));
+    }
+
+    private static Option<NodeId> headTarget(Option<DrainLedger> ledger) {
+        return headOf(ledger).map(OpenDrain::target);
+    }
+
+    private static Option<OpenDrain> headOf(Option<DrainLedger> ledger) {
+        return ledger.flatMap(l -> Option.from(l.queue()
+                                                .stream()
                                                 .findFirst()));
     }
 

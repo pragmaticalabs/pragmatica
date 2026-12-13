@@ -18,22 +18,18 @@ import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// #3980 D1 (C-P12B-HOLD), site 2 of 3: the CONSUMER of the drain command. `ClusterSyncCollector.handleDrainCommand` runs the local drain
-/// handler whenever the ping's `drainNodes` names this node, and ignores the `drainView` the same ping carries: it never asks whether this
-/// node is the view head.
+/// handler only when the ping's `drainNodes` names this node AND this node is the head of the `drainView` the SAME ping carries. It reads that
+/// view and never recomputes the head; a ping with no view commands nothing.
 ///
 /// Invariant (#3980 D1): at most one commanded drain is delivered; only the ledger view head is ever commanded, a QUEUED entry never is.
-/// Failure input: the ping's view is [head d OPEN, q QUEUED] and its `drainNodes` is {d, q}: q's handler must not run.
-///
-/// Also answers whether, on rc6 WITHOUT #3916, the reachable consequence is last-copy loss or two concurrent drains. The departure push of d
-/// reads its excluded set from `commandedDrainNodes` (`DhtDeparturePush:56`), which on rc6 holds the WHOLE ping set, q included; so q is
-/// never a push target of d, and the reachable consequence is two concurrent drains (INV-L1), not last-copy loss.
+/// Failure input: the ping's view is [head d OPEN, q QUEUED] and its `drainNodes` is {d, q} (a stale leader's set outliving its view): q's
+/// handler must not run. The producer side (`DrainLedgerWriter.mirror`) already shrinks the set to {d}; this is the second reader.
 class DrainHeadGateReceiverTest {
     private static final NodeId LEADER = NodeId.nodeId("leader").unwrap();
     private static final NodeId HEAD = NodeId.nodeId("head-d").unwrap();
@@ -43,10 +39,13 @@ class DrainHeadGateReceiverTest {
         return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), 7L, Origin.OPERATOR, started, Option.none(), 1L);
     }
 
-    /// The leader's authority ping while the ledger is [head d OPEN (started), q QUEUED] and the drain set is the whole open set.
+    /// The leader's authority ping while the ledger is [head d OPEN (started), q QUEUED] and a stale drain set that still names the whole open set.
     private static ClusterSyncPing pingHeadAndQueued() {
-        var view = DrainView.drainView(5L, List.of(open(HEAD, true), open(QUEUED, false)), List.of());
+        return pingOf(Set.of(HEAD, QUEUED),
+                      Option.some(DrainView.drainView(5L, List.of(open(HEAD, true), open(QUEUED, false)), List.of())));
+    }
 
+    private static ClusterSyncPing pingOf(Set<NodeId> drainNodes, Option<DrainView> view) {
         return new ClusterSyncPing(LEADER,
                                    Map.of(),
                                    0L,
@@ -54,14 +53,14 @@ class DrainHeadGateReceiverTest {
                                    0L,
                                    0L,
                                    Set.of(),
-                                   Set.of(HEAD, QUEUED),
+                                   drainNodes,
                                    Map.of(),
                                    Set.of(),
                                    true,
                                    true,
                                    DirectoryVersion.NONE,
                                    Option.none(),
-                                   Option.some(view));
+                                   view);
     }
 
     private static ClusterSyncCollector collectorOf(NodeId self, AtomicInteger handlerRuns) {
@@ -75,7 +74,6 @@ class DrainHeadGateReceiverTest {
     }
 
     @Test
-    @Disabled("enable with #3980 fix")
     void aQueuedEntry_isNeverCommandedToDrain() {
         var runs = new AtomicInteger();
         var collector = collectorOf(QUEUED, runs);
@@ -86,7 +84,6 @@ class DrainHeadGateReceiverTest {
     }
 
     @Test
-    @Disabled("enable with #3980 fix")
     void aPingNamingTheHeadAndAQueuedEntry_commandsExactlyOneDrain() {
         var headRuns = new AtomicInteger();
         var queuedRuns = new AtomicInteger();
@@ -100,25 +97,53 @@ class DrainHeadGateReceiverTest {
         assertThat(headRuns.get() + queuedRuns.get()).as("#3980 D1 / INV-L1: at most one commanded drain per ping").isEqualTo(1);
     }
 
-    /// Tripwire for both reds above, and the answer to the rc6 consequence question. Today: the QUEUED node's handler runs, so two commanded
-    /// drains are delivered (INV-L1 violated), and the head's own excluded set (`commandedDrainNodes`, the departure push's drain set) already
-    /// holds q, so d's push never targets q (no last-copy loss on rc6 without #3916). When #3980 D1 is fixed this fails: enable the two
-    /// `@Disabled` tests above and delete this one.
+    /// The head is read from the ping's view, not recomputed from the set: the set names {d, q} but the view's head is q, so q is commanded
+    /// and d is not. Red when: the receiver derives the head from `drainNodes` (first by id, first by iteration) instead of reading the view.
     @Test
-    void tripwire_today_aQueuedEntryIsCommandedToo_andTheHeadsDrainSetHoldsIt() {
+    void theHeadIsReadFromThePingsView_notRecomputedFromTheDrainSet() {
         var headRuns = new AtomicInteger();
         var queuedRuns = new AtomicInteger();
-        var head = collectorOf(HEAD, headRuns);
-        var queued = collectorOf(QUEUED, queuedRuns);
-        var ping = pingHeadAndQueued();
+        var d = collectorOf(HEAD, headRuns);
+        var q = collectorOf(QUEUED, queuedRuns);
+        var ping = pingOf(Set.of(HEAD, QUEUED), Option.some(DrainView.drainView(6L, List.of(open(QUEUED, true), open(HEAD, false)), List.of())));
 
-        head.onClusterSyncPing(ping);
-        queued.onClusterSyncPing(ping);
-        assertThat(headRuns.get()).as("control: the head is commanded").isEqualTo(1);
-        assertThat(queuedRuns.get()).as("#3980 D1 tripwire: rc6 commands the QUEUED node too (two concurrent drains, INV-L1); "
-                                        + "if this failed the head gate landed: enable the @Disabled tests of DrainHeadGateReceiverTest and delete this tripwire")
-                  .isEqualTo(1);
-        assertThat(head.commandedDrainNodes()).as("d's departure-push drain set holds q on rc6, so q is never d's push target: no last-copy loss without #3916")
-                  .containsExactlyInAnyOrder(HEAD, QUEUED);
+        d.onClusterSyncPing(ping);
+        q.onClusterSyncPing(ping);
+        assertThat(queuedRuns.get()).as("control: the view's head is commanded").isEqualTo(1);
+        assertThat(headRuns.get()).as("d is named by the set but QUEUED in the view: not commanded").isZero();
+    }
+
+    /// A node that is the head of the view but is not named by the set is not commanded: both readers must agree (the set is the producer's
+    /// word, the view is the ledger's), and a disagreement commands nothing.
+    @Test
+    void aViewHeadTheSetDoesNotName_isNotCommanded() {
+        var runs = new AtomicInteger();
+        var collector = collectorOf(HEAD, runs);
+
+        collector.onClusterSyncPing(pingOf(Set.of(QUEUED), Option.some(DrainView.drainView(7L, List.of(open(HEAD, true)), List.of()))));
+        assertThat(runs.get()).isZero();
+    }
+
+    /// No view, no command (fail closed): a store that is not exact stamps none, and the next exact view commands.
+    @Test
+    void aPingWithoutAView_commandsNothing() {
+        var runs = new AtomicInteger();
+        var collector = collectorOf(HEAD, runs);
+
+        collector.onClusterSyncPing(pingOf(Set.of(HEAD), Option.none()));
+        assertThat(collector.commandedDrainNodes()).as("control: the ping was processed").contains(HEAD);
+        assertThat(runs.get()).isZero();
+    }
+
+    /// With the producer's set shrunk to {d}, the head's own excluded set (`commandedDrainNodes`, the departure push's drain set) no longer holds q, so
+    /// q is a valid push target of d (`DhtDeparturePushTest`). No last-copy loss: q drains only after it becomes head and then pushes everything it holds.
+    @Test
+    void aPingWithTheHeadAlone_commandsTheHead_andRecordsOnlyTheHeadAsDrainSet() {
+        var runs = new AtomicInteger();
+        var head = collectorOf(HEAD, runs);
+
+        head.onClusterSyncPing(pingOf(Set.of(HEAD), Option.some(DrainView.drainView(8L, List.of(open(HEAD, true), open(QUEUED, false)), List.of()))));
+        assertThat(runs.get()).as("control: the head is commanded").isEqualTo(1);
+        assertThat(head.commandedDrainNodes()).containsExactly(HEAD);
     }
 }

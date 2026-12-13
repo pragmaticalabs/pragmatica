@@ -5,13 +5,13 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.time.Duration;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.metrics.DrainCommandRegistry.Requester;
@@ -46,7 +46,7 @@ import static org.awaitility.Awaitility.await;
 
 
 /// #3413 P11a G37 (clause 2, the mirror is a projection of the committed ledger): after ANY interleaving of requests and their answers, the
-/// DRAIN registry holds a target exactly when the stored ledger holds an open entry for it. The writer's class doc claims "never shows a drain
+/// DRAIN registry holds a target exactly when the stored ledger holds it as the HEAD of its queue (#3980 D1: a queued entry is pinned in no slot). The writer's class doc claims "never shows a drain
 /// the ledger does not hold"; each test drives an interleaving the production apply seam allows (the store applies at commit, the answer
 /// resolves later: RabiaEngine.apply:2373-2378) and compares the registry with `project(stored ledger)`.
 ///
@@ -200,39 +200,51 @@ class DrainMirrorProjectionTest {
     }
 
     /// The requester the mirror projects is the origin of the stored entry: the manager's entry is the registry's MANAGER slot and the
-    /// operator's is its OPERATOR slot. The slot is read by asking for the same requester's drain, which joins a live slot (same id) and
-    /// opens a new one otherwise. Red when: the two origins are mapped to each other's slot.
+    /// operator's is its OPERATOR slot. The slot is read by asking for the same requester's drain, which joins a live slot (same id as the
+    /// pin held before the request) and opens a new one otherwise. Each entry is the head of its own ledger (a queued entry is pinned in no slot,
+    /// #3980 D1). Red when: the two origins are mapped to each other's slot.
     @Test
     void mirror_ofAnEntryOfEachOrigin_projectsThatOriginsRequesterSlot() {
+        var manager = new LedgerIssuerHarness();
+        var operator = new LedgerIssuerHarness();
+
+        assertThat(acceptedAsHead(manager, A, Origin.MANAGER)).as("instrument: the manager's ACCEPT committed").isTrue();
+        assertThat(acceptedAsHead(operator, B, Origin.OPERATOR)).as("instrument: the operator's ACCEPT committed").isTrue();
+        var managerPin = idOf(manager, A);
+        var operatorPin = idOf(operator, B);
+
+        assertThat(managerPin).as("instrument: the head is pinned").isNotEqualTo(Option.none());
+        assertThat(manager.registry.requestDrain(A, Requester.MANAGER)).as("the manager's entry joined the MANAGER slot").isEqualTo(managerPin);
+        assertThat(operator.registry.requestDrain(B, Requester.OPERATOR)).as("the operator's entry joined the OPERATOR slot").isEqualTo(operatorPin);
+    }
+
+    /// The mirror pins the head only (#3980 D1, INV-L1): a QUEUED entry is pinned in no slot, so the registry never names two targets.
+    /// Red when: the mirror projects every open entry again.
+    @Test
+    void mirror_ofAQueuedEntry_pinsNothing_andTheRegistryHoldsTheHeadAlone() {
         var h = new LedgerIssuerHarness();
+
+        assertThat(acceptedAsHead(h, A, Origin.MANAGER)).as("instrument: the head's ACCEPT committed").isTrue();
+        assertThat(acceptedAsHead(h, B, Origin.OPERATOR)).as("instrument: the queued ACCEPT committed").isTrue();
+        assertThat(queueTargets(h.ledger())).as("instrument: B is queued behind A").isEqualTo(List.of(A, B));
+        assertThat(h.registry.isDrainRequested(B)).as("the queued entry holds no pin").isFalse();
+        assertMirrorProjectsLedger(h);
+    }
+
+    private static boolean acceptedAsHead(LedgerIssuerHarness h, NodeId target, Origin origin) {
         var writer = h.writer();
 
-        h.admitted(A, TOKEN);
-        h.admitted(B, TOKEN);
-        assertThat(writer.accept(A,
-                                 Origin.MANAGER,
-                                 AcceptId.acceptId(UUID.randomUUID()),
-                                 writer.lifeOf(A),
-                                 TargetRole.WORKER,
-                                 DrainMirrorProjectionTest::budget,
-                                 Floor::none)
-                         .await(BOUND)
-                         .isSuccess()).as("instrument: the manager's ACCEPT committed")
-                  .isTrue();
-        assertThat(writer.accept(B,
-                                 Origin.OPERATOR,
-                                 AcceptId.acceptId(UUID.randomUUID()),
-                                 writer.lifeOf(B),
-                                 TargetRole.WORKER,
-                                 DrainMirrorProjectionTest::budget,
-                                 Floor::none)
-                         .await(BOUND)
-                         .isSuccess()).as("instrument: the operator's ACCEPT committed")
-                  .isTrue();
-        assertThat(h.registry.requestDrain(A, Requester.MANAGER)).as("the manager's entry joined the MANAGER slot")
-                  .isEqualTo(idOf(h, A));
-        assertThat(h.registry.requestDrain(B, Requester.OPERATOR)).as("the operator's entry joined the OPERATOR slot")
-                  .isEqualTo(idOf(h, B));
+        h.admitted(target, TOKEN);
+
+        return writer.accept(target,
+                             origin,
+                             AcceptId.acceptId(UUID.randomUUID()),
+                             writer.lifeOf(target),
+                             TargetRole.WORKER,
+                             DrainMirrorProjectionTest::budget,
+                             Floor::none)
+                     .await(BOUND)
+                     .isSuccess();
     }
 
     private static Option<DrainId> idOf(LedgerIssuerHarness h, NodeId node) {
@@ -274,11 +286,11 @@ class DrainMirrorProjectionTest {
                 .apply(commands);
     }
 
-    /// `project(stored ledger)`: the registry holds exactly the targets the stored ledger holds open.
+    /// `project(stored ledger)`: the registry holds exactly the HEAD of the stored ledger (#3980 D1), none when the ledger is empty.
     private static void assertMirrorProjectsLedger(LedgerIssuerHarness h) {
-        var open = new HashSet<NodeId>(queueTargets(h.ledger()));
+        var head = queueTargets(h.ledger()).stream().limit(1).collect(Collectors.toSet());
 
-        assertThat(h.registry.drainTargets()).as("the registry holds exactly the targets the stored ledger holds open: " + open)
-                  .isEqualTo(Set.copyOf(open));
+        assertThat(h.registry.drainTargets()).as("the registry holds exactly the head of the stored ledger: " + head)
+                  .isEqualTo(Set.copyOf(head));
     }
 }
