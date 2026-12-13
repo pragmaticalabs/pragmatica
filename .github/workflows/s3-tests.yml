@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 45
     concurrency:
       group: s3-tests-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # Same mirror as ci.yml for Docker Hub images (testcontainers/ryuk); the MinIO image is on cgr.dev, not Hub.
       TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/
