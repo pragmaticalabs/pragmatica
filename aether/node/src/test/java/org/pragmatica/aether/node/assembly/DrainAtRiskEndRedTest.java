@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
@@ -28,6 +27,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.SettleOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -50,34 +50,32 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
-/// #3980 D2 (C-P12B-RULING-A-ANSWER), lane A: an at-risk drain is recorded as COMPLETED. Proceeding with the drain stays right; losing the
+/// #3980 D2 (C-P12B-RULING-A-ANSWER): an at-risk drain is recorded as COMPLETED (lane A pinned it red; lane B's fix turned these green). Proceeding with the drain stays right; losing the
 /// at-risk fact is the defect. INVARIANT: the departure outcome and the ledger end record whether every page was acked, and an at-risk
 /// end never reads as a clean COMPLETED to ANY consumer (here: `DrainView.plannedGone`).
 ///
 /// Every scenario runs the production wiring `DrainAssembly.drainInfrastructure` through a real drain, reading the real
 /// `DrainProcedure.departureOutcome()` and the real `NodeReportedStateHolder`.
 ///
-/// SIMULATED, because no production code exists at rc6 [verified: grep `Input.Settled` over aether/*/src/main finds only
+/// SIMULATED, because no production code exists [verified: grep `Input.Settled` over aether/*/src/main finds only
 /// `DrainLedgerTransitions` itself]: the leader's E1 feed, "a pong reporting SETTLED submits `Input.Settled`". `leaderE1PlannedGone`
-/// stands in for it; when the real feed lands, the consumer tests move onto it. `DrainView.plannedGone` also has no production caller at rc6.
+/// stands in for it, mapping the real `DepartureOutcome` to the `SettleOutcome` that `Input.Settled` now requires; when the real feed lands,
+/// the consumer tests move onto it and its mapping must be total. `DrainView.plannedGone` also has no production caller.
 ///
-/// Sites (producer): `DrainProcedure.startDeparturePush` (`result.or(COMPLETED)`, a failed push) and `DrainProcedure.kickoffFailed`
-/// (a synchronous throw). Sites (carrier): `DrainProcedure.onPushSettled` hands the `pushSettledEmitter` a bare `Runnable`,
-/// `NodeReportedStateHolder.onPushSettled()` takes no outcome, `Input.Settled` has no outcome field and `DrainLedgerTransitions.completed`
-/// writes `EndCause.COMPLETED` for any settle. A push that ends with unacked sole-copy pages already yields AT_RISK at the producer
-/// (`DhtDeparturePush.outcome`); the control below pins that, and the consumer test shows the fact is lost after it.
-///
-/// Each real assertion is `@Disabled` and has an ENABLED tripwire beside it asserting today's behaviour.
+/// Sites (producer): `DrainProcedure.startDeparturePush` (a failed push) and `DrainProcedure.kickoffFailed` (a synchronous throw) now yield
+/// AT_RISK. Carrier: `DrainProcedure.onPushSettled` hands the `pushSettledEmitter` the outcome (the node's holder ignores it: no reader of
+/// the pong's SETTLED acts on it), `Input.Settled` requires a `SettleOutcome`, and `DrainLedgerTransitions.settle` records an at-risk one as
+/// `EndCause.COMPLETED_WITH_DATA_AT_RISK`, which `plannedGone` does not read. A push that ends with unacked sole-copy pages already yielded
+/// AT_RISK at the producer (`DhtDeparturePush.outcome`); the control below pins that.
 class DrainAtRiskEndRedTest {
     private static final NodeId SELF = new NodeId("node-1");
     private static final long TOKEN = 7L;
-    private static final String FIX_PRODUCER = "the failed or thrown push is at risk: enable DrainAtRiskEndRedTest.*_outcomeIsAtRisk (and delete the tripwire beside it)";
-    private static final String FIX_CONSUMER = "an at-risk end never reads as COMPLETED: enable DrainAtRiskEndRedTest.*_plannedGoneIsFalse (and delete the tripwire beside it)";
 
     private enum Push {
         FAILED,
         THROWN,
-        UNACKED_SOLE_COPY
+        UNACKED_SOLE_COPY,
+        CLEAN
     }
 
     private record Settled(Option<DepartureOutcome> outcome, NodeReportedState reported) {}
@@ -92,65 +90,39 @@ class DrainAtRiskEndRedTest {
         assertThat(settled.reported()).as("control: the node still reports plain SETTLED, the only thing a leader reads").isEqualTo(NodeReportedState.SETTLED);
     }
 
-    // ---- site 1: a failed push
+    // ---- positive control: a clean push is still a clean planned departure (the at-risk mapping is not constantly false)
     @Test
-    void failedPush_tripwire_outcomeReadsCompletedToday() {
-        assertThat(drain(Push.FAILED).outcome()).as("TRIPWIRE: today a failed push reads COMPLETED. If this fails the defect changed: " + FIX_PRODUCER)
-                                                .isEqualTo(Option.some(DepartureOutcome.COMPLETED));
+    void control_cleanPush_outcomeIsCompleted_andPlannedGoneIsTrue() {
+        var settled = drain(Push.CLEAN);
+
+        assertThat(settled.outcome()).isEqualTo(Option.some(DepartureOutcome.COMPLETED));
+        assertThat(leaderE1PlannedGone(settled)).isTrue();
     }
 
+    // ---- site 1: a failed push
     @Test
-    @Disabled("enable with #3980 fix")
     void failedPush_outcomeIsAtRisk() {
         assertThat(drain(Push.FAILED).outcome()).isEqualTo(Option.some(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK));
     }
 
     // ---- site 2: a synchronous throw
     @Test
-    void thrownPush_tripwire_outcomeReadsCompletedToday() {
-        assertThat(drain(Push.THROWN).outcome()).as("TRIPWIRE: today a thrown push reads COMPLETED. If this fails the defect changed: " + FIX_PRODUCER)
-                                                .isEqualTo(Option.some(DepartureOutcome.COMPLETED));
-    }
-
-    @Test
-    @Disabled("enable with #3980 fix")
     void thrownPush_outcomeIsAtRisk() {
         assertThat(drain(Push.THROWN).outcome()).isEqualTo(Option.some(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK));
     }
 
     // ---- consumer: plannedGone, for the three at-risk inputs
     @Test
-    void unackedSoleCopyPush_tripwire_plannedGoneIsTrueToday() {
-        assertThat(leaderE1PlannedGone(drain(Push.UNACKED_SOLE_COPY))).as("TRIPWIRE: today an at-risk end reads planned-gone. If this fails the defect changed: " + FIX_CONSUMER)
-                                                                      .isTrue();
-    }
-
-    @Test
-    @Disabled("enable with #3980 fix")
     void unackedSoleCopyPush_plannedGoneIsFalse() {
         assertThat(leaderE1PlannedGone(drain(Push.UNACKED_SOLE_COPY))).isFalse();
     }
 
     @Test
-    void failedPush_tripwire_plannedGoneIsTrueToday() {
-        assertThat(leaderE1PlannedGone(drain(Push.FAILED))).as("TRIPWIRE: today a failed push reads planned-gone. If this fails the defect changed: " + FIX_CONSUMER)
-                                                           .isTrue();
-    }
-
-    @Test
-    @Disabled("enable with #3980 fix")
     void failedPush_plannedGoneIsFalse() {
         assertThat(leaderE1PlannedGone(drain(Push.FAILED))).isFalse();
     }
 
     @Test
-    void thrownPush_tripwire_plannedGoneIsTrueToday() {
-        assertThat(leaderE1PlannedGone(drain(Push.THROWN))).as("TRIPWIRE: today a thrown push reads planned-gone. If this fails the defect changed: " + FIX_CONSUMER)
-                                                           .isTrue();
-    }
-
-    @Test
-    @Disabled("enable with #3980 fix")
     void thrownPush_plannedGoneIsFalse() {
         assertThat(leaderE1PlannedGone(drain(Push.THROWN))).isFalse();
     }
@@ -167,6 +139,8 @@ class DrainAtRiskEndRedTest {
                                     .thenReturn(Promise.failure(Causes.cause("push failed")));
             case THROWN -> when(rebalancer.pushOnDeparture(any(), any(), any(), any()))
                                     .thenThrow(new IllegalStateException("push threw"));
+            case CLEAN -> when(rebalancer.pushOnDeparture(any(), any(), any(), any()))
+                                  .thenReturn(Promise.success(DeparturePushReport.departurePushReport(0, 0)));
             case UNACKED_SOLE_COPY -> when(rebalancer.pushOnDeparture(any(), any(), any(), any()))
                                               .thenReturn(Promise.success(DeparturePushReport.departurePushReport(2, 0)));
         }
@@ -186,10 +160,16 @@ class DrainAtRiskEndRedTest {
         var started = OpenDrain.openDrain(SELF, AcceptId.acceptId(UUID.randomUUID()), TOKEN, Origin.OPERATOR, true, Option.none(), 0L);
         var ledger = DrainLedger.drainLedger(List.of(started), List.of());
         var after = settled.reported() == NodeReportedState.SETTLED
-                    ? ((Transition.Next) DrainLedgerTransitions.apply(Option.some(ledger), Input.Settled.settled(SELF, TOKEN)).unwrap()).next()
+                    ? ((Transition.Next) DrainLedgerTransitions.apply(Option.some(ledger), Input.Settled.settled(SELF, TOKEN, feedOutcome(settled.outcome()))).unwrap()).next()
                     : ledger;
 
         return DrainView.drainView(1L, after.queue(), after.ends()).plannedGone(SELF, TOKEN);
+    }
+
+    /// The feed's mapping of the node's departure outcome: only an explicit COMPLETED is ALL_ACKED.
+    private static SettleOutcome feedOutcome(Option<DepartureOutcome> outcome) {
+        return outcome.filter(DepartureOutcome.COMPLETED::equals)
+                      .fold(() -> SettleOutcome.DATA_AT_RISK, _ -> SettleOutcome.ALL_ACKED);
     }
 
     @SuppressWarnings("unchecked")

@@ -30,7 +30,7 @@ public record DrainEnd(NodeId target,
     }
 
     /// True iff this end is `node`'s own COMPLETED end and its token is not KNOWN_DIFFERENT from `currentToken`.
-    /// Keys on the cause, never on `authorized`.
+    /// Keys on the cause, never on `authorized`. [EndCause#COMPLETED_WITH_DATA_AT_RISK] is not accepted: an at-risk end is not planned-gone.
     boolean plannedGoneFor(NodeId node, long currentToken) {
         return cause == EndCause.COMPLETED
                && target.equals(node)

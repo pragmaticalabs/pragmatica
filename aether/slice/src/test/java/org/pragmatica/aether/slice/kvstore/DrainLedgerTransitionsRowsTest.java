@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.SettleOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
@@ -204,7 +205,7 @@ class DrainLedgerTransitionsRowsTest {
         assertThat(isUnchanged(run(expected, draining))).isTrue();
         assertThat(isUnchanged(run(expected,
                                    Input.Authorize.authorize(A, T1, false, Option.some(INSTANCE))))).isFalse();
-        var settled = nextOf(run(expected, Input.Settled.settled(A, T1)));
+        var settled = nextOf(run(expected, Input.Settled.settled(A, T1, SettleOutcome.ALL_ACKED)));
 
         assertEnded(settled, A, EndCause.COMPLETED, false);
     }
@@ -304,11 +305,11 @@ class DrainLedgerTransitionsRowsTest {
     // ---- R9
     @Test
     void r9_aSettledSelfDrainedQueuedEntry_isNotAuthorized_andTheStartedHeadsLaterSettledIs_bothKeptInEnds() {
-        var afterB = nextOf(run(startedAThenB(), Input.Settled.settled(B, T2)));
+        var afterB = nextOf(run(startedAThenB(), Input.Settled.settled(B, T2, SettleOutcome.ALL_ACKED)));
 
         assertEnded(afterB, B, EndCause.COMPLETED, false);
         assertThat(queueTargets(afterB)).containsExactly(A);
-        var afterA = nextOf(run(afterB, Input.Settled.settled(A, T1)));
+        var afterA = nextOf(run(afterB, Input.Settled.settled(A, T1, SettleOutcome.ALL_ACKED)));
 
         assertEnded(afterA, A, EndCause.COMPLETED, true);
         assertThat(afterA.ends()).extracting(DrainEnd::target).containsExactlyInAnyOrder(A, B);
@@ -473,7 +474,7 @@ class DrainLedgerTransitionsRowsTest {
             assertThat(isUnchanged(run(expected, input))).as("%s", input).isTrue();
         }
 
-        for (var leaving : List.<Input> of(Input.Settled.settled(A, T1),
+        for (var leaving : List.<Input> of(Input.Settled.settled(A, T1, SettleOutcome.ALL_ACKED),
                                            attestedEntry(expected, A),
                                            Input.Terminated.terminated(A, T1, INSTANCE))) {
             assertThat(queueTargets(nextOf(run(expected, leaving)))).as("%s", leaving).containsExactly(B);
@@ -513,7 +514,7 @@ class DrainLedgerTransitionsRowsTest {
                                                    random.nextBoolean()
                                                    ? Option.some(INSTANCE)
                                                    : Option.none());
-            case 3 -> Input.Settled.settled(target, token);
+            case 3 -> Input.Settled.settled(target, token, SettleOutcome.ALL_ACKED);
             case 4 -> attestedEntry(current, target);
             case 5 -> Input.End.end(target,
                                     EndKind.values() [random.nextInt(EndKind.values().length)]);
