@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.DoubleAdder;
@@ -38,6 +39,7 @@ import org.pragmatica.cluster.metrics.PeerObservationBuffer;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.DrainViewHolder;
 import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.leader.LeaderManager;
@@ -423,6 +425,8 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
     private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
+    /// Whether the WARN for a view-less drain command was logged in the current drain episode (self in `drainNodes`); reset when self leaves the set or a view arrives.
+    private final AtomicBoolean viewlessWarned = new AtomicBoolean();
 
     /// Global drain set of the latest authoritative ping (issue #1818), recorded before the
     /// self-check so a drainer can see the nodes commanded to leave with it.
@@ -804,15 +808,22 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     /// `drainNodes` set targets THIS node. The leader broadcasts one uniform ping carrying the
     /// global drain set; each receiver self-checks `drainNodes.contains(self)`.
     ///
-    /// #3980 D1 (INV-L1): the command is acted on only when this node is also the HEAD of the drain view carried in the SAME ping. The leader's
-    /// drain set is already the head alone; this is the second reader, and it guards a stale leader whose set outlived its view. The view is read,
-    /// never recomputed, and a ping with no view commands nothing (fail closed: the next exact view stamps one).
+    /// #3980 D1 (INV-L1): the leader's drain set is already the head alone (the producer projects only the ledger head); this node's view check is the
+    /// SECOND reader, against a deposed leader's stale ping. A ping WITH a view commands this node only when it is the head of that view (read, never
+    /// recomputed). A ping WITHOUT a view (a leader whose store is not exact stamps none, INV-L4) is acted on by the set alone and logged at WARN once per
+    /// drain episode: withholding it would let the manager's grace-terminate backstop reap the node with no drain push (a data-loss path, worse than the
+    /// risk this check guards).
     private void handleDrainCommand(ClusterSyncPing ping) {
         ping.drainView().onPresent(view -> drainViewHolder.get()
                                                           .offer(view));
         commandedDrainNodes.set(ping.drainNodes());
         drainSetObserver.get().accept(ping.drainNodes());
-        if (!ping.drainNodes().contains(self) || !headsView(ping)) {
+        if (!ping.drainNodes().contains(self)) {
+            viewlessWarned.set(false);
+            return;
+        }
+
+        if (!mayDrain(ping)) {
             return;
         }
 
@@ -820,11 +831,25 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         drainCommandHandler.get().run();
     }
 
-    private boolean headsView(ClusterSyncPing ping) {
+    private boolean mayDrain(ClusterSyncPing ping) {
         return ping.drainView()
-                   .flatMap(view -> Option.from(view.queue().stream().findFirst()))
-                   .filter(head -> head.target().equals(self))
-                   .isPresent();
+                   .fold(() -> viewAbsent(ping), this::headsView);
+    }
+
+    private boolean headsView(DrainView view) {
+        viewlessWarned.set(false);
+
+        return Option.from(view.queue().stream().findFirst())
+                     .filter(head -> head.target().equals(self))
+                     .isPresent();
+    }
+
+    private boolean viewAbsent(ClusterSyncPing ping) {
+        if (viewlessWarned.compareAndSet(false, true)) {
+            log.warn("ClusterSync: drain view absent, receiver head check skipped (drainNodes from {} names self)", ping.sender());
+        }
+
+        return true;
     }
 
     /// RC1 (S01 fix) — when SWIM says the suggested-evicted peer is observed locally as

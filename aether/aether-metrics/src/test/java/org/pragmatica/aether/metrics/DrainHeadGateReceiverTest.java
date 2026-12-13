@@ -17,6 +17,9 @@ import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Option;
+import org.pragmatica.testlogging.LogCapture;
+
+import org.apache.logging.log4j.Level;
 
 import org.junit.jupiter.api.Test;
 
@@ -25,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #3980 D1 (C-P12B-HOLD), site 2 of 3: the CONSUMER of the drain command. `ClusterSyncCollector.handleDrainCommand` runs the local drain
 /// handler only when the ping's `drainNodes` names this node AND this node is the head of the `drainView` the SAME ping carries. It reads that
-/// view and never recomputes the head; a ping with no view commands nothing.
+/// view and never recomputes the head; a ping with NO view is acted on by the set alone (WARN once per drain episode).
 ///
 /// Invariant (#3980 D1): at most one commanded drain is delivered; only the ledger view head is ever commanded, a QUEUED entry never is.
 /// Failure input: the ping's view is [head d OPEN, q QUEUED] and its `drainNodes` is {d, q} (a stale leader's set outliving its view): q's
@@ -124,15 +127,35 @@ class DrainHeadGateReceiverTest {
         assertThat(runs.get()).isZero();
     }
 
-    /// No view, no command (fail closed): a store that is not exact stamps none, and the next exact view commands.
+    /// No view: the receiver acts on the set alone (the producer already projects the head only) and says so once per drain episode.
+    /// A fail-closed receiver would withhold the drain until the manager's grace-terminate backstop reaps the node with no drain push.
+    /// Red when: the receiver refuses a ping with no view, or does not log the WARN.
     @Test
-    void aPingWithoutAView_commandsNothing() {
+    void aPingWithoutAView_drainsOnTheSetAlone_andWarnsOnce() {
         var runs = new AtomicInteger();
         var collector = collectorOf(HEAD, runs);
 
-        collector.onClusterSyncPing(pingOf(Set.of(HEAD), Option.none()));
-        assertThat(collector.commandedDrainNodes()).as("control: the ping was processed").contains(HEAD);
-        assertThat(runs.get()).isZero();
+        try (var capture = LogCapture.capture(ClusterSyncCollector.class.getName() + "Impl", Level.WARN, false)) {
+            collector.onClusterSyncPing(pingOf(Set.of(HEAD), Option.none()));
+            collector.onClusterSyncPing(pingOf(Set.of(HEAD), Option.none()));
+            assertThat(runs.get()).as("no view: the set alone commands the drain").isEqualTo(2);
+            assertThat(capture.messages(Level.WARN)).as("one WARN per drain episode").hasSize(1)
+                                                    .allMatch(message -> message.contains("drain view absent, receiver head check skipped"));
+        }
+    }
+
+    /// A new episode (self left the set, then named again) warns again.
+    @Test
+    void aViewlessEpisodeAfterTheNodeLeftTheSet_warnsAgain() {
+        var runs = new AtomicInteger();
+        var collector = collectorOf(HEAD, runs);
+
+        try (var capture = LogCapture.capture(ClusterSyncCollector.class.getName() + "Impl", Level.WARN, false)) {
+            collector.onClusterSyncPing(pingOf(Set.of(HEAD), Option.none()));
+            collector.onClusterSyncPing(pingOf(Set.of(), Option.none()));
+            collector.onClusterSyncPing(pingOf(Set.of(HEAD), Option.none()));
+            assertThat(capture.messages(Level.WARN)).hasSize(2);
+        }
     }
 
     /// With the producer's set shrunk to {d}, the head's own excluded set (`commandedDrainNodes`, the departure push's drain set) no longer holds q, so
