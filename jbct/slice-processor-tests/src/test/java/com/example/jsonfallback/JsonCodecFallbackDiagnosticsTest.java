@@ -57,7 +57,7 @@ class JsonCodecFallbackDiagnosticsTest {
             fileManager.setLocationFromPaths(StandardLocation.CLASS_OUTPUT, List.of(classesDir));
             fileManager.setLocationFromPaths(StandardLocation.SOURCE_OUTPUT, List.of(generatedDir));
             fileManager.setLocationFromPaths(StandardLocation.CLASS_PATH, testClasspath());
-            var options = List.of("--release", Integer.toString(Runtime.version().feature()), "--enable-preview");
+            var options = List.of("--release", Integer.toString(Runtime.version().feature()));
             var task = compiler.getTask(null, fileManager, collector, options, null, fileManager.getJavaFileObjectsFromPaths(sources));
 
             task.setProcessors(List.of(new SliceProcessor()));
