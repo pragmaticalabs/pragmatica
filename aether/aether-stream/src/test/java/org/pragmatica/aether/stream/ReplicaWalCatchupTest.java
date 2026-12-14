@@ -370,7 +370,7 @@ class ReplicaWalCatchupTest {
             assertThat(offsets(read("held", 2, 2))).containsExactly(2L, 3L);
             assertThat(offsets(read("held", 4, 2))).containsExactly(4L);
             assertThat(scanStarts.getFirst()).isZero();
-            assertThat(scanStarts.subList(1, 3)).as("continued from the hint, scans %s", scanStarts).allMatch(start -> start > 0);
+            assertThat(List.copyOf(scanStarts).subList(1, 3)).as("continued from the hint, scans %s", scanStarts).allMatch(start -> start > 0);
         }
 
         /// A read that is not the continuation of the last page has no hint to use: it scans from the start of the file.

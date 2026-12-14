@@ -84,7 +84,7 @@ class ZeroOwnerEpochResumeSkipTest {
     void control_cursorUnderE1_isToldWhereE2Began_andReadsFromThere() {
         consume(fenced(Option.some(ConsumerCursorStore.Cursor.cursor(CURSOR, REWIND, E1))));
 
-        assertThat(delivered.subList(0, 5)).as("control: a cursor that names its lineage re-reads E2's records from the start of E2")
+        assertThat(List.copyOf(delivered).subList(0, 5)).as("control: a cursor that names its lineage re-reads E2's records from the start of E2")
                                            .containsExactly("3:r-3", "4:r-4", "5:r-5", "6:r-6", "7:r-7");
     }
 
@@ -117,7 +117,7 @@ class ZeroOwnerEpochResumeSkipTest {
 
         assertThat(sentEpochs.getFirst()).as("no cursor, a lineage that was never recorded").isEqualTo(EpochValidation.UNKNOWN_LINEAGE);
         assertThat(sentEpochs).as("a read of a consumer never carries ZERO").doesNotContain(Epoch.ZERO);
-        assertThat(delivered.subList(0, 5)).as("admitted at 0, read from the start").containsExactly("0:r-0", "1:r-1", "2:r-2", "3:r-3", "4:r-4");
+        assertThat(List.copyOf(delivered).subList(0, 5)).as("admitted at 0, read from the start").containsExactly("0:r-0", "1:r-1", "2:r-2", "3:r-3", "4:r-4");
     }
 
     /// Why the enforcer is the consumer's read epoch and not [EpochValidation#admit]: ZERO is also what a reader that makes NO
