@@ -163,7 +163,7 @@ class DrainLeaderChangeRedsTest {
     }
 
     private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority, AtomicInteger applies) {
-        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, counting(applies), h.tokens, h.registry);
+        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, counting(applies), h.tokens, h.registry, h.membership());
     }
 
     private Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> counting(AtomicInteger applies) {

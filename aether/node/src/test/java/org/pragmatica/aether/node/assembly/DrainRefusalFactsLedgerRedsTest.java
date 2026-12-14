@@ -294,7 +294,7 @@ class DrainRefusalFactsLedgerRedsTest {
     }
 
     private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority) {
-        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry);
+        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry, h.membership());
     }
 
     private static boolean within(Duration window, BooleanSupplier condition) {

@@ -7,11 +7,13 @@ package org.pragmatica.aether.node.assembly;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
@@ -32,11 +34,20 @@ public final class MirrorWriters {
     private MirrorWriters() {}
 
     public static DrainLedgerWriter over(DrainCommandRegistry registry) {
-        return DrainLedgerWriter.drainLedgerWriter(Option::none,
+        return over(registry, Option::none, Option::none);
+    }
+
+    /// The same seam over a ledger the test holds: the edge clears project the registry from it (#3980 D1, INV-P), so a test of an edge needs the
+    /// head the registry is meant to pin, and the membership state machine whose Dead state it is judged against.
+    public static DrainLedgerWriter over(DrainCommandRegistry registry,
+                                         Supplier<Option<DrainLedger>> ledger,
+                                         Supplier<Option<MembershipFsm>> membership) {
+        return DrainLedgerWriter.drainLedgerWriter(ledger,
                                                    Option::none,
                                                    _ -> Promise.success(List.of()),
                                                    BootTokens.bootTokens(1L),
-                                                   registry);
+                                                   registry,
+                                                   membership);
     }
 
     /// A roster over no voters, no membership state machine, an empty store and no slice rows: the budget is empty and the floor is none.

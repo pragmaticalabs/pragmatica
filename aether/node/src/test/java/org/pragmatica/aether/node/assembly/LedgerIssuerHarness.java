@@ -7,6 +7,7 @@ package org.pragmatica.aether.node.assembly;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -20,6 +21,9 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -34,6 +38,7 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -63,7 +68,7 @@ public final class LedgerIssuerHarness {
 
     final KVStore<StructuredKey, Object> store;
     final BootTokens tokens = BootTokens.bootTokens(99L);
-    public final MembershipFsm fsm = MembershipFsm.membershipFsm();
+    public final MembershipFsm fsm;
     public final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
     /// The leader's reads the writer's ACCEPT carries as `Budget(voters, counted)` (NLR:893-922): three cores, all counted (applied to the state machine by [#roster()]).
     final Set<NodeId> voters = Set.of(A, B, C);
@@ -73,6 +78,12 @@ public final class LedgerIssuerHarness {
     private final DrainLedgerWriter writer;
 
     public LedgerIssuerHarness() {
+        this(MembershipFsm.membershipFsm());
+    }
+
+    /// The fixture over a membership state machine the test built (its own timeouts and edge listeners): the writer, the roster and the registry's subject all read it.
+    public LedgerIssuerHarness(MembershipFsm fsm) {
+        this.fsm = fsm;
         store = new KVStore<>(MessageRouter.mutable(),
                               new Serializer() {
                                   @Override
@@ -87,13 +98,18 @@ public final class LedgerIssuerHarness {
         process(new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER));
         registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
                                                        node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
-        writer = DrainLedgerWriter.drainLedgerWriter(this::ledger, () -> Option.some(LEADER), applier(), tokens, registry);
+        writer = DrainLedgerWriter.drainLedgerWriter(this::ledger, () -> Option.some(LEADER), applier(), tokens, registry, membership());
         // G45.2: this writer is the leader's, so its manager's activation tenure is current; a DEAD edge is admitted to the reconciler by the tenure alone.
         writer.beginTenure();
     }
 
+    /// The membership the writer projects the registry against (INV-P): this fixture's own state machine, the one the roster and the registry's subject read.
+    Supplier<Option<MembershipFsm>> membership() {
+        return () -> Option.some(fsm);
+    }
+
     /// The one ledger writer of this fixture, for a test that builds a production assembly over it (the writer the assembly's issuers share).
-    DrainLedgerWriter writer() {
+    public DrainLedgerWriter writer() {
         return writer;
     }
 
@@ -159,6 +175,17 @@ public final class LedgerIssuerHarness {
     public void admitted(NodeId node, long token) {
         tokens.admit(node, token);
         fsm.onSwimHealthy(node, 1L);
+    }
+
+    /// An operator's ACCEPT of `target` at the life membership holds for it, through the writer: the ledger step the production request path commits (the port's checks are not in play).
+    public Promise<Unit> operatorAccept(NodeId target) {
+        return writer.accept(target,
+                             Origin.OPERATOR,
+                             AcceptId.acceptId(UUID.randomUUID()),
+                             writer.lifeOf(target),
+                             TargetRole.WORKER,
+                             () -> Budget.budget(voters, counted),
+                             Floor::none);
     }
 
     /// The node's role label as its member descriptor announces it (what `MembershipFsm#memberDescriptor` reads).

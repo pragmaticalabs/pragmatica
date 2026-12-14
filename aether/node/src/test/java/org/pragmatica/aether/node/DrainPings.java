@@ -21,9 +21,15 @@ import org.pragmatica.lang.Option;
 
 /// The leader's authority ping that commands one drain, as production stamps it since #3980 D1: `drainNodes` is the ledger head alone and the
 /// ping's own view is headed by it (a receiver acts only on the head of the view it receives).
+///
+/// The head's `processToken` is 0 (unknown) here, which the receiver never refuses (INV-P'): these fixtures drive what happens AFTER a drain is commanded, and a
+/// fixed nonzero token would name a boot other than the booted node's own random one. The process-identity compare against the node's REAL boot token is pinned
+/// by `NodeDrainPortIdentityBootTest#collectorOfTheBootedNode_...`.
 interface DrainPings {
+    long UNKNOWN_TOKEN = 0L;
+
     static ClusterSyncPing commandingHead(NodeId sender, NodeId head) {
-        var entry = OpenDrain.openDrain(head, AcceptId.acceptId(UUID.randomUUID()), 7L, Origin.OPERATOR, true, Option.none(), 1L);
+        var entry = OpenDrain.openDrain(head, AcceptId.acceptId(UUID.randomUUID()), UNKNOWN_TOKEN, Origin.OPERATOR, true, Option.none(), 1L);
 
         return new ClusterSyncPing(sender,
                                    Map.of(),

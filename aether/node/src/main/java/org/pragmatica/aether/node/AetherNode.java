@@ -2745,6 +2745,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                        cdmDrainingNodesRef,
                                                                                                        periodicTasks::defer));
         var metricsCollector = clusterSyncOut.metricsCollector();
+        // #3980 D1 INV-P': the receiver compares the drain head's processToken with this process's boot token.
+        metricsCollector.setSelfBootToken(() -> bootToken);
         var peerObservationStore = clusterSyncOut.peerObservationStore();
         var isLeaderSupplier = clusterSyncOut.isLeaderSupplier();
         var workerProjectionFreshRef = clusterSyncOut.workerProjectionFreshRef();
@@ -2788,7 +2790,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                                clusterNode::isActive),
                                                                     clusterCommandApplier,
                                                                     bootTokens,
-                                                                    drainCommandRegistry);
+                                                                    drainCommandRegistry,
+                                                                    () -> Option.option(membershipFsmRef.get()));
         // The slice rows come from the deployment wiring, built after the topology manager the drain ledger's floor reads them for.
         var sliceRowsRef = new AtomicReference<SliceRowSource>();
         var topologyManagerOut = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,

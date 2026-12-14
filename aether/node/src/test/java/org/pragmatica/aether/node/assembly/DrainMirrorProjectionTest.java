@@ -68,7 +68,8 @@ class DrainMirrorProjectionTest {
                                                          () -> Option.some(LEADER),
                                                          commands -> answeredLate(h, calls, held, heldResults, commands),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var topology = h.topologyDrainsOver(writer);
 
         h.admitted(A, TOKEN);
@@ -103,7 +104,8 @@ class DrainMirrorProjectionTest {
                                                          () -> Option.some(LEADER),
                                                          commands -> answeredLate(h, calls, held, heldResults, commands),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var a1 = AcceptId.acceptId(UUID.randomUUID());
 
         h.admitted(A, TOKEN);
@@ -181,7 +183,8 @@ class DrainMirrorProjectionTest {
                                                          () -> Option.some(LEADER),
                                                          h.applier(),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
 
         h.admitted(A, TOKEN);
         var answer = writer.accept(A,

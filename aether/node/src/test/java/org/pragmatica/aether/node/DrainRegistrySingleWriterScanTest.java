@@ -24,14 +24,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// (ledger first, then mirror), until its readers move (P10b ping export, P10c alerts, P11c DEAD-edge clear). So its mutators have exactly one
 /// caller, the writer. The scan is G24.2, enabled with the writer (lane B, B3+B6); its tripwire twin is deleted.
 ///
-/// The mutators are `requestDrain`, `clearDrain`, `release`, `clearEndedLife`, `clearPriorLives` and `project` (G37, the mirror's one projection write), called on a receiver named
+/// The mutators are `requestDrain`, `clearDrain`, `release`, `clearEndedLife`, `clearPriorLives`, `project` and `projectExactly` (G37, the mirror's projection writes; #3980 D1 INV-P: the writer calls only the last), called on a receiver named
 /// `registry` or `drainCommandRegistry`, as a call or a method reference, outside comments. A pinned convention, no more: a registry reached
 /// through another variable name is not seen by this scan. The scan is positive-controlled in the same run: a scratch tree with one planted call
 /// of each mutator must be reported, and a scratch file that only NAMES the registry or reads it must not, so an empty or unchanged result of the
 /// real scan is the code's and not a scan that finds nothing.
 class DrainRegistrySingleWriterScanTest {
     private static final Pattern MUTATES_REGISTRY = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
-                                                                   + "(?:requestDrain|clearDrain|release|clearEndedLife|clearPriorLives|project)\\b");
+                                                                   + "(?:requestDrain|clearDrain|release|clearEndedLife|clearPriorLives|project|projectExactly)\\b");
 
     private static final String REGISTRY_FILE = "DrainCommandRegistry.java";
     private static final String WRITER_FILE = "DrainLedgerWriter.java";
@@ -100,6 +100,8 @@ class DrainRegistrySingleWriterScanTest {
                           "class PlantedPrior { void f() { drainCommandRegistry.clearPriorLives(n, 1L); } }");
         Files.writeString(main.resolve("PlantedProject.java"),
                           "class PlantedProject { void f() { registry.project(n, r); } }");
+        Files.writeString(main.resolve("PlantedProjectExactly.java"),
+                          "class PlantedProjectExactly { void f() { registry.projectExactly(h); } }");
         Files.writeString(main.resolve("ReadsOnly.java"),
                           "class ReadsOnly { Object f() { return registry.drainTargets(); } }");
         Files.writeString(main.resolve("CommentOnly.java"),
@@ -110,6 +112,7 @@ class DrainRegistrySingleWriterScanTest {
                                                      "PlantedEnded.java",
                                                      "PlantedPrior.java",
                                                      "PlantedProject.java",
+                                                     "PlantedProjectExactly.java",
                                                      "PlantedRelease.java",
                                                      "PlantedRequest.java");
     }

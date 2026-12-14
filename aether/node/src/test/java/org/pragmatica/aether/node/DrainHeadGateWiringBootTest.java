@@ -154,7 +154,7 @@ class DrainHeadGateWiringBootTest {
     }
 
     private static OpenDrain open(NodeId target, boolean started) {
-        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), 7L, Origin.OPERATOR, started, Option.none(), 1L);
+        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), DrainPings.UNKNOWN_TOKEN, Origin.OPERATOR, started, Option.none(), 1L);
     }
 
     /// A stale leader's heartbeat: `drainNodes` is every open entry (the producer now names only the head), the view is [head, queued]; this node is the head or the queued one.

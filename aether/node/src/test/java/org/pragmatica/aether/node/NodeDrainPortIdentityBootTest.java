@@ -11,7 +11,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -29,7 +31,14 @@ import org.pragmatica.config.ConfigService;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
+import org.pragmatica.cluster.metrics.DirectoryVersion;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Option;
@@ -128,6 +137,36 @@ class NodeDrainPortIdentityBootTest {
         assertThat(registry.isDrainRequested(TARGET)).as("the node's own registry holds the command").isTrue();
         assertThat(drainPortOf(managementServer).pending()).as("the port reads the node's own registry").contains(TARGET);
         assertThat(fsm.memberStates()).as("the node's own FSM saw DrainRequested").containsEntry(TARGET, "Departing");
+    }
+
+    /// #3980 D1 INV-P': the receiver's process-identity compare reads the booted node's REAL boot token, through the seam `AetherNode` injects (not one a test sets).
+    /// A ping whose drain view heads this node with a token that is not its boot token commands no drain; the same head bound to the real token does. The
+    /// pings are authorized by a test predicate (a lone node has no leader to sign them) and the drain handler is a counter; the boot-token seam is untouched.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void collectorOfTheBootedNode_refusesAHeadBoundToAnotherBoot_andDrainsOneBoundToTheRealBootToken() {
+        var realToken = quorumLoss.inputs().swimHealthDetector().bootTokens().map(BootTokens::self).or(0L);
+        var collector = node.metricsCollector();
+        var runs = new AtomicInteger();
+        var leader = NodeId.nodeId("drain-head-gate-leader").unwrap();
+
+        assertThat(realToken).as("instrument: the node's boot token is known and non-zero").isNotZero();
+        collector.setPingAuthority(_ -> true, _ -> true);
+        collector.setDrainCommandHandler(runs::incrementAndGet);
+
+        collector.onClusterSyncPing(pingNamingSelf(leader, 1L, realToken + 1));
+        assertThat(collector.commandedDrainNodes()).as("instrument: the ping was processed").containsExactly(self);
+        assertThat(runs.get()).as("a head bound to another boot is not drained: the seam holds the real token").isZero();
+
+        collector.onClusterSyncPing(pingNamingSelf(leader, 2L, realToken));
+        assertThat(runs.get()).as("control: a head bound to the real boot token is drained").isEqualTo(1);
+    }
+
+    private ClusterSyncPing pingNamingSelf(NodeId leader, long term, long headToken) {
+        var head = OpenDrain.openDrain(self, AcceptId.acceptId(UUID.randomUUID()), headToken, Origin.OPERATOR, false, Option.none(), 1L);
+
+        return new ClusterSyncPing(leader, Map.of(), term, 0L, term, 0L, Set.of(), Set.of(self), Map.of(), Set.of(), true, true,
+                                   DirectoryVersion.NONE, Option.none(), Option.some(DrainView.drainView(term, List.of(head), List.of())));
     }
 
     @Test

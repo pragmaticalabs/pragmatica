@@ -122,7 +122,7 @@ public final class DrainCommandRegistry {
     /// result is a function of its arguments alone: the other requester's entry and a released one are dropped, the requester's own live
     /// pin is kept (its id and boot token stay) when it is of that life, and one of another life, or a missing one, is replaced by a pin of it.
     /// The live pin is made before any other slot is dropped, so the lock-free readers never see the node absent in between. The one caller is
-    /// the drain ledger writer.
+    /// [#projectExactly], which the drain ledger writer's projection calls.
     @Contract
     public synchronized void project(NodeId node, Option<Requester> requester, long incarnation) {
         var kept = requester.map(asked -> Slot.slot(node, asked));
@@ -130,6 +130,27 @@ public final class DrainCommandRegistry {
         kept.onPresent(slot -> pinDrainAt(slot, incarnation));
         Slot.slotsOf(node).stream().filter(slot -> kept.filter(slot::equals)
                                                        .isEmpty()).forEach(pins::remove);
+    }
+
+    /// The one pin a ledger head projects: the head's target, the requester its origin names, and the head's own life.
+    public record Head(NodeId node, Requester requester, long incarnation) {
+        public static Head head(NodeId node, Requester requester, long incarnation) {
+            return new Head(node, requester, incarnation);
+        }
+    }
+
+    /// Makes the registry hold EXACTLY the pins `head` names (#3980 D1, INV-P): the head's pin when there is one, and no other pin of any node, requester
+    /// or slot. The head's pin is made, by [#project], before any other is dropped, so the lock-free readers never see the head's target absent in between.
+    /// The result is a function of the argument alone, so of two interleaved calls the last write wins whatever order they computed in. The one caller is
+    /// the drain ledger writer's projection.
+    @Contract
+    public synchronized void projectExactly(Option<Head> head) {
+        head.onPresent(pinned -> project(pinned.node(),
+                                         Option.some(pinned.requester()),
+                                         pinned.incarnation()));
+        pins.keySet().removeIf(slot -> head.filter(pinned -> pinned.node()
+                                                                   .equals(slot.node()))
+                                           .isEmpty());
     }
 
     /// Clear the drain named by `id`. A no-op unless `id` is the id of one of the node's current entries: the completion of an
@@ -150,14 +171,16 @@ public final class DrainCommandRegistry {
     }
 
     /// The life of `node` that reached incarnation `incarnation` ended (the edge into DEAD): clears the entry unless it was
-    /// pinned at a later incarnation, which is a drain of a life this edge does not describe.
+    /// pinned at a later incarnation, which is a drain of a life this edge does not describe. No production caller since #3980 D1 (INV-P): the
+    /// drain ledger writer's one projection ([#projectExactly]) is the only production writer of pins, and an ended life is its input.
     @Contract
     public synchronized void clearEndedLife(NodeId node, long incarnation) {
         clearIf(node, pin -> pin.incarnation() <= incarnation);
     }
 
     /// `node` was re-admitted at incarnation `incarnation` (the edge out of DEAD): clears an entry pinned at an earlier
-    /// incarnation, i.e. a drain commanded while the node was DEAD. A drain pinned at `incarnation` or later is the new life's.
+    /// incarnation, i.e. a drain commanded while the node was DEAD. A drain pinned at `incarnation` or later is the new life's. No production caller
+    /// since #3980 D1 (INV-P), as [#clearEndedLife].
     @Contract
     public synchronized void clearPriorLives(NodeId node, long incarnation) {
         clearIf(node, pin -> pin.incarnation() < incarnation);
