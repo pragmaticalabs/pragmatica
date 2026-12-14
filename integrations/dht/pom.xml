@@ -67,4 +67,19 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- #3982: DHTRepairPlaneTest holds 200 MiB and 96 MiB partitions (assertions need >= 13 and >= 6 pages of the
+                         16 MiB default budget); post-GC occupancy peaks at 1363 MB. Left to ergonomics the fork heap is 1/4 of the
+                         host or container memory (1 GiB on bb), so the suite passed or OOMed by host. The need is stated here. -->
+                    <argLine>-Xmx2g ${vthread.argLine}</argLine>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
