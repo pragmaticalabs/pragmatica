@@ -196,6 +196,8 @@ class AetherNodeOperatorDrainClearTest {
         var code = NodeDepartureWiringTest.assemblyCode();
 
         assertThat(code).containsOnlyOnce("drainCommandRegistry.bindSubject(drainSubject(membershipFsm));");
+        // #3980 D1 round 3b, E3: the writer's term gate reads the leader manager's leadership generation, the one identity that moves with `isLeader`.
+        assertThat(code).containsOnlyOnce("clusterNode.leaderManager()::leadershipGeneration);");
         assertThat(code).containsOnlyOnce("nodeReadyAgain(metricsCollector::reportedStates).or(nodeUntracked(membershipFsm))");
         assertThat(code).containsOnlyOnce("holdsDeadLife=nodeHoldsDeadLife(membershipFsm);");
         assertThat(code).containsOnlyOnce("setDrainSetObserver(drainSetObserver(alertManager,config.self(),drainEnded,holdsDeadLife))");

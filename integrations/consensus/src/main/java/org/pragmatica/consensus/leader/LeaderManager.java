@@ -126,6 +126,7 @@ public interface LeaderManager {
     default long leadershipGeneration() {
         return 0L;
     }
+
     /// Returns the current leader's epoch (the cluster-side rabia term) iff this node is the
     /// elected leader; otherwise [`Option#none`]. Source: the [`Supplier<Long>`] injected at
     /// construction (`leaderManager(...)` overloads). Consumers (e.g. Aether's generation and
