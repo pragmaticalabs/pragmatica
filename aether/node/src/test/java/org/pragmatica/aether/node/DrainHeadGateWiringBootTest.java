@@ -26,10 +26,8 @@ import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.OpenDrain;
-import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.cluster.metrics.DirectoryVersion;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
@@ -76,6 +74,7 @@ class DrainHeadGateWiringBootTest {
     private static final Duration QUIET = Duration.ofSeconds(5);
 
     private AetherNode node;
+    private long bootToken;
     private MessageRouter.DelegateRouter delegateRouter;
     private final AtomicInteger jvmExits = new AtomicInteger();
     private LogCapture capture;
@@ -132,12 +131,15 @@ class DrainHeadGateWiringBootTest {
 
     private void boot() {
         delegateRouter = MessageRouter.DelegateRouter.delegate();
-        node = AetherNode.aetherNode(minimalConfig(tempDir),
-                                      delegateRouter,
-                                      NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
-                                      jvmExits::incrementAndGet)
-                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
-                          .unwrap();
+        try (var capture = AssemblyObserver.capture()) {
+            node = AetherNode.aetherNode(minimalConfig(tempDir),
+                                          delegateRouter,
+                                          NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                          jvmExits::incrementAndGet)
+                             .onFailure(cause -> fail("boot must succeed: " + cause.message()))
+                             .unwrap();
+            bootToken = DrainPings.bootTokenOf(capture);
+        }
         node.start()
             .await(START_BOUND)
             .onFailure(cause -> fail("start() must succeed: " + cause.message()));
@@ -153,8 +155,8 @@ class DrainHeadGateWiringBootTest {
         KvDelivery.awaitDelivered(store);
     }
 
-    private static OpenDrain open(NodeId target, boolean started) {
-        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), DrainPings.UNKNOWN_TOKEN, Origin.OPERATOR, started, Option.none(), 1L);
+    private OpenDrain open(NodeId target, boolean started) {
+        return DrainPings.openHead(target, bootToken, started);
     }
 
     /// A stale leader's heartbeat: `drainNodes` is every open entry (the producer now names only the head), the view is [head, queued]; this node is the head or the queued one.

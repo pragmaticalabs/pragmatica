@@ -95,6 +95,7 @@ class ScheduledTaskDrainWiringBootTest {
     private static final Duration LINE_BOUND = Duration.ofSeconds(20);
 
     private AetherNode node;
+    private long bootToken;
     private MessageRouter.DelegateRouter delegateRouter;
     private final AtomicInteger jvmExits = new AtomicInteger();
     private LogCapture capture;
@@ -160,12 +161,15 @@ class ScheduledTaskDrainWiringBootTest {
 
     private void boot() {
         delegateRouter = MessageRouter.DelegateRouter.delegate();
-        node = AetherNode.aetherNode(minimalConfig(tempDir),
-                                      delegateRouter,
-                                      NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
-                                      jvmExits::incrementAndGet)
-                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
-                          .unwrap();
+        try (var capture = AssemblyObserver.capture()) {
+            node = AetherNode.aetherNode(minimalConfig(tempDir),
+                                          delegateRouter,
+                                          NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                          jvmExits::incrementAndGet)
+                             .onFailure(cause -> fail("boot must succeed: " + cause.message()))
+                             .unwrap();
+            bootToken = DrainPings.bootTokenOf(capture);
+        }
         node.start()
             .await(START_BOUND)
             .onFailure(cause -> fail("start() must succeed: " + cause.message()));
@@ -183,7 +187,7 @@ class ScheduledTaskDrainWiringBootTest {
 
     /// The leader's heartbeat naming this node in `drainNodes` — the operator-drain wire form.
     private ClusterSyncPing drainPing() {
-        return DrainPings.commandingHead(node.self(), node.self());
+        return DrainPings.commandingHead(node.self(), node.self(), bootToken);
     }
 
     private void apply(KVCommand<AetherKey> command) {

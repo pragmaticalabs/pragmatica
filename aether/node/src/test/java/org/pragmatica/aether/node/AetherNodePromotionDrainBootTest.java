@@ -33,6 +33,7 @@ class AetherNodePromotionDrainBootTest {
     Path tempDir;
 
     private AetherNode node;
+    private long bootToken;
 
     @AfterEach
     void tearDown() {
@@ -49,12 +50,15 @@ class AetherNodePromotionDrainBootTest {
     void aRealDrain_stopsPromotionAndDemotion_andNoMoreCyclesRun() {
         var router = MessageRouter.DelegateRouter.delegate();
 
-        node = AetherNode.aetherNode(PromotionBootFixture.config(tempDir, false),
-                                      router,
-                                      NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
-                                      new AtomicInteger()::incrementAndGet)
-                         .onFailure(cause -> fail("boot must succeed: " + cause.message()))
-                         .unwrap();
+        try (var capture = AssemblyObserver.capture()) {
+            node = AetherNode.aetherNode(PromotionBootFixture.config(tempDir, false),
+                                          router,
+                                          NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                          new AtomicInteger()::incrementAndGet)
+                             .onFailure(cause -> fail("boot must succeed: " + cause.message()))
+                             .unwrap();
+            bootToken = DrainPings.bootTokenOf(capture);
+        }
         node.start().await(timeSpan(30).seconds()).onFailure(cause -> fail("start() must succeed: " + cause.message()));
         PromotionBootFixture.awaitActive(node);
 
@@ -93,6 +97,6 @@ class AetherNodePromotionDrainBootTest {
     }
 
     private ClusterSyncPing drainPing() {
-        return DrainPings.commandingHead(node.self(), node.self());
+        return DrainPings.commandingHead(node.self(), node.self(), bootToken);
     }
 }

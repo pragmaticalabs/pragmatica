@@ -16,20 +16,31 @@ import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Option;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// The leader's authority ping that commands one drain, as production stamps it since #3980 D1: `drainNodes` is the ledger head alone and the
-/// ping's own view is headed by it (a receiver acts only on the head of the view it receives).
-///
-/// The head's `processToken` is 0 (unknown) here, which the receiver never refuses (INV-P'): these fixtures drive what happens AFTER a drain is commanded, and a
-/// fixed nonzero token would name a boot other than the booted node's own random one. The process-identity compare against the node's REAL boot token is pinned
-/// by `NodeDrainPortIdentityBootTest#collectorOfTheBootedNode_...`.
+/// ping's own view is headed by it (a receiver acts only on the head of the view it receives). The head's `processToken` is the booted node's REAL boot
+/// token ([#bootTokenOf]): the receiver compares it with its own (INV-P'), so a fixture that names another boot would not be drained.
 interface DrainPings {
-    long UNKNOWN_TOKEN = 0L;
+    /// The boot token of the node booted while `capture` was open, as the production assembly holds it (the token registry's own).
+    static long bootTokenOf(AssemblyObserver.Capture capture) {
+        var token = capture.quorumLoss()
+                           .inputs()
+                           .swimHealthDetector()
+                           .bootTokens()
+                           .map(BootTokens::self)
+                           .or(0L);
 
-    static ClusterSyncPing commandingHead(NodeId sender, NodeId head) {
-        var entry = OpenDrain.openDrain(head, AcceptId.acceptId(UUID.randomUUID()), UNKNOWN_TOKEN, Origin.OPERATOR, true, Option.none(), 1L);
+        assertThat(token).as("instrument: the booted node's boot token is known and non-zero").isNotZero();
+        return token;
+    }
+
+    static ClusterSyncPing commandingHead(NodeId sender, NodeId head, long bootToken) {
+        var entry = openHead(head, bootToken, true);
 
         return new ClusterSyncPing(sender,
                                    Map.of(),
@@ -46,6 +57,10 @@ interface DrainPings {
                                    DirectoryVersion.NONE,
                                    Option.none(),
                                    Option.some(DrainView.drainView(1L, List.of(entry), List.of())));
+    }
+
+    static OpenDrain openHead(NodeId target, long processToken, boolean started) {
+        return OpenDrain.openDrain(target, AcceptId.acceptId(UUID.randomUUID()), processToken, Origin.OPERATOR, started, Option.none(), 1L);
     }
 
     record unused() implements DrainPings {}
