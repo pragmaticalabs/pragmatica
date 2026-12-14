@@ -46,7 +46,7 @@ curl http://localhost:8080/api/catalog/v2/items
 
 ### JVM options (`JAVA_OPTS`)
 
-Both launchers (`bin/terra`, `bin/terra.cmd`) read `JAVA_OPTS` and place it after `--enable-preview` and before `-cp`; unset or empty adds nothing. Use it for heap, GC and system properties without bypassing the launcher; run each instance of a multi-instance deployment with its own value:
+Both launchers (`bin/terra`, `bin/terra.cmd`) read `JAVA_OPTS` and place it before `-cp`; unset or empty adds nothing. Use it for heap, GC and system properties without bypassing the launcher; run each instance of a multi-instance deployment with its own value:
 
 ```sh
 JAVA_OPTS="-Xms512m -Xmx512m -XX:+UseZGC" sh bin/terra
