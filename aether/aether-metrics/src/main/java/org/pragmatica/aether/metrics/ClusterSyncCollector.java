@@ -849,7 +849,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     private boolean viewAbsent(ClusterSyncPing ping) {
         if (viewlessWarned.compareAndSet(false, true)) {
-            log.warn("ClusterSync: drain view absent, receiver head check skipped (drainNodes from {} names self)",
+            log.warn("ClusterSync: drain view absent, receiver head check skipped (the command from {} names self)",
                      ping.sender());
         }
 
