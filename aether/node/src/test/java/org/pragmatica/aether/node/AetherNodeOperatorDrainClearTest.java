@@ -195,7 +195,7 @@ class AetherNodeOperatorDrainClearTest {
     void assembly_bindsTheDrainSubject_wiresTheTopologyDrainIds_andEndsTrackingOnDead() {
         var code = NodeDepartureWiringTest.assemblyCode();
 
-        assertThat(code).containsOnlyOnce("drainCommandRegistry.bindSubject(drainSubject(swimHealthDetector,membershipFsm));");
+        assertThat(code).containsOnlyOnce("drainCommandRegistry.bindSubject(drainSubject(membershipFsm));");
         assertThat(code).containsOnlyOnce("nodeReadyAgain(metricsCollector::reportedStates).or(nodeUntracked(membershipFsm))");
         assertThat(code).containsOnlyOnce("holdsDeadLife=nodeHoldsDeadLife(membershipFsm);");
         assertThat(code).containsOnlyOnce("setDrainSetObserver(drainSetObserver(alertManager,config.self(),drainEnded,holdsDeadLife))");
@@ -340,34 +340,18 @@ class AetherNodeOperatorDrainClearTest {
             assertThat(registry.isDrainRequested(DRAINED)).isTrue();
         }
 
-        /// The facts the registry is bound with are the ones production reads: the node's boot token from the token registry and
-        /// the FSM's incarnation high-water mark for it; a node nobody knows is `0` on both.
+        /// The fact the registry is bound with is the one production reads: the FSM's incarnation high-water mark for the node; a node nobody knows is `0`.
+        /// The boot token is not part of it: a pin's token is the ledger entry's (#3980 D1 round 3b, I1').
         @Test
-        void drainSubject_readsTheNodesBootTokenAndTheFsmIncarnation() {
+        void drainSubject_readsTheFsmIncarnation() {
             var fsm = fsmWithDepartureTimeout(LONG_TIMEOUT);
-            var tokens = mock(BootTokens.class);
-            var detector = mock(CoreSwimHealthDetector.class);
 
-            when(tokens.tokenOf(DRAINED)).thenReturn(7L);
-            when(detector.bootTokens()).thenReturn(Option.some(tokens));
             promoteCore(DRAINED);
             fsm.onSwimHealthy(DRAINED, 5L);
-            var subject = DrainAssembly.drainSubject(detector, fsm);
+            var subject = DrainAssembly.drainSubject(fsm);
 
-            assertThat(subject.process().applyAsLong(DRAINED)).isEqualTo(7L);
             assertThat(subject.incarnation().applyAsLong(DRAINED)).isPositive().isEqualTo(fsm.memberIncarnations().get(DRAINED));
             assertThat(subject.incarnation().applyAsLong(OTHER)).isZero();
-            assertThat(subject.process().applyAsLong(OTHER)).isZero();
-        }
-
-        @Test
-        void drainSubject_withoutATokenRegistry_knowsNoProcess() {
-            var fsm = fsmWithDepartureTimeout(LONG_TIMEOUT);
-            var detector = mock(CoreSwimHealthDetector.class);
-
-            when(detector.bootTokens()).thenReturn(Option.none());
-
-            assertThat(DrainAssembly.drainSubject(detector, fsm).process().applyAsLong(DRAINED)).isZero();
         }
 
         /// The head's DEAD edge ends the head (its Gone commits), and the entry queued behind it becomes the head and is the one pin.

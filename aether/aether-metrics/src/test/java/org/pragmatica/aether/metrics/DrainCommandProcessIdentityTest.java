@@ -118,7 +118,7 @@ class DrainCommandProcessIdentityTest {
     // ---- C2: the pins are ONE immutable value replaced by one swap: a reader takes one value and never sees two heads in it.
 
     private static DrainCommandRegistry.Head head(NodeId node) {
-        return DrainCommandRegistry.Head.head(node, DrainCommandRegistry.Requester.OPERATOR, 1L);
+        return DrainCommandRegistry.Head.head(node, DrainCommandRegistry.Requester.OPERATOR, 1L, OLD_BOOT);
     }
 
     /// Deterministic half: a value a reader took before the head moved is not changed by the move (it holds the old head alone), the value taken after holds the new
@@ -127,7 +127,7 @@ class DrainCommandProcessIdentityTest {
     void registry_headMoves_aValueAReaderHoldsNeverMixesTwoHeads() {
         var registry = DrainCommandRegistry.drainCommandRegistry();
 
-        registry.bindSubject(DrainSubject.drainSubject(_ -> OLD_BOOT, _ -> 1L));
+        registry.bindSubject(DrainSubject.drainSubject(_ -> 1L));
         registry.projectExactly(Option.some(head(D)), 4L);
         var before = registry.pins();
 

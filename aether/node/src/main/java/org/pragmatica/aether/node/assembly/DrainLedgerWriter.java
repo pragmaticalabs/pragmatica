@@ -12,9 +12,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -96,7 +98,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// The writer is the authority of the node's leadership term (its tenure, [Rederiving]): it binds that term to the registry it projects into, so
     /// the ping dispatch compares a published projection's term with the tenure CURRENT then (round 3, I3).
     public DrainLedgerWriter {
-        registry.bindTerm(rederiving::current);
+        registry.bindTerm(rederiving::leadershipTerm);
     }
 
     private static final Logger log = LoggerFactory.getLogger(DrainLedgerWriter.class);
@@ -114,7 +116,13 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         private static final long NO_TENURE = 0L;
 
         private final AtomicLong minted = new AtomicLong();
-        private final AtomicLong tenure = new AtomicLong(NO_TENURE);
+        /// The tenure and the leadership generation it began under, ONE value so a reader never pairs a stamp with another tenure's generation.
+        private record Tenure(long stamp, long leadership) {}
+
+        private final AtomicReference<Tenure> tenure = new AtomicReference<>(new Tenure(NO_TENURE, 0L));
+        /// The identity of the leadership the node's leader manager reports NOW, synchronously with its `isLeader` ([LeaderManager#leadershipGeneration]).
+        /// Constant `0` where no election runs (tests of the writer alone).
+        private final LongSupplier leadership;
         private final ConcurrentMap<DeadKey, Long> pending = new ConcurrentHashMap<>();
         /// The (key, tenure) pairs whose refusal was already logged at WARN: a refusal that persists is retried every [#REDERIVE_DELAY] for the whole
         /// tenure, and its later ticks log at DEBUG.
@@ -122,8 +130,9 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         /// The clock of the retry: runs the task after the delay. The production clock is the shared scheduler; a test passes its own.
         private final BiConsumer<Runnable, TimeSpan> retryClock;
 
-        private Rederiving(BiConsumer<Runnable, TimeSpan> retryClock) {
+        private Rederiving(BiConsumer<Runnable, TimeSpan> retryClock, LongSupplier leadership) {
             this.retryClock = retryClock;
+            this.leadership = leadership;
         }
 
         static Rederiving rederiving() {
@@ -131,23 +140,39 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         }
 
         static Rederiving rederiving(BiConsumer<Runnable, TimeSpan> retryClock) {
-            return new Rederiving(retryClock);
+            return rederiving(retryClock, () -> 0L);
+        }
+
+        static Rederiving rederiving(BiConsumer<Runnable, TimeSpan> retryClock, LongSupplier leadership) {
+            return new Rederiving(retryClock, leadership);
         }
 
         private long begin() {
             var stamp = minted.incrementAndGet();
 
-            tenure.set(stamp);
+            tenure.set(new Tenure(stamp, leadership.getAsLong()));
 
             return stamp;
         }
 
         private long current() {
-            return tenure.get();
+            return tenure.get().stamp();
+        }
+
+        /// The term the registry stamps its projection with and the ping gate compares (#3980 D1 round 3b, I3' and E3): the current tenure, and only
+        /// while the leadership the leader manager reports now is the one the tenure began under. The tenure ends in a QUEUED deactivate, so a node that
+        /// loses and regains leadership before it runs still holds the old tenure; its leadership generation already differs, so this reads
+        /// [#NO_TENURE] and the old tenure's pins are not shipped until the new activation projects under its own tenure.
+        private long leadershipTerm() {
+            var held = tenure.get();
+
+            return held.leadership() == leadership.getAsLong()
+                   ? held.stamp()
+                   : NO_TENURE;
         }
 
         private boolean live(long stamp) {
-            return stamp != NO_TENURE && tenure.get() == stamp;
+            return stamp != NO_TENURE && tenure.get().stamp() == stamp;
         }
 
         /// A key is admitted once per stamp (G45.3 invariants 1 and 3): ONE atomic update of the key's entry (the map's compute, under the bin's lock)
@@ -195,7 +220,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
         /// The tenure ends before the clear, never after it: see [#admit]. The clear is what removes every entry of the ended tenure (invariant 3).
         private void cancel() {
-            tenure.set(NO_TENURE);
+            tenure.set(new Tenure(NO_TENURE, 0L));
             pending.clear();
             refused.clear();
         }
@@ -274,6 +299,24 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                       DrainCommandRegistry registry,
                                                       Supplier<Option<MembershipFsm>> membership) {
         return new DrainLedgerWriter(ledger, authority, apply, tokens, registry, membership, Rederiving.rederiving());
+    }
+
+    /// As above, with the node's leadership identity (`leaderManager::leadershipGeneration`): the term the pins are stamped with is the tenure only while
+    /// that identity is the one the tenure began under (E3).
+    public static DrainLedgerWriter drainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
+                                                      Supplier<Option<LeaderValue>> authority,
+                                                      Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> apply,
+                                                      BootTokens tokens,
+                                                      DrainCommandRegistry registry,
+                                                      Supplier<Option<MembershipFsm>> membership,
+                                                      LongSupplier leadership) {
+        return new DrainLedgerWriter(ledger,
+                                     authority,
+                                     apply,
+                                     tokens,
+                                     registry,
+                                     membership,
+                                     Rederiving.rederiving(SharedScheduler::schedule, leadership));
     }
 
     /// The targets with an open entry in the committed ledger: the drains commanded and not yet ended.
@@ -558,15 +601,16 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// leaves no pin behind. The write is verified against a second computation of the projection and repeated while the store (or membership's
     /// state) moved under it, so of two interleaved projections the last write is the projection at its end, and a continuation that runs late
     /// (an ACCEPT's after a committed END) projects what the store holds now, not what its own step wrote.
-    /// The projection is stamped with the leadership term it is made in (the tenure current when it ran, none outside one; I3) and is repeated when that
+    /// The projection is stamped with the leadership term read BEFORE the ledger is read (the tenure current when it began, none outside one; I3'): a
+    /// projection that straddles a tenure change carries the OLD term and is never shipped. It is repeated when that
     /// term moved under it: a ping ships the pins only while the stamp is the current term, so the pins of an earlier tenure never reach a ping.
     @Contract
     private void projectAll() {
+        var term = rederiving.leadershipTerm();
         var projected = projection();
-        var term = rederiving.current();
 
         registry.projectExactly(projected, term);
-        if (!projected.equals(projection()) || term != rederiving.current()) {
+        if (!projected.equals(projection()) || term != rederiving.leadershipTerm()) {
             projectAll();
         }
     }
@@ -579,7 +623,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                              head.incarnation()))
                      .map(head -> DrainCommandRegistry.Head.head(head.target(),
                                                                  requesterOf(head.origin()),
-                                                                 head.incarnation()));
+                                                                 head.incarnation(),
+                                                                 head.processToken()));
     }
 
     /// Whether membership, read now, holds `target` Dead at a life of at least `life`. The one membership input of the projection, and the only one:

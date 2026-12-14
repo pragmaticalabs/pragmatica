@@ -63,7 +63,7 @@ class DrainCommandPlumbingTest {
         void projectExactly_thenIsDrainRequested_isTrue() {
             var registry = DrainCommandRegistry.drainCommandRegistry();
 
-            registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(PEER_A, DrainCommandRegistry.Requester.OPERATOR, 1L)), 1L);
+            registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(PEER_A, DrainCommandRegistry.Requester.OPERATOR, 1L, 1L)), 1L);
             assertThat(registry.isDrainRequested(PEER_A)).isTrue();
             assertThat(registry.isDrainRequested(PEER_B)).isFalse();
             assertThat(registry.drainTargets()).containsExactly(PEER_A);

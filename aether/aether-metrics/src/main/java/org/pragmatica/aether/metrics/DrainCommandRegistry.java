@@ -27,9 +27,10 @@ import org.pragmatica.lang.Option;
 /// later caller cannot bypass the invariant; the one write path is what enforces it, and `DrainRegistrySingleWriterScanTest` pins the caller set.
 ///
 /// **Drain identity (#2315).** An entry is a [DrainPin]: the drain's [DrainId], the boot token of the target process and the incarnation
-/// of the ledger entry's life, read from the bound [DrainSubject] when the pin is made. A node holds at most one entry per [Requester]
+/// of the ledger entry's life; the token is the ledger entry's `processToken` carried by the [Head], never a reading of the projecting node's
+/// own boot-token memory (#3980 D1 round 3b, I1': one token source). A node holds at most one entry per [Requester]
 /// (the operator's drain and the topology manager's drain of the same process are two entries with two ids); a projection keeps a
-/// pin of the same life (its id and boot token stay) and replaces one of another life.
+/// pin of the same life and token (its id stays) and replaces one of another life or token.
 ///
 /// **One published value (#3980 D1 round 3, I2).** The pins are an immutable value ([Published]) replaced by ONE atomic swap in [#projectExactly]; there
 /// is no mutable collection behind any reader, so a reader holds the pins of one head or of the next, never a mix of two. Thread-safe: every write holds
@@ -83,8 +84,7 @@ public final class DrainCommandRegistry {
         return new DrainCommandRegistry();
     }
 
-    /// Bind the identity facts the pins read. Before it is bound every pin carries process `0` (the boot window), which nothing takes as
-    /// evidence.
+    /// Bind the identity facts the registry reads (the incarnation high-water mark). Before it is bound they read `0`, which nothing takes as evidence.
     @Contract
     public void bindSubject(DrainSubject facts) {
         subject.set(facts);
@@ -103,17 +103,18 @@ public final class DrainCommandRegistry {
                              .getAsLong();
     }
 
-    /// The one pin a ledger head projects: the head's target, the requester its origin names, and the head's own life.
-    public record Head(NodeId node, Requester requester, long incarnation) {
-        public static Head head(NodeId node, Requester requester, long incarnation) {
-            return new Head(node, requester, incarnation);
+    /// The one pin a ledger head projects: the head's target, the requester its origin names, the head's own life and the boot token of the process the
+    /// entry is bound to (the entry's `processToken`; ACCEPT refuses token 0, so a ledger head's is never 0).
+    public record Head(NodeId node, Requester requester, long incarnation, long processToken) {
+        public static Head head(NodeId node, Requester requester, long incarnation, long processToken) {
+            return new Head(node, requester, incarnation, processToken);
         }
     }
 
     /// Makes the registry hold EXACTLY the pins `head` names (#3980 D1, INV-P): the head's pin when there is one, and no other pin of any node, requester
     /// or slot. The pin is of the ENTRY's life `incarnation`, never the node's current one (G44 F4, G41.1: registry and ledger read the same (node, life)).
-    /// The head's own live pin is kept (its id and boot token stay) when it is of that life, and one of another life, or a missing one, is replaced by a
-    /// pin of it. The next value is computed whole and published by ONE swap (I2), so a reader never sees the old head and the new together.
+    /// The head's own live pin is kept (its id stays) when it is of that life AND of that process token, and one of another life or token, or a missing one,
+    /// is replaced by a pin of the head: a pin never keeps a token the entry does not carry (I1'). The next value is computed whole and published by ONE swap (I2), so a reader never sees the old head and the new together.
     /// `term` is the leadership term this node projected in (the writer's tenure; [DrainPins#NO_TERM] outside one): the value records it, and a
     /// ping ships the pins only while it is the current term (I3).
     /// The result is a function of the arguments alone, so of two interleaved calls the last write wins whatever order they computed in. The one caller is
@@ -170,14 +171,13 @@ public final class DrainCommandRegistry {
 
         return Map.of(slot,
                       Option.option(held.get(slot))
-                            .filter(pin -> pin.incarnation() == head.incarnation())
-                            .or(() -> newPin(head.node(),
-                                             head.incarnation())));
+                            .filter(pin -> pin.incarnation() == head.incarnation() && pin.process() == head.processToken())
+                            .or(() -> newPin(head)));
     }
 
-    private DrainPin newPin(NodeId node, long incarnation) {
-        return DrainPin.drainPin(DrainId.drainId(node, sequence.incrementAndGet()),
-                                 subject.get().process().applyAsLong(node),
-                                 incarnation);
+    private DrainPin newPin(Head head) {
+        return DrainPin.drainPin(DrainId.drainId(head.node(), sequence.incrementAndGet()),
+                                 head.processToken(),
+                                 head.incarnation());
     }
 }

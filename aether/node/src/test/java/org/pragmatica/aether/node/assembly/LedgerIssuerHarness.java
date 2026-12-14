@@ -96,8 +96,7 @@ public final class LedgerIssuerHarness {
                                   }
                               });
         process(new KVCommand.Put<>(LeaderKey.INSTANCE, LEADER));
-        registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
-                                                       node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
+        registry.bindSubject(DrainSubject.drainSubject(node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
         writer = DrainLedgerWriter.drainLedgerWriter(this::ledger, () -> Option.some(LEADER), applier(), tokens, registry, membership());
         // G45.2: this writer is the leader's, so its manager's activation tenure is current; a DEAD edge is admitted to the reconciler by the tenure alone.
         writer.beginTenure();

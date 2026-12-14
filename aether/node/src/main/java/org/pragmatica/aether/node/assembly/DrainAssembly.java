@@ -281,7 +281,7 @@ public sealed interface DrainAssembly {
         // window lets all nodes reform; a genuine minority still self-fences once the window elapses.
         quorumLossDetector.setColdBootSupplier(swimIsBootingSupplier);
         // #2315: the registry pins each drain to the target's boot token and incarnation, and compares an FSM edge against them.
-        drainCommandRegistry.bindSubject(drainSubject(swimHealthDetector, membershipFsm));
+        drainCommandRegistry.bindSubject(drainSubject(membershipFsm));
         metricsCollector.setDrainCommandHandler(() -> commandedDrain(drainProcedure, nodeReportedStateHolder));
         // #2014: the leader is the only node that saw DrainRequested, so its FSM edge is the only place the
         // announced-departure mark was set. The leader's broadcast ping carries the global drain set to every
@@ -393,13 +393,10 @@ public sealed interface DrainAssembly {
         }
     }
 
-    /// The identity facts the registry pins a drain with and compares an edge against (#2315): the boot token the node's id names
-    /// now (`0` without a token registry, or while none is recorded for the node) and the FSM's incarnation high-water mark for it.
-    static DrainSubject drainSubject(CoreSwimHealthDetector swimHealthDetector, MembershipFsm membershipFsm) {
-        return DrainSubject.drainSubject(node -> swimHealthDetector.bootTokens()
-                                                                   .map(tokens -> tokens.tokenOf(node))
-                                                                   .or(0L),
-                                         node -> Option.option(membershipFsm.memberIncarnations().get(node)).or(0L));
+    /// The identity fact the registry compares an edge against (#2315): the FSM's incarnation high-water mark for the node. The boot token a pin
+    /// carries is not read here: it is the ledger entry's `processToken` (#3980 D1 round 3b, I1').
+    static DrainSubject drainSubject(MembershipFsm membershipFsm) {
+        return DrainSubject.drainSubject(node -> Option.option(membershipFsm.memberIncarnations().get(node)).or(0L));
     }
 
     @Contract

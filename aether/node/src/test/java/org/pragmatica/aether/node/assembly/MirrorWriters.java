@@ -77,9 +77,15 @@ public final class MirrorWriters {
     /// The registry holding the operator's pin of `target` at the life the registry's subject reads for it: the one writer of pins (`projectExactly`),
     /// fed the head a ledger over `target` would project. The pin's id is returned.
     public static DrainId pinned(DrainCommandRegistry registry, NodeId target) {
+        return pinned(registry, target, 1L);
+    }
+
+    /// As [#pinned(DrainCommandRegistry, NodeId)], with the `processToken` the ledger entry carries (the one source of a pin's token).
+    public static DrainId pinned(DrainCommandRegistry registry, NodeId target, long processToken) {
         registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(target,
                                                                            DrainCommandRegistry.Requester.OPERATOR,
-                                                                           registry.incarnationOf(target))), 1L);
+                                                                           registry.incarnationOf(target),
+                                                                           processToken)), 1L);
         return registry.pinOf(target).unwrap().id();
     }
 

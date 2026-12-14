@@ -2791,7 +2791,8 @@ public interface AetherNode extends ManageableNode {
                                                                     clusterCommandApplier,
                                                                     bootTokens,
                                                                     drainCommandRegistry,
-                                                                    () -> Option.option(membershipFsmRef.get()));
+                                                                    () -> Option.option(membershipFsmRef.get()),
+                                                                    clusterNode.leaderManager()::leadershipGeneration);
         // The slice rows come from the deployment wiring, built after the topology manager the drain ledger's floor reads them for.
         var sliceRowsRef = new AtomicReference<SliceRowSource>();
         var topologyManagerOut = TopologyAssembly.topologyManager(new TopologyAssembly.TopologyManagerInputs(config,

@@ -326,7 +326,7 @@ class DrainLedgerWriterTest {
         var first = AcceptId.acceptId(UUID.randomUUID());
         var second = AcceptId.acceptId(UUID.randomUUID());
 
-        fixture.registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> incarnation.get()));
+        fixture.registry.bindSubject(DrainSubject.drainSubject(_ -> incarnation.get()));
         var acceptedAt = fixture.writer().lifeOf(A);
 
         incarnation.set(3L);
@@ -585,7 +585,8 @@ class DrainLedgerWriterTest {
         fixture.ledger.set(some(ledgerOf(entry)));
         fixture.registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(A,
                                                                                     DrainCommandRegistry.Requester.OPERATOR,
-                                                                                    fixture.writer().lifeOf(A))), 1L);
+                                                                                    fixture.writer().lifeOf(A),
+                                                                                    TOKEN_A)), 1L);
         var result = fixture.writer().end(A,
                                           EndKind.CLEARED,
                                           entry.acceptId(),

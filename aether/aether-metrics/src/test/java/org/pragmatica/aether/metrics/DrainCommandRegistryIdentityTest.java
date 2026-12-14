@@ -25,16 +25,15 @@ class DrainCommandRegistryIdentityTest {
     private DrainCommandRegistry boundRegistry() {
         var created = DrainCommandRegistry.drainCommandRegistry();
 
-        created.bindSubject(DrainSubject.drainSubject(_ -> process.get(), _ -> incarnation.get()));
+        created.bindSubject(DrainSubject.drainSubject(_ -> incarnation.get()));
         return created;
     }
 
     private void project(NodeId node) {
-        registry.projectExactly(Option.some(Head.head(node, Requester.OPERATOR, incarnation.get())), 1L);
+        registry.projectExactly(Option.some(Head.head(node, Requester.OPERATOR, incarnation.get(), process.get())), 1L);
     }
 
-    /// The pin records the boot token the registry read when the drain was set. Nothing compares it (#3858 F1: the production token
-    /// moves only from unknown to known), so this is the one place that pins it as identity data.
+    /// The pin records the boot token its head (the ledger entry's `processToken`) carries, and the incarnation of the head's life.
     @Test
     void pin_recordsTheBootTokenAndIncarnationItWasSetAt() {
         process.set(7);
@@ -47,16 +46,16 @@ class DrainCommandRegistryIdentityTest {
         assertThat(pin.incarnation()).isEqualTo(3L);
     }
 
-    /// The boot window: before a subject is bound every pin carries process `0`, which nothing takes as evidence of another life.
-    /// Kills `DrainSubject.unknown()` answering `1` for the process. The pin's incarnation is the head's, never the subject's.
+    /// The pin's incarnation is the head's, never the subject's: an unbound registry (subject reads 0) still pins the head's life, and the head's token
+    /// is the pin's token whatever the subject is.
     @Test
-    void unboundRegistry_pinsProcessZero_andTheHeadsIncarnation() {
+    void unboundRegistry_pinsTheHeadsIncarnationAndToken() {
         var unbound = DrainCommandRegistry.drainCommandRegistry();
 
-        unbound.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 4L)), 1L);
+        unbound.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 4L, 6L)), 1L);
 
         var pin = unbound.pinOf(NODE).unwrap();
-        assertThat(pin.process()).as("an unknown process is 0, never evidence").isZero();
+        assertThat(pin.process()).as("the head's processToken").isEqualTo(6L);
         assertThat(pin.incarnation()).as("the pin is of the head's life, not the subject's").isEqualTo(4L);
     }
 

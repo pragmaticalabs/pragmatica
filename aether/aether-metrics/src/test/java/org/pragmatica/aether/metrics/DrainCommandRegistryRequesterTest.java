@@ -22,13 +22,13 @@ class DrainCommandRegistryRequesterTest {
     /// m01 (#3413 G44): a projection of the entry's life replaces a pin of ANOTHER life by a pin of the entry's life; only a pin of the same life stays.
     @Test
     void projectExactly_ofALaterLife_replacesThePinOfAnEarlierLife_andTheSameLifeKeepsIt() {
-        registry.bindSubject(DrainSubject.drainSubject(_ -> 5L, _ -> 9L));
-        registry.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 2L)), 1L);
+        registry.bindSubject(DrainSubject.drainSubject(_ -> 9L));
+        registry.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 2L, 5L)), 1L);
         var first = registry.pinOf(NODE).unwrap();
 
-        registry.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 2L)), 1L);
+        registry.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 2L, 5L)), 1L);
         assertThat(registry.pinOf(NODE).unwrap()).as("the same life keeps its pin and its id").isEqualTo(first);
-        registry.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 3L)), 1L);
+        registry.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 3L, 5L)), 1L);
         assertThat(registry.pinOf(NODE).unwrap().incarnation()).as("the entry's life, not the held pin's and not the node's current one")
                   .isEqualTo(3L);
         assertThat(registry.pinOf(NODE).unwrap().id()).as("a pin of another life is a new drain").isNotEqualTo(first.id());

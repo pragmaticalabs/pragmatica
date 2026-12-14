@@ -35,13 +35,12 @@ class OperatorDrainRealTokensTest {
         var fsm = MembershipFsm.membershipFsm();
         var registry = DrainCommandRegistry.drainCommandRegistry();
 
-        registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
-                                                       node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
+        registry.bindSubject(DrainSubject.drainSubject(node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
         fsm.onTransition(record -> DrainAssembly.clearOperatorDrainOnDeath(MirrorWriters.over(registry), record));
 
         assertThat(tokens.admit(NODE, 1L).admitted()).as("the first process is admitted").isTrue();
         fsm.onSwimHealthy(NODE, 1L);
-        MirrorWriters.pinned(registry, NODE);
+        MirrorWriters.pinned(registry, NODE, tokens.tokenOf(NODE));
         fsm.onDrainRequested(NODE);
 
         var restarted = tokens.admit(NODE, 2L);
@@ -68,10 +67,9 @@ class OperatorDrainRealTokensTest {
         var registry = DrainCommandRegistry.drainCommandRegistry();
         var sequence = MembershipSequence.membershipSequence(tokens, fsm, registry);
 
-        registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
-                                                       node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
+        registry.bindSubject(DrainSubject.drainSubject(node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
         assertThat(sequence.healthy(NODE, 1L, 1L)).as("the first process is admitted").isTrue();
-        var pin = MirrorWriters.pinned(registry, NODE);
+        var pin = MirrorWriters.pinned(registry, NODE, tokens.tokenOf(NODE));
         fsm.onDrainRequested(NODE);
         var edgesBefore = sequence.edges();
         var stateBefore = sequence.state(NODE);
