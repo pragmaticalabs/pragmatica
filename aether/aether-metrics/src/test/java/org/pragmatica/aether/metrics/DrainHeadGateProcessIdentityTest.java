@@ -37,7 +37,7 @@ class DrainHeadGateProcessIdentityTest {
     }
 
     private static ClusterSyncPing pingOf(long term, Option<DrainView> view) {
-        return new ClusterSyncPing(LEADER, Map.of(), term, 0L, term, 0L, Set.of(), Set.of(SELF), Map.of(), Set.of(), true, true,
+        return new ClusterSyncPing(LEADER, Map.of(), term, 0L, term, 0L, Set.of(), Map.of(SELF, 0L), Map.of(), Set.of(), true, true,
                                    DirectoryVersion.NONE, Option.none(), view);
     }
 

@@ -176,7 +176,7 @@ class DrainHeadGateWiringBootTest {
                                    0L,
                                    0L,
                                    Set.of(),
-                                   drainNodes,
+                                   drainNodes.stream().collect(java.util.stream.Collectors.toMap(node -> node, node -> 0L)),
                                    Map.of(),
                                    Set.of(),
                                    true,

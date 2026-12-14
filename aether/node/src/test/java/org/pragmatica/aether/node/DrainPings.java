@@ -49,7 +49,7 @@ interface DrainPings {
                                    0L,
                                    0L,
                                    Set.of(),
-                                   Set.of(head),
+                                   Map.of(head, bootToken),
                                    Map.of(),
                                    Set.of(),
                                    true,

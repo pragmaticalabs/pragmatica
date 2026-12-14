@@ -33,7 +33,7 @@ class DrainHeadGateViewlessStreakTest {
     }
 
     private static ClusterSyncPing pingOf(NodeId sender, long term, Set<NodeId> drainNodes, Option<DrainView> view) {
-        return new ClusterSyncPing(sender, Map.of(), term, 0L, term, 0L, Set.of(), drainNodes, Map.of(), Set.of(), true, true,
+        return new ClusterSyncPing(sender, Map.of(), term, 0L, term, 0L, Set.of(), drainNodes.stream().collect(java.util.stream.Collectors.toMap(node -> node, node -> 0L)), Map.of(), Set.of(), true, true,
                                    DirectoryVersion.NONE, Option.none(), view);
     }
 

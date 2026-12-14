@@ -38,10 +38,8 @@ import org.pragmatica.cluster.metrics.PeerObservationBuffer;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.drain.AcceptId;
 import org.pragmatica.consensus.drain.DrainView;
 import org.pragmatica.consensus.drain.DrainViewHolder;
-import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.TokenCompare;
 import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.leader.LeaderManager;
@@ -437,8 +435,10 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final Set<NodeId> viewlessWarned = ConcurrentHashMap.newKeySet();
     /// This process's boot token (0 until the assembly injects it: unknown, which never refuses a drain).
     private final AtomicReference<LongSupplier> selfBootToken = new AtomicReference<>(() -> 0L);
-    /// The entry whose head-not-bound-to-this-process refusal was already logged at WARN: one WARN per entry, not one per ping.
-    private final AtomicReference<AcceptId> unboundWarned = new AtomicReference<>();
+    /// The entries whose not-bound-to-this-process refusal was already logged at WARN (#3980 D1 round 3, I4): one WARN per entry (a view's head by its
+    /// AcceptId, a viewless command by the process it names), not one per ping and not one per change of the last entry seen. Cleared with the
+    /// streak: when a ping no longer names self.
+    private final Set<String> unboundWarned = ConcurrentHashMap.newKeySet();
     /// Global drain set of the latest authoritative ping (issue #1818), recorded before the
     /// self-check so a drainer can see the nodes commanded to leave with it.
     private final AtomicReference<Set<NodeId>> commandedDrainNodes = new AtomicReference<>(Set.of());
@@ -816,27 +816,31 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     }
 
     /// Membership v2 (B5a) — invoke the wired drain handler when the inbound ping's GLOBAL
-    /// `drainNodes` set targets THIS node. The leader broadcasts one uniform ping carrying the
-    /// global drain set; each receiver self-checks `drainNodes.contains(self)`.
+    /// `drainNodes` map names THIS node. The leader broadcasts one uniform ping carrying the
+    /// global drain map (node -> boot token of the process the command is bound to); each receiver self-checks `drainNodes.containsKey(self)`.
     ///
-    /// #3980 D1 (INV-L1): the leader's drain set is already the head alone (the producer projects only the ledger head); this node's view check is the
-    /// SECOND reader, against a deposed leader's stale ping, and the enforcer of process identity (INV-P'). A ping WITH a view commands this node only when it is
-    /// the head of that view (read, never recomputed) and the head's `processToken` is not known to differ from this process's boot token. A ping WITHOUT a view (a leader whose store is not exact stamps none, INV-L4) is acted on by the set alone and logged at WARN once per
-    /// sender per viewless streak (the run of such commands; a ping with a view, or one that does not name self, ends it; the ping carries no drain id,
-    /// so a second sender is the only sign of a second episode): withholding it would let the manager's grace-terminate backstop reap the node with no drain push (a data-loss path, worse than the
-    /// risk this check guards).
+    /// #3980 D1 (INV-L1, INV-P', round 3 I1): every drain command names (node, processToken) and this receiver acts only on an entry that names ITSELF with a
+    /// processToken that is not known to differ from its own boot token. One decision, [#commandsSelf], serves both paths, so a path cannot skip the
+    /// compare. A ping WITH a view commands this node only when it is the head of that view (read, never recomputed; the view is the SECOND reader, against a
+    /// deposed leader's stale ping) and the head's `processToken` is this process's. A ping WITHOUT a view (a leader whose store is not exact stamps none,
+    /// INV-L4) is commanded by the pin: the entry of `drainNodes` naming self and the token it carries. The viewless drain STAYS: it is the INV-L4
+    /// data-loss backstop, because withholding it would let the manager's grace-terminate backstop reap the node with no drain push, a worse harm than the
+    /// one the compare guards. What it lost is the token-free self check: a new boot (a token that differs from the pin's) is not drained by a command
+    /// naming its old life. The viewless WARN is logged once per sender per viewless streak (the run of such commands; a ping with a view, or one that does
+    /// not name self, ends it). Only a KNOWN_DIFFERENT token refuses: an unknown token (`0` on either side) is not evidence of another process.
     private void handleDrainCommand(ClusterSyncPing ping) {
         ping.drainView().onPresent(view -> drainViewHolder.get()
                                                           .offer(view));
-        commandedDrainNodes.set(ping.drainNodes());
-        drainSetObserver.get().accept(ping.drainNodes());
-        if (!ping.drainNodes().contains(self)) {
+        commandedDrainNodes.set(ping.drainNodes().keySet());
+        drainSetObserver.get().accept(ping.drainNodes().keySet());
+        if (!ping.drainNodes().containsKey(self)) {
             viewlessWarned.clear();
+            unboundWarned.clear();
 
             return;
         }
 
-        if (!mayDrain(ping)) {
+        if (!commandsSelf(ping)) {
             return;
         }
 
@@ -844,47 +848,52 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         drainCommandHandler.get().run();
     }
 
-    private boolean mayDrain(ClusterSyncPing ping) {
+    /// The ONE decision whether an authoritative ping that names self commands this process to drain (round 3, I1): the entry of the path the ping
+    /// carries (the view's head, or the viewless pin), through the same [#boundToThisProcess] compare.
+    private boolean commandsSelf(ClusterSyncPing ping) {
         return ping.drainView()
-                   .fold(() -> viewAbsent(ping),
-                         this::headsView);
+                   .fold(() -> viewlessEntry(ping),
+                         this::viewedEntry);
     }
 
-    private boolean headsView(DrainView view) {
+    private boolean viewedEntry(DrainView view) {
         viewlessWarned.clear();
 
         return Option.from(view.queue().stream().findFirst())
                      .filter(head -> head.target()
                                          .equals(self))
-                     .filter(this::boundToThisProcess)
+                     .filter(head -> boundToThisProcess(head.processToken(),
+                                                        "entry " + head.acceptId()))
                      .isPresent();
     }
 
-    /// The head's entry is bound to a process (its `processToken`, the target's boot token at ACCEPT): this node drains only if that process is it.
+    private boolean viewlessEntry(ClusterSyncPing ping) {
+        var token = ping.drainNodes().get(self);
+
+        if (viewlessWarned.add(ping.sender())) {
+            log.warn("ClusterSync: drain view absent, receiver head check skipped (the command from {} names self, process {})",
+                     ping.sender(),
+                     token);
+        }
+
+        return boundToThisProcess(token, "viewless command for process " + token);
+    }
+
+    /// The entry names a process (its `processToken`: the target's boot token when the drain was accepted or pinned): this node drains only if that process is it.
     /// Only a KNOWN_DIFFERENT token refuses (a different boot of the same id: the entry names a process that is gone, and this one never was
     /// asked). An unknown token on either side (0, never a nonzero ACCEPT token and never this process's once injected) is not evidence of another
     /// process, so it drains: refusing on unknown would stall a drain the operator commanded, the same stance as `DrainView#plannedGone`.
-    private boolean boundToThisProcess(OpenDrain head) {
-        return TokenCompare.compare(head.processToken(),
-                                    selfBootToken.get().getAsLong()) != TokenCompare.KNOWN_DIFFERENT || unboundRefused(head);
+    private boolean boundToThisProcess(long entryToken, String entry) {
+        return TokenCompare.compare(entryToken,
+                                    selfBootToken.get().getAsLong()) != TokenCompare.KNOWN_DIFFERENT || unboundRefused(entry);
     }
 
-    private boolean unboundRefused(OpenDrain head) {
-        if (!head.acceptId().equals(unboundWarned.getAndSet(head.acceptId()))) {
-            log.warn("ClusterSync: drain head names self but is bound to another process (entry {}), no drain",
-                     head.acceptId());
+    private boolean unboundRefused(String entry) {
+        if (unboundWarned.add(entry)) {
+            log.warn("ClusterSync: drain command names self but is bound to another process ({}), no drain", entry);
         }
 
         return false;
-    }
-
-    private boolean viewAbsent(ClusterSyncPing ping) {
-        if (viewlessWarned.add(ping.sender())) {
-            log.warn("ClusterSync: drain view absent, receiver head check skipped (the command from {} names self)",
-                     ping.sender());
-        }
-
-        return true;
     }
 
     /// RC1 (S01 fix) — when SWIM says the suggested-evicted peer is observed locally as

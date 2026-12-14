@@ -165,7 +165,7 @@ class NodeDrainPortIdentityBootTest {
     private ClusterSyncPing pingNamingSelf(NodeId leader, long term, long headToken) {
         var head = OpenDrain.openDrain(self, AcceptId.acceptId(UUID.randomUUID()), headToken, Origin.OPERATOR, false, Option.none(), 1L);
 
-        return new ClusterSyncPing(leader, Map.of(), term, 0L, term, 0L, Set.of(), Set.of(self), Map.of(), Set.of(), true, true,
+        return new ClusterSyncPing(leader, Map.of(), term, 0L, term, 0L, Set.of(), Map.of(self, 0L), Map.of(), Set.of(), true, true,
                                    DirectoryVersion.NONE, Option.none(), Option.some(DrainView.drainView(term, List.of(head), List.of())));
     }
 

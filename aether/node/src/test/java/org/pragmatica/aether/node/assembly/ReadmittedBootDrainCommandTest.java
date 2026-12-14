@@ -9,7 +9,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
@@ -44,12 +43,12 @@ import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.C;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.LEADER_ID;
 import static org.pragmatica.aether.node.assembly.LedgerIssuerHarness.queueTargets;
 
-/// #3980 D1 round 3, lane A: v3986c's C1 through the real producer path (the real ledger writer and registry, the real scheduler stamping the ping, the real
-/// collector of the re-admitted node). A's life ends and A is re-admitted as a NEW boot before its Gone commits: the producer re-pins the old head by design
+/// #3980 D1 round 3: v3986c's C1 and C3 through the real producer path (the real ledger writer and registry, the real scheduler stamping the ping, the real
+/// collector of the re-admitted node). C1: A's life ends and A is re-admitted as a NEW boot before its Gone commits: the producer re-pins the old head by design
 /// (DrainLedgerWriter projectAll at the out-of-DEAD edge), so the receiver is the gate. With a view the gate holds; when the leader stamps no view (its store is
-/// not exact, INV-L4) the ping reaches the receiver as a bare `drainNodes` set and the new boot drains. The enabled tripwire asserts today's behaviour; the real
-/// assertion is `@Disabled` beside it until round 3 lane B puts the token compare on every command path.
-class ReadmittedBootDrainCommandTripwireTest {
+/// not exact, INV-L4) the ping carries the pin's (node -> token) and the receiver compares it with its own boot token on this path too. C3: pings carry pins
+/// only from a projection made in this node's CURRENT leadership term (the writer's tenure), so a leader change ships nothing until the activation projects.
+class ReadmittedBootDrainCommandTest {
     private static final long TOKEN = 7L;
     private static final long NEW_BOOT = 8L;
     private static final Epoch EPOCH = Epoch.epoch(1L, 5L, 0L);
@@ -60,7 +59,7 @@ class ReadmittedBootDrainCommandTripwireTest {
 
     private static Promise<Unit> accept(DrainLedgerWriter writer, NodeId target, Origin origin) {
         return writer.accept(target, origin, AcceptId.acceptId(UUID.randomUUID()), writer.lifeOf(target), TargetRole.WORKER,
-                             ReadmittedBootDrainCommandTripwireTest::budget, Floor::none);
+                             ReadmittedBootDrainCommandTest::budget, Floor::none);
     }
 
     private static Map<AetherKey, AetherValue> entries(LedgerIssuerHarness h) {
@@ -76,7 +75,7 @@ class ReadmittedBootDrainCommandTripwireTest {
                                                                   () -> 5L, 3, () -> EPOCH, PeerObservationStore.peerObservationStore(),
                                                                   PeriodicObservationConfig.defaultConfig(), () -> true);
 
-        scheduler.setDrainTargets(h.registry::drainTargets);
+        scheduler.setDrainPins(h.registry::pins, h.registry::currentTerm);
         scheduler.setDrainViewStamp(() -> RevisionedSnapshot.revisionedSnapshot(12L, exactStore, entries(h)),
                                     DrainViewHolder.drainViewHolder());
         scheduler.onMembershipDecision(MembershipDecision.nodeJoined(peer, List.of(LEADER_ID, peer)));
@@ -122,6 +121,7 @@ class ReadmittedBootDrainCommandTripwireTest {
         h.fsm.onSwimDeparted(A, endedLife);
         writer.clearEndedLife(A, endedLife);
         h.fsm.onSwimHealthy(A, endedLife + 1);
+        writer.beginTenure();
         writer.clearPriorLives(A, endedLife + 1);
         assertThat(queueTargets(h.ledger())).as("instrument: Gone not committed, A still head").isEqualTo(List.of(A, B));
         assertThat(h.ledger().unwrap().queue().getFirst().processToken()).as("instrument: head bound to the old boot").isEqualTo(TOKEN);
@@ -136,31 +136,48 @@ class ReadmittedBootDrainCommandTripwireTest {
         var pings = leaderPingsTo(h, A, true);
 
         assertThat(pings).as("instrument: the leader pinged A naming A, with a view").isNotEmpty()
-                         .allMatch(p -> p.drainNodes().contains(A) && p.drainView().isPresent());
+                         .allMatch(p -> p.drainNodes().containsKey(A) && p.drainView().isPresent());
         assertThat(drainsOf(A, NEW_BOOT, pings)).as("control: new boot, view present: refused").isZero();
         assertThat(drainsOf(A, TOKEN, pings)).as("positive control: the bound boot drains").isPositive();
     }
 
-    @Test
-    void readmittedNewBoot_storeNotExact_leaderPing_drainsTheNewBoot_today() {
-        var h = readmittedBeforeGone();
-        var pings = leaderPingsTo(h, A, false);
-
-        assertThat(pings).as("instrument: the leader pinged A naming A, with NO view (store not exact, INV-L4)").isNotEmpty()
-                         .allMatch(p -> p.drainNodes().contains(A) && p.drainView().isEmpty());
-        assertThat(drainsOf(A, NEW_BOOT, pings)).as("TRIPWIRE (today's behaviour): the viewless ping drains the new boot on a head bound to its old life; "
-                                                    + "when the token compare runs on every path, enable "
-                                                    + "readmittedNewBoot_storeNotExact_leaderPing_mustNotDrainTheNewBoot and delete this test").isPositive();
-    }
-
-    @Disabled("round 3 lane B: every drain command names (node, processToken) and the receiver compares on every path")
     @Test
     void readmittedNewBoot_storeNotExact_leaderPing_mustNotDrainTheNewBoot() {
         var h = readmittedBeforeGone();
         var pings = leaderPingsTo(h, A, false);
 
         assertThat(pings).as("instrument: the leader pinged A naming A, with NO view (store not exact, INV-L4)").isNotEmpty()
-                         .allMatch(p -> p.drainNodes().contains(A) && p.drainView().isEmpty());
+                         .allMatch(p -> p.drainNodes().containsKey(A) && p.drainView().isEmpty());
+        assertThat(pings).as("instrument: the viewless command names the OLD boot's token").allMatch(p -> p.drainNodes().get(A) == TOKEN);
         assertThat(drainsOf(A, NEW_BOOT, pings)).as("INV-P' harm: a new boot is commanded to drain on a head bound to its old life").isZero();
+        assertThat(drainsOf(A, TOKEN, pings)).as("positive control: the viewless command still drains the bound boot (INV-L4 backstop)").isPositive();
+    }
+
+    /// C3 (v3986c): this node led in tenure 1 and pinned A; leadership is lost and regained (the manager's activation began tenure 2 but its projectAll has
+    /// not run). The leader signal is already true, so pings go out: they must name nobody until the activation's projection, which pins A in the new term.
+    @Test
+    void leaderChange_pingsBeforeTheActivationProjection_carryNoPins() {
+        var h = new LedgerIssuerHarness();
+        var writer = h.writer();
+
+        h.admitted(A, TOKEN);
+        h.admitted(B, TOKEN);
+        writer.beginTenure();
+        assertThat(accept(writer, A, Origin.OPERATOR).await(BOUND).isSuccess()).as("instrument: A accepted").isTrue();
+        assertThat(accept(writer, B, Origin.OPERATOR).await(BOUND).isSuccess()).as("instrument: B accepted").isTrue();
+        assertThat(leaderPingsTo(h, A, true)).as("control: in the tenure that projected, the pings name A")
+                                             .isNotEmpty()
+                                             .allMatch(p -> p.drainNodes().containsKey(A));
+        writer.cancelRederive();
+        var second = writer.beginTenure();
+
+        assertThat(h.registry.drainTargets()).as("instrument: the registry still holds the previous tenure's pin").containsExactly(A);
+        assertThat(leaderPingsTo(h, A, true)).as("C3: a ping before the activation's projection ships no pin of the previous tenure")
+                                             .isNotEmpty()
+                                             .allMatch(p -> p.carriesAuthority() && p.drainNodes().isEmpty());
+        writer.rederiveGone(second, Map::of);
+        assertThat(leaderPingsTo(h, A, true)).as("the activation's projection ships the pin again, in the new term")
+                                             .isNotEmpty()
+                                             .allMatch(p -> p.drainNodes().containsKey(A));
     }
 }

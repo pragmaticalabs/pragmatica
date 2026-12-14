@@ -300,7 +300,7 @@ class ClusterSyncObservationAuthorityTest {
                                    term,
                                    0L,
                                    Set.of(),
-                                   Set.of(SELF),
+                                   Map.of(SELF, 0L),
                                    Map.of(),
                                    Set.of(),
                                    false,

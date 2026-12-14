@@ -585,7 +585,7 @@ class DrainLedgerWriterTest {
         fixture.ledger.set(some(ledgerOf(entry)));
         fixture.registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(A,
                                                                                     DrainCommandRegistry.Requester.OPERATOR,
-                                                                                    fixture.writer().lifeOf(A))));
+                                                                                    fixture.writer().lifeOf(A))), 1L);
         var result = fixture.writer().end(A,
                                           EndKind.CLEARED,
                                           entry.acceptId(),

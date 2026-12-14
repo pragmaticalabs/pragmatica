@@ -54,7 +54,7 @@ class DrainCommandRegistryMonitorTest {
     }
 
     private void assertExcludedWhileAProjectionHoldsTheMonitor(Consumer<DrainCommandRegistry> write) {
-        var holder = CompletableFuture.runAsync(() -> registry.projectExactly(head(PAUSED)));
+        var holder = CompletableFuture.runAsync(() -> registry.projectExactly(head(PAUSED), 1L));
         entered.orTimeout(5, TimeUnit.SECONDS).join();
         var writer = new AtomicReference<Thread>();
         var other = CompletableFuture.runAsync(() -> runRecording(write, writer));
@@ -97,7 +97,7 @@ class DrainCommandRegistryMonitorTest {
 
     @Test
     void projectExactly_isExcludedByAProjectionInFlight() {
-        assertExcludedWhileAProjectionHoldsTheMonitor(r -> r.projectExactly(head(OTHER)));
+        assertExcludedWhileAProjectionHoldsTheMonitor(r -> r.projectExactly(head(OTHER), 1L));
     }
 
     private static Option<Head> head(NodeId node) {

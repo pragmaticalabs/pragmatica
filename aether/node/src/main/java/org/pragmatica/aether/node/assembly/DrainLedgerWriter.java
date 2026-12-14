@@ -93,6 +93,12 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 DrainCommandRegistry registry,
                                 Supplier<Option<MembershipFsm>> membership,
                                 Rederiving rederiving) {
+    /// The writer is the authority of the node's leadership term (its tenure, [Rederiving]): it binds that term to the registry it projects into, so
+    /// the ping dispatch compares a published projection's term with the tenure CURRENT then (round 3, I3).
+    public DrainLedgerWriter {
+        registry.bindTerm(rederiving::current);
+    }
+
     private static final Logger log = LoggerFactory.getLogger(DrainLedgerWriter.class);
     static final int MAX_ATTEMPTS = 5;
     /// The guard of a step that no tenure owns: ACCEPT, END and the public GONE are always submitted.
@@ -552,12 +558,15 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// leaves no pin behind. The write is verified against a second computation of the projection and repeated while the store (or membership's
     /// state) moved under it, so of two interleaved projections the last write is the projection at its end, and a continuation that runs late
     /// (an ACCEPT's after a committed END) projects what the store holds now, not what its own step wrote.
+    /// The projection is stamped with the leadership term it is made in (the tenure current when it ran, none outside one; I3) and is repeated when that
+    /// term moved under it: a ping ships the pins only while the stamp is the current term, so the pins of an earlier tenure never reach a ping.
     @Contract
     private void projectAll() {
         var projected = projection();
+        var term = rederiving.current();
 
-        registry.projectExactly(projected);
-        if (!projected.equals(projection())) {
+        registry.projectExactly(projected, term);
+        if (!projected.equals(projection()) || term != rederiving.current()) {
             projectAll();
         }
     }

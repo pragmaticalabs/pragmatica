@@ -102,10 +102,13 @@ class DrainRegistrySingleWriterScanTest {
 
         assertThat(names).containsExactlyInAnyOrder("drainCommandRegistry",
                                                     "bindSubject",
+                                                    "bindTerm",
+                                                    "currentTerm",
                                                     "projectExactly",
                                                     "incarnationOf",
                                                     "pinOf",
                                                     "isDrainRequested",
+                                                    "pins",
                                                     "drainTargets");
     }
 

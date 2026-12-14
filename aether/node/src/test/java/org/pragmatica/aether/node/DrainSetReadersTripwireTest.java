@@ -56,21 +56,20 @@ class DrainSetReadersTripwireTest {
     /// reads the supplier, not the field, so `ClusterSyncContext` names no `drainNodes` in code.
     @Test
     void drainNodes_isCarriedByThePingRecordAndReadByTheCollectorOnly() {
-        assertThat(occurrences("drainNodes")).containsOnly(Map.entry("ClusterSyncCollector.java", 4),
+        assertThat(occurrences("drainNodes")).containsOnly(Map.entry("ClusterSyncCollector.java", 5),
                                                            Map.entry("ClusterSyncMessage.java", 8));
     }
 
-    /// The leader-local registry's read side: the stamp (CSX:481), the scheduler wiring (CSA:211), the sink's pending and in-flight
-    /// reads (FDS). G34 m1/m2: the broadcast reads the supplier once into `targets`, for the leader's own observer feed and for the
+    /// The leader-local registry's read side: the sink's pending and in-flight reads (FDS). Round 3 (#3980 D1, I2/I3): the ping dispatch and its wiring read the
+    /// registry's one published value (`pins()`, with `currentTerm`), no longer `drainTargets`, so `ClusterSyncContext` and `ClusterSyncAssembly` left this set.
+    /// Earlier: the stamp (CSX:481), the scheduler wiring (CSA:211). G34 m1/m2: the broadcast reads the supplier once into `targets`, for the leader's own observer feed and for the
     /// per-recipient view filter (CSX 7 became 8). #3413 P11a B3: the drain port's pending read left this set, it reads the committed
     /// ledger's open entries (`DrainLedgerWriter#queuedTargets`) and no longer the registry; with the observer tick gone (P10b), `DrainAssembly`
     /// names `drainTargets` no longer (2 became 0). `DeparturePushRun.drainTargets` is a
     /// different, private method of the DHT that shares the name; it is counted here so the pin names it.
     @Test
-    void drainTargets_isReadByTheStampTheSinkAndTheWiringOnly() {
-        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("ClusterSyncAssembly.java", 1),
-                                                             Map.entry("ClusterSyncContext.java", 8),
-                                                             Map.entry("DeparturePushRun.java", 6),
+    void drainTargets_isReadByTheSinkOnly() {
+        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("DeparturePushRun.java", 6),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }

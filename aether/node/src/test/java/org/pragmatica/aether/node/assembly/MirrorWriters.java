@@ -79,7 +79,7 @@ public final class MirrorWriters {
     public static DrainId pinned(DrainCommandRegistry registry, NodeId target) {
         registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(target,
                                                                            DrainCommandRegistry.Requester.OPERATOR,
-                                                                           registry.incarnationOf(target))));
+                                                                           registry.incarnationOf(target))), 1L);
         return registry.pinOf(target).unwrap().id();
     }
 

@@ -11,7 +11,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.logging.log4j.Level;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.cluster.metrics.DirectoryVersion;
@@ -25,11 +24,9 @@ import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #3980 D1 round 3, lane A: the tripwires for the one fact behind v3986c's C1, C2 and C4. The viewless path acts on `drainNodes`, an unversioned per-tick set
-/// with no process identity; the invariant round 3 implements is that EVERY drain command names (node, processToken) and the receiver compares the token on
-/// every path. Each case below is a pair: an ENABLED tripwire that asserts today's behaviour (its failure message names the `@Disabled` test to enable), and
-/// the real assertion, `@Disabled` beside it until the fix lands. The enabled test goes red the moment the behaviour changes, which is the cue to swap them.
-class DrainCommandProcessIdentityTripwireTest {
+/// #3980 D1 round 3: the one fact behind v3986c's C1, C2 and C4. Every drain command names (node, processToken) and the receiver compares the token on EVERY
+/// path, the viewless one included (I1); the producer publishes the pins as ONE immutable (node -> token) value (I2); the unbound-head WARN is per entry (I4).
+class DrainCommandProcessIdentityTest {
     private static final NodeId L1 = NodeId.nodeId("leader-1").unwrap();
     private static final NodeId L2 = NodeId.nodeId("leader-2").unwrap();
     private static final NodeId D = NodeId.nodeId("head-d").unwrap();
@@ -45,7 +42,7 @@ class DrainCommandProcessIdentityTripwireTest {
         return Option.some(DrainView.drainView(5L, List.of(head), List.of()));
     }
 
-    private static ClusterSyncPing pingOf(NodeId sender, long term, Set<NodeId> drainNodes, Option<DrainView> view) {
+    private static ClusterSyncPing pingOf(NodeId sender, long term, Map<NodeId, Long> drainNodes, Option<DrainView> view) {
         return new ClusterSyncPing(sender, Map.of(), term, 0L, term, 0L, Set.of(), drainNodes, Map.of(), Set.of(), true, true,
                                    DirectoryVersion.NONE, Option.none(), view);
     }
@@ -68,38 +65,34 @@ class DrainCommandProcessIdentityTripwireTest {
     // ---- C1 (receiver half): a viewless command naming self carries no process identity, so it drains a boot the head is not bound to.
 
     @Test
-    void viewlessCommandNamingSelf_drainsAnyBootWithNoTokenCompare_today() {
-        var runs = new AtomicInteger();
-        var collector = collectorOf(D, NEW_BOOT, runs);
-
-        collector.onClusterSyncPing(pingOf(L1, 1L, Set.of(D), Option.none()));
-        assertThat(runs.get()).as("TRIPWIRE (today's behaviour): a viewless command drains boot " + NEW_BOOT
-                                  + " with no token compare; when the receiver compares on every path, enable "
-                                  + "viewlessCommandNamingSelf_newBoot_isNotDrained and delete this test").isEqualTo(1);
-    }
-
-    @Disabled("round 3 lane B: the token compare runs on every command path")
-    @Test
     void viewlessCommandNamingSelf_newBoot_isNotDrained() {
         var runs = new AtomicInteger();
         var collector = collectorOf(D, NEW_BOOT, runs);
 
-        collector.onClusterSyncPing(pingOf(L1, 1L, Set.of(D), Option.none()));
+        collector.onClusterSyncPing(pingOf(L1, 1L, Map.of(D, OLD_BOOT), Option.none()));
         assertThat(runs.get()).as("INV-P' receiver: a process the head is not bound to must not drain").isZero();
+    }
+
+    @Test
+    void viewlessCommandNamingSelf_boundBoot_isStillDrained_theInvL4Backstop() {
+        var runs = new AtomicInteger();
+        var collector = collectorOf(D, OLD_BOOT, runs);
+
+        collector.onClusterSyncPing(pingOf(L1, 1L, Map.of(D, OLD_BOOT), Option.none()));
+        assertThat(runs.get()).as("positive control: the viewless drain stays for the process the entry is bound to").isEqualTo(1);
+    }
+
+    @Test
+    void viewlessCommandNamingSelf_unknownToken_isDrained_unknownIsNotEvidenceOfAnotherProcess() {
+        var runs = new AtomicInteger();
+        var collector = collectorOf(D, NEW_BOOT, runs);
+
+        collector.onClusterSyncPing(pingOf(L1, 1L, Map.of(D, 0L), Option.none()));
+        assertThat(runs.get()).as("an unbound pin (boot window, token 0) must not stall the data-loss backstop").isEqualTo(1);
     }
 
     // ---- C4: the unbound-head WARN is keyed by the last AcceptId, so two entries alternating warn on every ping.
 
-    @Test
-    void unboundHead_twoEntriesAlternating_warnsOnEveryPing_today() {
-        var warns = alternatingEntriesWarnCount();
-
-        assertThat(warns).as("TRIPWIRE (today's behaviour): the WARN is keyed by the last AcceptId, so alternating entries warn per ping (4); "
-                             + "when it is keyed per entry, enable unboundHead_twoEntriesAlternating_warnOncePerEntry and delete this test")
-                         .isEqualTo(4);
-    }
-
-    @Disabled("round 3 lane B: the unbound-head WARN is keyed per entry")
     @Test
     void unboundHead_twoEntriesAlternating_warnOncePerEntry() {
         assertThat(alternatingEntriesWarnCount()).as("one WARN per entry (2 entries), not per ping").isEqualTo(2);
@@ -112,34 +105,50 @@ class DrainCommandProcessIdentityTripwireTest {
         var e2 = viewOf(open(D, OLD_BOOT));
 
         try (var capture = warnings()) {
-            collector.onClusterSyncPing(pingOf(L1, 1L, Set.of(D), e1));
-            collector.onClusterSyncPing(pingOf(L2, 2L, Set.of(D), e2));
-            collector.onClusterSyncPing(pingOf(L1, 3L, Set.of(D), e1));
-            collector.onClusterSyncPing(pingOf(L2, 4L, Set.of(D), e2));
+            collector.onClusterSyncPing(pingOf(L1, 1L, Map.of(D, OLD_BOOT), e1));
+            collector.onClusterSyncPing(pingOf(L2, 2L, Map.of(D, OLD_BOOT), e2));
+            collector.onClusterSyncPing(pingOf(L1, 3L, Map.of(D, OLD_BOOT), e1));
+            collector.onClusterSyncPing(pingOf(L2, 4L, Map.of(D, OLD_BOOT), e2));
             assertThat(runs.get()).as("instrument: no drain (token mismatch)").isZero();
 
             return capture.messages(Level.WARN).size();
         }
     }
 
-    // ---- C2: the ping reads `drainTargets` lock-free; projectExactly pins the new head before it drops the old one.
+    // ---- C2: the pins are ONE immutable value replaced by one swap: a reader takes one value and never sees two heads in it.
 
-    @Test
-    void registry_headMoves_lockFreeReaderSeesTwoPinnedNodes_today() throws Exception {
-        var twos = twoPinnedReads(30_000_000_000L);
-
-        assertThat(twos).as("TRIPWIRE (today's behaviour): a lock-free reader of drainTargets sees both heads while the head moves (probabilistic: "
-                            + "the race was seen within ms in every run; rerun before ruling); when the pins are one atomically swapped value, "
-                            + "enable registry_headMoves_lockFreeReaderNeverSeesTwoPinnedNodes and delete this test").isPositive();
+    private static DrainCommandRegistry.Head head(NodeId node) {
+        return DrainCommandRegistry.Head.head(node, DrainCommandRegistry.Requester.OPERATOR, 1L);
     }
 
-    @Disabled("round 3 lane B: the producer publishes the pins as ONE immutable (node -> token) value")
+    /// Deterministic half: a value a reader took before the head moved is not changed by the move (it holds the old head alone), the value taken after holds the new
+    /// head alone, and the value names the term it was projected in. A mutable set behind the reader, or a value mutated in place, fails the first assertion.
+    @Test
+    void registry_headMoves_aValueAReaderHoldsNeverMixesTwoHeads() {
+        var registry = DrainCommandRegistry.drainCommandRegistry();
+
+        registry.bindSubject(DrainSubject.drainSubject(_ -> OLD_BOOT, _ -> 1L));
+        registry.projectExactly(Option.some(head(D)), 4L);
+        var before = registry.pins();
+
+        registry.projectExactly(Option.some(head(E)), 5L);
+        var after = registry.pins();
+
+        assertThat(before.tokens()).as("the value taken before the move still holds the old head alone, bound to its boot").isEqualTo(Map.of(D, OLD_BOOT));
+        assertThat(before.term()).isEqualTo(4L);
+        assertThat(after.tokens()).as("the value taken after the move holds the new head alone").isEqualTo(Map.of(E, OLD_BOOT));
+        assertThat(after.term()).isEqualTo(5L);
+        assertThat(registry.drainTargets()).as("the target set is the nodes of one value").containsExactly(E);
+    }
+
+    /// Concurrent half (green on a correct registry at any speed, so it cannot flake; it goes red within milliseconds when the move is two writes):
+    /// four readers take the value while one writer moves the head D <-> E.
     @Test
     void registry_headMoves_lockFreeReaderNeverSeesTwoPinnedNodes() throws Exception {
-        assertThat(twoPinnedReads(3_000_000_000L)).as("a ping snapshot named two pinned nodes").isZero();
+        assertThat(twoPinnedReads(1_000_000_000L)).as("a ping snapshot named two pinned nodes").isZero();
     }
 
-    /// Reads `drainTargets` from four threads while one writer moves the head D <-> E; returns how many reads saw two nodes. Stops at the first sighting.
+    /// Reads the pins from four threads while one writer moves the head D <-> E; returns how many reads saw two nodes. Stops at the first sighting.
     private static long twoPinnedReads(long budgetNanos) throws Exception {
         var registry = DrainCommandRegistry.drainCommandRegistry();
         var stop = new AtomicBoolean();
@@ -148,7 +157,7 @@ class DrainCommandProcessIdentityTripwireTest {
         var twos = new AtomicLong();
         Runnable read = () -> {
             while (!stop.get()) {
-                var size = registry.drainTargets().size();
+                var size = registry.pins().tokens().size();
 
                 reads.incrementAndGet();
                 if (size == 1) {
@@ -161,12 +170,12 @@ class DrainCommandProcessIdentityTripwireTest {
         };
         var readers = List.of(new Thread(read), new Thread(read), new Thread(read), new Thread(read));
 
-        registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(D, DrainCommandRegistry.Requester.OPERATOR, 1L)));
+        registry.projectExactly(Option.some(head(D)), 1L);
         readers.forEach(Thread::start);
         var deadline = System.nanoTime() + budgetNanos;
 
         for (var i = 0; System.nanoTime() < deadline && !stop.get(); i++) {
-            registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(i % 2 == 0 ? E : D, DrainCommandRegistry.Requester.OPERATOR, 1L)));
+            registry.projectExactly(Option.some(head(i % 2 == 0 ? E : D)), 1L);
         }
         stop.set(true);
         for (var reader : readers) {

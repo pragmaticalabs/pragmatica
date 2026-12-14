@@ -30,7 +30,7 @@ class DrainCommandRegistryIdentityTest {
     }
 
     private void project(NodeId node) {
-        registry.projectExactly(Option.some(Head.head(node, Requester.OPERATOR, incarnation.get())));
+        registry.projectExactly(Option.some(Head.head(node, Requester.OPERATOR, incarnation.get())), 1L);
     }
 
     /// The pin records the boot token the registry read when the drain was set. Nothing compares it (#3858 F1: the production token
@@ -53,7 +53,7 @@ class DrainCommandRegistryIdentityTest {
     void unboundRegistry_pinsProcessZero_andTheHeadsIncarnation() {
         var unbound = DrainCommandRegistry.drainCommandRegistry();
 
-        unbound.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 4L)));
+        unbound.projectExactly(Option.some(Head.head(NODE, Requester.OPERATOR, 4L)), 1L);
 
         var pin = unbound.pinOf(NODE).unwrap();
         assertThat(pin.process()).as("an unknown process is 0, never evidence").isZero();

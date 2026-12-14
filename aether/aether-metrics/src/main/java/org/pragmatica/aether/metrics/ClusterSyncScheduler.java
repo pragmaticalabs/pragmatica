@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -86,12 +87,12 @@ public interface ClusterSyncScheduler extends PeerObservationBuffer {
         return Unit.unit();
     }
 
-    /// Membership v2 (B5b) — inject the leader-local DRAIN target supplier. `AetherNode` wires this
-    /// to `DrainCommandRegistry::drainTargets` after constructing the scheduler so leader pings
-    /// carry the global `drainNodes` set for registered targets. Forwarded into the `ClusterSyncContext`.
+    /// Membership v2 (B5b) — inject the leader-local drain pins and the node's current leadership term. `AetherNode` wires this
+    /// to `DrainCommandRegistry::pins` and the drain ledger writer's tenure after constructing the scheduler so leader pings
+    /// carry the global `drainNodes` map (node -> boot token) for registered targets. Forwarded into the `ClusterSyncContext`.
     /// Default no-op for test doubles that don't drive drains.
     @Contract
-    default void setDrainTargets(Supplier<Set<NodeId>> supplier) {}
+    default void setDrainPins(Supplier<DrainPins> pins, LongSupplier term) {}
 
     /// #3413 P10b — inject the leader's drain-view stamp inputs: the store's labelled snapshot of the drain ledger and the node's one
     /// holder. `AetherNode` wires them next to `setDrainTargets` so leader pings carry the stamped `drainView` and the leader offers the same
@@ -436,8 +437,8 @@ final class ClusterSyncSchedulerAdapter implements ClusterSyncScheduler {
 
     @Override
     @Contract
-    public void setDrainTargets(Supplier<Set<NodeId>> supplier) {
-        context.setDrainTargets(supplier);
+    public void setDrainPins(Supplier<DrainPins> pins, LongSupplier term) {
+        context.setDrainPins(pins, term);
     }
 
     @Override
