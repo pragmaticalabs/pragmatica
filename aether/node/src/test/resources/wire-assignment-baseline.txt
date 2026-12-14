@@ -83,7 +83,7 @@ ENUM org.pragmatica.cluster.metrics.HealthHintWire HEALTHY=0,SUSPECTED=1,FAULTY=
 ENUM org.pragmatica.cluster.replica.ReplicaFeedMessage$SubscribeMode LIVE_ONLY=0,FROM_ANCHOR=1,UNKNOWN=2
 ENUM org.pragmatica.cluster.state.kvstore.CommitRing$RefusalReason EVICTED=0,INCARNATION_MISMATCH=1,AHEAD=2,BUSY=3,NOT_SERVING=4,UNKNOWN=5
 ENUM org.pragmatica.cluster.state.kvstore.KVCommand$RefusalKind LEADER=0,WITNESS=1,EXPECTED=2,DISTINCT=3,ARM=4,UNIT=5,GUARD=6,EPOCH=7,SCOPE=8,SPECIAL=9,UNKNOWN=10
-ENUM org.pragmatica.consensus.drain.EndCause COMPLETED=0,CANCELLED=1,SUPERSEDED=2,TERMINATED=3,ATTESTED=4,UNKNOWN=5
+ENUM org.pragmatica.consensus.drain.EndCause COMPLETED=0,CANCELLED=1,SUPERSEDED=2,TERMINATED=3,ATTESTED=4,COMPLETED_WITH_DATA_AT_RISK=5,UNKNOWN=6
 ENUM org.pragmatica.consensus.drain.Origin OPERATOR=0,SHUTDOWN=1,REPLACEMENT=2,MANAGER=3,UNKNOWN=4
 ENUM org.pragmatica.consensus.rabia.ResponderState LIVE=0,COLD=1,UNKNOWN=2
 ENUM org.pragmatica.consensus.rabia.StateValue V0=0,V1=1,VQUESTION=2,UNKNOWN=3
