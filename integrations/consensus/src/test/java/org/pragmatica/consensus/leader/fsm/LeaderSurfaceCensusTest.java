@@ -190,7 +190,7 @@ class LeaderSurfaceCensusTest {
     /// Runs the census program in mode `fi` in a child JVM over `root`'s `pkg`; an empty `allow` omits the allow-list.
     private static CensusRun census(Path root, String pkg, String allow) {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        var command = new ArrayList<>(List.of(java, "-cp", System.getProperty("java.class.path"),
+        var command = new ArrayList<>(List.of(java, "-XX:+UseCompactObjectHeaders", "-cp", System.getProperty("java.class.path"),
                                               FSM_PACKAGE + ".LeaderSurfaceCensus", "fi", root.toString(), pkg));
 
         if (!allow.isEmpty()) {

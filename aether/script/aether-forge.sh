@@ -32,4 +32,4 @@ if [ ! -f "$JAR_FILE" ]; then
     mvn -f "$PROJECT_DIR/pom.xml" package -pl forge/forge-core -am -DskipTests -q
 fi
 
-exec java -jar "$JAR_FILE" "$@"
+exec java -XX:+UseCompactObjectHeaders -jar "$JAR_FILE" "$@"

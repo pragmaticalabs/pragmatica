@@ -18,6 +18,8 @@
         <maven.compiler.release>25</maven.compiler.release>
         <jbct.skip>false</jbct.skip>
         <platform.version>1.0.0-rc5</platform.version>
+        <!-- Test fork JVMs: compact object headers (JEP 519). Surefire reads this property; a later -XX:-UseCompactObjectHeaders turns it off. -->
+        <argLine>-XX:+UseCompactObjectHeaders</argLine>
     </properties>
 
     <dependencies>
@@ -109,6 +111,7 @@
                             <skip>${maven.test.skip}</skip>
                             <target>
                                 <java classname="org.pragmatica.portbind.PortBindScan" classpathref="maven.test.classpath" fork="true" failonerror="true">
+                                    <jvmarg value="-XX:+UseCompactObjectHeaders"/>
                                     <arg value="${project.artifactId}"/>
                                     <arg value="${project.build.testOutputDirectory}"/>
                                     <arg value="enforce"/>

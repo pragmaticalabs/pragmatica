@@ -24,6 +24,7 @@ final class LargeObjectRun {
     static Outcome run(long size, Path dir, long timeoutMinutes) throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var process = new ProcessBuilder(java,
+                                         "-XX:+UseCompactObjectHeaders",
                                          "-Xmx" + HEAP_MB + "m",
                                          "-cp",
                                          System.getProperty("java.class.path"),

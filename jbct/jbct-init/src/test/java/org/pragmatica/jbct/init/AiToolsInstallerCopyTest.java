@@ -103,6 +103,7 @@ class AiToolsInstallerCopyTest {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var output = home.resolveSibling("child-output.txt");
         var process = new ProcessBuilder(List.of(java,
+                                                 "-XX:+UseCompactObjectHeaders",
                                                  "-Duser.home=" + home,
                                                  "-cp",
                                                  System.getProperty("java.class.path"),

@@ -289,7 +289,7 @@ class MountClaimTest {
 
     private Process forkHolder(String nodeId) throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        var holder = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), MountClaimHolderMain.class.getName(),
+        var holder = new ProcessBuilder(java, "-XX:+UseCompactObjectHeaders", "-cp", System.getProperty("java.class.path"), MountClaimHolderMain.class.getName(),
                                         mount.toString(), nodeId).redirectErrorStream(true).start();
         var line = new BufferedReader(new InputStreamReader(holder.getInputStream())).readLine();
 
