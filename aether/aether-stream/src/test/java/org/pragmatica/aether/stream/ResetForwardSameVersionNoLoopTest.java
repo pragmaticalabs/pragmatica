@@ -105,7 +105,7 @@ class ResetForwardSameVersionNoLoopTest {
     }
 
     private List<Map.Entry<Long, Epoch>> firstReads(int count) {
-        return List.copyOf(reads.subList(0, count));
+        return List.copyOf(reads).subList(0, count);
     }
 
     /// The scripted owner: admission is the real [EpochValidation#admit] against the record, or ZERO with no record (as
