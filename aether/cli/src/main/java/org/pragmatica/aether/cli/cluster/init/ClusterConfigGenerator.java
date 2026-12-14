@@ -23,7 +23,6 @@ public sealed interface ClusterConfigGenerator {
     String IMAGE_PREFIX = "ghcr.io/pragmaticalabs/aether-node:";
     String DEFAULT_JAVA_OPTS = "-XX:+UseZGC -XX:+ZGenerational -Xms512m -Xmx2g";
     int DOCKER_CLUSTER_PORT = 6000;
-    int DOCKER_SWIM_PORT = 6100;
     int DOCKER_MGMT_PORT = 8080;
     int DOCKER_APP_HTTP_PORT = 8070;
 
@@ -370,11 +369,6 @@ public sealed interface ClusterConfigGenerator {
                      String.valueOf(docker
                                     ? DOCKER_APP_HTTP_PORT
                                     : PortMapping.defaultPortMapping().appHttp()));
-        appendKvBare(sb,
-                     "swim",
-                     String.valueOf(docker
-                                    ? DOCKER_SWIM_PORT
-                                    : PortMapping.defaultPortMapping().swim()));
         appendBlank(sb);
     }
 

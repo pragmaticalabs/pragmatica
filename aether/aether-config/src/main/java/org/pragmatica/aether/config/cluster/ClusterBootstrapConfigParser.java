@@ -768,10 +768,10 @@ public final class ClusterBootstrapConfigParser {
             return success(OperationsConfig.defaultOperationsConfig());
         }
 
-        return parseAutoHealSpec(doc).map(autoHeal -> OperationsConfig.operationsConfig(autoHeal,
-                                                                                        parseTlsConfig(doc),
-                                                                                        parseTimeoutsConfig(doc),
-                                                                                        parsePortMapping(doc)));
+        return parseAutoHealSpec(doc).flatMap(autoHeal -> refuseSwimPort(doc).map(_ -> OperationsConfig.operationsConfig(autoHeal,
+                                                                                                                         parseTlsConfig(doc),
+                                                                                                                         parseTimeoutsConfig(doc),
+                                                                                                                         parsePortMapping(doc))));
     }
 
     /// #675: every `[operations.auto_heal]` key other than `enabled` parsed into `AutoHealSpec` and
@@ -880,9 +880,18 @@ public final class ClusterBootstrapConfigParser {
         var cluster = doc.getInt(OPERATIONS_PORTS_SECTION, "cluster").or(8090);
         var management = doc.getInt(OPERATIONS_PORTS_SECTION, "management").or(8080);
         var appHttp = doc.getInt(OPERATIONS_PORTS_SECTION, "app_http").or(8070);
-        var swim = doc.getInt(OPERATIONS_PORTS_SECTION, "swim").or(8190);
 
-        return PortMapping.portMapping(cluster, management, appHttp, swim);
+        return PortMapping.portMapping(cluster, management, appHttp);
+    }
+
+    /// #3899: SWIM shares the cluster port with QUIC, so `[operations.ports] swim` names nothing. Silently ignoring it would let
+    /// an operator open the wrong firewall rule; presence (any value) is refused, naming the removal.
+    private static Result<Unit> refuseSwimPort(TomlDocument doc) {
+        return doc.keys(OPERATIONS_PORTS_SECTION)
+                  .contains("swim")
+               ? parseFailed("PF-39: [operations.ports] swim was removed in #3899 — SWIM now shares the UDP port of "
+                            + "[operations.ports] cluster with QUIC, so there is no separate SWIM port. Remove the key.").result()
+               : Result.unitResult();
     }
 
     private static ClusterConfigError.ParseFailed parseFailed(String detail) {

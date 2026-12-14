@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.consensus.net.quic.UdpDemux;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
@@ -39,7 +40,7 @@ class NettySwimTransportDecryptObserverTest {
         transport.decryptObserver(recording());
 
         try (var sender = HeldPort.udp()) {
-            assertThat(transport.start(0, (_, _) -> {}).await().isSuccess()).isTrue();
+            assertThat(transport.start((_, _) -> {}).await().isSuccess()).isTrue();
 
             var port = transport.boundPort().unwrap();
 
@@ -67,7 +68,7 @@ class NettySwimTransportDecryptObserverTest {
         transport.decryptObserver(recording());
 
         try (var sender = HeldPort.udp()) {
-            assertThat(transport.start(0, (_, _) -> {}).await().isSuccess()).isTrue();
+            assertThat(transport.start((_, _) -> {}).await().isSuccess()).isTrue();
 
             var port = transport.boundPort().unwrap();
 
@@ -95,7 +96,7 @@ class NettySwimTransportDecryptObserverTest {
                                           .unwrap();
 
         try (var sender = HeldPort.udp(); var log = org.pragmatica.testlogging.LogCapture.capture(NettySwimTransport.class, org.apache.logging.log4j.Level.WARN, true)) {
-            assertThat(transport.start(0, (_, _) -> {}).await().isSuccess()).isTrue();
+            assertThat(transport.start((_, _) -> {}).await().isSuccess()).isTrue();
 
             var port = transport.boundPort().unwrap();
 
@@ -129,7 +130,12 @@ class NettySwimTransportDecryptObserverTest {
         pollUntil(events::size, count -> count >= expected, Duration.ofSeconds(10)).assertMet(expected + " decrypt-observer events");
     }
 
-    private static void send(DatagramSocket sender, int port, byte[] datagram) throws Exception {
+    /// A SWIM frame on the shared socket starts with the demux tag (#3899); without it the datagram is not SWIM's.
+    private static void send(DatagramSocket sender, int port, byte[] frame) throws Exception {
+        var datagram = new byte[frame.length + 1];
+
+        datagram[0] = (byte) UdpDemux.SWIM_TAG;
+        System.arraycopy(frame, 0, datagram, 1, frame.length);
         sender.send(new DatagramPacket(datagram, datagram.length, InetAddress.getLoopbackAddress(), port));
     }
 

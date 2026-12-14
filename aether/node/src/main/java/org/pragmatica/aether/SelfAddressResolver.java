@@ -51,11 +51,6 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// binding a real socket.
 public final class SelfAddressResolver {
     private static final Logger log = LoggerFactory.getLogger(SelfAddressResolver.class);
-    /// SWIM listens on `clusterPort + SWIM_PORT_OFFSET`; mirrors
-    /// `CoreSwimHealthDetector.SWIM_PORT_OFFSET` (kept local — the `node` package must not depend on
-    /// the health detector for a boot-time constant).
-    static final int SWIM_PORT_OFFSET = 100;
-    private static final int EPHEMERAL_PORT = 0;
     private static final int MAX_SEEDS = 3;
     private static final TimeSpan PER_ATTEMPT_TIMEOUT = timeSpan(3).seconds();
 
@@ -95,7 +90,7 @@ public final class SelfAddressResolver {
     ///
     /// `clusterPort` is this node's own cluster port. It is part of the boot contract (callers pass
     /// it from the parsed `--port=`/`CLUSTER_PORT`), but reflection addresses each seed at the
-    /// SEED's own cluster port plus [#SWIM_PORT_OFFSET], so self's port is not needed here today.
+    /// SEED's own cluster port (SWIM shares it, #3899), so self's port is not needed here today.
     @TerminalOperation
     @SuppressWarnings("unused")
     public String resolve(NodeId self,
@@ -131,8 +126,7 @@ public final class SelfAddressResolver {
     private Option<String> probeSeeds(SwimTransport transport, NodeId self, List<InetSocketAddress> seedAddresses) {
         var observed = Promise.<InetSocketAddress> promise();
 
-        return transport.start(EPHEMERAL_PORT,
-                               (_, message) -> completeOnReply(observed, message))
+        return transport.start((_, message) -> completeOnReply(observed, message))
                         .flatMap(_ -> sendWhoAmI(transport, self, seedAddresses))
                         .flatMap(_ -> observed.timeout(PER_ATTEMPT_TIMEOUT))
                         .map(SelfAddressResolver::observedHost)
@@ -202,7 +196,7 @@ public final class SelfAddressResolver {
 
     private static InetSocketAddress swimSeedAddress(NodeInfo seed) {
         return InetSocketAddress.createUnresolved(seed.address().host(),
-                                                  seed.address().port() + SWIM_PORT_OFFSET);
+                                                  seed.address().port());
     }
 
     private static List<String> seedHosts(List<NodeInfo> seeds) {

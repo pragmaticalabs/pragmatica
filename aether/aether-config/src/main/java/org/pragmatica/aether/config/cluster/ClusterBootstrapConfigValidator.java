@@ -881,7 +881,6 @@ public final class ClusterBootstrapConfigValidator {
         addPort(ports.cluster(), "cluster", portValues, portNames, errors);
         addPort(ports.management(), "management", portValues, portNames, errors);
         addPort(ports.appHttp(), "appHttp", portValues, portNames, errors);
-        addPort(ports.swim(), "swim", portValues, portNames, errors);
     }
 
     private static void addPort(int port, String name, Set<Integer> seen, List<String> names, List<String> errors) {

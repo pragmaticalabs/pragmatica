@@ -21,7 +21,7 @@
 # no skip metadata, so an old reader desynchronises rather than ignoring the change).
 # Rename only, same type and position = byte-neutral, pinned so a same-typed name swap is
 # visible in this diff. See WireAssignmentTripwireTest for the derivation from the generator.
-GENERATION 20
+GENERATION 21
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.process TerminationRetirement compares epoch and process of the record -> compares the epoch only (same epoch, other process: ends -> removes)
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.state TerminationRetirement removes an ADMITTED or UNKNOWN record at the epoch first read (retry: ends) -> waits on ADMITTED, ends on UNKNOWN
 SEMANTIC org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue.epoch TerminationRetirement goes on when the record is gone and the directive is unchanged -> ends, an absent record counting as epoch 0
@@ -526,7 +526,7 @@ SHAPE org.pragmatica.lang.vo.NonBlankString (value:java.lang.String)
 SHAPE org.pragmatica.lang.vo.Url (uri:java.net.URI)
 SHAPE org.pragmatica.lang.vo.Uuid (value:java.util.UUID)
 SHAPE org.pragmatica.net.tcp.NodeAddress (host:java.lang.String,port:int)
-SHAPE org.pragmatica.swim.SwimConfig (period:org.pragmatica.lang.io.TimeSpan,probeTimeout:org.pragmatica.lang.io.TimeSpan,indirectProbes:int,suspectTimeout:org.pragmatica.lang.io.TimeSpan,maxPiggyback:int,startupDelay:org.pragmatica.lang.io.TimeSpan,clusterName:java.lang.String,swimPortOffset:int,joinGrace:org.pragmatica.lang.io.TimeSpan,lhmMaxScore:int,dogpileExpectedConfirmers:int)
+SHAPE org.pragmatica.swim.SwimConfig (period:org.pragmatica.lang.io.TimeSpan,probeTimeout:org.pragmatica.lang.io.TimeSpan,indirectProbes:int,suspectTimeout:org.pragmatica.lang.io.TimeSpan,maxPiggyback:int,startupDelay:org.pragmatica.lang.io.TimeSpan,clusterName:java.lang.String,joinGrace:org.pragmatica.lang.io.TimeSpan,lhmMaxScore:int,dogpileExpectedConfirmers:int)
 SHAPE org.pragmatica.swim.SwimMember (nodeId:org.pragmatica.consensus.NodeId,state:org.pragmatica.swim.SwimMember$MemberState,incarnation:long,address:java.net.InetSocketAddress,labels:java.util.Map<java.lang.String, java.lang.String>)
 SHAPE org.pragmatica.swim.SwimMessage$Ack (from:org.pragmatica.consensus.NodeId,sequence:long,piggyback:java.util.List<org.pragmatica.swim.SwimMessage$MembershipUpdate>)
 SHAPE org.pragmatica.swim.SwimMessage$Announce (nodeInfo:org.pragmatica.consensus.net.NodeInfo,clusterName:java.lang.String,incarnation:long,bootToken:long)

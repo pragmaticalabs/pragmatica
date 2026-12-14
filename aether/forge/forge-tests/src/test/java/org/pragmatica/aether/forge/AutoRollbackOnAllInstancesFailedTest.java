@@ -28,7 +28,6 @@ import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.RollbackPolicyParser;
 import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.node.AetherNode;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.slice.SliceBridge;
 import org.pragmatica.aether.slice.SliceDefect;
 import org.pragmatica.aether.slice.SliceState;
@@ -601,7 +600,7 @@ class AutoRollbackOnAllInstancesFailedTest {
 
     private static boolean blockIsFree(int base) {
         for (int slot = 0; slot < SLOTS; slot++) {
-            if (! (udpFree(base + slot) && tcpFree(base + slot) && udpFree(base + slot + CoreSwimHealthDetector.SWIM_PORT_OFFSET) && tcpFree(base + MGMT_OFFSET + slot) && tcpFree(base + APP_OFFSET + slot))) {
+            if (! (udpFree(base + slot) && tcpFree(base + slot) && tcpFree(base + MGMT_OFFSET + slot) && tcpFree(base + APP_OFFSET + slot))) {
                 return false;
             }
         }

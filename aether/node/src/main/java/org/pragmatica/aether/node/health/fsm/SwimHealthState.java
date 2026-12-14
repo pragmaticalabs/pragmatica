@@ -34,7 +34,6 @@ import org.slf4j.LoggerFactory;
 
 
 public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHealthEvents> {
-    int SWIM_PORT_OFFSET = 100;
     Logger LOG = LoggerFactory.getLogger(SwimHealthState.class);
     SwimHealthContext ctx();
 
@@ -231,7 +230,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         }
 
         private void readdUnknownFromTopology(NodeId peer) {
-            ctx.resolveSwimAddress(peer, SWIM_PORT_OFFSET).onPresent(addr -> addSeedAndLog(peer, addr));
+            ctx.resolveSwimAddress(peer).onPresent(addr -> addSeedAndLog(peer, addr));
         }
 
         private void addSeedAndLog(NodeId peer, InetSocketAddress address) {
@@ -240,7 +239,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         }
 
         private static InetSocketAddress addressOf(NodeInfo info) {
-            return SwimHealthContext.toSwimAddress(info, SWIM_PORT_OFFSET);
+            return SwimHealthContext.toSwimAddress(info);
         }
 
         private void stopProtocolAndTransport() {

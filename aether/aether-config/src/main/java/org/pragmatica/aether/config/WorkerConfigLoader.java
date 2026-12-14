@@ -39,7 +39,6 @@ public final class WorkerConfigLoader {
     private static Result<WorkerConfig> assembleFromDocument(TomlDocument doc) {
         var coreNodes = parseCoreNodes(doc);
         var clusterPort = doc.getInt("worker", "cluster_port").or(WorkerConfig.DEFAULT_CLUSTER_PORT);
-        var swimPort = doc.getInt("worker", "swim_port").or(WorkerConfig.DEFAULT_SWIM_PORT);
         var swimSettings = parseSwimSettings(doc);
         var sliceConfig = parseSliceConfig(doc);
         var groupName = doc.getString("worker", "group_name").or(WorkerConfig.DEFAULT_GROUP_NAME);
@@ -64,7 +63,6 @@ public final class WorkerConfigLoader {
 
         return swimSettings.flatMap(swim -> sliceConfig.flatMap(slice -> removedKeys.flatMap(_ -> assembleConfig(coreNodes,
                                                                                                                  clusterPort,
-                                                                                                                 swimPort,
                                                                                                                  swim,
                                                                                                                  slice,
                                                                                                                  groupName,
@@ -88,6 +86,10 @@ public final class WorkerConfigLoader {
     /// either state alone. `getString` maps any present value through `toString`, so it is present
     /// exactly when the key is, and the offending value still reaches the message.
     private static Result<Unit> refuseRemovedKeys(TomlDocument doc) {
+        return refuseMaxGroupSize(doc).flatMap(_ -> refuseSwimPort(doc));
+    }
+
+    private static Result<Unit> refuseMaxGroupSize(TomlDocument doc) {
         return doc.getString("worker", "max_group_size")
                   .map(value -> Causes.cause("[worker] max_group_size = " + value
                                             + " is not supported: the key was removed in #673 (worker group splitting was never "
@@ -95,9 +97,19 @@ public final class WorkerConfigLoader {
                   .or(Result.unitResult());
     }
 
+    /// #3899: SWIM no longer has a port of its own; it shares the cluster port. A leftover `swim_port` would be silently
+    /// ignored (an operator would believe SWIM listens there and open the wrong firewall rule), so it is refused naming the
+    /// removal. Presence, not type, is the trigger, for the reason given at [#refuseRemovedKeys].
+    private static Result<Unit> refuseSwimPort(TomlDocument doc) {
+        return doc.getString("worker", "swim_port")
+                  .map(value -> Causes.cause("[worker] swim_port = " + value
+                                            + " is not supported: the key was removed in #3899 (SWIM now shares the UDP "
+                                            + "port of cluster_port with QUIC). Remove the key and open cluster_port for UDP.").<Unit> result())
+                  .or(Result.unitResult());
+    }
+
     private static Result<WorkerConfig> assembleConfig(List<String> coreNodes,
                                                        int clusterPort,
-                                                       int swimPort,
                                                        SwimSettings swimSettings,
                                                        SliceConfig sliceConfig,
                                                        String groupName,
@@ -108,7 +120,6 @@ public final class WorkerConfigLoader {
                                                        TimeSpan metricsAggregation) {
         return WorkerConfig.workerConfig(coreNodes,
                                          clusterPort,
-                                         swimPort,
                                          swimSettings,
                                          sliceConfig,
                                          groupName,

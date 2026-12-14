@@ -47,6 +47,7 @@ import org.pragmatica.swim.GossipChannel;
 import org.pragmatica.swim.GossipDecryptObserver;
 import org.pragmatica.swim.GossipEncryptor;
 import org.pragmatica.swim.HealthSnapshot;
+import org.pragmatica.consensus.net.quic.SharedUdpPort;
 import org.pragmatica.swim.NettySwimTransport;
 import org.pragmatica.swim.QuorumReport;
 import org.pragmatica.swim.SwimConfig;
@@ -62,7 +63,6 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 
-import io.netty.channel.EventLoopGroup;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -73,7 +73,6 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 public final class CoreSwimHealthDetector implements SwimMembershipListener {
     private static final Logger log = LoggerFactory.getLogger(CoreSwimHealthDetector.class);
-    public static final int SWIM_PORT_OFFSET = SwimHealthState.SWIM_PORT_OFFSET;
 
     private final SwimHealthContext context;
     private final SwimConfig swimConfig;
@@ -397,10 +396,10 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     /// When `stop()` already preceded the first start the detector is closed: no transport is built, no
     /// port is bound, and the start resolves as a no-op success (logged). It must not fail: the caller
     /// is stopping the node, and a failure would run `failNode`.
-    public Promise<Unit> start(Option<EventLoopGroup> sharedEventLoopGroup, GossipEncryptor gossipEncryptor) {
+    public Promise<Unit> start(Option<SharedUdpPort> sharedUdpPort, GossipEncryptor gossipEncryptor) {
         return isClosed()
                ? refuseClosedStart()
-               : startOpen(sharedEventLoopGroup, gossipEncryptor);
+               : startOpen(sharedUdpPort, gossipEncryptor);
     }
 
     private Promise<Unit> refuseClosedStart() {
@@ -416,27 +415,17 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     }
 
     @SuppressWarnings({"JBCT-RET-01", "JBCT-EX-01"})
-    private Promise<Unit> startOpen(Option<EventLoopGroup> sharedEventLoopGroup, GossipEncryptor gossipEncryptor) {
+    private Promise<Unit> startOpen(Option<SharedUdpPort> sharedUdpPort, GossipEncryptor gossipEncryptor) {
         context.dispatch(new SwimHealthEvents.StartRequested());
-        var swimPort = swimPort();
-        var selfHost = findSelfHost();
-        var selfAddress = new InetSocketAddress(selfHost, swimPort);
+        var selfAddress = new InetSocketAddress(findSelfHost(), findSelfPort());
 
-        return createTransport(sharedEventLoopGroup, gossipEncryptor).onSuccess(this::observeDecryption)
+        return createTransport(sharedUdpPort, gossipEncryptor).onSuccess(this::observeDecryption)
                               .onSuccessRun(transportCreations::incrementAndGet)
-                              .flatMap(transport -> createAndStartProtocol(transport,
-                                                                           selfAddress,
-                                                                           swimPort,
-                                                                           gossipEncryptor))
+                              .flatMap(transport -> createAndStartProtocol(transport, selfAddress, gossipEncryptor))
                               .async()
                               .withSuccess(context::dispatch)
                               .withFailure(_ -> context.dispatch(new SwimHealthEvents.StartFailed()))
                               .mapToUnit();
-    }
-
-    /// The UDP port [#start] binds: this node's configured port plus [#SWIM_PORT_OFFSET].
-    public int swimPort() {
-        return findSelfPort() + SWIM_PORT_OFFSET;
     }
 
     @Contract
@@ -800,24 +789,22 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
         transport.decryptObserver(GossipDecryptObserver.reporting(() -> operatorWarningSink.or(OperatorWarningSink.logOnly())));
     }
 
-    private Result<SwimTransport> createTransport(Option<EventLoopGroup> sharedEventLoopGroup,
-                                                  GossipEncryptor encryptor) {
-        return sharedEventLoopGroup.map(group -> NettySwimTransport.nettySwimTransport(context.serializer(),
-                                                                                       context.deserializer(),
-                                                                                       encryptor,
-                                                                                       group))
-                                   .or(NettySwimTransport.nettySwimTransport(context.serializer(),
-                                                                             context.deserializer(),
-                                                                             encryptor));
+    /// SWIM rides the cluster's shared UDP socket (#3899) when the network owns one; with none, the transport is the standalone form.
+    private Result<SwimTransport> createTransport(Option<SharedUdpPort> sharedUdpPort, GossipEncryptor encryptor) {
+        return sharedUdpPort.map(port -> NettySwimTransport.nettySwimTransport(context.serializer(),
+                                                                               context.deserializer(),
+                                                                               encryptor,
+                                                                               port))
+                            .or(() -> NettySwimTransport.nettySwimTransport(context.serializer(),
+                                                                            context.deserializer(),
+                                                                            encryptor));
     }
 
     @SuppressWarnings({"JBCT-RET-01", "JBCT-EX-01"})
     private Result<SwimHealthEvents.ProtocolReady> createAndStartProtocol(SwimTransport transport,
                                                                           InetSocketAddress selfAddress,
-                                                                          int swimPort,
                                                                           GossipEncryptor encryptor) {
-        return transport.start(swimPort,
-                               (sender, message) -> deliverToProtocol(sender, message))
+        return transport.start((sender, message) -> deliverToProtocol(sender, message))
                         .await(timeSpan(5).seconds())
                         .onFailure(cause -> log.error("SWIM transport failed to start: {}",
                                                       cause.message()))
@@ -873,8 +860,8 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
 
     private static void addSeedMember(SwimProtocol protocol, NodeInfo node) {
         var host = node.address().host();
-        var swimPort = node.address().port() + SWIM_PORT_OFFSET;
-        var swimAddress = InetSocketAddress.createUnresolved(host, swimPort);
+        var swimAddress = InetSocketAddress.createUnresolved(host,
+                                                             node.address().port());
 
         protocol.addSeedMember(node.id(), swimAddress);
     }

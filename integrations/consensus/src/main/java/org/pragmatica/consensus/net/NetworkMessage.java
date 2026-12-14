@@ -71,7 +71,7 @@ public sealed interface NetworkMessage extends Message.Wired {
     /// the QUIC transport on the CONTROL lane to every CONNECTED peer at the ClusterSync ping
     /// cadence, so an otherwise-idle healthy link carries periodic inbound traffic — the
     /// receipt evidence the CONNECTED-zombie liveness-TTL sweep measures. SWIM probes ride
-    /// their own UDP socket (`port + swimPortOffset`), NOT the QUIC lanes, and ClusterSync
+    /// the cluster's UDP socket (shared with QUIC, #3899) but are NOT carried on the QUIC lanes, and ClusterSync
     /// ping/pong covers only leader<->follower links, so without this beacon an idle healthy
     /// follower<->follower link would be falsely evicted every TTL (the journaled ~10s
     /// CONNECTED→EVICTED→re-dial background cycle). Swallowed by the receiving transport

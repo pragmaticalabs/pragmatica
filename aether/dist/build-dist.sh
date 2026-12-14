@@ -264,8 +264,7 @@ if echo "$TARGETS" | grep -q "node"; then
         "-XX:+ExitOnOutOfMemoryError -XX:+UseZGC -Xmx512m" \
         "Ports
 -----
-    8090/udp    Cluster communication (QUIC)
-    8190/udp    SWIM health detection
+    8090/udp    Cluster communication (QUIC) and SWIM health detection (shared port)
     8080        Management API"
 fi
 

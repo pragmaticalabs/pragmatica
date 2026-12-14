@@ -183,13 +183,13 @@ class EmberTestPortsTest {
         assertThat(EmberTestPorts.freeBase(BLOCK, Set.of(first))).isNotEqualTo(first);
     }
 
-    /// #1698's CI flake ("SWIM failed to start on UDP port 38204"): a block whose SWIM UDP port (QUIC port +
-    /// SWIM_PORT_OFFSET) is taken is skipped, even though every TCP port and QUIC UDP port of it is free.
+    /// #1698's CI flake (a SWIM UDP port taken at start): a block whose cluster UDP port (QUIC and, since #3899, SWIM) is taken
+    /// is skipped, even though every TCP port of it is free.
     @Test
-    void freeBase_swimUdpPortTaken_skipsThatBlock() {
+    void freeBase_clusterUdpPortTaken_skipsThatBlock() {
         var first = EmberTestPorts.freeBase(BLOCK);
 
-        try (var swim = takeUdp(first + EmberTestPorts.SWIM_PORT_OFFSET)) {
+        try (var udp = takeUdp(first)) {
             assertThat(EmberTestPorts.freeBase(BLOCK)).isNotEqualTo(first);
         }
         assertThat(EmberTestPorts.freeBase(BLOCK)).as("control: released, the block is free again").isEqualTo(first);
@@ -301,7 +301,7 @@ class EmberTestPortsTest {
     @Test
     void hold_bindsThePortsOnAFreeBlock_andReleasesThemOnClose() {
         var tcp = EmberTestPorts.Hold.tcp(BLOCK.mgmtOffset());
-        var udp = EmberTestPorts.Hold.udp(EmberTestPorts.SWIM_PORT_OFFSET);
+        var udp = EmberTestPorts.Hold.udp(1);
         int base;
 
         try (var held = EmberTestPorts.hold(BLOCK, new java.util.HashSet<>(), List.of(tcp, udp))) {

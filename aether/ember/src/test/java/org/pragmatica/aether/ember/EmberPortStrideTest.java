@@ -15,10 +15,10 @@ import org.pragmatica.lang.io.TimeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 
-/// The M-1 measurement harness (#2512) needs more than 64 slots and, past 100 slots, a port stride (a node's SWIM UDP port is its
-/// cluster port + 100, so with consecutive slots it lands on another slot's QUIC port). This pins that both knobs are inert by default:
+/// The M-1 measurement harness (#2512) needs more than 64 slots and, past 100 slots, a port stride (it was needed while a node's SWIM UDP port
+/// was its cluster port + 100, which landed on another slot's QUIC port; SWIM shares the cluster port since #3899). This pins that both knobs are inert by default:
 /// the slot cap still refuses what it refused for tests (negative, over the cap, after start), the default stride is 1 (consecutive
-/// cluster ports from the base), and a stride of 3 spaces the cluster ports by 3 and keeps them clear of every SWIM port.
+/// cluster ports from the base), and a stride of 3 spaces the cluster ports by 3.
 @PortBudget
 class EmberPortStrideTest {
     private static final int CORES = 3;
@@ -81,13 +81,11 @@ class EmberPortStrideTest {
         }, START_BOUND);
 
         var ports = clusterPorts();
-        var swim = ports.stream().map(port -> port + EmberTestPorts.SWIM_PORT_OFFSET).toList();
 
         assertThat(ports).hasSize(CORES);
         for (int i = 1; i < ports.size(); i++) {
             assertThat((ports.get(i) - ports.get(0)) % STRIDE).as("cluster ports are multiples of the stride apart").isZero();
         }
-        assertThat(swim).as("no SWIM port lands on a cluster port").doesNotContainAnyElementsOf(ports);
     }
 
     private List<Integer> clusterPorts() {

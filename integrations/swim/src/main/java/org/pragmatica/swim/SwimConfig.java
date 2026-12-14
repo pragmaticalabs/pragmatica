@@ -31,11 +31,6 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// @param maxPiggyback    maximum number of membership updates piggybacked per message
 /// @param startupDelay    cooldown after quorum before first probe — allows all TCP connections to establish
 /// @param clusterName     cluster identifier used to gate ANNOUNCE membership (empty string means no gating)
-/// @param swimPortOffset  offset added to a peer's primary (e.g. QUIC) port to derive its SWIM listen port.
-///                        `NodeInfo.address()` carries the cluster transport port; SWIM listens on
-///                        `port + swimPortOffset`. When ANNOUNCE/Ping/Ack carry the sender's `NodeInfo`
-///                        the receiver applies this offset to compute the authoritative SWIM address.
-///                        Defaults to `0` for backwards compatibility (when the same port is used).
 /// @param joinGrace       per-member NORMAL-phase JOIN-GRACE window. A member first introduced in
 ///                        `NORMAL`/`RECOVERING` phase that has never yet been observed HEALTHY is treated,
 ///                        for the duration of this window after its first sighting, EXACTLY like a
@@ -69,7 +64,6 @@ public record SwimConfig(TimeSpan period,
                          int maxPiggyback,
                          TimeSpan startupDelay,
                          String clusterName,
-                         int swimPortOffset,
                          TimeSpan joinGrace,
                          int lhmMaxScore,
                          int dogpileExpectedConfirmers) {
@@ -119,10 +113,9 @@ public record SwimConfig(TimeSpan period,
                                                         8,
                                                         timeSpan(10).seconds(),
                                                         "",
-                                                        0,
                                                         DEFAULT_JOIN_GRACE);
 
-    /// Factory with all parameters including cluster name, swim port offset, and join grace.
+    /// Factory with all parameters including cluster name and join grace.
     /// Lifeguard tunables default (see [`#withLhmMaxScore(int)`] / [`#withDogpileExpectedConfirmers(int)`]).
     public static SwimConfig swimConfig(TimeSpan period,
                                         TimeSpan probeTimeout,
@@ -131,7 +124,6 @@ public record SwimConfig(TimeSpan period,
                                         int maxPiggyback,
                                         TimeSpan startupDelay,
                                         String clusterName,
-                                        int swimPortOffset,
                                         TimeSpan joinGrace) {
         return new SwimConfig(period,
                               probeTimeout,
@@ -140,35 +132,12 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               startupDelay,
                               clusterName,
-                              swimPortOffset,
                               joinGrace,
                               DEFAULT_LHM_MAX_SCORE,
                               DEFAULT_DOGPILE_EXPECTED_CONFIRMERS);
     }
 
-    /// Factory with all parameters including cluster name and swim port offset; join grace defaults.
-    public static SwimConfig swimConfig(TimeSpan period,
-                                        TimeSpan probeTimeout,
-                                        int indirectProbes,
-                                        TimeSpan suspectTimeout,
-                                        int maxPiggyback,
-                                        TimeSpan startupDelay,
-                                        String clusterName,
-                                        int swimPortOffset) {
-        return new SwimConfig(period,
-                              probeTimeout,
-                              indirectProbes,
-                              suspectTimeout,
-                              maxPiggyback,
-                              startupDelay,
-                              clusterName,
-                              swimPortOffset,
-                              DEFAULT_JOIN_GRACE,
-                              DEFAULT_LHM_MAX_SCORE,
-                              DEFAULT_DOGPILE_EXPECTED_CONFIRMERS);
-    }
-
-    /// Factory with all parameters including cluster name; swimPortOffset defaults to 0.
+    /// Factory with all parameters including cluster name; join grace defaults.
     public static SwimConfig swimConfig(TimeSpan period,
                                         TimeSpan probeTimeout,
                                         int indirectProbes,
@@ -183,7 +152,6 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               startupDelay,
                               clusterName,
-                              0,
                               DEFAULT_JOIN_GRACE,
                               DEFAULT_LHM_MAX_SCORE,
                               DEFAULT_DOGPILE_EXPECTED_CONFIRMERS);
@@ -203,7 +171,6 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               startupDelay,
                               "",
-                              0,
                               DEFAULT_JOIN_GRACE,
                               DEFAULT_LHM_MAX_SCORE,
                               DEFAULT_DOGPILE_EXPECTED_CONFIRMERS);
@@ -222,7 +189,6 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               timeSpan(10).seconds(),
                               "",
-                              0,
                               DEFAULT_JOIN_GRACE,
                               DEFAULT_LHM_MAX_SCORE,
                               DEFAULT_DOGPILE_EXPECTED_CONFIRMERS);
@@ -235,8 +201,7 @@ public record SwimConfig(TimeSpan period,
 
     /// Build a [`SwimConfig`] from caller-supplied timing values, preserving
     /// [`SwimConfig#DEFAULT`]'s tuning constants for fields that are not exposed
-    /// at the call boundary (`indirectProbes`, `maxPiggyback`, `startupDelay`,
-    /// `swimPortOffset`).
+    /// at the call boundary (`indirectProbes`, `maxPiggyback`, `startupDelay`).
     ///
     /// Used by `aether-config`'s `TimeoutsConfig.SwimTimeouts` to wire the
     /// toml-parsed `[timeouts.swim]` section into the SWIM detector.
@@ -248,7 +213,6 @@ public record SwimConfig(TimeSpan period,
                               DEFAULT.maxPiggyback(),
                               DEFAULT.startupDelay(),
                               DEFAULT.clusterName(),
-                              DEFAULT.swimPortOffset(),
                               DEFAULT.joinGrace(),
                               DEFAULT.lhmMaxScore(),
                               DEFAULT.dogpileExpectedConfirmers());
@@ -263,24 +227,6 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               startupDelay,
                               name,
-                              swimPortOffset,
-                              joinGrace,
-                              lhmMaxScore,
-                              dogpileExpectedConfirmers);
-    }
-
-    /// Derive a new config with the given SWIM port offset. The offset is added to
-    /// a peer's primary (e.g. QUIC) port to derive its SWIM listen port. See
-    /// [`#swimPortOffset()`].
-    public SwimConfig withSwimPortOffset(int offset) {
-        return new SwimConfig(period,
-                              probeTimeout,
-                              indirectProbes,
-                              suspectTimeout,
-                              maxPiggyback,
-                              startupDelay,
-                              clusterName,
-                              offset,
                               joinGrace,
                               lhmMaxScore,
                               dogpileExpectedConfirmers);
@@ -295,7 +241,6 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               startupDelay,
                               clusterName,
-                              swimPortOffset,
                               grace,
                               lhmMaxScore,
                               dogpileExpectedConfirmers);
@@ -310,7 +255,6 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               startupDelay,
                               clusterName,
-                              swimPortOffset,
                               joinGrace,
                               maxScore,
                               dogpileExpectedConfirmers);
@@ -326,7 +270,6 @@ public record SwimConfig(TimeSpan period,
                               maxPiggyback,
                               startupDelay,
                               clusterName,
-                              swimPortOffset,
                               joinGrace,
                               lhmMaxScore,
                               expectedConfirmers);

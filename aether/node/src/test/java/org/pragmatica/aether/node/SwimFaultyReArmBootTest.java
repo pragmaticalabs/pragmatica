@@ -24,7 +24,6 @@ import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.controller.ControllerConfig;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.environment.AutoHealConfig;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.SliceActionConfig;
 import org.pragmatica.config.ConfigService;
@@ -191,24 +190,23 @@ class SwimFaultyReArmBootTest {
 
     private void startGossipTransport() {
         var codec = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
-        var port = ClusterTestPorts.freeClusterPort();
-
         gossipTransport = NettySwimTransport.nettySwimTransport(codec, codec)
                                             .onFailure(cause -> fail("gossip transport: " + cause.message()))
                                             .unwrap();
-        gossipTransport.start(port, (sender, message) -> {})
+        gossipTransport.start((sender, message) -> {})
                        .await(timeSpan(5).seconds())
                        .onFailure(cause -> fail("gossip transport start: " + cause.message()));
-        gossipAddress = new InetSocketAddress("localhost", port);
+        // A standalone transport owns an ephemeral socket (#3899); it is the address the node's probes of the phantom reach.
+        gossipAddress = new InetSocketAddress("localhost", gossipTransport.boundPort().or(0));
     }
 
     /// One real SWIM `Ping` carrying a single membership update about the phantom, whose address is the gossip
     /// transport itself so the node's own probes of it land on a socket that answers nothing.
     private void gossip(MemberState state, long incarnation) {
         var update = SwimMessage.MembershipUpdate.membershipUpdate(PHANTOM, state, incarnation, gossipAddress);
-        var swimPort = new InetSocketAddress("localhost", selfPort + CoreSwimHealthDetector.SWIM_PORT_OFFSET);
+        var nodeAddress = new InetSocketAddress("localhost", selfPort);
 
-        gossipTransport.send(swimPort, SwimMessage.Ping.ping(GOSSIPER, incarnation, List.of(update)))
+        gossipTransport.send(nodeAddress, SwimMessage.Ping.ping(GOSSIPER, incarnation, List.of(update)))
                        .await(timeSpan(5).seconds())
                        .onFailure(cause -> fail("gossip send: " + cause.message()));
     }

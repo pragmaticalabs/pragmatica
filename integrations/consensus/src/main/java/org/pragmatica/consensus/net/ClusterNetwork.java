@@ -26,6 +26,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.net.quic.PeerTransitionRecord;
+import org.pragmatica.consensus.net.quic.SharedUdpPort;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -234,6 +235,13 @@ public interface ClusterNetwork {
     /// Get the underlying server instance for metrics collection.
     /// Returns empty if the network has not been started yet.
     Option<Server> server();
+
+    /// The UDP socket this transport shares with SWIM (#3899): SWIM frames ride the cluster port next to QUIC and are
+    /// split off by the first byte. Present from construction; it is bound once the transport is ready ([#whenReady]).
+    /// Empty for transports with no UDP socket.
+    default Option<SharedUdpPort> sharedUdpPort() {
+        return Option.empty();
+    }
 
     /// Test-only fault injection: when enabled, the transport silently drops ALL application
     /// traffic (outbound sends/broadcasts become no-ops; inbound frames are dropped before

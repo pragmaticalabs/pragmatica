@@ -336,8 +336,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// (see [#sendKeepalivesUnsafe]), so a healthy-but-quiet link always refreshes the receipt
     /// clock well within the window and is never falsely evicted; a genuine silent-death zombie
     /// (the `isActive()`-lies-true / blackholed substrate) clears within a couple of sweep ticks.
-    /// NOTE (Wave 5 pre-check finding): SWIM probes ride their OWN UDP socket
-    /// (`port + swimPortOffset`), NOT the QUIC lanes, and ClusterSync ping/pong covers only
+    /// NOTE (Wave 5 pre-check finding): SWIM probes ride the cluster's UDP socket
+    /// (shared with QUIC, #3899) but NOT the QUIC lanes, and ClusterSync ping/pong covers only
     /// leader<->follower links — the transport-owned keepalive is the ONLY guaranteed periodic
     /// inbound on an idle follower<->follower link, so this sweep's correctness depends on it.
     private static final long LIVENESS_TTL_PING_INTERVAL_FACTOR = 8L;
@@ -579,6 +579,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     private volatile QuicClusterServer server;
+    /// #3899: the one UDP socket SWIM shares with the QUIC server. Owned here, not by a server instance: the server is
+    /// rebuilt on certificate rotation, and SWIM's receiver and sends must survive that.
+    private final SharedUdpPort sharedUdpPort = SharedUdpPort.sharedUdpPort();
     private volatile QuicClusterClient client;
 
     /// #3635 test seam — see [#builtObserverForTests]. No-op unless a test installs one.
@@ -849,7 +852,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                                      this::onPeerConnected,
                                                      this::onMessageReceived,
                                                      bootTokens,
-                                                     this::onLaneStreamEvent);
+                                                     this::onLaneStreamEvent,
+                                                     sharedUdpPort);
         client = QuicClusterClient.quicClusterClient(self.id(),
                                                      self.address(),
                                                      self.labels(),
@@ -1400,6 +1404,11 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     @Override
+    public Option<SharedUdpPort> sharedUdpPort() {
+        return Option.some(sharedUdpPort);
+    }
+
+    @Override
     /// QUIC transport counters plus `boot_token_refusals_total` — every admission the shared boot-token
     /// registry refused (SWIM and QUIC Hello together; terminal removal, #1528).
     public Map<String, Number> transportMetrics() {
@@ -1495,7 +1504,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
                                                      this::onPeerConnected,
                                                      this::onMessageReceived,
                                                      bootTokens,
-                                                     this::onLaneStreamEvent);
+                                                     this::onLaneStreamEvent,
+                                                     sharedUdpPort);
         // #3635: the client is NOT rebuilt. It owns an event-loop group and the per-peer datagram-channel map, and a
         // replacement orphaned both with the old client's dialed connections (documented to outlive a rotation). Only
         // its TLS context for later dials changes (stopAndRestartServer). None exists only when a stop() overtook the first

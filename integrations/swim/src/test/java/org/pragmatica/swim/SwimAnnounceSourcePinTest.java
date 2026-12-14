@@ -791,7 +791,7 @@ class SwimAnnounceSourcePinTest {
     }
 
     private static SwimConfig manualConfig() {
-        return SwimConfig.swimConfig(timeSpan(1).hours(), timeSpan(1).hours(), 3, timeSpan(1).hours(), 8, timeSpan(1).hours(), "", 0);
+        return SwimConfig.swimConfig(timeSpan(1).hours(), timeSpan(1).hours(), 3, timeSpan(1).hours(), 8, timeSpan(1).hours(), "");
     }
 
     private SwimProtocol tickingProtocol() {

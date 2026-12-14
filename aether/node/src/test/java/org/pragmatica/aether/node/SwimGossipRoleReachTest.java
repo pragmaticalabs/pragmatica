@@ -101,7 +101,7 @@ class SwimGossipRoleReachTest {
 
     private static final class NullTransport implements SwimTransport {
         @Override public Promise<Unit> send(InetSocketAddress target, SwimMessage message) {return Promise.success(Unit.unit());}
-        @Override public Promise<Unit> start(int port, SwimMessageHandler handler) {return Promise.success(Unit.unit());}
+        @Override public Promise<Unit> start(SwimMessageHandler handler) {return Promise.success(Unit.unit());}
         @Override public Promise<Unit> stop() {return Promise.success(Unit.unit());}
     }
 

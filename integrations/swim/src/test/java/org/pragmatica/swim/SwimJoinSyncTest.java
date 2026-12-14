@@ -260,19 +260,19 @@ class SwimJoinSyncTest {
     }
 
     private static SwimConfig manualConfig() {
-        return SwimConfig.swimConfig(timeSpan(1).hours(), timeSpan(1).hours(), 3, timeSpan(1).hours(), 8, timeSpan(1).hours(), "c", 0);
+        return SwimConfig.swimConfig(timeSpan(1).hours(), timeSpan(1).hours(), 3, timeSpan(1).hours(), 8, timeSpan(1).hours(), "c");
     }
 
     private SwimProtocol node(String id, int port, boolean ticking) {
         var config = ticking
-                     ? SwimConfig.swimConfig(timeSpan(100).millis(), timeSpan(80).millis(), 3, timeSpan(3).seconds(), 8, timeSpan(200).millis(), "c", 0)
+                     ? SwimConfig.swimConfig(timeSpan(100).millis(), timeSpan(80).millis(), 3, timeSpan(3).seconds(), 8, timeSpan(200).millis(), "c")
                      : manualConfig();
         var address = new InetSocketAddress("127.0.0.1", port);
         var transport = new MemoryTransport(address);
         var protocol = SwimTestProtocols.swimProtocol(config, transport, new SwimProtocolTest.RecordingListener(), new NodeId(id), address)
                                    .unwrap();
 
-        transport.start(port, protocol::onMessage);
+        transport.start(protocol::onMessage);
         if (ticking) {
             protocol.start();
         }
@@ -313,7 +313,7 @@ class SwimJoinSyncTest {
         }
 
         @Override
-        public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        public Promise<Unit> start(SwimMessageHandler handler) {
             net.put(self, handler);
 
             return Promise.success(Unit.unit());

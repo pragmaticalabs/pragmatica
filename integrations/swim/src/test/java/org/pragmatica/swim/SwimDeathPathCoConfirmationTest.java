@@ -739,7 +739,7 @@ class SwimDeathPathCoConfirmationTest {
 
             // Wire the protocol as the transport's handler (what `CoreSwimHealthDetector` does; the
             // protocol's own `start` does not) so the transport can hand NODE_B's acks back.
-            transport.start(SELF_ADDR.getPort(), protocol);
+            transport.start(protocol);
             protocol.start();
             try {
                 // NODE_A is never acked and goes FAULTY; NODE_B's probes are answered by the transport.
@@ -809,7 +809,7 @@ class SwimDeathPathCoConfirmationTest {
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<Unit> start(int port, SwimMessageHandler handler) {
+        @Override public Promise<Unit> start(SwimMessageHandler handler) {
             this.handler.set(handler);
             return Promise.success(Unit.unit());
         }

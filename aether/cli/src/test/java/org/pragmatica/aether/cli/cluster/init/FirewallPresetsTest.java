@@ -107,9 +107,6 @@ class FirewallPresetsTest {
                 assertThat(rule.port()).isEqualTo(PORTS.cluster());
                 assertThat(rule.sourceCidr()).isEqualTo(ANY);
                 assertThat(rule.protocol()).isEqualTo("udp");
-            }).anySatisfy(rule -> {
-                assertThat(rule.port()).isEqualTo(PORTS.swim());
-                assertThat(rule.protocol()).isEqualTo("udp");
             });
         }
 
@@ -120,7 +117,7 @@ class FirewallPresetsTest {
             var rules = FirewallPresets.rulesFor(FirewallPreset.STANDARD, Option.some(ADMIN), INTERNAL);
 
             assertThat(rules).anySatisfy(rule -> assertThat(rule.port()).isEqualTo(8090))
-                             .anySatisfy(rule -> assertThat(rule.port()).isEqualTo(8190))
+                             .noneSatisfy(rule -> assertThat(rule.port()).as("#3899: SWIM has no port of its own").isEqualTo(8190))
                              .anySatisfy(rule -> assertThat(rule.port()).isEqualTo(8080))
                              .anySatisfy(rule -> assertThat(rule.port()).isEqualTo(8070));
         }
@@ -149,10 +146,6 @@ class FirewallPresetsTest {
             }).anySatisfy(rule -> {
                 assertThat(rule.port()).isEqualTo(PORTS.cluster());
                 assertThat(rule.sourceCidr()).isEqualTo(INTERNAL);
-            }).anySatisfy(rule -> {
-                assertThat(rule.port()).isEqualTo(PORTS.swim());
-                assertThat(rule.sourceCidr()).isEqualTo(INTERNAL);
-                assertThat(rule.protocol()).isEqualTo("udp");
             });
         }
     }

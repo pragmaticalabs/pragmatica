@@ -34,14 +34,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.net.NodeInfo.nodeInfo;
 
 /// Regression tests for:
-/// - P2: `SwimProtocol.handleAnnounce` must store the announcer at its SWIM port
-///   (QUIC port + `SwimConfig.swimPortOffset`), not the raw NodeInfo address port.
+/// - P2: `SwimProtocol.handleAnnounce` must store the announcer at its SWIM port, which since #3899 is the
+///   cluster (QUIC) port itself: no offset is derived or applied.
 /// - P3: `SwimProtocol.healthOf` must fall back to the `members` map when no edge
 ///   has been emitted yet, so an ALIVE seed is HEALTHY before the first probe-ack.
-class SwimPortOffsetAndHealthOfTest {
+class SwimSharedPortAndHealthOfTest {
 
     private static final int QUIC_PORT = 7100;
-    private static final int SWIM_OFFSET = 100;
 
     private static final NodeId SELF_ID = new NodeId("node-self");
     private static final InetSocketAddress SELF_ADDR = new InetSocketAddress("127.0.0.1", 19999);
@@ -51,7 +50,7 @@ class SwimPortOffsetAndHealthOfTest {
     private static final NodeInfo NODE_A_INFO = nodeInfo(NODE_A, NODE_A_ADDR, Map.of());
 
     @Nested
-    class HandleAnnouncePortOffset {
+    class HandleAnnounceSharedPort {
 
         private StubTransport transport;
         private RecordingMembershipListener listener;
@@ -61,41 +60,21 @@ class SwimPortOffsetAndHealthOfTest {
         void setUp() {
             transport = new StubTransport();
             listener = new RecordingMembershipListener();
-            var cfg = SwimConfig.DEFAULT.withSwimPortOffset(SWIM_OFFSET);
+            var cfg = SwimConfig.DEFAULT;
             protocol = SwimTestProtocols.swimProtocol(cfg, transport, listener, SELF_ID, SELF_ADDR)
                                    .fold(_ -> null, v -> v);
         }
 
         @Test
-        void handleAnnounce_unknownPeer_storesMemberAtSwimPort() {
+        void handleAnnounce_unknownPeer_storesMemberAtClusterPort() {
             var announce = Announce.announce(NODE_A_INFO, "", 1L);
-            protocol.announceFromPinnedSourceForTest(new InetSocketAddress(NODE_A_ADDR.host(), QUIC_PORT + SWIM_OFFSET), announce);
+            protocol.announceFromPinnedSourceForTest(new InetSocketAddress(NODE_A_ADDR.host(), QUIC_PORT), announce);
 
             var member = protocol.members().get(NODE_A);
             assertThat(member).as("ANNOUNCE registers the peer").isNotNull();
             assertThat(member.address().getHostString()).isEqualTo(NODE_A_ADDR.host());
             assertThat(member.address().getPort())
-                .as("member address port must include the configured swim port offset")
-                .isEqualTo(QUIC_PORT + SWIM_OFFSET);
-        }
-
-        @Test
-        void handleAnnounce_zeroOffset_storesAtQuicPort() {
-            // Use a fresh protocol with the default (offset == 0) configuration to
-            // verify backwards-compatible behavior.
-            var cfg = SwimConfig.DEFAULT;
-            var freshTransport = new StubTransport();
-            var freshListener = new RecordingMembershipListener();
-            var fresh = SwimTestProtocols.swimProtocol(cfg, freshTransport, freshListener, SELF_ID, SELF_ADDR)
-                                    .fold(_ -> null, v -> v);
-
-            var announce = Announce.announce(NODE_A_INFO, "", 1L);
-            fresh.announceFromPinnedSourceForTest(new InetSocketAddress(NODE_A_ADDR.host(), QUIC_PORT), announce);
-
-            var member = fresh.members().get(NODE_A);
-            assertThat(member).isNotNull();
-            assertThat(member.address().getPort())
-                .as("offset==0 preserves legacy behavior")
+                .as("SWIM shares the cluster port: the member address port is the announced cluster port")
                 .isEqualTo(QUIC_PORT);
         }
     }
@@ -116,7 +95,7 @@ class SwimPortOffsetAndHealthOfTest {
 
         @BeforeEach
         void setUp() {
-            var cfg = SwimConfig.DEFAULT.withSwimPortOffset(SWIM_OFFSET);
+            var cfg = SwimConfig.DEFAULT;
             protocol = SwimTestProtocols.swimProtocol(cfg, new StubTransport(), new RecordingMembershipListener(), SELF_ID, SELF_ADDR)
                                    .fold(_ -> null, v -> v);
         }
@@ -125,7 +104,7 @@ class SwimPortOffsetAndHealthOfTest {
         void handleAnnounce_sourceIpPresent_probeAddressUsesSourceIpNotGossipedHost() {
             // Datagram physically arrives from 10.0.0.9 (resolved), gossiped host is
             // advertised-host.invalid. The probe address must use the source IP.
-            var sender = new InetSocketAddress("10.0.0.9", QUIC_PORT + SWIM_OFFSET);
+            var sender = new InetSocketAddress("10.0.0.9", QUIC_PORT);
             protocol.announceFromPinnedSourceForTest(sender, Announce.announce(NODE_B_INFO, "", 1L));
 
             var member = protocol.members().get(NODE_B);
@@ -134,8 +113,8 @@ class SwimPortOffsetAndHealthOfTest {
                 .as("probe address must use the ANNOUNCE source IP, not the gossiped hostname")
                 .isEqualTo("10.0.0.9");
             assertThat(member.address().getPort())
-                .as("probe address port keeps the swim port offset derivation")
-                .isEqualTo(QUIC_PORT + SWIM_OFFSET);
+                .as("probe address port is the announced cluster port, no offset")
+                .isEqualTo(QUIC_PORT);
         }
 
         @Test
@@ -143,7 +122,7 @@ class SwimPortOffsetAndHealthOfTest {
             // An unresolved sender has no source IP to pin, so its ANNOUNCE is ignored. (It used to fall back
             // to the gossiped hostname; the transport always delivers a resolved address, so only a
             // hand-built sender reaches this.)
-            var unresolved = InetSocketAddress.createUnresolved("ignored-host", QUIC_PORT + SWIM_OFFSET);
+            var unresolved = InetSocketAddress.createUnresolved("ignored-host", QUIC_PORT);
             protocol.onMessage(unresolved, Announce.announce(NODE_B_INFO, "", 1L));
 
             assertThat(protocol.members()).as("an unpinnable ANNOUNCE registers nothing").doesNotContainKey(NODE_B);
@@ -189,7 +168,7 @@ class SwimPortOffsetAndHealthOfTest {
     // -- helpers --
 
     static class StubTransport implements SwimTransport {
-        @Override public Promise<Unit> start(int port, SwimMessageHandler handler) {return Promise.success(Unit.unit());}
+        @Override public Promise<Unit> start(SwimMessageHandler handler) {return Promise.success(Unit.unit());}
         @Override public Promise<Unit> stop() {return Promise.success(Unit.unit());}
         @Override public Promise<Unit> send(InetSocketAddress target, SwimMessage message) {return Promise.success(Unit.unit());}
     }

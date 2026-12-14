@@ -44,6 +44,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoop;
@@ -181,6 +182,36 @@ public sealed interface QuicClusterServer {
                                                MessageReceiver messageReceiver,
                                                BootTokens bootTokens,
                                                QuicLaneDataHandler.BackpressureSettler settler) {
+        return quicClusterServer(selfId,
+                                 selfAddress,
+                                 selfLabels,
+                                 serializer,
+                                 deserializer,
+                                 quicMetrics,
+                                 sslContext,
+                                 sharedEventLoop,
+                                 connectionHandler,
+                                 messageReceiver,
+                                 bootTokens,
+                                 settler,
+                                 SharedUdpPort.sharedUdpPort());
+    }
+
+    /// As above, sharing the bound UDP socket with SWIM through `sharedPort` (#3899): the server publishes the channel it
+    /// bound, and releases it when it stops. The overloads without it pass a port nobody attaches to.
+    static QuicClusterServer quicClusterServer(NodeId selfId,
+                                               NodeAddress selfAddress,
+                                               Map<String, String> selfLabels,
+                                               Serializer serializer,
+                                               Deserializer deserializer,
+                                               QuicTransportMetrics quicMetrics,
+                                               QuicSslContext sslContext,
+                                               Option<EventLoopGroup> sharedEventLoop,
+                                               PeerConnectionHandler connectionHandler,
+                                               MessageReceiver messageReceiver,
+                                               BootTokens bootTokens,
+                                               QuicLaneDataHandler.BackpressureSettler settler,
+                                               SharedUdpPort sharedPort) {
         return new QuicClusterServerInstance(selfId,
                                              selfAddress,
                                              selfLabels,
@@ -192,7 +223,8 @@ public sealed interface QuicClusterServer {
                                              connectionHandler,
                                              messageReceiver,
                                              bootTokens,
-                                             settler);
+                                             settler,
+                                             sharedPort);
     }
 
     record Unused() implements QuicClusterServer {
@@ -242,6 +274,9 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private final MessageReceiver messageReceiver;
     private final BootTokens bootTokens;
     private final PeerOpenedLaneRouter laneRouter;
+    /// #3899: the UDP socket is shared with SWIM. The bound channel is published here once the bind settled and the stop slot
+    /// accepted it, and released before the channel closes, so SWIM never sees a channel this server does not own.
+    private final SharedUdpPort sharedPort;
     /// #1456: a publish slot, not a bare reference. `stop()` closes it, so a bind completing after
     /// stop had already read an empty field is handed back to `handleBind` to close, instead of
     /// leaving the cluster UDP port bound with nothing owning it for the life of the process.
@@ -259,6 +294,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// #3635 test seam: runs after a failed bind's owned group is released and before the failure is reported, so a test can
     /// attach its observer to the start promise before it can resolve. No-op unless a test installs a hook.
     private volatile Runnable beforeBindFailureReport = () -> {};
+
+    /// #3899 test seam: runs after `serverChannel` accepted the bound channel and before it is published to the shared port, so a test
+    /// can call `stop()` in the one window the [#beforePublish] gate cannot reach. No-op unless a test installs a hook.
+    private volatile Runnable beforeSharedPublish = () -> {};
 
     /// The bound on a stream's preamble/Hello. A field only so a test can shorten it; production leaves the default.
     private volatile long helloTimeoutMs = DEFAULT_HELLO_TIMEOUT_MS;
@@ -280,7 +319,8 @@ final class QuicClusterServerInstance implements QuicClusterServer {
                               PeerConnectionHandler connectionHandler,
                               MessageReceiver messageReceiver,
                               BootTokens bootTokens,
-                              QuicLaneDataHandler.BackpressureSettler settler) {
+                              QuicLaneDataHandler.BackpressureSettler settler,
+                              SharedUdpPort sharedPort) {
         this.selfId = selfId;
         this.selfAddress = selfAddress;
         this.selfLabels = JoinGenerationGuard.advertised(selfLabels);
@@ -293,6 +333,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         this.messageReceiver = messageReceiver;
         this.bootTokens = bootTokens;
         this.laneRouter = new PeerOpenedLaneRouter(deserializer, quicMetrics, messageReceiver, log, settler);
+        this.sharedPort = sharedPort;
     }
 
     @Override
@@ -310,6 +351,12 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     @Contract
     void beforePublishForTest(IntConsumer hook) {
         beforePublish = hook;
+    }
+
+    /// #3899 test seam — see [#beforeSharedPublish].
+    @Contract
+    void beforeSharedPublishForTest(Runnable hook) {
+        beforeSharedPublish = hook;
     }
 
     /// #3635 test seam — see [#beforeBindFailureReport].
@@ -345,7 +392,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         // receives every datagram for it: this node goes deaf mid-stream (#1727) and the BindFailed guard below could
         // never fire. UDP has no TIME_WAIT to escape, so exclusivity costs nothing on restart once the old socket has
         // closed; a port conflict now fails the start with BindFailed naming the port.
-        var bootstrap = new Bootstrap().group(group).channel(NioDatagramChannel.class).handler(codec);
+        var bootstrap = new Bootstrap().group(group).channel(NioDatagramChannel.class).handler(demuxedPipeline(codec));
 
         bootstrap.bind(new InetSocketAddress(port)).addListener(future -> handleBind(port, promise, future));
     }
@@ -407,7 +454,22 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private void announceBoundChannel(Channel channel, Promise<Unit> promise) {
         log.info("QUIC cluster server started on UDP port {}",
                  ((InetSocketAddress) channel.localAddress()).getPort());
+        publishToSharedPort(channel);
         promise.succeed(unit());
+    }
+
+    /// #3899: the channel becomes visible to SWIM only here, after the bind settled and `serverChannel` accepted it. A `stop()`
+    /// that closed the slot between that acceptance and this call has already run its release, so the closed slot is read AGAIN
+    /// after the publish and the channel is released at once. This narrows the window; it is not what keeps a stopped server
+    /// invisible: `SharedUdpPort` also releases a channel that is no longer open at publish, and hides one that is no longer
+    /// active (a mutant removing this re-check survives every test for that reason; the active filter's mutant is killed).
+    @Contract
+    private void publishToSharedPort(Channel channel) {
+        beforeSharedPublish.run();
+        sharedPort.publish(channel);
+        if (serverChannel.isClosed()) {
+            sharedPort.release(channel);
+        }
     }
 
     /// Failing the start here is a change to this server's start contract: before #1456 a bind that
@@ -429,6 +491,19 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         log.warn("QUIC cluster server bound on UDP port {} after stop() had already run — closing the orphan (#1456)",
                  ((InetSocketAddress) orphan.localAddress()).getPort());
         orphan.close().addListener(_ -> promise.fail(QuicTransportError.General.STOPPED_DURING_START));
+    }
+
+    /// #3899: the demux sits FIRST, so a SWIM frame never reaches the QUIC codec, and QUIC packets pass through untouched.
+    private ChannelHandler demuxedPipeline(ChannelHandler codec) {
+        return new ChannelInitializer<NioDatagramChannel>() {
+            @Override
+            @Contract
+            protected void initChannel(NioDatagramChannel channel) {
+                channel.pipeline()
+                       .addLast(sharedPort.demux(),
+                                codec);
+            }
+        };
     }
 
     private io.netty.channel.ChannelHandler buildQuicCodec() {
@@ -467,6 +542,7 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// published afterwards comes straight back to [#publishBoundChannel] to be closed there.
     private void initiateShutdown(Promise<Unit> promise) {
         serverChannel.close()
+                     .onPresent(sharedPort::release)
                      .filter(Channel::isOpen)
                      .onPresent(channel -> closeAndShutdown(channel, promise))
                      .onEmpty(() -> shutdownEventLoop(promise));

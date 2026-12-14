@@ -49,7 +49,6 @@ zone-1 = "fsn1-dc14"
 cluster = 6000
 management = 8080
 app-http = 8070
-swim = 6100
 
 [deployment.tls]
 auto_generate = true

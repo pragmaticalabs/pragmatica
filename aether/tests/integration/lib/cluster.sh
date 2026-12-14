@@ -2260,18 +2260,18 @@ cleanup_cluster_zombies() {
 # `hcloud` CLI. A future aws/gcp backend adds a `case` branch, not a rewrite.
 # ===========================================================================
 
-# Hetzner cluster transport ports, read from the cloud TOML `[operations.ports]`
-# (cluster + swim). Partition firewalls must block these two; mgmt (8080) and SSH
+# Hetzner cluster transport port, read from the cloud TOML `[operations.ports]`
+# (cluster; SWIM shares its UDP port, #3899). Partition firewalls must block it; mgmt (8080) and SSH
 # (22) stay OPEN so the harness can keep observing the isolated node via the API.
 #
 # Resolution order:
-#   1. explicit env overrides CLOUD_CLUSTER_PORT / CLOUD_SWIM_PORT (CI / tests)
+#   1. explicit env override CLOUD_CLUSTER_PORT (CI / tests)
 #   2. parse the active cloud TOML (CLOUD_TOML / env/cloud-hetzner*.toml)
-#   3. documented defaults cluster=6000, swim=cluster+100 (=6100)
-# Prints "<cluster_port> <swim_port>" on stdout. Always rc 0 (defaults on miss).
-_cloud_transport_ports() {
-    local cluster_port="${CLOUD_CLUSTER_PORT:-}" swim_port="${CLOUD_SWIM_PORT:-}"
-    if [ -z "$cluster_port" ] || [ -z "$swim_port" ]; then
+#   3. documented default cluster=6000
+# Prints "<cluster_port>" on stdout. Always rc 0 (default on miss).
+_cloud_transport_port() {
+    local cluster_port="${CLOUD_CLUSTER_PORT:-}"
+    if [ -z "$cluster_port" ]; then
         # Find a cloud TOML to read [operations.ports] from. Prefer an explicit
         # CLOUD_TOML; otherwise the canonical env file next to this lib.
         local toml="${CLOUD_TOML:-}"
@@ -2284,16 +2284,14 @@ _cloud_transport_ports() {
             done
         fi
         if [ -n "$toml" ] && [ -f "$toml" ]; then
-            # Grab the `cluster = NNNN` / `swim = NNNN` lines from the ports block.
-            # The keys are unique enough across the file to grep directly.
-            [ -z "$cluster_port" ] && cluster_port=$(grep -oE '^[[:space:]]*cluster[[:space:]]*=[[:space:]]*[0-9]+' "$toml" 2>/dev/null | head -1 | grep -oE '[0-9]+$')
-            [ -z "$swim_port" ]    && swim_port=$(grep -oE '^[[:space:]]*swim[[:space:]]*=[[:space:]]*[0-9]+' "$toml" 2>/dev/null | head -1 | grep -oE '[0-9]+$')
+            # Grab the `cluster = NNNN` line from the ports block.
+            # The key is unique enough across the file to grep directly.
+            cluster_port=$(grep -oE '^[[:space:]]*cluster[[:space:]]*=[[:space:]]*[0-9]+' "$toml" 2>/dev/null | head -1 | grep -oE '[0-9]+$')
         fi
     fi
-    # Documented defaults: cluster=6000; swim = cluster + 100.
+    # Documented default: cluster=6000.
     [ -z "$cluster_port" ] && cluster_port=6000
-    [ -z "$swim_port" ] && swim_port=$((cluster_port + 100))
-    printf '%s %s\n' "$cluster_port" "$swim_port"
+    printf '%s\n' "$cluster_port"
 }
 
 # cloud_kill_vm <node_id> — destroy the victim VM (provider compute API).
@@ -2382,8 +2380,8 @@ _cloud_partition_fw_name() {
 # cloud_partition_node <node_id> — isolate a VM's cluster transport via a provider
 # firewall (network PARTITION chaos), idempotently.
 #
-# Blocks the cluster/QUIC port and the SWIM port (cluster+100) in BOTH directions —
-# tcp AND udp (Aether cluster transport is QUIC = UDP; SWIM uses udp) — so the node
+# Blocks the cluster port (QUIC and SWIM share its UDP port, #3899) in BOTH directions —
+# tcp AND udp (Aether cluster transport is QUIC = UDP) — so the node
 # can neither reach peers nor be reached on transport. KEEPS the mgmt port (8080)
 # and SSH (22) reachable so the harness can still observe the isolated node via the
 # management API.
@@ -2391,13 +2389,13 @@ _cloud_partition_fw_name() {
 # Hetzner firewall semantics (verified against docs.hetzner.com/cloud/firewalls):
 #   - Firewalls are STATEFUL: a reply to an allowed connection is auto-permitted.
 #   - INBOUND is deny-by-default — only listed ports are reachable. So omitting
-#     cluster+swim from the inbound allow-list blocks peers→node transport.
+#     the cluster port (QUIC and SWIM, #3899) from the inbound allow-list blocks peers→node transport.
 #   - OUTBOUND is allow-all UNTIL the first outbound rule is added, after which
 #     outbound also becomes deny-by-default. To block node→peers transport WITHOUT
 #     cutting the node's other egress (DB, app, package mirrors), we add outbound
-#     ALLOW rules spanning every port EXCEPT the two transport ports (ranges
-#     1..cluster-1, cluster+1..swim-1, swim+1..65535) for tcp+udp. The two transport
-#     ports fall in the gaps and are therefore denied. This yields a TRUE
+#     ALLOW rules spanning every port EXCEPT the transport port (ranges
+#     1..cluster-1, cluster+1..65535) for tcp+udp. The transport
+#     port falls in the gap and is therefore denied. This yields a TRUE
 #     bidirectional transport partition.
 #   - CAVEAT (documented, validated on live cluster): rule changes apply only to NEW
 #     connections — EXISTING long-lived QUIC peer links established before the
@@ -2476,24 +2474,18 @@ cloud_partition_node() {
                 return 1
             fi
 
-            # 2. Compute the transport ports and the three outbound allow-ranges that
-            #    bracket them (everything except cluster_port and swim_port). `port` in
-            #    a Hetzner rule accepts "N" or "LO-HI"; we use ranges to exclude exactly
-            #    the two transport ports. Guard the degenerate gaps (if a range would be
+            # 2. Compute the transport port (QUIC and SWIM share it, #3899) and the two
+            #    outbound allow-ranges that bracket it (everything except cluster_port).
+            #    `port` in a Hetzner rule accepts "N" or "LO-HI"; we use ranges to exclude
+            #    exactly the transport port. Guard the degenerate gaps (if a range would be
             #    empty/inverted it is simply omitted — only happens for nonsensical
             #    port=1 configs, which the cloud TOML never uses).
-            local ports_line cluster_port swim_port lo hi
-            ports_line=$(_cloud_transport_ports)
-            cluster_port="${ports_line%% *}"
-            swim_port="${ports_line##* }"
-            # Order the two blocked ports so the range math is direction-independent.
-            local p1 p2
-            if [ "$cluster_port" -le "$swim_port" ]; then p1="$cluster_port"; p2="$swim_port"; else p1="$swim_port"; p2="$cluster_port"; fi
-            # Build the outbound allow-ranges: [1, p1-1], [p1+1, p2-1], [p2+1, 65535].
+            local cluster_port lo hi
+            cluster_port=$(_cloud_transport_port)
+            # Build the outbound allow-ranges: [1, p-1], [p+1, 65535].
             local out_ranges=""
-            [ "$p1" -gt 1 ] && out_ranges="${out_ranges} 1-$((p1 - 1))"
-            [ $((p1 + 1)) -le $((p2 - 1)) ] && out_ranges="${out_ranges} $((p1 + 1))-$((p2 - 1))"
-            [ $((p2 + 1)) -le 65535 ] && out_ranges="${out_ranges} $((p2 + 1))-65535"
+            [ "$cluster_port" -gt 1 ] && out_ranges="${out_ranges} 1-$((cluster_port - 1))"
+            [ $((cluster_port + 1)) -le 65535 ] && out_ranges="${out_ranges} $((cluster_port + 1))-65535"
 
             # Build the rules JSON. Inbound: allow mgmt+ssh (tcp); transport denied by
             # omission. Outbound: allow tcp+udp on every range EXCEPT the transport
@@ -2517,7 +2509,7 @@ ${out_rules%,
             out=$(hcloud firewall replace-rules "$fw_name" --rules-file "$rules_file" 2>&1); rc=$?
             rm -f "$rules_file"
             if [ "$rc" -ne 0 ]; then
-                log_fail "cloud_partition_node: hcloud firewall replace-rules '${fw_name}' failed (rc=${rc}): ${out} (blocking cluster ${cluster_port}+swim ${swim_port} in+out, keeping mgmt ${mgmt_port}+ssh ${ssh_port})"
+                log_fail "cloud_partition_node: hcloud firewall replace-rules '${fw_name}' failed (rc=${rc}): ${out} (blocking cluster ${cluster_port} (QUIC+SWIM) in+out, keeping mgmt ${mgmt_port}+ssh ${ssh_port})"
                 return "$rc"
             fi
 
@@ -2540,7 +2532,7 @@ ${out_rules%,
 
             # Record the id for cleanup (cloud_heal_partition reads this).
             printf '%s\n' "$fw_id" > "/tmp/aether-partition-fw-${node_id}.id" 2>/dev/null || true
-            log_info "cloud_partition_node: ${node_id} (server ${sid}) partitioned via firewall '${fw_name}' (id ${fw_id}) — blocking cluster ${cluster_port}+swim ${swim_port} in+out (tcp+udp), keeping mgmt ${mgmt_port}+ssh ${ssh_port}"
+            log_info "cloud_partition_node: ${node_id} (server ${sid}) partitioned via firewall '${fw_name}' (id ${fw_id}) — blocking cluster ${cluster_port} (QUIC+SWIM) in+out (tcp+udp), keeping mgmt ${mgmt_port}+ssh ${ssh_port}"
             return 0
             ;;
         *)
@@ -3527,7 +3519,7 @@ _cloud_full_drain_recover() {
     # caller's SCRIPT_DIR — SCRIPT_DIR points at the calling suite's own
     # suites/NN-name/ directory, not aether/tests/integration, so it cannot be
     # used to reach the top-level tools/ dir. Same BASH_SOURCE-relative pattern
-    # as _cloud_transport_ports above. lib/ -> integration -> tests -> aether ->
+    # as _cloud_transport_port above. lib/ -> integration -> tests -> aether ->
     # pragmatica -> tools.
     local reaper
     reaper="${AETHER_CLOUD_REAPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../tools" 2>/dev/null && pwd)/cloud-reaper.sh}"

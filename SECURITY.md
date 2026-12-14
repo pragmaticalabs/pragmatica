@@ -90,10 +90,10 @@ Two consequences follow directly:
     same-key-id-consecutive undecryptable datagrams, and an unencrypted datagram is **not**
     distinguishable from a rotated peer's by that signal alone — anything at least as long as the
     16-byte header has its first four bytes read as a key id. So an attacker who can send UDP to a
-    node's SWIM port, while that node has gone a full minute without decrypting a single gossip
+    node's cluster UDP port (SWIM shares it with QUIC), while that node has gone a full minute without decrypting a single gossip
     datagram, can end that node's process. This needs **no privileged position**: the SWIM listener
     decrypts datagrams from any sender with no source check, and the default firewall preset opens
-    SWIM UDP to `0.0.0.0/0`, so the packets are off-path and spoofable, and a restart supervisor will
+    the cluster UDP port (QUIC and SWIM) to `0.0.0.0/0`, so the packets are off-path and spoofable, and a restart supervisor will
     crash-loop the node.
 
     Two bounds contain it, and they are not equally load-bearing — **the first is the protection, the

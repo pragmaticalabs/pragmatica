@@ -62,7 +62,6 @@ auto_generate = false
 cluster = 6000
 management = 8080
 app_http = 8070
-swim = 6100
 
 [operations.auto_heal]
 enabled = true
