@@ -25,50 +25,48 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #3991 lane A: `DeclaredRouteAnswerTest.propagating_theRegistryHasItAnswerComesBeforeTheDeclaredOne` flaked with "HTTP forwarding not
-/// available" where it expects "Route table propagating". The cause, reproduced here with no timing luck: `AppHttpServer.start()` attaches
-/// `onSuccess(_ -> onStartCompleted())` (a second `publishRouteTable()`) to the start promise, and `Promise.await()` returns as soon as the
-/// promise's result is set, before that completion has run. A caller that registers a route the moment `start().await()` returns can therefore
-/// have the START's own publish read the registry AFTER the route is in it, so the server's snapshot already has the route and the request is
-/// forwarded (503 "HTTP forwarding not available" with no forwarder) instead of answered "propagating".
+/// #3991: `DeclaredRouteAnswerTest.propagating_theRegistryHasItAnswerComesBeforeTheDeclaredOne` flaked with "HTTP forwarding not available" where
+/// it expects "Route table propagating". The cause: `AppHttpServer.start()` published its first route table from an `onSuccess` observer, and
+/// `Promise.await()` returns as soon as the promise's result is set, before that observer has run. A caller that registers a route the moment
+/// `start().await()` returns could therefore have the START's own publish read the registry AFTER the route was in it, so the server's snapshot
+/// already held the route and the request was forwarded (503 "HTTP forwarding not available" with no forwarder) instead of answered "propagating".
 ///
-/// The registry below holds the start's second `allRoutes()` read (the late publish) until the test has put its route, which is the losing order,
-/// made certain. Nothing sleeps: the hold is a latch with a bounded wait.
+/// The invariant pinned here: when `start()` resolves, the first route-table publish has already read the registry. The registry below makes that
+/// read slow, so the losing order (a late publish) is certain without luck; the delay is not a timing knob for the fixed code, which simply waits
+/// for the read inside the start promise. Nothing sleeps in the test.
 class DeclaredRoutePropagatingRaceTest {
     private static final Artifact ARTIFACT = Artifact.artifact("org.test:orders:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("race-self").unwrap();
     private static final String FORWARDING_DETAIL = "HTTP forwarding not available";
     private static final String PROPAGATING_DETAIL = "Route table propagating; retry after a moment";
-    private static final long HOLD_SECONDS = 10;
+    private static final long SLOW_READ_MILLIS = 500;
+    private static final long LATE_READ_WAIT_SECONDS = 10;
 
     private final HttpRouteRegistry real = HttpRouteRegistry.httpRouteRegistry();
     private final AtomicInteger allRoutesReads = new AtomicInteger();
-    private final CountDownLatch routePut = new CountDownLatch(1);
     private final CountDownLatch lateReadDone = new CountDownLatch(1);
     private AppHttpServer server;
 
     @AfterEach
     void tearDown() {
-        routePut.countDown();
         if (server != null) {
             server.stop().await();
         }
     }
 
-    /// The registry the server reads; its second `allRoutes()` (the publish `start()` attaches with `onSuccess`) waits for `routePut`.
-    private HttpRouteRegistry holdingTheLateRead() {
+    /// The registry the server reads; its second `allRoutes()` (the publish `start()` completes with) is slow.
+    private HttpRouteRegistry withSlowLateRead() {
         return (HttpRouteRegistry) Proxy.newProxyInstance(HttpRouteRegistry.class.getClassLoader(),
                                                           new Class<?>[] {HttpRouteRegistry.class},
                                                           (_, method, args) -> {
             var late = method.getName().equals("allRoutes") && allRoutesReads.incrementAndGet() == 2;
 
             if (late) {
-                routePut.await(HOLD_SECONDS, TimeUnit.SECONDS);
+                new CountDownLatch(1).await(SLOW_READ_MILLIS, TimeUnit.MILLISECONDS);
             }
             try {
                 return method.invoke(real, args);
@@ -80,11 +78,11 @@ class DeclaredRoutePropagatingRaceTest {
         });
     }
 
-    private void startServerAndPutRouteBeforeTheLatePublishReads() throws InterruptedException {
+    private void startServer() {
         server = AppHttpServer.appHttpServer(AppHttpConfig.insecureAppHttpConfig(0),
                                              ForwardingTimeouts.forwardingTimeouts(),
                                              SELF,
-                                             holdingTheLateRead(),
+                                             withSlowLateRead(),
                                              Option.none(),
                                              Option.none(),
                                              Option.none(),
@@ -95,6 +93,9 @@ class DeclaredRoutePropagatingRaceTest {
                                              Option.none(),
                                              Option.<DeploymentManager>none());
         TlsProbe.requireStarted(server.start().await(), "app listener");
+    }
+
+    private void putRoute() {
         var identity = RouteIdentity.ofTemplate("GET", "/orders/{id}");
         var entry = new RouteEntry(identity.method(),
                                    identity.prefix(),
@@ -111,30 +112,26 @@ class DeclaredRoutePropagatingRaceTest {
         real.onNodeRoutesPut(new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(NodeId.nodeId("race-host").unwrap(), ARTIFACT),
                                                                 NodeRoutesValue.nodeRoutesValue(List.of(entry))),
                                             Option.none()));
-        routePut.countDown();
-        assertThat(lateReadDone.await(HOLD_SECONDS, TimeUnit.SECONDS)).as("control: the start's late publish read the registry after the route was put").isTrue();
+    }
+
+    /// Red when: `start()` resolves before its first route-table publish has read the registry (the publish is an observer, not a stage of the
+    /// start promise).
+    @Test
+    void startResolved_theFirstRouteTablePublishHasAlreadyReadTheRegistry() {
+        startServer();
+
+        assertThat(lateReadDone.getCount()).as("the start-completion publish read the registry before start() resolved").isZero();
         assertThat(allRoutesReads.get()).as("control: exactly the bind-time read and the start-completion read").isEqualTo(2);
     }
 
-    /// TRIPWIRE: asserts today's behaviour. When the start's own publish reads the registry after the route is put, the server's snapshot has the
-    /// route and the request is forwarded: 503 "HTTP forwarding not available". Goes red when `start()` stops publishing after it returns, or the
-    /// publish stops racing the caller; then enable [#propagating_answerHoldsWhenTheStartPublishReadsLate].
+    /// Red when: the start's own publish can install, after the caller's route registration, a snapshot that already holds the route: the answer
+    /// a caller sees must be "propagating", never the forwarding failure, whatever the publish's speed. The wait for the late read is bounded;
+    /// with the fix it is already done when `start()` resolves.
     @Test
-    void propagating_theLateStartPublishInstallsTheRoute_forwardingAnswerToday() throws InterruptedException {
-        startServerAndPutRouteBeforeTheLatePublishReads();
-        var answers = RecordedDispatch.dispatch(server, "GET", "/orders/17");
-
-        assertThat(answers).as("exactly one response").hasSize(1);
-        assertThat(answers.getFirst().status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-        assertThat(answers.getFirst().body()).contains(FORWARDING_DETAIL).doesNotContain(PROPAGATING_DETAIL);
-    }
-
-    /// The real assertion, @Disabled until lane B fixes #3991: the answer a caller sees must not depend on whether the start's late publish
-    /// ran before or after its route registration (the order DeclaredRouteAnswerTest assumes). Enable once the fix lands.
-    @Disabled("#3991: enable with the fix; today the late start publish decides the answer")
-    @Test
-    void propagating_theAnswerDoesNotDependOnWhenTheStartPublishReads_propagating() throws InterruptedException {
-        startServerAndPutRouteBeforeTheLatePublishReads();
+    void routePutAfterStart_isAnsweredPropagating_notForwarded() throws InterruptedException {
+        startServer();
+        putRoute();
+        assertThat(lateReadDone.await(LATE_READ_WAIT_SECONDS, TimeUnit.SECONDS)).as("control: the start-completion publish has read the registry").isTrue();
         var answers = RecordedDispatch.dispatch(server, "GET", "/orders/17");
 
         assertThat(answers).as("exactly one response").hasSize(1);

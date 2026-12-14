@@ -234,21 +234,12 @@ class AppHttpServerIngestGateTest {
         return UploadConfig.DEFAULT;
     }
 
-    /// Republishes the route table until a request for `path` is no longer answered "Route table propagating". The table
-    /// published when the listener bound is read before the routes a test registers and can be installed after the test's
-    /// own publish, replacing it; the server says so (503, "retry after a moment") and the next publish repairs it.
-    void publishRouteTableUntilServed(Protocol protocol, String path) throws Exception {
-        var client = client(protocol);
-        var reply = new Reply(0, "");
+    /// Publishes the route table once, so the route a test registered in the registry reaches the server's snapshot. `start()` resolves only
+    /// after its own first publish (#3991), so no later publish can replace this one with a table read before the route was registered.
+    void publishRouteTableOnce(Protocol protocol, String path) throws Exception {
+        server.rebuildRouter();
+        var reply = client(protocol).post(path, Option.some(KEY_A), 16, Mode.DECLARED);
 
-        for (var attempt = 0; attempt < 100; attempt++) {
-            server.rebuildRouter();
-            reply = client.post(path, Option.some(KEY_A), 16, Mode.DECLARED);
-            if (reply.status() != 503 || !reply.text().contains(ROUTE_TABLE_PROPAGATING)) {
-                return;
-            }
-            Thread.sleep(50);
-        }
         assertThat(reply.text()).as("control: the registered route reaches the server's route table").doesNotContain(ROUTE_TABLE_PROPAGATING);
     }
 
@@ -471,7 +462,7 @@ class AppHttpServerIngestGateTest {
         registry.onNodeRoutesPut(new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node, ARTIFACT),
                                                                     NodeRoutesValue.nodeRoutesValue(List.of(entry))),
                                                 Option.none()));
-        publishRouteTableUntilServed(protocol, "/remote/");
+        publishRouteTableOnce(protocol, "/remote/");
         var client = client(protocol);
 
         var within = client.post("/remote/", Option.some(KEY_A), 16 * 1024, Mode.DECLARED);
@@ -1299,7 +1290,7 @@ class AppHttpServerIngestGateTest {
         registry.onNodeRoutesPut(new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node, ARTIFACT),
                                                                     NodeRoutesValue.nodeRoutesValue(List.of(entry))),
                                                 Option.none()));
-        publishRouteTableUntilServed(protocol, "/remote/");
+        publishRouteTableOnce(protocol, "/remote/");
 
         assertThat(statusOf(protocol, "/remote/", multipart(Part.file("a", 10)))).as("one file: past the gate, to the absent forwarder").isEqualTo(503);
         assertThat(statusOf(protocol, "/remote/", multipart(Part.file("a", 10), Part.file("b", 10)))).as("two files, the serving node allows one").isEqualTo(413);
