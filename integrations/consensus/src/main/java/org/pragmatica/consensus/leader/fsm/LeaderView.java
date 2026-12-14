@@ -70,6 +70,11 @@ public final class LeaderView {
         return ctx.isLeader();
     }
 
+    /// The count of changes of the stored leader (see [LeaderElectionContext#leadershipGeneration]): moves with [#isLeader], not after it.
+    public long leadershipGeneration() {
+        return ctx.leadershipGeneration();
+    }
+
     /// Whether `node` may be elected: it is in the electorate.
     public boolean isEligible(NodeId node) {
         return ctx.isEligible(node);

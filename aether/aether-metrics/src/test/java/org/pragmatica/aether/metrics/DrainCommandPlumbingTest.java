@@ -3,8 +3,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.metrics;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -17,8 +19,13 @@ import org.pragmatica.aether.metrics.fsm.ClusterSyncState;
 import org.pragmatica.aether.metrics.observation.PeerObservationStore;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
+import org.pragmatica.cluster.metrics.DirectoryVersion;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Broadcast;
@@ -53,31 +60,12 @@ class DrainCommandPlumbingTest {
     @Nested
     class Registry {
         @Test
-        void requestDrain_thenIsDrainRequested_isTrue() {
+        void projectExactly_thenIsDrainRequested_isTrue() {
             var registry = DrainCommandRegistry.drainCommandRegistry();
 
-            registry.requestDrain(PEER_A);
+            registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(PEER_A, DrainCommandRegistry.Requester.OPERATOR, 1L, 1L)), 1L);
             assertThat(registry.isDrainRequested(PEER_A)).isTrue();
             assertThat(registry.isDrainRequested(PEER_B)).isFalse();
-            assertThat(registry.drainTargets()).containsExactly(PEER_A);
-        }
-
-        @Test
-        void clearDrain_removesTarget() {
-            var registry = DrainCommandRegistry.drainCommandRegistry();
-
-            registry.requestDrain(PEER_A)
-                    .onPresent(registry::clearDrain);
-            assertThat(registry.isDrainRequested(PEER_A)).isFalse();
-            assertThat(registry.drainTargets()).isEmpty();
-        }
-
-        @Test
-        void requestDrain_isIdempotent() {
-            var registry = DrainCommandRegistry.drainCommandRegistry();
-
-            registry.requestDrain(PEER_A);
-            registry.requestDrain(PEER_A);
             assertThat(registry.drainTargets()).containsExactly(PEER_A);
         }
     }
@@ -91,7 +79,7 @@ class DrainCommandPlumbingTest {
 
             ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
             assertThat(network.sentPings).hasSize(1);
-            assertThat(network.sentPings.get(0).drainNodes()).containsExactly(PEER_A);
+            assertThat(network.sentPings.get(0).drainNodes()).containsOnlyKeys(PEER_A);
             assertThat(network.broadcastPings).as("role-scoped unicast — no global metrics broadcast").isEmpty();
         }
 
@@ -103,6 +91,37 @@ class DrainCommandPlumbingTest {
             ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
             assertThat(network.sentPings).hasSize(1);
             assertThat(network.sentPings.get(0).drainNodes()).isEmpty();
+        }
+
+        @Test
+        void broadcastPing_pinsOfAnotherLeadershipTerm_pingCarriesNoPins() {
+            var network = new RecordingNetwork();
+            var ctx = buildContext(network, () -> Set.of(PEER_A));
+
+            ctx.setDrainPins(() -> DrainPins.drainPins(TERM, Map.of(PEER_A, 7L)), () -> TERM + 1);
+            ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
+            assertThat(network.sentPings).hasSize(1);
+            assertThat(network.sentPings.get(0).drainNodes()).as("pins projected in an earlier term are not shipped (C3)").isEmpty();
+        }
+
+        @Test
+        void broadcastPing_noCurrentTerm_pingCarriesNoPins() {
+            var network = new RecordingNetwork();
+            var ctx = buildContext(network, () -> Set.of(PEER_A));
+
+            ctx.setDrainPins(() -> DrainPins.drainPins(DrainPins.NO_TERM, Map.of(PEER_A, 7L)), () -> DrainPins.NO_TERM);
+            ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
+            assertThat(network.sentPings.get(0).drainNodes()).as("outside any term nothing is shipped, even pins of 'no term'").isEmpty();
+        }
+
+        @Test
+        void broadcastPing_pinsOfTheCurrentTerm_pingCarriesNodeAndToken() {
+            var network = new RecordingNetwork();
+            var ctx = buildContext(network, () -> Set.of());
+
+            ctx.setDrainPins(() -> DrainPins.drainPins(TERM, Map.of(PEER_A, 7L)), () -> TERM);
+            ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
+            assertThat(network.sentPings.get(0).drainNodes()).containsExactlyEntriesOf(Map.of(PEER_A, 7L));
         }
 
         @Test
@@ -131,7 +150,7 @@ class DrainCommandPlumbingTest {
             ctx.broadcastPing(Epoch.epoch(0L, 1L, 0L), 1L);
             assertThat(network.sentPings).hasSize(1);
             assertThat(network.sentPings.get(0).carriesAuthority()).isTrue();
-            assertThat(network.sentPings.get(0).drainNodes()).containsExactlyInAnyOrder(PEER_A, PEER_B);
+            assertThat(network.sentPings.get(0).drainNodes()).containsOnlyKeys(PEER_A, PEER_B);
         }
 
         @Test
@@ -280,8 +299,30 @@ class DrainCommandPlumbingTest {
         }
     }
 
+    /// The leader's authority ping naming SELF, with a view whose head is SELF (#3980 D1: the receiver acts only on the head of the ping's own view).
     private static ClusterSyncPing drainPing() {
-        return new ClusterSyncPing(LEADER, Map.of(), 0L, 0L, 0L, 0L, Set.of(), Set.of(SELF), Map.of(), Set.of(), true, true);
+        return withView(LEADER, Set.of(SELF), SELF);
+    }
+
+    /// A ping carrying `drainNodes` and a one-entry view headed by `head`.
+    private static ClusterSyncPing withView(NodeId sender, Set<NodeId> drainNodes, NodeId head) {
+        var entry = OpenDrain.openDrain(head, AcceptId.acceptId(UUID.randomUUID()), 7L, Origin.OPERATOR, true, Option.none(), 1L);
+
+        return new ClusterSyncPing(sender,
+                                   Map.of(),
+                                   0L,
+                                   0L,
+                                   0L,
+                                   0L,
+                                   Set.of(),
+                                   drainNodes.stream().collect(java.util.stream.Collectors.toMap(node -> node, node -> 0L)),
+                                   Map.of(),
+                                   Set.of(),
+                                   true,
+                                   true,
+                                   DirectoryVersion.NONE,
+                                   Option.none(),
+                                   Option.some(DrainView.drainView(1L, List.of(entry), List.of())));
     }
 
     private static ClusterSyncPing otherDrainPing() {
@@ -292,7 +333,7 @@ class DrainCommandPlumbingTest {
                                    0L,
                                    0L,
                                    Set.of(),
-                                   Set.of(PEER_A),
+                                   Map.of(PEER_A, 0L),
                                    Map.of(),
                                    Set.of(),
                                    true,
@@ -300,22 +341,18 @@ class DrainCommandPlumbingTest {
     }
 
     private static ClusterSyncPing coDrainPing(NodeId sender) {
-        return new ClusterSyncPing(sender,
-                                   Map.of(),
-                                   0L,
-                                   0L,
-                                   0L,
-                                   0L,
-                                   Set.of(),
-                                   Set.of(SELF, PEER_A),
-                                   Map.of(),
-                                   Set.of(),
-                                   true,
-                                   true);
+        return withView(sender, Set.of(SELF, PEER_A), SELF);
     }
 
     private static ClusterSyncPing nonePing() {
-        return new ClusterSyncPing(LEADER, Map.of(), 0L, 0L, 0L, 0L, Set.of(), Set.of(), Map.of(), Set.of(), true, true);
+        return new ClusterSyncPing(LEADER, Map.of(), 0L, 0L, 0L, 0L, Set.of(), Map.of(), Map.of(), Set.of(), true, true);
+    }
+
+    /// The leadership term of every pin this fixture publishes and of the node itself: the same, so the pins ship.
+    private static final long TERM = 3L;
+
+    private static Map<NodeId, Long> tokensOf(Set<NodeId> nodes) {
+        return nodes.stream().collect(java.util.stream.Collectors.toMap(node -> node, node -> 0L));
     }
 
     private static ClusterSyncContext buildContext(ClusterNetwork network, Supplier<Set<NodeId>> drainTargets) {
@@ -338,7 +375,8 @@ class DrainCommandPlumbingTest {
                                              PeerObservationStore.peerObservationStore(),
                                              PeriodicObservationConfig.defaultConfig(),
                                              isLeader,
-                                             drainTargets);
+                                             () -> DrainPins.drainPins(TERM, tokensOf(drainTargets.get())),
+                                             () -> TERM);
 
             ctxRef.set(ctx);
 

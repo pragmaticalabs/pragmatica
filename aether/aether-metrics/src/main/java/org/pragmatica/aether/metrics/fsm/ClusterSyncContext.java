@@ -15,11 +15,13 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.Predicate;
 
 import org.pragmatica.lang.Unit;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
+import org.pragmatica.aether.metrics.DrainPins;
 import org.pragmatica.aether.metrics.DrainViewStamp;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -75,15 +77,18 @@ public final class ClusterSyncContext {
     /// the node still RESPONDS to inbound pings. Defaults to always-leader for callers that don't
     /// supply it (single-pinger tests / standalone use), preserving prior behavior.
     private final BooleanSupplier isLeader;
-    /// Membership v2 (B5a/B5b) — leader-local supplier of the GLOBAL set of nodes to command DRAIN.
-    /// `broadcastPing` snapshots it via `drainTargets.get()` and stamps the set into the single
-    /// uniform `ClusterSyncPing.drainNodes` BROADCAST to every QUIC-connected peer; each receiver
-    /// self-checks membership. Sourced from `DrainCommandRegistry::drainTargets` in production.
-    /// Defaults to `() -> Set.of()` (no drain ever) so existing construction / tests keep working
-    /// with no behavior change. Mutable holder so `AetherNode` can inject the real supplier AFTER
-    /// scheduler construction (`ClusterSyncScheduler.setDrainTargets`) once the
-    /// `DrainCommandRegistry` exists, without a constructor-signature change to the wiring path.
-    private final AtomicReference<Supplier<Set<NodeId>>> drainTargets = new AtomicReference<>(Set::of);
+    /// Membership v2 (B5a/B5b) — leader-local supplier of the drain pins: the nodes to command DRAIN, each with the boot token of the process the
+    /// pin is bound to, and the leadership term they were projected in (#3980 D1 round 3, I2/I3). `broadcastPing` takes the value ONCE
+    /// ([#shippedPins]) and stamps its map into the single uniform `ClusterSyncPing.drainNodes` BROADCAST to every QUIC-connected peer; each
+    /// receiver acts only on an entry naming itself with its own boot token. Sourced from `DrainCommandRegistry::pins` in production.
+    /// Defaults to no pins (no drain ever) so existing construction / tests keep working with no behavior change. Mutable holder so `AetherNode`
+    /// can inject the real supplier AFTER scheduler construction (`ClusterSyncScheduler.setDrainPins`) once the `DrainCommandRegistry` exists,
+    /// without a constructor-signature change to the wiring path.
+    private final AtomicReference<Supplier<DrainPins>> drainPins = new AtomicReference<>(DrainPins::none);
+
+    /// This node's CURRENT leadership term (the drain ledger writer's tenure; `DrainPins.NO_TERM` when it holds none). The pins are shipped only
+    /// while the value's own term is this one (I3): a leader change leaves the previous pins unshipped until the activation projects again.
+    private final AtomicReference<LongSupplier> leadershipTerm = new AtomicReference<>(() -> DrainPins.NO_TERM);
 
     /// #3413 P10b — the leader's view of the drain ledger on the wire, beside `drainNodes` until P10c deletes it.
     /// `ledgerSnapshot` reads the node's store (the drain ledger key and the labelled revision) and `drainViewHolder` is the node's one
@@ -210,7 +215,8 @@ public final class ClusterSyncContext {
              observationStore,
              periodicConfig,
              isLeader,
-             Set::of);
+             null,
+             null);
     }
 
     public ClusterSyncContext(Fsm<ClusterSyncState, ClusterFsmEvent> fsm,
@@ -224,7 +230,8 @@ public final class ClusterSyncContext {
                               PeerObservationStore observationStore,
                               PeriodicObservationConfig periodicConfig,
                               BooleanSupplier isLeader,
-                              Supplier<Set<NodeId>> drainTargets) {
+                              Supplier<DrainPins> drainPins,
+                              LongSupplier leadershipTerm) {
         this.fsm = fsm;
         this.self = self;
         this.network = network;
@@ -237,9 +244,7 @@ public final class ClusterSyncContext {
         this.isLeader = isLeader == null
                         ? () -> true
                         : isLeader;
-        this.drainTargets.set(drainTargets == null
-                              ? Set::of
-                              : drainTargets);
+        setDrainPins(drainPins, leadershipTerm);
         this.periodicConfig = periodicConfig == null
                               ? PeriodicObservationConfig.defaultConfig()
                               : periodicConfig;
@@ -409,7 +414,7 @@ public final class ClusterSyncContext {
 
     /// Build and BROADCAST one uniform `ClusterSyncPing` to every QUIC-connected peer. The single
     /// ping carries the leader's metrics, fencing terms, the global `evictionHints` snapshot, the
-    /// global `drainNodes` snapshot (`drainTargets.get()`), and the leader's authoritative
+    /// global `drainNodes` map (node -> boot token, [#shippedPins]), and the leader's authoritative
     /// `readinessView` (so followers cache it and serve per-node readiness without a leader
     /// round-trip). `network.broadcast` skips self, so no per-peer dispatch or self-exclusion is
     /// needed here.
@@ -427,11 +432,17 @@ public final class ClusterSyncContext {
                                 : Map.<NodeId, MetricObservation> of();
         var directory = leaderDirectory(currentEpoch);
         var view = stampedView();
-        var targets = drainTargets.get().get();
+        var targets = shippedPins();
 
         offerOwnDrainSet(targets);
-        var localPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), Option.none());
-        var targetPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), view);
+        var localPing = buildMetricsPing(localObservations,
+                                         currentEpoch,
+                                         rabiaTerm,
+                                         false,
+                                         isLeader(),
+                                         Option.none(),
+                                         targets);
+        var targetPing = buildMetricsPing(localObservations, currentEpoch, rabiaTerm, false, isLeader(), view, targets);
         var corePings = new ArrayList<ClusterSyncPing>();
 
         for (var index = 0; index < batches.size(); index++) {
@@ -440,7 +451,8 @@ public final class ClusterSyncContext {
                                            rabiaTerm,
                                            true,
                                            index == 0 && isLeader(),
-                                           view));
+                                           view,
+                                           targets));
         }
 
         pingRecipients().forEach(peer -> sendScopedPings(peer,
@@ -454,10 +466,10 @@ public final class ClusterSyncContext {
     /// target gets the ping without it. A core recipient is served from `corePings` and always receives it. `targets` is the broadcast's
     /// own snapshot of the leader-local set (not the ping's `drainNodes`, which P10c deletes).
     private static ClusterSyncPing localPingFor(NodeId peer,
-                                                Set<NodeId> targets,
+                                                Map<NodeId, Long> targets,
                                                 ClusterSyncPing localPing,
                                                 ClusterSyncPing targetPing) {
-        return targets.contains(peer)
+        return targets.containsKey(peer)
                ? targetPing
                : localPing;
     }
@@ -508,7 +520,8 @@ public final class ClusterSyncContext {
                                              long rabiaTerm,
                                              boolean coreRecipient,
                                              boolean carriesAuthority,
-                                             Option<DrainView> view) {
+                                             Option<DrainView> view,
+                                             Map<NodeId, Long> targets) {
         return new ClusterSyncPing(self,
                                    observations,
                                    rabiaTerm,
@@ -519,8 +532,8 @@ public final class ClusterSyncContext {
                                    ? currentEvictionHints()
                                    : Set.of(),
                                    carriesAuthority
-                                   ? drainTargets.get().get()
-                                   : Set.of(),
+                                   ? targets
+                                   : Map.of(),
                                    coreRecipient && carriesAuthority
                                    ? collector.authoritativeReadinessView()
                                    : Map.of(),
@@ -547,9 +560,9 @@ public final class ClusterSyncContext {
 
     /// The leader never receives its own ping, so its collector's drain-set observer is fed here: the same global set the broadcast
     /// carries, offered on the path the receivers use (G34 m1, the feed the deleted `leaderOnlyDrainRecordTick` provided). A non-leader offers nothing.
-    private void offerOwnDrainSet(Set<NodeId> targets) {
+    private void offerOwnDrainSet(Map<NodeId, Long> targets) {
         if (isLeader()) {
-            collector.offerOwnDrainSet(targets);
+            collector.offerOwnDrainSet(targets.keySet());
         }
     }
 
@@ -628,15 +641,25 @@ public final class ClusterSyncContext {
         return Unit.unit();
     }
 
-    /// Membership v2 (B5b) — inject the leader-local DRAIN target supplier after construction.
-    /// `AetherNode` calls this (via `ClusterSyncScheduler.setDrainTargets`) once the
-    /// `DrainCommandRegistry` exists, wiring `DrainCommandRegistry::drainTargets`. `null`
-    /// resets to the empty-set default.
+    /// Membership v2 (B5b) — inject the leader-local drain pins and the node's current leadership term. `AetherNode` calls this (via
+    /// `ClusterSyncScheduler.setDrainPins`) once the `DrainCommandRegistry` exists, wiring `DrainCommandRegistry::pins` and the drain ledger
+    /// writer's tenure. `null` for either resets it to its default: no pins, and no term (nothing is shipped).
     @Contract
-    public void setDrainTargets(Supplier<Set<NodeId>> supplier) {
-        drainTargets.set(supplier == null
-                         ? Set::of
-                         : supplier);
+    public void setDrainPins(Supplier<DrainPins> pins, LongSupplier term) {
+        drainPins.set(pins == null
+                      ? DrainPins::none
+                      : pins);
+        leadershipTerm.set(term == null
+                           ? () -> DrainPins.NO_TERM
+                           : term);
+    }
+
+    /// The pins ONE broadcast ships (I2, I3): one read of the published value, and of the current term, so every ping of the broadcast and the
+    /// leader's own observer carry the same (node -> boot token) map, which is empty unless it was projected in this node's current leadership term.
+    private Map<NodeId, Long> shippedPins() {
+        return drainPins.get()
+                        .get()
+                        .shippedAt(leadershipTerm.get().getAsLong());
     }
 
     /// #3413 P10b — inject the leader's drain-view stamp inputs: the supplier of the store's labelled snapshot of the ledger

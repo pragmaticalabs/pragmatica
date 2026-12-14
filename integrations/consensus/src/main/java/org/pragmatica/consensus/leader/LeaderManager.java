@@ -118,6 +118,15 @@ public interface LeaderManager {
     default void leaderPreVoteResponse(LeaderPreVoteResponse response) {}
 
     boolean isLeader();
+
+    /// Identifies the leadership [#isLeader] reports, synchronously with it (#3980 D1 round 3b, E3): the count of changes of the stored leader.
+    /// While this node holds one uninterrupted leadership it is constant; after any loss and regain it differs, even before the queued
+    /// leader-change reactions (deactivate, activate) have run. Default `0` for implementations without an election FSM (constant, so a holder
+    /// never sees a change).
+    default long leadershipGeneration() {
+        return 0L;
+    }
+
     /// Returns the current leader's epoch (the cluster-side rabia term) iff this node is the
     /// elected leader; otherwise [`Option#none`]. Source: the [`Supplier<Long>`] injected at
     /// construction (`leaderManager(...)` overloads). Consumers (e.g. Aether's generation and
@@ -510,6 +519,11 @@ public interface LeaderManager {
         @Override
         public boolean isLeader() {
             return view.isLeader();
+        }
+
+        @Override
+        public long leadershipGeneration() {
+            return view.leadershipGeneration();
         }
 
         @Override

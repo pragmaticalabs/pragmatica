@@ -29,6 +29,8 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
 
     /// A partial producer batch never claims that omitted producers have disappeared.
     /// Only the authority-bearing batch may change drain, readiness, or provisioning state.
+    /// `drainNodes` is the leader's drain command: each commanded node with the boot token of the process the command is bound to (`0` when
+    /// unknown). A receiver acts only on an entry that names itself with its own boot token (#3980 D1 round 3, I1).
     record ClusterSyncPing(NodeId sender,
                            Map<NodeId, MetricObservation> observations,
                            long rabiaTerm,
@@ -36,7 +38,7 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                            long epochTerm,
                            long epochCounter,
                            Set<NodeId> evictionHints,
-                           Set<NodeId> drainNodes,
+                           Map<NodeId, Long> drainNodes,
                            Map<NodeId, String> readinessView,
                            Set<NodeId> dispatchedNodes,
                            boolean completeMetricsRoster,
@@ -53,7 +55,7 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                                long epochTerm,
                                long epochCounter,
                                Set<NodeId> evictionHints,
-                               Set<NodeId> drainNodes,
+                               Map<NodeId, Long> drainNodes,
                                Map<NodeId, String> readinessView,
                                Set<NodeId> dispatchedNodes,
                                boolean completeMetricsRoster,
@@ -86,7 +88,7 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
                                long epochTerm,
                                long epochCounter,
                                Set<NodeId> evictionHints,
-                               Set<NodeId> drainNodes,
+                               Map<NodeId, Long> drainNodes,
                                Map<NodeId, String> readinessView,
                                Set<NodeId> dispatchedNodes,
                                boolean completeMetricsRoster,
@@ -111,7 +113,7 @@ public sealed interface ClusterSyncMessage extends ProtocolMessage {
         public ClusterSyncPing {
             observations = Map.copyOf(observations);
             evictionHints = Set.copyOf(evictionHints);
-            drainNodes = Set.copyOf(drainNodes);
+            drainNodes = Map.copyOf(drainNodes);
             readinessView = Map.copyOf(readinessView);
             dispatchedNodes = Set.copyOf(dispatchedNodes);
         }

@@ -59,7 +59,8 @@ class DrainAttemptIdentityTest {
                                                                      : h.applier()
                                                                         .apply(commands),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var topology = h.topologyDrainsOver(writer);
         var sink = topology.sink(_ -> {});
         var attemptGate = DrainGate.always();
@@ -90,7 +91,8 @@ class DrainAttemptIdentityTest {
                                                                      : h.applier()
                                                                         .apply(commands),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var topology = h.topologyDrainsOver(writer);
         var sink = topology.sink(_ -> {});
 
