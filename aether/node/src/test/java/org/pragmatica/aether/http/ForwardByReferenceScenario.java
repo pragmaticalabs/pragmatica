@@ -339,18 +339,11 @@ final class ForwardByReferenceScenario {
                                            Option.<org.pragmatica.aether.update.DeploymentManager> none());
     }
 
-    /// The route table published when A's listener bound can be read before the remote route arrives; the server says so
-    /// (503 "Route table propagating") and a rebuild repairs it. Small uploads are sent until one is served.
+    /// One rebuild publishes the remote route the test registered; `start()` resolves only after its own first publish (#3991), so no later
+    /// publish can replace this one with a table read before the route arrived. A small upload must be served.
     private static void awaitRouteServed(AppHttpServer server, int port) throws Exception {
-        var status = 0;
-
-        for (var attempt = 0; attempt < 100 && status != 200; attempt++) {
-            server.rebuildRouter();
-            status = post(port, 16).status();
-            if (status != 200) {
-                Thread.sleep(50);
-            }
-        }
+        server.rebuildRouter();
+        var status = post(port, 16).status();
 
         if (status != 200) {
             throw new IllegalStateException("the remote route was never served (last status " + status + ")");
