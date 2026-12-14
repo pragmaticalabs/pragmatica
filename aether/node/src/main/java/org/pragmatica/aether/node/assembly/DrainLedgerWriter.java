@@ -116,6 +116,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         private static final long NO_TENURE = 0L;
 
         private final AtomicLong minted = new AtomicLong();
+
         /// The tenure and the leadership generation it began under, ONE value so a reader never pairs a stamp with another tenure's generation.
         private record Tenure(long stamp, long leadership) {}
 
@@ -156,7 +157,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         }
 
         private long current() {
-            return tenure.get().stamp();
+            return tenure.get()
+                         .stamp();
         }
 
         /// The term the registry stamps its projection with and the ping gate compares (#3980 D1 round 3b, I3' and E3): the current tenure, and only
@@ -172,7 +174,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         }
 
         private boolean live(long stamp) {
-            return stamp != NO_TENURE && tenure.get().stamp() == stamp;
+            return stamp != NO_TENURE && tenure.get()
+                                               .stamp() == stamp;
         }
 
         /// A key is admitted once per stamp (G45.3 invariants 1 and 3): ONE atomic update of the key's entry (the map's compute, under the bin's lock)
