@@ -374,10 +374,10 @@ public sealed interface DrainAssembly {
     /// withdrawn, and each edge here names that drain by the identity the entry was pinned with, never by the node alone:
     ///
     /// - into DEAD: the life the drain was for ended. An entry pinned at a LATER incarnation is a drain of a newer life that this
-    ///   (late) edge does not describe, and is kept ([DrainCommandRegistry#clearEndedLife]).
+    ///   (late) edge does not describe, and is kept ([DrainLedgerWriter#clearEndedLife]).
     /// - out of DEAD: a drain commanded on an already-DEAD node is ignored by the FSM, so it leaves no edge of its own and would be
     ///   inherited by the rejoin; an entry pinned before the re-admitted incarnation is cleared, one pinned at it is the new
-    ///   life's ([DrainCommandRegistry#clearPriorLives]).
+    ///   life's ([DrainLedgerWriter#clearPriorLives]).
     /// - into MEMBER: no edge clears. A restarted process never reaches MEMBER under the id it drained under: the real `BootTokens`
     ///   keeps the first token of an id, refuses the restarted process and retires its id, so the drain of that life ends at its
     ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW refuting or

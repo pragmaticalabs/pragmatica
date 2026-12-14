@@ -6,12 +6,16 @@ package org.pragmatica.aether.node;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
@@ -85,6 +89,24 @@ class DrainRegistrySingleWriterScanTest {
     void onlyTheLedgerWriter_callsTheRegistryMutators() throws IOException {
         assertThat(callersInTheRepository()).as("main sources under aether/ and integrations/ that mutate the DrainCommandRegistry")
                   .containsExactly(WRITER_FILE);
+    }
+
+    /// INV-P' (#3980 D1): the type itself offers one pin writer. A public method added to the registry fails here, so the next mutator is a
+    /// decision made in this list, not a caller the caller scan above happens not to see. The mutators the scan still names are deleted from the type.
+    @Test
+    void theRegistry_offersProjectExactlyAsItsOnlyPublicPinWriter() {
+        var names = Stream.of(DrainCommandRegistry.class.getDeclaredMethods())
+                          .filter(method -> Modifier.isPublic(method.getModifiers()))
+                          .map(Method::getName)
+                          .collect(Collectors.toSet());
+
+        assertThat(names).containsExactlyInAnyOrder("drainCommandRegistry",
+                                                    "bindSubject",
+                                                    "projectExactly",
+                                                    "incarnationOf",
+                                                    "pinOf",
+                                                    "isDrainRequested",
+                                                    "drainTargets");
     }
 
     @Test

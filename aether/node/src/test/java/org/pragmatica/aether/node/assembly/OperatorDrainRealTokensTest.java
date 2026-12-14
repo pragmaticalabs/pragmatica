@@ -41,7 +41,7 @@ class OperatorDrainRealTokensTest {
 
         assertThat(tokens.admit(NODE, 1L).admitted()).as("the first process is admitted").isTrue();
         fsm.onSwimHealthy(NODE, 1L);
-        registry.requestDrain(NODE);
+        MirrorWriters.pinned(registry, NODE);
         fsm.onDrainRequested(NODE);
 
         var restarted = tokens.admit(NODE, 2L);
@@ -71,7 +71,7 @@ class OperatorDrainRealTokensTest {
         registry.bindSubject(DrainSubject.drainSubject(tokens::tokenOf,
                                                        node -> Option.option(fsm.memberIncarnations().get(node)).or(0L)));
         assertThat(sequence.healthy(NODE, 1L, 1L)).as("the first process is admitted").isTrue();
-        var pin = registry.requestDrain(NODE).unwrap();
+        var pin = MirrorWriters.pinned(registry, NODE);
         fsm.onDrainRequested(NODE);
         var edgesBefore = sequence.edges();
         var stateBefore = sequence.state(NODE);

@@ -60,31 +60,12 @@ class DrainCommandPlumbingTest {
     @Nested
     class Registry {
         @Test
-        void requestDrain_thenIsDrainRequested_isTrue() {
+        void projectExactly_thenIsDrainRequested_isTrue() {
             var registry = DrainCommandRegistry.drainCommandRegistry();
 
-            registry.requestDrain(PEER_A);
+            registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(PEER_A, DrainCommandRegistry.Requester.OPERATOR, 1L)));
             assertThat(registry.isDrainRequested(PEER_A)).isTrue();
             assertThat(registry.isDrainRequested(PEER_B)).isFalse();
-            assertThat(registry.drainTargets()).containsExactly(PEER_A);
-        }
-
-        @Test
-        void clearDrain_removesTarget() {
-            var registry = DrainCommandRegistry.drainCommandRegistry();
-
-            registry.requestDrain(PEER_A)
-                    .onPresent(registry::clearDrain);
-            assertThat(registry.isDrainRequested(PEER_A)).isFalse();
-            assertThat(registry.drainTargets()).isEmpty();
-        }
-
-        @Test
-        void requestDrain_isIdempotent() {
-            var registry = DrainCommandRegistry.drainCommandRegistry();
-
-            registry.requestDrain(PEER_A);
-            registry.requestDrain(PEER_A);
             assertThat(registry.drainTargets()).containsExactly(PEER_A);
         }
     }

@@ -14,9 +14,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.deployment.cluster.DrainGate;
-import org.pragmatica.aether.metrics.DrainCommandRegistry.Requester;
-import org.pragmatica.aether.metrics.DrainId;
-import org.pragmatica.aether.metrics.DrainPin;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
@@ -202,25 +199,6 @@ class DrainMirrorProjectionTest {
                   .isFalse();
     }
 
-    /// The requester the mirror projects is the origin of the stored entry: the manager's entry is the registry's MANAGER slot and the
-    /// operator's is its OPERATOR slot. The slot is read by asking for the same requester's drain, which joins a live slot (same id as the
-    /// pin held before the request) and opens a new one otherwise. Each entry is the head of its own ledger (a queued entry is pinned in no slot,
-    /// #3980 D1). Red when: the two origins are mapped to each other's slot.
-    @Test
-    void mirror_ofAnEntryOfEachOrigin_projectsThatOriginsRequesterSlot() {
-        var manager = new LedgerIssuerHarness();
-        var operator = new LedgerIssuerHarness();
-
-        assertThat(acceptedAsHead(manager, A, Origin.MANAGER)).as("instrument: the manager's ACCEPT committed").isTrue();
-        assertThat(acceptedAsHead(operator, B, Origin.OPERATOR)).as("instrument: the operator's ACCEPT committed").isTrue();
-        var managerPin = idOf(manager, A);
-        var operatorPin = idOf(operator, B);
-
-        assertThat(managerPin).as("instrument: the head is pinned").isNotEqualTo(Option.none());
-        assertThat(manager.registry.requestDrain(A, Requester.MANAGER)).as("the manager's entry joined the MANAGER slot").isEqualTo(managerPin);
-        assertThat(operator.registry.requestDrain(B, Requester.OPERATOR)).as("the operator's entry joined the OPERATOR slot").isEqualTo(operatorPin);
-    }
-
     /// The mirror pins the head only (#3980 D1, INV-L1): a QUEUED entry is pinned in no slot, so the registry never names two targets.
     /// Red when: the mirror projects every open entry again.
     @Test
@@ -248,11 +226,6 @@ class DrainMirrorProjectionTest {
                              Floor::none)
                      .await(BOUND)
                      .isSuccess();
-    }
-
-    private static Option<DrainId> idOf(LedgerIssuerHarness h, NodeId node) {
-        return h.registry.pinOf(node)
-                         .map(DrainPin::id);
     }
 
     /// The store as the writer reads it, moved once: after the registry holds the entry (the projection ran) the stored ledger holds none.

@@ -11,15 +11,17 @@ import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.metrics.DrainCommandRegistry.Head;
+import org.pragmatica.aether.metrics.DrainCommandRegistry.Requester;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #3858 invariant 2: a release moves a pin between two slots, so it and every other write run under the registry's one monitor;
-/// no request can join a pin that is half-way out of the live slot. The probe holds the monitor on purpose: a request for
-/// `PAUSED` is suspended inside the registry's read of the boot token, which runs under the monitor. A write of another node
-/// that finishes meanwhile did not take the monitor. A write that is excluded finishes after the request is let go.
+/// #3858 invariant 2: every write runs under the registry's one monitor. Since #3980 D1 the one write is `projectExactly`. The probe holds
+/// the monitor on purpose: a projection for `PAUSED` is suspended inside the registry's read of the boot token, which runs under the
+/// monitor. A write of another node that finishes meanwhile did not take the monitor. A write that is excluded finishes after the
+/// projection is let go.
 /// The detector asks whose monitor the writer is blocked on (`ThreadInfo.getLockInfo()`, compared with the registry's own identity), not
 /// merely that it is BLOCKED: a writer parked on a `ConcurrentHashMap` bin lock is BLOCKED too (#3858 round 3, inv2 E2).
 class DrainCommandRegistryMonitorTest {
@@ -51,13 +53,13 @@ class DrainCommandRegistryMonitorTest {
         letGo.complete(null);
     }
 
-    private void assertExcludedWhileARequestHoldsTheMonitor(Consumer<DrainCommandRegistry> write) {
-        var holder = CompletableFuture.runAsync(() -> registry.requestDrain(PAUSED));
+    private void assertExcludedWhileAProjectionHoldsTheMonitor(Consumer<DrainCommandRegistry> write) {
+        var holder = CompletableFuture.runAsync(() -> registry.projectExactly(head(PAUSED)));
         entered.orTimeout(5, TimeUnit.SECONDS).join();
         var writer = new AtomicReference<Thread>();
         var other = CompletableFuture.runAsync(() -> runRecording(write, writer));
 
-        assertThat(blocksOnTheRegistryMonitor(other, writer)).as("the write ran while a request held the registry's monitor").isTrue();
+        assertThat(blocksOnTheRegistryMonitor(other, writer)).as("the write ran while a projection held the registry's monitor").isTrue();
 
         letGo.complete(null);
         other.orTimeout(5, TimeUnit.SECONDS).join();
@@ -94,35 +96,11 @@ class DrainCommandRegistryMonitorTest {
     }
 
     @Test
-    void request_isExcludedByARequestInFlight() {
-        assertExcludedWhileARequestHoldsTheMonitor(r -> r.requestDrain(OTHER));
+    void projectExactly_isExcludedByAProjectionInFlight() {
+        assertExcludedWhileAProjectionHoldsTheMonitor(r -> r.projectExactly(head(OTHER)));
     }
 
-    @Test
-    void release_isExcludedByARequestInFlight() {
-        var live = registry.requestDrain(OTHER).unwrap();
-
-        assertExcludedWhileARequestHoldsTheMonitor(r -> r.release(live));
-    }
-
-    @Test
-    void clearDrain_isExcludedByARequestInFlight() {
-        var live = registry.requestDrain(OTHER).unwrap();
-
-        assertExcludedWhileARequestHoldsTheMonitor(r -> r.clearDrain(live));
-    }
-
-    @Test
-    void clearEndedLife_isExcludedByARequestInFlight() {
-        registry.requestDrain(OTHER);
-
-        assertExcludedWhileARequestHoldsTheMonitor(r -> r.clearEndedLife(OTHER, 0L));
-    }
-
-    @Test
-    void clearPriorLives_isExcludedByARequestInFlight() {
-        registry.requestDrain(OTHER);
-
-        assertExcludedWhileARequestHoldsTheMonitor(r -> r.clearPriorLives(OTHER, 1L));
+    private static Option<Head> head(NodeId node) {
+        return Option.some(Head.head(node, Requester.OPERATOR, 0L));
     }
 }

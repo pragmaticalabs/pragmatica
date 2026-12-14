@@ -11,6 +11,7 @@ import java.util.function.Supplier;
 
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.metrics.DrainId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DrainLedger;
@@ -73,9 +74,18 @@ public final class MirrorWriters {
         return TopologyDrains.topologyDrains(over(registry), emptyRoster());
     }
 
+    /// The registry holding the operator's pin of `target` at the life the registry's subject reads for it: the one writer of pins (`projectExactly`),
+    /// fed the head a ledger over `target` would project. The pin's id is returned.
+    public static DrainId pinned(DrainCommandRegistry registry, NodeId target) {
+        registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(target,
+                                                                           DrainCommandRegistry.Requester.OPERATOR,
+                                                                           registry.incarnationOf(target))));
+        return registry.pinOf(target).unwrap().id();
+    }
+
     /// The pre-ledger production sink these suites were written against: the registry first, then the FSM.
     public static void requestThroughFsm(DrainCommandRegistry registry, AtomicReference<MembershipFsm> fsmRef, NodeId target) {
-        registry.requestDrain(target);
+        pinned(registry, target);
         Option.option(fsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target));
     }
 }
