@@ -361,7 +361,7 @@ public class CodecClassGenerator {
     }
 
     // --- Record codec generation: the statements come from BinaryBodyEmitter (#3920), this wraps them in methods ---
-    private static void writeRecordWriteBody(PrintWriter writer, String typeRef, List<ClassifiedField> fields) {
+    private void writeRecordWriteBody(PrintWriter writer, String typeRef, List<ClassifiedField> fields) {
         writer.println("    static void writeBody(SliceCodec codec, ByteBuf buf, " + typeRef + " value) {");
         BinaryBodyEmitter.writeRecordBody(writer, BODY_INDENT, "value", emitterFields(fields));
         writer.println("    }");
