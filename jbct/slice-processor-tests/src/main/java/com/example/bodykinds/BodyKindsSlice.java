@@ -12,10 +12,11 @@ import org.pragmatica.lang.Promise;
 public interface BodyKindsSlice {
     Promise<Kinds> echo(Kinds request);
 
-    // Nested enum types are not collected from record components: naming them as parameter types is what registers
-    // their codecs in the generated factory, which the wire tests need to encode a `Kinds`.
+    // Named as a parameter only because of #4004 (record-component types get no codec): the wire tests need the
+    // generated factory to register the enum codecs to encode a `Kinds`.
     Promise<Level> level(Level request);
 
+    // Named as a parameter only because of #4004 (record-component types get no codec).
     Promise<Mood> mood(Mood request);
 
     static BodyKindsSlice bodyKindsSlice() {
