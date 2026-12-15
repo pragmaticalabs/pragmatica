@@ -1,0 +1,66 @@
+{
+ "build": {
+  "pl": "integrations/serialization/json-codegen,integrations/serialization/codec-processor,jbct/slice-processor,jbct/slice-processor-tests",
+  "tests": "GeneratedBodyCodecWireTest,GeneratedBodyKindsWireTest,CodecTagCheckTest",
+  "extra": [
+   "-am"
+  ]
+ },
+ "mutations": [
+  {
+   "id": "m1-numeric-expectTag-dropped",
+   "file": "integrations/serialization/json-codegen/src/main/java/org/pragmatica/serialization/binary/codegen/BinaryBodyEmitter.java",
+   "kind": "lit",
+   "old": "out.println(indent + \"SliceCodec.expectTag(buf, SliceCodec.\" + tag + \", \\\"\" + subject + \"\\\");\");",
+   "new": "out.println(indent + \"buf.readByte();\");",
+   "expect": [
+    "GeneratedBodyKindsWireTest",
+    "GeneratedBodyCodecWireTest",
+    "CodecTagCheckTest"
+   ]
+  },
+  {
+   "id": "m2-string-expectTag-dropped",
+   "file": "integrations/serialization/json-codegen/src/main/java/org/pragmatica/serialization/binary/codegen/BinaryBodyEmitter.java",
+   "kind": "lit",
+   "old": "out.println(indent + \"SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, \\\"\" + subject + \"\\\");\");",
+   "new": "out.println(indent + \"buf.readByte();\");",
+   "expect": [
+    "GeneratedBodyKindsWireTest",
+    "CodecTagCheckTest"
+   ]
+  },
+  {
+   "id": "m3-boolean-false-tag-refused",
+   "file": "integrations/serialization/json-codegen/src/main/java/org/pragmatica/serialization/binary/codegen/BinaryBodyEmitter.java",
+   "kind": "lit",
+   "old": ": SliceCodec.TAG_FALSE, \\\"\" + subject",
+   "new": ": SliceCodec.TAG_TRUE, \\\"\" + subject",
+   "expect": [
+    "GeneratedBodyKindsWireTest",
+    "CodecTagCheckTest"
+   ]
+  },
+  {
+   "id": "m4-slice-primitives-dispatched-again",
+   "file": "integrations/serialization/json-codegen/src/main/java/org/pragmatica/serialization/binary/codegen/BinaryBodyEmitter.java",
+   "kind": "lit",
+   "old": "if (PRIMITIVES.contains(qualifiedTypeName)) {",
+   "new": "if (false) {",
+   "expect": [
+    "GeneratedBodyKindsWireTest",
+    "GeneratedBodyCodecWireTest"
+   ]
+  },
+  {
+   "id": "m5-enum-sentinel-form-flipped",
+   "file": "integrations/serialization/json-codegen/src/main/java/org/pragmatica/serialization/binary/codegen/BinaryBodyEmitter.java",
+   "kind": "lit",
+   "old": "var call = hasUnknownSentinel",
+   "new": "var call = !hasUnknownSentinel",
+   "expect": [
+    "GeneratedBodyKindsWireTest"
+   ]
+  }
+ ]
+}
