@@ -102,6 +102,7 @@ class CrossProcessDisjointnessReaderTest {
     private Process spawn(String mode, int parties, String label) throws IOException {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var command = List.of(java,
+                              "-XX:+UseCompactObjectHeaders",
                               "-cp",
                               System.getProperty("java.class.path"),
                               ClaimChild.class.getName(),

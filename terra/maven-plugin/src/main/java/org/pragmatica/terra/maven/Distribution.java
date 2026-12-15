@@ -199,6 +199,7 @@ final class Distribution {
     private static Result<Unit> check(Path java, Path directory) throws Exception {
         var log = directory.getParent().resolve(directory.getFileName() + "-check.log");
         var process = new ProcessBuilder(java.toString(),
+                                         "-XX:+UseCompactObjectHeaders",
                                          "-cp",
                                          directory.resolve("lib/*").toString(),
                                          "org.pragmatica.terra.launcher.TerraMain",

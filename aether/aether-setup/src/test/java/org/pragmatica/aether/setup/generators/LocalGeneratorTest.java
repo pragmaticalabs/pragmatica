@@ -36,7 +36,7 @@ class LocalGeneratorTest {
             assertThat(startScript).as("control: the generated start.sh launches the node jar")
                       .contains("-jar \"$AETHER_JAR\"");
             assertThat(nodes).as("control: the LOCAL default cluster has nodes to launch").isPositive();
-            assertThat(occurrences(startScript, "java -XX:+ExitOnOutOfMemoryError -Xmx")).as("#966: every node launch in start.sh must put -XX:+ExitOnOutOfMemoryError on the java token, "
+            assertThat(occurrences(startScript, "java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -Xmx")).as("#966: every node launch in start.sh must put -XX:+ExitOnOutOfMemoryError on the java token, "
                                                                                             + "before -Xmx, so an exhausted heap kills the node instead of leaving it answering SWIM "
                                                                                             + "pings from a dead process (deployment-recovery.md §4.5). Got:\n" + startScript)
                       .isEqualTo(nodes);

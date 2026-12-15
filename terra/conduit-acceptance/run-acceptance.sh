@@ -86,7 +86,7 @@ export TERRA_DATABASE__ASYNC_URL="postgresql://127.0.0.1:$PG_PORT/conduit"
 
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 # shellcheck disable=SC2086
-"$JAVA_BIN" ${JAVA_OPTS:--Xms512m -Xmx512m -XX:+UseG1GC} \
+"$JAVA_BIN" -XX:+UseCompactObjectHeaders ${JAVA_OPTS:--Xms512m -Xmx512m -XX:+UseG1GC} \
   -cp "$DIST/lib/*" org.pragmatica.terra.launcher.TerraMain "$DIST/application" >"$WORK/app.log" 2>&1 &
 APP_PID=$!
 
