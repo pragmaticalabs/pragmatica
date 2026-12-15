@@ -17,6 +17,7 @@ package org.pragmatica.serialization.binary.codegen;
 
 import java.io.PrintWriter;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -70,7 +71,7 @@ public final class BinaryBodyEmitter {
         /// companion codecs) builds the [Field] with that kind itself.
         public static FieldKind ofTypeName(String qualifiedTypeName) {
             if (PRIMITIVES.contains(qualifiedTypeName)) {
-                return valueOf(qualifiedTypeName.toUpperCase());
+                return valueOf(qualifiedTypeName.toUpperCase(Locale.ROOT));
             }
 
             return "java.lang.String".equals(qualifiedTypeName)
