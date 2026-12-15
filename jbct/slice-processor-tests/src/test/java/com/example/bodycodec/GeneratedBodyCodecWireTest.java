@@ -9,9 +9,11 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.slice.JsonCodecSettings;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.aether.slice.SliceCreationContext;
 import org.pragmatica.aether.slice.SliceInvokerFacade;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.serialization.TagMismatchException;
@@ -36,7 +38,7 @@ class GeneratedBodyCodecWireTest {
     @BeforeAll
     static void buildTheGeneratedSliceCodec() {
         var slice = BodyCodecSliceFactory.bodyCodecSliceSlice(SliceCreationContext.sliceCreationContext(unused(SliceInvokerFacade.class),
-                                                                                                        unused(ResourceProviderFacade.class)))
+                                                                                                        providingDefaultJsonSettings()))
                                          .await()
                                          .unwrap();
 
@@ -88,6 +90,21 @@ class GeneratedBodyCodecWireTest {
         } else {
             buf.writeInt(count.intValue());
         }
+    }
+
+    // The factory provisions the implicit JSON settings for the route body; anything else is a test error.
+    private static ResourceProviderFacade providingDefaultJsonSettings() {
+        return (ResourceProviderFacade) Proxy.newProxyInstance(ResourceProviderFacade.class.getClassLoader(),
+                                                               new Class[]{ResourceProviderFacade.class},
+                                                               (_, method, args) -> {
+                                                                   if (method.getName().equals("provide")
+                                                                       && args[0] == JsonCodecSettings.class
+                                                                       && "json".equals(args[1])) {
+                                                                       return Promise.success(JsonCodecSettings.defaults());
+                                                                   }
+
+                                                                   throw new UnsupportedOperationException(method.getName());
+                                                               });
     }
 
     private static <T> T unused(Class<T> type) {
