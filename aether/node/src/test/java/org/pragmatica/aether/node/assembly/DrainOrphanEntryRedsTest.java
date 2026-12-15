@@ -289,7 +289,8 @@ class DrainOrphanEntryRedsTest {
                                                          () -> Option.some(LedgerIssuerHarness.LEADER),
                                                          firstTransactionTimesOutAndLandsLater(),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
 
         h.admitted(worker, 7L);
 
@@ -316,7 +317,8 @@ class DrainOrphanEntryRedsTest {
                                                          () -> Option.some(LedgerIssuerHarness.LEADER),
                                                          apply,
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var drains = h.topologyDrainsOver(writer);
 
         h.admitted(TARGET, 7L);

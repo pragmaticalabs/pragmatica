@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 60
     concurrency:
       group: hierarchy-runtime-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v5
       - name: Verify complete selection before building

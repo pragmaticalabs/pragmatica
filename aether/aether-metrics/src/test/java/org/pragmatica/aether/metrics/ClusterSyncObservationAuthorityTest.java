@@ -7,13 +7,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
+import org.pragmatica.cluster.metrics.DirectoryVersion;
 import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.DrainView;
+import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.consensus.drain.Origin;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.Test;
@@ -281,6 +288,7 @@ class ClusterSyncObservationAuthorityTest {
         return new MetricObservation(incarnation, sequence, System.currentTimeMillis() - 1000, Map.of("cpu", 0.5));
     }
 
+    /// An authority ping names SELF in `drainNodes` and carries a view headed by SELF (#3980 D1: the receiver acts only on the head of the ping's view).
     private static ClusterSyncPing ping(NodeId sender,
                                         long term,
                                         Map<NodeId, MetricObservation> observations,
@@ -292,11 +300,22 @@ class ClusterSyncObservationAuthorityTest {
                                    term,
                                    0L,
                                    Set.of(),
-                                   Set.of(SELF),
+                                   Map.of(SELF, 0L),
                                    Map.of(),
                                    Set.of(),
                                    false,
-                                   authority);
+                                   authority,
+                                   DirectoryVersion.NONE,
+                                   Option.none(),
+                                   Option.some(DrainView.drainView(1L,
+                                                                   List.of(OpenDrain.openDrain(SELF,
+                                                                                               AcceptId.acceptId(UUID.randomUUID()),
+                                                                                               7L,
+                                                                                               Origin.OPERATOR,
+                                                                                               true,
+                                                                                               Option.none(),
+                                                                                               1L)),
+                                                                   List.of())));
     }
 
     private static class RecordingNetwork extends NoopNetwork {
