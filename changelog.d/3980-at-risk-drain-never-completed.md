@@ -6,4 +6,4 @@
   which `plannedGone` does not read. `[verified: aether/node DrainAtRiskEndRedTest, aether-deployment HoldAnswerSeamTest, aether/slice DrainLedgerTransitionsTest, integrations/consensus DrainViewPlannedGoneTest]`
 - **Wire:** the new `EndCause` constant sits before the `UNKNOWN` sentinel. Ordinals 0..4 are unchanged; an older node reads the new ordinal
   as `UNKNOWN`, never `COMPLETED`. `[verified: integrations/consensus DrainWireTest]` The node's `SETTLED` pong value is unchanged: no reader
-  of it acts on the outcome, so none is carried on the wire. `[mechanism: every consumer matches it through NodeReportedState.isDraining]`
+  of it acts on the outcome, so none is carried on the wire. `[mechanism: every consumer matches it through NodeReportedState.isDraining]` `WIRE_GENERATION` is 22 (D1 took 21).`

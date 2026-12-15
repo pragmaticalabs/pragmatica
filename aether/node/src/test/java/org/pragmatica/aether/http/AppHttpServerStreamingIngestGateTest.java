@@ -510,7 +510,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST", "/remote/", "create", "UNSPECIFIED", "UNSPECIFIED", 0, List.of(), List.of(), true, 4 * MIB, 0);
 
         registerRoute(node, entry);
-        publishRouteTableUntilServed(Protocol.H1, "/remote/");
+        publishRouteTableOnce(Protocol.H1, "/remote/");
         var reply = client(Protocol.H1).post("/remote/", Option.some(KEY_A), 64 * 1024, Mode.DECLARED);
 
         assertThat(reply.status()).isEqualTo(503);
@@ -649,7 +649,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST", "/remote/", "create", "UNSPECIFIED", "UNSPECIFIED", 0, List.of(), List.of(), true, 4 * MIB, 0);
 
         registerRoute(node, entry);
-        publishRouteTableUntilServed(Protocol.H1, "/remote/");
+        publishRouteTableOnce(Protocol.H1, "/remote/");
     }
 
     private record Gated(boolean deleteFinishedAtAnswer, Option<HttpStatus> status) {}

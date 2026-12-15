@@ -274,7 +274,8 @@ class NodeDeploymentStateStreamGuardAndLoadChainTest {
                .untilAsserted(() -> assertThat(failedPuts()).isEmpty());
 
         assertThat(liveStreamRegistrations()).as("stream registration still live after the flap").hasSize(1);
-        assertThat(cluster.commands.subList(before, cluster.commands.size()).stream()
+        var commandsSnapshot = List.copyOf(cluster.commands);
+        assertThat(commandsSnapshot.subList(before, commandsSnapshot.size()).stream()
                           .filter(c -> c instanceof KVCommand.Remove<AetherKey> r && r.key() instanceof StreamRegistrationKey).toList())
                 .as("the flap removed no stream registration").isEmpty();
     }

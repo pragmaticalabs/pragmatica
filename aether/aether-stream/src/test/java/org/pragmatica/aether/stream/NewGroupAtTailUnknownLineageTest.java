@@ -94,8 +94,8 @@ class NewGroupAtTailUnknownLineageTest {
 
         assertThat(firstAtTail).as("the group reached its start, the ring tail; reads=" + readOffsets)
                   .isGreaterThanOrEqualTo(0);
-        assertThat(readOffsets.subList(firstAtTail,
-                                       readOffsets.size())).as("no read below the start the group began at; reads=" + readOffsets)
+        var readsSnapshot = List.copyOf(readOffsets);
+        assertThat(readsSnapshot.subList(firstAtTail, readsSnapshot.size())).as("no read below the start the group began at; reads=" + readOffsets)
                   .allMatch(offset -> offset >= RING_TAIL);
         assertThat(delivered).as("from its start, each offset once, in order")
                   .containsExactlyElementsOf(LongStream.rangeClosed(RING_TAIL, 30L).boxed().toList());
