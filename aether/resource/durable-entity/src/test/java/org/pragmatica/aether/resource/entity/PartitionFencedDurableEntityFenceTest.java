@@ -350,7 +350,21 @@ class PartitionFencedDurableEntityFenceTest {
             entityAs(SELF, CommittedPartitionOwnerSource.none(), Option.some(noOpBarrier())).get("k1", ReadConsistency.LINEARIZABLE)
                                                                                            .await()
                                                                                            .onSuccess(state -> fail("a LINEARIZABLE read with no committed owner must refuse, got " + state))
-                                                                                           .onFailure(cause -> assertThat(cause.isTransient()).isTrue());
+                                                                                           .onFailure(PartitionFencedDurableEntityFenceTest::assertOwnershipNotYetCommitted);
+        }
+
+        /// #3924 (site: the unwired form): a LINEARIZABLE read on an entity with NO serve wired has no owner
+        /// proof either, so it must refuse rather than fall back to the bounded-stale read of the local
+        /// copy it holds. The node wiring can never take this arm (the factory refuses without the serve),
+        /// so the refusal is the invariant's last line, not a production path.
+        @Test
+        void get_rejectsLinearizableUnavailable_whenNoServeIsWired() {
+            seed();
+
+            unwiredEntity().get("k1", ReadConsistency.LINEARIZABLE)
+                           .await()
+                           .onSuccess(state -> fail("an unwired LINEARIZABLE read must refuse, got " + state))
+                           .onFailure(cause -> assertThat(cause.stream()).hasAtLeastOneElementOfType(EntityError.LinearizableUnavailable.class));
         }
 
         /// #3924 control: only LINEARIZABLE refuses on an unowned arc; BOUNDED_STALE promises just this
@@ -434,6 +448,11 @@ class PartitionFencedDurableEntityFenceTest {
 
     private static Option<Integer> read(DurableEntity<String, Integer, IntOp> entity, String key) {
         return entity.get(key).await().fold(cause -> fail(cause.message()), value -> value);
+    }
+
+    private static void assertOwnershipNotYetCommitted(Cause cause) {
+        assertThat(cause.stream()).hasAtLeastOneElementOfType(EntityError.OwnershipNotYetCommitted.class);
+        assertThat(cause.isTransient()).isTrue();
     }
 
     private static void assertNotCurrentOwner(Cause cause) {
