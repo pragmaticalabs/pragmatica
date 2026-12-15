@@ -101,6 +101,63 @@ class DhtDeparturePushTest {
             .allMatch(id -> id.equals(CO_DRAINER) || ring.nodesFor(key, 3).contains(id));
     }
 
+    /// #3980 D1, R3: the leader's drain set is the ledger head alone, so a QUEUED entry (q = CO_DRAINER) is no longer excluded from the head's push
+    /// (`commandedDrainNodes` is `DhtDeparturePush:56`'s excluded set). The key's slot that the head vacates goes to q, which holds the copy afterwards.
+    /// Red when: q is still named in the drain set the head's push reads.
+    @Test
+    void departurePush_ofTheHead_mayTargetAQueuedEntry_whichIsNoLongerNamedInTheDrainSet() {
+        var ring = ConsistentHashRing.<NodeId>consistentHashRing();
+        RING_MEMBERS.forEach(ring::addNode);
+        var key = keyWhoseVacatedSlotGoesTo(ring, CO_DRAINER);
+        var pushedTo = new CopyOnWriteArrayList<NodeId>();
+        var node = DHTNode.dhtNode(SELF, memoryStorageEngine(), ring, CONFIG);
+        var rebalancer = DHTRebalancer.dhtRebalancer(node, recordingNetwork(pushedTo), CONFIG);
+        var collector = ClusterSyncCollector.clusterSyncCollector(SELF, new SilentClusterNetwork());
+
+        node.putLocal(key, "payload".getBytes(StandardCharsets.UTF_8)).await();
+        collector.setMetricsProducerEligibility(_ -> true);
+        collector.setPingAuthority(LEADER::equals, LEADER::equals);
+        collector.onClusterSyncPing(drainPing(Set.of(SELF)));
+
+        var window = DrainWindow.drainWindow(System.nanoTime() + TimeSpan.timeSpan(3).seconds().nanos(),
+                                             System.currentTimeMillis(),
+                                             () -> false);
+        DhtDeparturePush.dhtDeparturePush(rebalancer, collector, SELF, () -> _ -> DeparturePushObserver.noop())
+                        .apply(window)
+                        .await();
+
+        assertThat(collector.commandedDrainNodes()).as("control: the drain set is the head alone").containsExactly(SELF);
+        assertThat(pushedTo.stream().distinct().toList()).as("the queued entry is a target of the head's push").contains(CO_DRAINER);
+    }
+
+    /// #3980 D1, R3: the other half of the no-last-copy-loss argument. q received d's copy; when q becomes the head and drains it enumerates every
+    /// locally-held chunk (the one it held and the one it received) and pushes it to the nodes that newly own it, excluding only itself.
+    @Test
+    void departurePush_ofTheNewHead_pushesEveryChunkItHolds_includingOneItReceivedFromThePreviousHead() {
+        var ring = ConsistentHashRing.<NodeId>consistentHashRing();
+        RING_MEMBERS.forEach(ring::addNode);
+        var key = keyWhoseVacatedSlotGoesTo(ring, CO_DRAINER);
+        var pushedTo = new CopyOnWriteArrayList<NodeId>();
+        var node = DHTNode.dhtNode(CO_DRAINER, memoryStorageEngine(), ring, CONFIG);
+        var rebalancer = DHTRebalancer.dhtRebalancer(node, recordingNetwork(pushedTo), CONFIG);
+        var collector = ClusterSyncCollector.clusterSyncCollector(CO_DRAINER, new SilentClusterNetwork());
+
+        node.putLocal(key, "received-from-the-previous-head".getBytes(StandardCharsets.UTF_8)).await();
+        collector.setMetricsProducerEligibility(_ -> true);
+        collector.setPingAuthority(LEADER::equals, LEADER::equals);
+        collector.onClusterSyncPing(drainPing(Set.of(CO_DRAINER)));
+
+        var window = DrainWindow.drainWindow(System.nanoTime() + TimeSpan.timeSpan(3).seconds().nanos(),
+                                             System.currentTimeMillis(),
+                                             () -> false);
+        DhtDeparturePush.dhtDeparturePush(rebalancer, collector, CO_DRAINER, () -> _ -> DeparturePushObserver.noop())
+                        .apply(window)
+                        .await();
+
+        assertThat(pushedTo).as("the copy q holds is pushed when q drains as the head").isNotEmpty();
+        assertThat(pushedTo).as("q never pushes to itself").doesNotContain(CO_DRAINER);
+    }
+
     /// #2684 round B, N09: the drain window's `halted` reaches the DHT window, so a node that already halted sends nothing.
     @Test
     @Timeout(20)
@@ -221,6 +278,17 @@ class DhtDeparturePushTest {
         assertThat(accepts.test(bystander)).isFalse();
     }
 
+    /// A key SELF holds whose slot, once SELF leaves, is taken by `next` (the first node of the ring walk that does not already hold the key).
+    private static byte[] keyWhoseVacatedSlotGoesTo(ConsistentHashRing<NodeId> ring, NodeId next) {
+        return IntStream.range(0, 20_000)
+                        .mapToObj(i -> ("queued-" + i).getBytes(StandardCharsets.UTF_8))
+                        .filter(candidate -> ring.nodesFor(candidate, 3).contains(SELF))
+                        .filter(candidate -> !ring.nodesFor(candidate, 3).contains(next))
+                        .filter(candidate -> ring.nodesFor(candidate, 3, id -> !id.equals(SELF)).contains(next))
+                        .findFirst()
+                        .orElseThrow();
+    }
+
     private static byte[] keyHeldByBoth(ConsistentHashRing<NodeId> ring) {
         return IntStream.range(0, 20_000)
                         .mapToObj(i -> ("wiring-" + i).getBytes(StandardCharsets.UTF_8))
@@ -248,7 +316,7 @@ class DhtDeparturePushTest {
                                    0L,
                                    0L,
                                    Set.of(),
-                                   drainNodes,
+                                   drainNodes.stream().collect(java.util.stream.Collectors.toMap(node -> node, node -> 0L)),
                                    Map.of(),
                                    Set.of(),
                                    true,

@@ -392,7 +392,7 @@ final class SpokesmanPingLoopImpl implements SpokesmanPingLoop {
                                        epoch.rabiaTerm(),
                                        epoch.localCounter(),
                                        Set.of(),
-                                       Set.of(),
+                                       Map.of(),
                                        Map.of(),
                                        Set.of(),
                                        false,

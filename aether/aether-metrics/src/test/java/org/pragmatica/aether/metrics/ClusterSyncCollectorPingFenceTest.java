@@ -45,7 +45,7 @@ class ClusterSyncCollectorPingFenceTest {
                                    term,
                                    counter,
                                    Set.of(),
-                                   Set.of(),
+                                   Map.of(),
                                    Map.of(),
                                    dispatched,
                                    true,

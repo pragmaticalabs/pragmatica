@@ -39,37 +39,37 @@ class LauncherTest {
         stub.toFile().setExecutable(true, false);
     }
 
-    @Test void launch_javaOptsUnset_keepsOnlyEnablePreviewBeforeClasspath() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, null))).containsExactly("--enable-preview");
+    @Test void launch_javaOptsUnset_addsNothingBeforeClasspath() throws Exception {
+        assertThat(beforeClasspath(run(javaHome, null))).isEmpty();
     }
 
     @Test void launch_javaOptsEmpty_addsNoArgument() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, ""))).containsExactly("--enable-preview");
+        assertThat(beforeClasspath(run(javaHome, ""))).isEmpty();
     }
 
     @Test void launch_javaOptsBlank_addsNoArgument() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, "  \t "))).containsExactly("--enable-preview");
+        assertThat(beforeClasspath(run(javaHome, "  \t "))).isEmpty();
     }
 
     @Test void launch_javaOptsWithSeveralOptions_passesEachBeforeClasspathInOrder() throws Exception {
         var argv = run(javaHome, "-Xmx512m -XX:+UseZGC\t-Dsample.key=value");
-        assertThat(beforeClasspath(argv)).containsExactly("--enable-preview", "-Xmx512m", "-XX:+UseZGC", "-Dsample.key=value");
+        assertThat(beforeClasspath(argv)).containsExactly("-Xmx512m", "-XX:+UseZGC", "-Dsample.key=value");
         assertThat(argv.get(argv.indexOf("-cp") + 2)).isEqualTo(MAIN);
     }
 
     @Test void launch_javaOptsWithPaddingAndRepeatedSpaces_dropsEmptyFields() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, "   -Xms64m    -Xmx128m  "))).containsExactly("--enable-preview", "-Xms64m", "-Xmx128m");
+        assertThat(beforeClasspath(run(javaHome, "   -Xms64m    -Xmx128m  "))).containsExactly("-Xms64m", "-Xmx128m");
     }
 
     @Test void launch_javaOptsWithGlobCharacters_staysLiteral() throws Exception {
         Files.createFile(directory.resolve("dist/bin/-Dsample.pattern=matched"));
         Files.createFile(directory.resolve("dist/bin/-Dsample.other=a.txt"));
         var argv = run(javaHome, "-Dsample.pattern=* -Dsample.other=?.txt");
-        assertThat(beforeClasspath(argv)).containsExactly("--enable-preview", "-Dsample.pattern=*", "-Dsample.other=?.txt");
+        assertThat(beforeClasspath(argv)).containsExactly("-Dsample.pattern=*", "-Dsample.other=?.txt");
     }
 
     @Test void launch_javaOptsWithQuotes_arePassedVerbatimNotParsed() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, "-Dsample.text=\"a b\""))).containsExactly("--enable-preview", "-Dsample.text=\"a", "b\"");
+        assertThat(beforeClasspath(run(javaHome, "-Dsample.text=\"a b\""))).containsExactly("-Dsample.text=\"a", "b\"");
     }
 
     @Test void launch_javaOptsAndArguments_keepsArgumentsIntactAfterApplicationDirectory() throws Exception {
@@ -92,10 +92,10 @@ class LauncherTest {
             .allSatisfy(line -> assertThat(line).containsPattern("= 67108864\\b"));
     }
 
-    @Test void windowsLauncher_javaOptsExpandedBetweenEnablePreviewAndClasspath() throws Exception {
+    @Test void windowsLauncher_javaOptsExpandedBeforeClasspath_andNoPreviewFlag() throws Exception {
         try (var input = Distribution.class.getResourceAsStream("/launchers/terra.cmd")) {
             var text = new String(java.util.Objects.requireNonNull(input, "Missing launcher template").readAllBytes(), StandardCharsets.UTF_8);
-            assertThat(text).contains("--enable-preview %JAVA_OPTS% -cp ");
+            assertThat(text).contains("\"%terra_java%\" %JAVA_OPTS% -cp ").doesNotContain("--enable-preview");
         }
     }
 
