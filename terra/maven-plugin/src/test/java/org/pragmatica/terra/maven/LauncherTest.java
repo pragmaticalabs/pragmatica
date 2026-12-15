@@ -78,7 +78,7 @@ class LauncherTest {
         var argv = run(javaHome, "-Xmx512m", "--check", "two words", "*", "");
         var afterMain = argv.subList(argv.indexOf(MAIN) + 1, argv.size());
         assertThat(afterMain.get(0)).endsWith("/application");
-        assertThat(afterMain.subList(1, afterMain.size())).containsExactly(COH, "--check", "two words", "*", "");
+        assertThat(afterMain.subList(1, afterMain.size())).containsExactly("--check", "two words", "*", "");
     }
 
     @Test void launch_classpathIsLibraryWildcardOfDistribution_independentOfJavaOpts() throws Exception {
