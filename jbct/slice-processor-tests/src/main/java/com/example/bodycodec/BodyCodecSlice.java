@@ -6,6 +6,7 @@ package com.example.bodycodec;
 import org.pragmatica.aether.slice.annotation.Slice;
 import org.pragmatica.lang.Promise;
 
+
 /// Fixture for the binary-body wire tests: its generated factory registers the slice-side codec for [Probe].
 @Slice
 public interface BodyCodecSlice {
