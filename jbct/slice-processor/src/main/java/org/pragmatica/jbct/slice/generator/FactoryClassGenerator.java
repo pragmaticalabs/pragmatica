@@ -44,6 +44,8 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
+import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.FieldKind;
 
 
 /// Generates factory class for slice instantiation.
@@ -2563,6 +2565,12 @@ public class FactoryClassGenerator {
                                   List<ComponentInfo> components,
                                   boolean hasUnknownSentinel,
                                   String tagName) {
+        List<BinaryBodyEmitter.Field> fields() {
+            return components.stream()
+                             .map(ComponentInfo::toField)
+                             .toList();
+        }
+
         static CodecTypeEntry record(String qualifiedName, String simpleName, List<ComponentInfo> components) {
             return new CodecTypeEntry(qualifiedName, simpleName, CodecTypeKind.RECORD, components, false, qualifiedName);
         }
@@ -2589,13 +2597,25 @@ public class FactoryClassGenerator {
         }
     }
 
+    private static final String CODEC_BODY_INDENT = "                            ";
+
     private enum CodecTypeKind {
         RECORD,
         ENUM,
         OPAQUE
     }
 
-    private record ComponentInfo(String name, String typeName) {}
+    /// A record component of a codec entry: its name, the source type a dispatched value is cast to, and how the shared
+    /// body emitter writes and reads it. `kind` follows from the qualified type, before the import tracker shortens it.
+    private record ComponentInfo(String name, String typeName, FieldKind kind) {
+        BinaryBodyEmitter.Field toField() {
+            return new BinaryBodyEmitter.Field(name, kind, null, typeName);
+        }
+    }
+
+    private ComponentInfo componentInfo(String name, String qualifiedTypeName, ImportTracker importTracker) {
+        return new ComponentInfo(name, importTracker.use(qualifiedTypeName), FieldKind.ofTypeName(qualifiedTypeName));
+    }
 
     /// Generate the codec() override for the adapter record.
     /// Returns a SliceCodec composed from TypeCodec entries for all user-defined types this slice transmits.
@@ -2680,72 +2700,52 @@ public class FactoryClassGenerator {
         out.println("                    " + importTracker.use("java.util.Set") + ".of(" + classLiterals + "));");
     }
 
+    /// Emit one `TypeCodec` entry. The lambdas are only the frame around the body statements, which come from
+    /// [BinaryBodyEmitter]: this factory has no writer or reader of its own (#3920), so a frame is read exactly as the
+    /// codec processor's standalone codecs read it, and a field tag that disagrees with the declared type is refused
+    /// with `TagMismatchException`.
     private void generateTypeCodecEntry(PrintWriter out, CodecTypeEntry entry, String comma) {
         // Fully-qualify type references: the codec() body lives inside the slice adapter record, which
         // implements the host slice interface. The host's nested Request/Response are inherited member
         // types that shadow single-type imports (JLS 6.5.5.2), so a simple name for an injected slice's
         // Request/Response would silently resolve to the host's types. FQN is always valid and avoids this.
         var name = entry.qualifiedName();
-        var fqn = entry.qualifiedName();
 
+        out.println("                    new SliceCodec.TypeCodec<" + name + ">(" + name + ".class,");
+        out.println("                        SliceCodec.deterministicTag(\"" + escapeJavaString(entry.tagName())
+                   + "\"),");
+        out.println("                        (codec, buf, val) -> {");
+        writeBodyStatements(out, entry);
+        out.println("                        },");
+        out.println("                        (codec, buf) -> {");
+        readBodyStatements(out, entry);
+        out.println("                        })" + comma);
+    }
+
+    private void writeBodyStatements(PrintWriter out, CodecTypeEntry entry) {
         switch (entry.kind()) {
-            case RECORD -> generateRecordTypeCodec(out, entry, comma);
-            case ENUM -> {
-                // #964: never the raw values()[readCompact(buf)] index. An ordinal past this node's
-                // values() array threw AIOOBE, both transport boundaries caught it, and the message was
-                // dropped silently and permanently. Which form is emitted depends on whether the
-                // application enum can represent a value it does not know — see declaresUnknownSentinel.
-                var reader = entry.hasUnknownSentinel()
-                             ? "(codec, buf) -> SliceCodec.readEnum(buf, " + name + ".values(), " + name + ".UNKNOWN)"
-                             : "(codec, buf) -> SliceCodec.readEnumOrFail(buf, " + name + ".values(), " + name + ".class)";
-
-                out.println("                    new SliceCodec.TypeCodec<" + name + ">(" + name + ".class,");
-                out.println("                        SliceCodec.deterministicTag(\"" + escapeJavaString(fqn) + "\"),");
-                out.println("                        (codec, buf, val) -> SliceCodec.writeCompact(buf, val.ordinal()),");
-                out.println("                        " + reader + ")" + comma);
-            }
-            case OPAQUE -> {
-                out.println("                    new SliceCodec.TypeCodec<" + name + ">(" + name + ".class,");
-                out.println("                        SliceCodec.deterministicTag(\"" + escapeJavaString(fqn) + "\"),");
-                out.println("                        (codec, buf, val) -> codec.write(buf, val),");
-                out.println("                        (codec, buf) -> (" + name + ") codec.read(buf))" + comma);
-            }
+            case RECORD -> BinaryBodyEmitter.writeRecordBody(out, CODEC_BODY_INDENT, "val", entry.fields());
+            case ENUM -> BinaryBodyEmitter.writeEnumBody(out, CODEC_BODY_INDENT, "val");
+            case OPAQUE -> BinaryBodyEmitter.writeDispatchedBody(out, CODEC_BODY_INDENT, "val");
         }
     }
 
-    private void generateRecordTypeCodec(PrintWriter out, CodecTypeEntry entry, String comma) {
-        // Fully-qualify the type reference (see generateTypeCodecEntry): a simple name here would be
-        // shadowed by the host slice's inherited nested Request/Response member types (JLS 6.5.5.2).
-        var name = entry.qualifiedName();
-        var tagName = entry.tagName();
-        var components = entry.components();
-
-        out.println("                    new SliceCodec.TypeCodec<" + name + ">(" + name + ".class,");
-        out.println("                        SliceCodec.deterministicTag(\"" + escapeJavaString(tagName) + "\"),");
-        // Writer lambda
-        out.print("                        (codec, buf, val) -> {");
-        if (components.size() == 1) {
-            out.println(" codec.write(buf, val." + components.getFirst().name() + "()); },");
-        } else {
-            out.println();
-            for (var comp : components) {
-                out.println("                            codec.write(buf, val." + comp.name() + "());");
-            }
-
-            out.println("                        },");
+    private void readBodyStatements(PrintWriter out, CodecTypeEntry entry) {
+        // #964: never the raw values()[readCompact(buf)] index. An ordinal past this node's values() array threw
+        // AIOOBE, both transport boundaries caught it, and the message was dropped silently and permanently. Which
+        // form is emitted depends on whether the application enum can represent a value it does not know, see
+        // declaresUnknownSentinel; the emitter takes that as `hasUnknownSentinel`.
+        switch (entry.kind()) {
+            case RECORD -> BinaryBodyEmitter.readRecordBody(out,
+                                                            CODEC_BODY_INDENT,
+                                                            entry.qualifiedName(),
+                                                            entry.fields());
+            case ENUM -> BinaryBodyEmitter.readEnumBody(out,
+                                                        CODEC_BODY_INDENT,
+                                                        entry.qualifiedName(),
+                                                        entry.hasUnknownSentinel());
+            case OPAQUE -> BinaryBodyEmitter.readDispatchedBody(out, CODEC_BODY_INDENT, entry.qualifiedName());
         }
-        // Reader lambda
-        out.println("                        (codec, buf) -> {");
-        for (var comp : components) {
-            out.println("                            var " + comp.name()
-                       + " = (" + comp.typeName()
-                       + ") codec.read(buf);");
-        }
-
-        var ctorArgs = components.stream().map(ComponentInfo::name).collect(Collectors.joining(", "));
-        // `new` is deliberate (CTO ruling on #3019, 2026-11-11): the invariant ran in the producing side's factory and this rebuilds a value from a trusted internal wire; decode-side re-validation needs a Result channel in the reader contract.
-        out.println("                            return new " + name + "(" + ctorArgs + ");");
-        out.println("                        })" + comma);
     }
 
     /// The two products of a codec sweep: the entries whose codecs this factory generates, and the
@@ -2880,8 +2880,9 @@ public class FactoryClassGenerator {
             if (seen.add(fqn)) {
                 var components = method.parameters()
                                        .stream()
-                                       .map(p -> new ComponentInfo(p.name(),
-                                                                   importTracker.use(getQualifiedTypeName(p.type()))))
+                                       .map(p -> componentInfo(p.name(),
+                                                               getQualifiedTypeName(p.type()),
+                                                               importTracker))
                                        .toList();
 
                 entries.add(CodecTypeEntry.record(fqn, requestRecordName, components));
@@ -2899,8 +2900,9 @@ public class FactoryClassGenerator {
             if (seen.add(wireFqn)) {
                 var components = method.wireParameters()
                                        .stream()
-                                       .map(p -> new ComponentInfo(p.name(),
-                                                                   importTracker.use(getQualifiedTypeName(p.type()))))
+                                       .map(p -> componentInfo(p.name(),
+                                                               getQualifiedTypeName(p.type()),
+                                                               importTracker))
                                        .toList();
 
                 entries.add(CodecTypeEntry.record(wireFqn, wireRecordName, components));
@@ -2978,8 +2980,9 @@ public class FactoryClassGenerator {
 
         var components = method.wireParams()
                                .stream()
-                               .map(p -> new ComponentInfo(p.name(),
-                                                           importTracker.use(p.type())))
+                               .map(p -> componentInfo(p.name(),
+                                                       p.type(),
+                                                       importTracker))
                                .toList();
 
         entries.add(CodecTypeEntry.recordTaggedAs(fqn,
@@ -3081,8 +3084,9 @@ public class FactoryClassGenerator {
         if (te.getKind() == ElementKind.RECORD) {
             var components = te.getRecordComponents()
                                .stream()
-                               .map(rc -> new ComponentInfo(rc.getSimpleName().toString(),
-                                                            importTracker.use(getQualifiedTypeName(rc.asType()))))
+                               .map(rc -> componentInfo(rc.getSimpleName().toString(),
+                                                        getQualifiedTypeName(rc.asType()),
+                                                        importTracker))
                                .toList();
 
             return CodecTypeEntry.record(qualifiedName, simpleName, components);

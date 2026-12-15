@@ -13,26 +13,18 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
+import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.Field;
+import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.FieldKind;
+
 
 /// Generates per-type codec source files and module registries for @Codec-annotated types.
 public class CodecClassGenerator {
+    private static final String BODY_INDENT = "        ";
+
     private final Filer filer;
     private final Elements elements;
     private final Types types;
-
-    private enum FieldKind {
-        BYTE,
-        SHORT,
-        CHAR,
-        INT,
-        LONG,
-        FLOAT,
-        DOUBLE,
-        BOOLEAN,
-        STRING,
-        CODEC_TYPE,
-        DISPATCHED
-    }
 
     private record ClassifiedField(RecordComponentElement component, FieldKind kind, String codecRef) {}
 
@@ -368,138 +360,49 @@ public class CodecClassGenerator {
         writer.println("        " + codecName + "::writeBody, " + codecName + "::readBody);");
     }
 
-    // --- Record codec generation with field-level inlining ---
+    // --- Record codec generation: the statements come from BinaryBodyEmitter (#3920), this wraps them in methods ---
     private static void writeRecordWriteBody(PrintWriter writer, String typeRef, List<ClassifiedField> fields) {
         writer.println("    static void writeBody(SliceCodec codec, ByteBuf buf, " + typeRef + " value) {");
-        for (var field : fields) {
-            var accessor = "value." + field.component().getSimpleName() + "()";
-
-            switch (field.kind()) {
-                case BYTE -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_BYTE);");
-                    writer.println("        buf.writeByte(" + accessor + ");");
-                }
-                case SHORT -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_SHORT);");
-                    writer.println("        buf.writeShort(" + accessor + ");");
-                }
-                case CHAR -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_CHAR);");
-                    writer.println("        buf.writeChar(" + accessor + ");");
-                }
-                case INT -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_INT);");
-                    writer.println("        buf.writeInt(" + accessor + ");");
-                }
-                case LONG -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_LONG);");
-                    writer.println("        buf.writeLong(" + accessor + ");");
-                }
-                case FLOAT -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_FLOAT);");
-                    writer.println("        buf.writeFloat(" + accessor + ");");
-                }
-                case DOUBLE -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_DOUBLE);");
-                    writer.println("        buf.writeDouble(" + accessor + ");");
-                }
-                case BOOLEAN -> writer.println("        buf.writeByte(" + accessor + " ? SliceCodec.TAG_TRUE : SliceCodec.TAG_FALSE);");
-                case STRING -> {
-                    writer.println("        buf.writeByte(SliceCodec.TAG_STRING);");
-                    writer.println("        SliceCodec.writeString(buf, " + accessor + ");");
-                }
-                case CODEC_TYPE -> {
-                    writer.println("        SliceCodec.writeCompact(buf, " + field.codecRef() + ".TAG);");
-                    writer.println("        " + field.codecRef() + ".writeBody(codec, buf, " + accessor + ");");
-                }
-                case DISPATCHED -> writer.println("        codec.write(buf, " + accessor + ");");
-            }
-        }
-
+        BinaryBodyEmitter.writeRecordBody(writer, BODY_INDENT, "value", emitterFields(fields));
         writer.println("    }");
     }
 
     private void writeRecordReadBody(PrintWriter writer, String typeRef, List<ClassifiedField> fields) {
         writer.println("    static " + typeRef + " readBody(SliceCodec codec, ByteBuf buf) {");
-        for (var field : fields) {
-            var name = field.component().getSimpleName().toString();
-            var subject = typeRef + "." + name;
-
-            switch (field.kind()) {
-                case BYTE -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_BYTE, \"" + subject + "\");");
-                    writer.println("        var " + name + " = buf.readByte();");
-                }
-                case SHORT -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_SHORT, \"" + subject + "\");");
-                    writer.println("        var " + name + " = buf.readShort();");
-                }
-                case CHAR -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_CHAR, \"" + subject + "\");");
-                    writer.println("        var " + name + " = buf.readChar();");
-                }
-                case INT -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_INT, \"" + subject + "\");");
-                    writer.println("        var " + name + " = buf.readInt();");
-                }
-                case LONG -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_LONG, \"" + subject + "\");");
-                    writer.println("        var " + name + " = buf.readLong();");
-                }
-                case FLOAT -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_FLOAT, \"" + subject + "\");");
-                    writer.println("        var " + name + " = buf.readFloat();");
-                }
-                case DOUBLE -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_DOUBLE, \"" + subject + "\");");
-                    writer.println("        var " + name + " = buf.readDouble();");
-                }
-                case BOOLEAN -> writer.println("        var " + name + " = buf.readByte() == SliceCodec.TAG_TRUE;");
-                case STRING -> {
-                    writer.println("        SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, \"" + subject + "\");");
-                    writer.println("        var " + name + " = SliceCodec.readString(buf);");
-                }
-                case CODEC_TYPE -> {
-                    writer.println("        SliceCodec.expectCompactTag(buf, " + field.codecRef() + ".TAG, \"" + subject + "\");");
-                    writer.println("        var " + name + " = " + field.codecRef() + ".readBody(codec, buf);");
-                }
-                case DISPATCHED -> {
-                    var typeName = erasedTypeName(field.component());
-
-                    writer.println("        var " + name + " = (" + typeName + ") codec.read(buf);");
-                }
-            }
-        }
-
-        writer.print("        return new " + typeRef + "(");
-        for (int i = 0; i < fields.size(); i++) {
-            if (i > 0) {
-                writer.print(", ");
-            }
-
-            writer.print(fields.get(i).component().getSimpleName());
-        }
-
-        writer.println(");");
+        BinaryBodyEmitter.readRecordBody(writer, BODY_INDENT, typeRef, emitterFields(fields));
         writer.println("    }");
+    }
+
+    private List<Field> emitterFields(List<ClassifiedField> fields) {
+        return fields.stream()
+                     .map(this::emitterField)
+                     .toList();
+    }
+
+    private Field emitterField(ClassifiedField field) {
+        var castType = field.kind() == FieldKind.DISPATCHED
+                       ? erasedTypeName(field.component())
+                       : null;
+
+        return new Field(field.component().getSimpleName().toString(),
+                         field.kind(),
+                         field.codecRef(),
+                         castType);
     }
 
     // --- Enum codec generation ---
     private static void writeEnumWriteBody(PrintWriter writer, String typeRef) {
         writer.println("    static void writeBody(SliceCodec codec, ByteBuf buf, " + typeRef + " value) {");
-        writer.println("        SliceCodec.writeCompact(buf, value.ordinal());");
+        BinaryBodyEmitter.writeEnumBody(writer, BODY_INDENT, "value");
         writer.println("    }");
     }
 
-    /// Emits the bounds-checked read, never the raw `values()[readCompact(buf)]` index (#964).
-    ///
-    /// The sentinel argument is `UNKNOWN`, and `CodecProcessor.validateEnumSentinel` has already
-    /// refused to reach here for an enum that does not declare it as its LAST constant — so this
-    /// reference always compiles, and the wire contract "an ordinal I do not know decodes to UNKNOWN"
-    /// holds for every framework `@Codec` enum without exception.
+    /// Reads with the `UNKNOWN` sentinel: `CodecProcessor.validateEnumSentinel` has already refused to reach here for
+    /// an enum that does not declare it as its LAST constant (#964), so the reference always compiles and the wire
+    /// contract "an ordinal I do not know decodes to UNKNOWN" holds for every framework `@Codec` enum.
     private static void writeEnumReadBody(PrintWriter writer, String typeRef) {
         writer.println("    static " + typeRef + " readBody(SliceCodec codec, ByteBuf buf) {");
-        writer.println("        return SliceCodec.readEnum(buf, " + typeRef + ".values(), " + typeRef + ".UNKNOWN);");
+        BinaryBodyEmitter.readEnumBody(writer, BODY_INDENT, typeRef, true);
         writer.println("    }");
     }
 
