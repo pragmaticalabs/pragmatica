@@ -114,18 +114,21 @@ public interface DurableEntity<K, S, C extends Mutator<S>> {
     /// the key's committed partition owner after a no-op round and a post-round epoch fence check
     /// (#345 item 1e-b); a non-owner refuses with [EntityError.NotCurrentOwner].
     ///
-    /// This default serves BOTH consistencies with the local read [#get]. It is correct only for an
-    /// implementation with a single owner and no replication, where the local read already reflects every
-    /// acknowledged write. The shipped fenced-log implementation overrides it to run the owner-side pipeline
-    /// above, refusing with [EntityError.OwnershipNotYetCommitted] when no ownership record is committed
-    /// for the arc.
+    /// This default serves [ReadConsistency#BOUNDED_STALE] with the local read [#get] and REFUSES
+    /// [ReadConsistency#LINEARIZABLE] with [EntityError.LinearizableUnavailable] (#3924): an implementor that
+    /// does not override it has no owner proof, so it never answers a linearizable read from its local copy.
+    /// The shipped fenced-log implementation overrides it to run the owner-side pipeline above, refusing with
+    /// [EntityError.OwnershipNotYetCommitted] when no ownership record is committed for the arc.
     ///
     /// @param key         entity key
     /// @param consistency requested read consistency
     ///
     /// @return the current state if present, otherwise empty
     default Promise<Option<S>> get(K key, ReadConsistency consistency) {
-        return get(key);
+        return switch (consistency) {
+            case BOUNDED_STALE -> get(key);
+            case LINEARIZABLE -> new EntityError.LinearizableUnavailable(String.valueOf(key)).promise();
+        };
     }
 
     /// Apply a pure `mutator` to the current state for `key`, committing the result.
