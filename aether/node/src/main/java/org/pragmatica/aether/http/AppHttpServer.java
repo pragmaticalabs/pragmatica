@@ -547,8 +547,11 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                           ? startH3Server()
                                                           : Promise.success(unit()))
                            : startH3Server();
-
-        return startPromise.onSuccess(_ -> onStartCompleted());
+        // #3991: a MAP stage, not an `onSuccess` observer: an observer runs concurrently with whoever awaits this promise, so a caller
+        // registering a route the moment start() resolved raced the start's own first route-table publish and could see it install a
+        // snapshot already holding that route. As a stage, "start() resolved" implies "the first route-table publish has happened"
+        // (the same pattern as AetherNode's #644 stage).
+        return startPromise.map(_ -> onStartCompleted());
     }
 
     @Contract
@@ -564,8 +567,10 @@ class AppHttpServerAdapter implements AppHttpServer {
         }
     }
 
-    private void onStartCompleted() {
+    private Unit onStartCompleted() {
         publishRouteTable();
+
+        return unit();
     }
 
     private Promise<Unit> startH1Server() {

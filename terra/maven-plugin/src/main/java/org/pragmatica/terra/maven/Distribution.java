@@ -200,7 +200,6 @@ final class Distribution {
         var log = directory.getParent().resolve(directory.getFileName() + "-check.log");
         var process = new ProcessBuilder(java.toString(),
                                          "-XX:+UseCompactObjectHeaders",
-                                         "--enable-preview",
                                          "-cp",
                                          directory.resolve("lib/*").toString(),
                                          "org.pragmatica.terra.launcher.TerraMain",

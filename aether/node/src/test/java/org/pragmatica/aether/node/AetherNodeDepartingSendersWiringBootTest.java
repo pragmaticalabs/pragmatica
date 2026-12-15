@@ -135,7 +135,7 @@ class AetherNodeDepartingSendersWiringBootTest {
 
     /// The leader's heartbeat naming `drainer` in the global drain set — and not this node.
     private ClusterSyncPing drainPingNaming(NodeId drainer) {
-        return new ClusterSyncPing(node.self(), Map.of(), 1L, 0L, 0L, 0L, Set.of(), Set.of(drainer), Map.of(), Set.of(), true, true);
+        return new ClusterSyncPing(node.self(), Map.of(), 1L, 0L, 0L, 0L, Set.of(), Map.of(drainer, 0L), Map.of(), Set.of(), true, true);
     }
 
     private static AetherNodeConfig minimalConfig(Path storageRoot) {

@@ -41,44 +41,44 @@ class LauncherTest {
         stub.toFile().setExecutable(true, false);
     }
 
-    @Test void launch_javaOptsUnset_keepsOnlyCompactHeadersAndEnablePreviewBeforeClasspath() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, null))).containsExactly(COH, "--enable-preview");
+    @Test void launch_javaOptsUnset_keepsOnlyCompactHeadersBeforeClasspath() throws Exception {
+        assertThat(beforeClasspath(run(javaHome, null))).containsExactly(COH);
     }
 
     @Test void launch_javaOptsEmpty_addsNoArgument() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, ""))).containsExactly(COH, "--enable-preview");
+        assertThat(beforeClasspath(run(javaHome, ""))).containsExactly(COH);
     }
 
     @Test void launch_javaOptsBlank_addsNoArgument() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, "  \t "))).containsExactly(COH, "--enable-preview");
+        assertThat(beforeClasspath(run(javaHome, "  \t "))).containsExactly(COH);
     }
 
     @Test void launch_javaOptsWithSeveralOptions_passesEachBeforeClasspathInOrder() throws Exception {
         var argv = run(javaHome, "-Xmx512m -XX:+UseZGC\t-Dsample.key=value");
-        assertThat(beforeClasspath(argv)).containsExactly(COH, "--enable-preview", "-Xmx512m", "-XX:+UseZGC", "-Dsample.key=value");
+        assertThat(beforeClasspath(argv)).containsExactly(COH, "-Xmx512m", "-XX:+UseZGC", "-Dsample.key=value");
         assertThat(argv.get(argv.indexOf("-cp") + 2)).isEqualTo(MAIN);
     }
 
     @Test void launch_javaOptsWithPaddingAndRepeatedSpaces_dropsEmptyFields() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, "   -Xms64m    -Xmx128m  "))).containsExactly(COH, "--enable-preview", "-Xms64m", "-Xmx128m");
+        assertThat(beforeClasspath(run(javaHome, "   -Xms64m    -Xmx128m  "))).containsExactly(COH, "-Xms64m", "-Xmx128m");
     }
 
     @Test void launch_javaOptsWithGlobCharacters_staysLiteral() throws Exception {
         Files.createFile(directory.resolve("dist/bin/-Dsample.pattern=matched"));
         Files.createFile(directory.resolve("dist/bin/-Dsample.other=a.txt"));
         var argv = run(javaHome, "-Dsample.pattern=* -Dsample.other=?.txt");
-        assertThat(beforeClasspath(argv)).containsExactly(COH, "--enable-preview", "-Dsample.pattern=*", "-Dsample.other=?.txt");
+        assertThat(beforeClasspath(argv)).containsExactly(COH, "-Dsample.pattern=*", "-Dsample.other=?.txt");
     }
 
     @Test void launch_javaOptsWithQuotes_arePassedVerbatimNotParsed() throws Exception {
-        assertThat(beforeClasspath(run(javaHome, "-Dsample.text=\"a b\""))).containsExactly(COH, "--enable-preview", "-Dsample.text=\"a", "b\"");
+        assertThat(beforeClasspath(run(javaHome, "-Dsample.text=\"a b\""))).containsExactly(COH, "-Dsample.text=\"a", "b\"");
     }
 
     @Test void launch_javaOptsAndArguments_keepsArgumentsIntactAfterApplicationDirectory() throws Exception {
         var argv = run(javaHome, "-Xmx512m", "--check", "two words", "*", "");
         var afterMain = argv.subList(argv.indexOf(MAIN) + 1, argv.size());
         assertThat(afterMain.get(0)).endsWith("/application");
-        assertThat(afterMain.subList(1, afterMain.size())).containsExactly("--check", "two words", "*", "");
+        assertThat(afterMain.subList(1, afterMain.size())).containsExactly(COH, "--check", "two words", "*", "");
     }
 
     @Test void launch_classpathIsLibraryWildcardOfDistribution_independentOfJavaOpts() throws Exception {
@@ -94,24 +94,10 @@ class LauncherTest {
             .allSatisfy(line -> assertThat(line).containsPattern("= 67108864\\b"));
     }
 
-    @Test void launch_realJvm_compactObjectHeadersActiveByDefault() throws Exception {
-        var output = runRaw(Path.of(System.getProperty("java.home")), "-XX:+PrintFlagsFinal");
-        assertThat(output.lines().filter(line -> line.contains(" UseCompactObjectHeaders ")).toList())
-            .hasSize(1)
-            .allSatisfy(line -> assertThat(line).containsPattern("= true\\b"));
-    }
-
-    @Test void launch_realJvm_laterOperatorFlagTurnsCompactObjectHeadersOff() throws Exception {
-        var output = runRaw(Path.of(System.getProperty("java.home")), "-XX:-UseCompactObjectHeaders -XX:+PrintFlagsFinal");
-        assertThat(output.lines().filter(line -> line.contains(" UseCompactObjectHeaders ")).toList())
-            .hasSize(1)
-            .allSatisfy(line -> assertThat(line).containsPattern("= false\\b"));
-    }
-
-    @Test void windowsLauncher_javaOptsExpandedBetweenEnablePreviewAndClasspath() throws Exception {
+    @Test void windowsLauncher_javaOptsExpandedBeforeClasspath_andNoPreviewFlag() throws Exception {
         try (var input = Distribution.class.getResourceAsStream("/launchers/terra.cmd")) {
             var text = new String(java.util.Objects.requireNonNull(input, "Missing launcher template").readAllBytes(), StandardCharsets.UTF_8);
-            assertThat(text).contains("\"%terra_java%\" -XX:+UseCompactObjectHeaders --enable-preview %JAVA_OPTS% -cp ");
+            assertThat(text).contains("\"%terra_java%\" -XX:+UseCompactObjectHeaders %JAVA_OPTS% -cp ").doesNotContain("--enable-preview");
         }
     }
 

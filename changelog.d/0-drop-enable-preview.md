@@ -1,0 +1,2 @@
+### Changed (2026-12-13 — `--enable-preview` dropped: no Java preview feature or API is used)
+- **`--enable-preview` is no longer passed anywhere**: not to javac or surefire in `jbct/` (poms and the slice-processor test compilations), and not to the JVM by `bin/terra`, `bin/terra.cmd`, the `terra:distribution` `--check` launch or the conduit acceptance script. The code uses only final APIs (Class-File API JEP 484, ScopedValue JEP 506, FFM JEP 454). `JAVA_OPTS` now sits directly before `-cp`. [verified: full build, see PR]

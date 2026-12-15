@@ -36,9 +36,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -54,7 +56,10 @@ final class RepairCluster {
     private static final SliceCodec CODEC = codec();
 
     final Map<NodeId, Member> members = new LinkedHashMap<>();
-    final List<Map.Entry<NodeId, ProtocolMessage>> sent = new CopyOnWriteArrayList<>();
+    /// Every message ever delivered, in order. Not a copy-on-write list: one run sends hundreds of thousands (every
+    /// partition's digest, per peer, per round), and copying the whole list on each `add` allocated ~240 GB of
+    /// humongous arrays in one test class and kept a 1 GiB fork heap full of garbage (#3982).
+    final Queue<Map.Entry<NodeId, ProtocolMessage>> sent = new ConcurrentLinkedQueue<>();
     /// Encoded size of every repair message carrying entries: page answers and pushes.
     final List<Integer> repairMessageBytes = new CopyOnWriteArrayList<>();
     final Set<NodeId> legacyNodes = ConcurrentHashMap.newKeySet();

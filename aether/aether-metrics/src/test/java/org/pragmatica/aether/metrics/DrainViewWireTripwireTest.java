@@ -40,7 +40,7 @@ class DrainViewWireTripwireTest {
     @Test
     void theReflection_findsKnownMembers() {
         assertThat(componentNames()).contains("sender", "carriesAuthority");
-        assertThat(methodNames(ClusterSyncScheduler.class)).contains("setDrainTargets");
+        assertThat(methodNames(ClusterSyncScheduler.class)).contains("setDrainPins");
         assertThat(methodNames(ClusterSyncCollector.class)).contains("setDrainSetObserver");
     }
 
