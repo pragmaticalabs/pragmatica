@@ -2024,9 +2024,10 @@ read-linearization = "no-op-round"   # "no-op-round" (default) | "lease"
   and rejecting with typed `EntityError` causes. A read reaching a non-owner is rejected
   `EntityError.NotCurrentOwner` (owner-forwarding an entity read cross-node needs transport
   that does not exist yet — a follow-up); a deposed owner is rejected
-  `EntityError.StaleEpochRead`; and the un-wired in-memory cut (production cluster wiring is
-  #277) degrades a LINEARIZABLE read to the local read, which on a single owner already reflects every
-  acknowledged write.
+  `EntityError.StaleEpochRead`; an arc with no committed owner (a cold start before the leader-only
+  reconcile mints its record) and an un-wired entity both REFUSE a LINEARIZABLE read — the former with
+  the transient `EntityError.OwnershipNotYetCommitted`, the latter with `EntityError.LinearizableUnavailable`
+  (#3924: no owner proof, never a quiet local read).
 - **`lease`** — **FUTURE (rejected at config parse until validated).** The owner serves LINEARIZABLE
   reads locally while holding a time-bounded ownership lease. Near-BOUNDED_STALE cost when healthy;
   **correctness depends on bounded clock skew** — the lease TTL must dominate `max_clock_skew`, the

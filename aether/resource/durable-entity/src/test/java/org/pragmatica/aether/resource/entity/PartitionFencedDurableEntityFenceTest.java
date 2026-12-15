@@ -453,6 +453,7 @@ class PartitionFencedDurableEntityFenceTest {
     private static void assertOwnershipNotYetCommitted(Cause cause) {
         assertThat(cause.stream()).hasAtLeastOneElementOfType(EntityError.OwnershipNotYetCommitted.class);
         assertThat(cause.isTransient()).isTrue();
+        assertThat(cause.message()).contains("ownership not yet established").doesNotContain("write");
     }
 
     private static void assertNotCurrentOwner(Cause cause) {
