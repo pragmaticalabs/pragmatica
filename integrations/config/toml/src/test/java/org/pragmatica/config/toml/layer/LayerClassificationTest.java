@@ -189,6 +189,15 @@ class LayerClassificationTest {
     }
 
     @Test
+    void misspelledSubSection_refuses_listingTheSectionsAcceptedUnderTheSameRoot() {
+        assertThat(refusal("""
+            [cloud.credntials]
+            api_token = "x"
+            """)).contains("[cloud.credntials]: did you mean [cloud.credentials]")
+                 .contains("(accepted under [cloud]: [cloud.compute], [cloud.credentials])");
+    }
+
+    @Test
     void unknownKeyInRegisteredSection_refuses() {
         assertThat(refusal("""
             [timeouts]
