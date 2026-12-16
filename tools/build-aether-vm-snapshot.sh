@@ -243,16 +243,14 @@ fi
 
 # ---------------------------------------------------------------------------
 # Resolve container image / jar URL defaults
-# Mirrors UserDataTemplate.deriveJarTag and the default container image in
+# Mirrors NodeUserDataRenderer.deriveJarTag and the default container image in
 # UserDataTemplate.render — keep these consistent.
 # ---------------------------------------------------------------------------
+# #2093: the tag release.yml publishes for a version is v<version> (a release, an rc included) or
+# v<version>-candidate (a candidate, whose version string already ends in -candidate): never append a suffix.
+# JarTagDerivationTest runs this function and NodeUserDataRenderer.deriveJarTag over one fixture list.
 derive_jar_tag() {
-    local v="$1"
-    if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        printf 'v%s\n' "$v"
-    else
-        printf 'v%s-candidate\n' "$v"
-    fi
+    printf 'v%s\n' "$1"
 }
 
 resolve_jar_url() {
