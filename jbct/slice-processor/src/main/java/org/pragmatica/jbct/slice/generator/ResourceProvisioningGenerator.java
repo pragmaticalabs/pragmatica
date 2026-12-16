@@ -7,22 +7,25 @@ import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
-import javax.lang.model.type.TypeMirror;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.IntStream;
 
-import org.pragmatica.jbct.slice.generator.source.ImportTracker;
+import org.pragmatica.jbct.slice.generator.source.Code;
+import org.pragmatica.jbct.slice.generator.source.SourceWriter;
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.AnnotatedComponent;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.ResolvedTopicConstant;
 import org.pragmatica.jbct.slice.model.ResourceQualifierModel;
 import org.pragmatica.lang.Option;
 
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.camelToSnakeCase;
 
@@ -31,6 +34,49 @@ import static org.pragmatica.jbct.slice.generator.NamingHelpers.camelToSnakeCase
 /// resources, stream and topic publishers, and typed config sections, plus the resource parameters of plain-interface
 /// dependencies.
 final class ResourceProvisioningGenerator {
+    /// Rendered fully qualified in a config expression (`Code`'s `$Q`), so it needs no import and cannot collide with
+    /// a user `Option`.
+    private static final TypeRef OPTION = TypeRef.of("org.pragmatica.lang.Option");
+    private static final TypeRef RESULT = TypeRef.of("org.pragmatica.lang.Result");
+    private static final TypeRef TYPED_PUBLISHER = TypeRef.of("org.pragmatica.aether.slice.topic.TypedPublisher");
+    private static final TypeRef STRING = TypeRef.of("java.lang.String");
+    private static final TypeRef STRING_LIST = TypeRef.of("java.util.List<java.lang.String>");
+
+    /// ConfigFacade require* method per primitive/boxed type.
+    private static final Map<TypeRef, String> REQUIRED_PRIMITIVE_METHODS = Map.of(STRING,
+                                                                                  "requireString",
+                                                                                  TypeRef.of("int"),
+                                                                                  "requireInt",
+                                                                                  TypeRef.of("java.lang.Integer"),
+                                                                                  "requireInt",
+                                                                                  TypeRef.of("long"),
+                                                                                  "requireLong",
+                                                                                  TypeRef.of("java.lang.Long"),
+                                                                                  "requireLong",
+                                                                                  TypeRef.of("double"),
+                                                                                  "requireDouble",
+                                                                                  TypeRef.of("java.lang.Double"),
+                                                                                  "requireDouble",
+                                                                                  TypeRef.of("boolean"),
+                                                                                  "requireBoolean",
+                                                                                  TypeRef.of("java.lang.Boolean"),
+                                                                                  "requireBoolean");
+
+    /// ConfigFacade get* method per optional primitive type.
+    private static final Map<TypeRef, String> OPTIONAL_PRIMITIVE_METHODS = Map.of(STRING,
+                                                                                  "getString",
+                                                                                  TypeRef.of("java.lang.Integer"),
+                                                                                  "getInt",
+                                                                                  TypeRef.of("java.lang.Long"),
+                                                                                  "getLong",
+                                                                                  TypeRef.of("java.lang.Double"),
+                                                                                  "getDouble",
+                                                                                  TypeRef.of("java.lang.Boolean"),
+                                                                                  "getBoolean");
+
+    private static final Code UNKNOWN_RESOURCE = Code.literal("ctx.resources().provide(Object.class, \"unknown\")");
+    private static final Code BARE_PROVISIONING_CONTEXT = Code.literal("ProvisioningContext.provisioningContext()");
+
     private final GeneratorContext context;
     private final ProcessingEnvironment processingEnv;
     private final Elements elements;
@@ -45,12 +91,14 @@ final class ResourceProvisioningGenerator {
 
     /// Analyze a plain interface's factory method for @ResourceQualifier-annotated parameters.
     List<PlainInterfaceFactoryParam> analyzePlainInterfaceResourceParams(DependencyModel dep) {
-        var typeElement = elements.getTypeElement(dep.interfaceQualifiedName());
+        return TypeRef.of(dep.interfaceQualifiedName())
+                      .declaration(elements)
+                      .map(typeElement -> plainInterfaceResourceParams(dep, typeElement))
+                      .or(List.of());
+    }
 
-        if (typeElement == null) {
-            return List.of();
-        }
-
+    private List<PlainInterfaceFactoryParam> plainInterfaceResourceParams(DependencyModel dep,
+                                                                          TypeElement typeElement) {
         var factoryMethodName = lowercaseFirst(dep.interfaceSimpleName());
 
         for (var enclosed : typeElement.getEnclosedElements()) {
@@ -84,26 +132,24 @@ final class ResourceProvisioningGenerator {
     /// Publisher and stream resources require ProvisioningContext for runtime extensions.
     /// When the resource type differs from the parameter type (e.g., @PgSql persistence interfaces),
     /// wraps the connector in a factory call: InterfaceFactory.interface(connector).
-    String generateResourceProvideCall(DependencyModel resource,
-                                       ImportTracker importTracker,
-                                       Map<String, ResolvedTopicConstant> publisherBindings) {
+    Code generateResourceProvideCall(SourceWriter out,
+                                     DependencyModel resource,
+                                     Map<String, ResolvedTopicConstant> publisherBindings) {
         return resource.resourceQualifier()
                        .map(qualifier -> qualifier.isConfigurationSection()
-                                         ? generateConfigSectionCall(resource, qualifier, importTracker)
-                                         : generateStandardProvideCall(resource,
-                                                                       qualifier,
-                                                                       importTracker,
-                                                                       publisherBindings))
-                       .or("ctx.resources().provide(Object.class, \"unknown\")");
+                                         ? generateConfigSectionCall(out, resource, qualifier)
+                                         : generateStandardProvideCall(out, resource, qualifier, publisherBindings))
+                       .or(UNKNOWN_RESOURCE);
     }
 
-    private String generateStandardProvideCall(DependencyModel resource,
-                                               ResourceQualifierModel qualifier,
-                                               ImportTracker importTracker,
-                                               Map<String, ResolvedTopicConstant> publisherBindings) {
-        var qualifiedTypeName = qualifier.resourceType().toString();
-        var typeName = importTracker.use(qualifiedTypeName);
-        var configSection = escapeJavaString(qualifier.configSection());
+    private Code generateStandardProvideCall(SourceWriter out,
+                                             DependencyModel resource,
+                                             ResourceQualifierModel qualifier,
+                                             Map<String, ResolvedTopicConstant> publisherBindings) {
+        var resourceType = TypeRef.of(qualifier.resourceType());
+        var configSection = qualifier.configSection();
+
+        out.register(resourceType);
         // The else-arm's two-argument call still reaches the context overload at runtime:
         // `SliceLoadingContext.CompositeAwareResourceProvider` promotes it whenever a slice-composite is
         // present, and `CodecAwareResourceProvider` then injects the slice codec as Serializer/Deserializer
@@ -116,26 +162,28 @@ final class ResourceProvisioningGenerator {
         // the code, not exercised: no test stands up a composite-absent node. The promotion itself IS
         // exercised — the 2026-08-10 forge run's entity could not have written without it.)
         var provideCall = resource.isPublisher() || resource.isStreamResource()
-                          ? "ctx.resources().provide(" + typeName
-                           + ".class, \"" + configSection
-                           + "\", " + streamProvisioningContext(resource, importTracker)
-                           + ")"
-                          : "ctx.resources().provide(" + typeName + ".class, \"" + configSection + "\")";
+                          ? Code.of("ctx.resources().provide($T.class, $S, $C)",
+                                    resourceType,
+                                    configSection,
+                                    streamProvisioningContext(out, resource))
+                          : Code.of("ctx.resources().provide($T.class, $S)",
+                                    resourceType,
+                                    configSection);
         // Typed-topic publisher: wrap the provisioned Publisher in a TypedPublisher bound to the
         // single-source Topic<T> constant named by @ResourceQualifier(config = "<CONSTANT>") (#396),
         // and provision by the topic NAME resolved from that constant.
         if (resource.isPublisher()) {
             return Option.option(publisherBindings.get(qualifier.configSection()))
-                         .map(constant -> typedPublisherProvideCall(typeName, constant, importTracker))
+                         .map(constant -> typedPublisherProvideCall(resourceType, constant))
                          .or(provideCall);
         }
         // If resource type differs from parameter type, wrap in factory call
         // e.g., @PgSql AnalyticsPersistence -> provide PgSqlConnector, wrap via factory
-        if (!qualifiedTypeName.equals(resource.interfaceQualifiedName())) {
-            var factoryClass = importTracker.use(resource.interfaceQualifiedName() + "Factory");
+        if (!resourceType.isSameAs(resource.interfaceQualifiedName())) {
+            var factoryClass = TypeRef.of(resource.interfaceQualifiedName() + "Factory");
             var factoryMethod = lowercaseFirst(resource.interfaceSimpleName());
 
-            return provideCall + ".map(" + factoryClass + "::" + factoryMethod + ")";
+            return Code.of("$C.map($T::$L)", provideCall, factoryClass, factoryMethod);
         }
 
         return provideCall;
@@ -148,21 +196,25 @@ final class ResourceProvisioningGenerator {
     /// `PartitionedStreamAccess` fall back to round-robin and every multi-partition stream loses
     /// per-key ordering. Resources with no partition key (all topic publishers, and stream event
     /// types that declare none) keep the bare context.
-    private String streamProvisioningContext(DependencyModel resource, ImportTracker importTracker) {
+    private Code streamProvisioningContext(SourceWriter out, DependencyModel resource) {
         return resource.partitionKey()
-                       .map(component -> partitionKeyContext(component, importTracker))
-                       .or("ProvisioningContext.provisioningContext()");
+                       .map(component -> partitionKeyContext(out, component))
+                       .or(BARE_PROVISIONING_CONTEXT);
     }
 
-    private String partitionKeyContext(AnnotatedComponent component, ImportTracker importTracker) {
-        var keyType = importTracker.use(component.boxedComponentTypeName());
-        var eventType = importTracker.use(component.ownerQualifiedName());
+    private Code partitionKeyContext(SourceWriter out, AnnotatedComponent component) {
+        var keyType = TypeRef.of(component.boxedComponentTypeName());
+        var eventType = TypeRef.of(component.ownerQualifiedName());
+        // Registered here, not only where rendered: a typed-topic publisher discards this context but its
+        // generated file has always imported the key and event types.
+        out.register(keyType);
+        out.register(eventType);
 
-        return "ProvisioningContext.provisioningContext()"
-             + ".withKeyExtractor((Fn1<" + keyType
-             + ", " + eventType
-             + ">) " + component.methodReference(eventType)
-             + ")";
+        return Code.of("ProvisioningContext.provisioningContext().withKeyExtractor((Fn1<$T, $T>) $T::$L)",
+                       keyType,
+                       eventType,
+                       eventType,
+                       component.componentName());
     }
 
     /// Provisioning call for a typed-topic publisher: provisions by the topic NAME resolved from the
@@ -170,30 +222,28 @@ final class ResourceProvisioningGenerator {
     /// hand-written resources.toml `topic_name`) and wraps the provisioned `Publisher` in a
     /// `TypedPublisher` bound to that constant. Falls back to the constant identifier only for a
     /// cross-module constant whose name literal could not be read from source.
-    private String typedPublisherProvideCall(String typeName,
-                                             ResolvedTopicConstant constant,
-                                             ImportTracker importTracker) {
+    private Code typedPublisherProvideCall(TypeRef resourceType, ResolvedTopicConstant constant) {
+        var holder = TypeRef.of(constant.holderQualifiedName());
+
         if (context.terraTarget()) {
-            return "ctx.publisher(" + importTracker.use(constant.holderQualifiedName())
-                 + "." + constant.fieldName()
-                 + ")";
+            return Code.of("ctx.publisher($T.$L)", holder, constant.fieldName());
         }
 
-        var section = escapeJavaString(constant.topicName().or(constant.configIdentifier()));
-        var provideCall = "ctx.resources().provide(" + typeName
-                        + ".class, \"" + section
-                        + "\", ProvisioningContext.provisioningContext())";
+        var section = constant.topicName().or(constant.configIdentifier());
 
-        return provideCall + typedPublisherWrap(constant, importTracker);
+        return Code.of("ctx.resources().provide($T.class, $S, ProvisioningContext.provisioningContext())$C",
+                       resourceType,
+                       section,
+                       typedPublisherWrap(holder, constant));
     }
 
     /// The `.map(...)` fragment that wraps a provisioned `Publisher` in a `TypedPublisher` bound to
     /// its single-source `Topic<T>` constant.
-    private static String typedPublisherWrap(ResolvedTopicConstant constant, ImportTracker importTracker) {
-        var typedPublisher = importTracker.use("org.pragmatica.aether.slice.topic.TypedPublisher");
-        var constantReference = importTracker.use(constant.holderQualifiedName()) + "." + constant.fieldName();
-
-        return ".map(pub -> " + typedPublisher + ".typedPublisher(" + constantReference + ", pub))";
+    private static Code typedPublisherWrap(TypeRef holder, ResolvedTopicConstant constant) {
+        return Code.of(".map(pub -> $T.typedPublisher($T.$L, pub))",
+                       TYPED_PUBLISHER,
+                       holder,
+                       constant.fieldName());
     }
 
     /// Generate config section parsing code for ConfigurationSection resources.
@@ -209,70 +259,78 @@ final class ResourceProvisioningGenerator {
     ///   - Collections: List<String> → requireStringList
     ///   - Value objects: any type with a JBCT factory `typeName(String) → Result<T>` → requireString + flatMap
     ///   - Optional value objects: Option<T> where T has a factory → getString + map with unwrap
-    private String generateConfigSectionCall(DependencyModel resource,
-                                             ResourceQualifierModel qualifier,
-                                             ImportTracker importTracker) {
-        var configSection = escapeJavaString(qualifier.configSection());
-        var configTypeName = importTracker.use(resource.interfaceQualifiedName());
-        var factoryParams = analyzeConfigRecordFactory(resource, importTracker);
-
+    private Code generateConfigSectionCall(SourceWriter out,
+                                           DependencyModel resource,
+                                           ResourceQualifierModel qualifier) {
+        var configType = TypeRef.of(resource.interfaceQualifiedName());
+        var factoryParams = analyzeConfigRecordFactory(resource);
+        // Registration order the generated file has always had: the config type, the value-object types in
+        // parameter order, then Result.
+        out.register(configType);
+        factoryParams.forEach(param -> param.valueObject()
+                                            .onPresent(vo -> out.register(vo.type())));
+        out.register(RESULT);
         if (factoryParams.isEmpty()) {
             // No factory method found or no params — fall back to no-arg constructor via Result
-            importTracker.use("org.pragmatica.lang.Result");
-
-            return "Result.success(new " + configTypeName + "()).async()";
+            return Code.of("Result.success(new $T()).async()",
+                           configType);
         }
 
-        importTracker.use("org.pragmatica.lang.Result");
-        var factoryMethod = lowercaseFirst(resource.interfaceSimpleName());
-        var accessExprs = new ArrayList<String>();
-        var leafNames = new ArrayList<String>();
+        var members = configAccessExpressions(factoryParams, "ctx.config()", qualifier.configSection());
 
-        for (int i = 0; i < factoryParams.size(); i++) {
-            var param = factoryParams.get(i);
-            var tomlKey = camelToSnakeCase(param.name());
+        return configParseExpression(out,
+                                     members,
+                                     configType,
+                                     lowercaseFirst(resource.interfaceSimpleName()),
+                                     ".async()");
+    }
 
-            accessExprs.add(param.configAccessExpression("ctx.config()", configSection, tomlKey));
-            leafNames.add("c" + (i + 1));
+    /// One config access expression per factory parameter, each reading `configSection` through `configPrefix`.
+    static List<Code> configAccessExpressions(List<ConfigFieldParam> params,
+                                              String configPrefix,
+                                              String configSection) {
+        return params.stream()
+                     .map(param -> param.configAccessExpression(configPrefix,
+                                                                configSection,
+                                                                camelToSnakeCase(param.name())))
+                     .toList();
+    }
+
+    /// The expression that reads every member and builds the config record through its factory: a flat
+    /// `Result.all(...)` up to `BatchedAll.MAX_FLAT_ARITY` members, batched beyond it. `suffix` is appended verbatim.
+    static Code configParseExpression(SourceWriter out,
+                                      List<Code> members,
+                                      TypeRef configType,
+                                      String factoryMethod,
+                                      String suffix) {
+        if (members.size() > BatchedAll.MAX_FLAT_ARITY) {
+            // TRANSITIONAL: BatchedAll still takes and answers expression text, so the members are rendered here.
+            var leafNames = IntStream.rangeClosed(1, members.size()).mapToObj(i -> "c" + i).toList();
+
+            return Code.literal(BatchedAll.renderConfigExpression("Result",
+                                                                  members.stream().map(out::render).toList(),
+                                                                  leafNames,
+                                                                  out.render(Code.of("$T", configType)),
+                                                                  factoryMethod,
+                                                                  suffix));
         }
 
-        if (accessExprs.size() > BatchedAll.MAX_FLAT_ARITY) {
-            return BatchedAll.renderConfigExpression("Result",
-                                                     accessExprs,
-                                                     leafNames,
-                                                     configTypeName,
-                                                     factoryMethod,
-                                                     ".async()");
-        }
-
-        var sb = new StringBuilder();
-
-        sb.append("Result.all(\n");
-        for (int i = 0; i < accessExprs.size(); i++) {
-            var comma = (i < accessExprs.size() - 1)
-                        ? ","
-                        : "";
-
-            sb.append("                ").append(accessExprs.get(i)).append(comma).append("\n");
-        }
-
-        sb.append("            ).flatMap(")
-          .append(configTypeName)
-          .append("::")
-          .append(factoryMethod)
-          .append(").async()");
-
-        return sb.toString();
+        return Code.of("Result.all(\n                $C\n            ).flatMap($T::$L)$L",
+                       Code.join(members, ",\n                "),
+                       configType,
+                       factoryMethod,
+                       suffix);
     }
 
     /// Analyze a config record's factory method to extract parameter names and types.
-    List<ConfigFieldParam> analyzeConfigRecordFactory(DependencyModel dep, ImportTracker importTracker) {
-        var typeElement = elements.getTypeElement(dep.interfaceQualifiedName());
+    List<ConfigFieldParam> analyzeConfigRecordFactory(DependencyModel dep) {
+        return TypeRef.of(dep.interfaceQualifiedName())
+                      .declaration(elements)
+                      .map(typeElement -> configRecordFactoryParams(dep, typeElement))
+                      .or(List.of());
+    }
 
-        if (typeElement == null) {
-            return List.of();
-        }
-
+    private List<ConfigFieldParam> configRecordFactoryParams(DependencyModel dep, TypeElement typeElement) {
         var factoryMethodName = lowercaseFirst(dep.interfaceSimpleName());
 
         for (var enclosed : typeElement.getEnclosedElements()) {
@@ -290,7 +348,7 @@ final class ResourceProvisioningGenerator {
 
             return method.getParameters()
                          .stream()
-                         .map(p -> ConfigFieldParam.fromParameter(p, elements, types, importTracker))
+                         .map(p -> ConfigFieldParam.fromParameter(p, elements))
                          .toList();
         }
 
@@ -314,147 +372,78 @@ final class ResourceProvisioningGenerator {
     }
 
     /// Represents a config record factory method parameter with full type analysis.
+    /// `valueObject` is present exactly for the two value-object kinds.
     record ConfigFieldParam(String name,
                             ConfigAccessKind kind,
                             String facadeMethod,
-                            String valueObjectType,
-                            String valueObjectFactory) {
-        /// Fully qualified, so the emitted expression needs no import and cannot collide with a user `Option`.
-        private static final String OPTION_FQN = "org.pragmatica.lang.Option";
-
-        static ConfigFieldParam fromParameter(javax.lang.model.element.VariableElement param,
-                                              Elements elements,
-                                              Types types,
-                                              ImportTracker importTracker) {
-            var paramName = param.getSimpleName().toString();
-            var typeMirror = param.asType();
-            var typeName = typeMirror.toString();
-
-            return analyzeType(paramName, typeName, typeMirror, elements, types, importTracker);
+                            Option<ValueObjectInfo> valueObject) {
+        static ConfigFieldParam fromParameter(VariableElement param, Elements elements) {
+            return analyzeType(param.getSimpleName().toString(),
+                               TypeRef.of(param.asType()),
+                               elements);
         }
 
-        private static ConfigFieldParam analyzeType(String paramName,
-                                                    String typeName,
-                                                    TypeMirror typeMirror,
-                                                    Elements elements,
-                                                    Types types,
-                                                    ImportTracker importTracker) {
+        private static ConfigFieldParam analyzeType(String paramName, TypeRef type, Elements elements) {
             // Check for Option<X> wrapper
-            if (typeName.startsWith("org.pragmatica.lang.Option<")) {
-                return analyzeOptionType(paramName, typeName, typeMirror, elements, types, importTracker);
+            if (type.isParameterizationOf(OPTION)) {
+                return analyzeOptionType(paramName, type, elements);
             }
             // Check for List<String>
-            if (typeName.equals("java.util.List<java.lang.String>")) {
+            if (type.equals(STRING_LIST)) {
                 return new ConfigFieldParam(paramName,
                                             ConfigAccessKind.REQUIRED_STRING_LIST,
                                             "requireStringList",
-                                            "",
-                                            "");
+                                            Option.none());
             }
             // Check for primitive/boxed types
-            var primitiveMethod = primitiveAccessMethod(typeName);
-
-            if (primitiveMethod != null) {
-                return new ConfigFieldParam(paramName, ConfigAccessKind.REQUIRED_PRIMITIVE, primitiveMethod, "", "");
-            }
-            // Check for value object with JBCT factory
-            return analyzeValueObjectType(paramName, typeName, elements, importTracker);
+            return Option.option(REQUIRED_PRIMITIVE_METHODS.get(type))
+                         .map(method -> new ConfigFieldParam(paramName,
+                                                             ConfigAccessKind.REQUIRED_PRIMITIVE,
+                                                             method,
+                                                             Option.none()))
+                         // Check for value object with JBCT factory
+                         .or(() -> analyzeValueObjectType(paramName, type, elements));
         }
 
-        private static ConfigFieldParam analyzeOptionType(String paramName,
-                                                          String typeName,
-                                                          TypeMirror typeMirror,
-                                                          Elements elements,
-                                                          Types types,
-                                                          ImportTracker importTracker) {
-            var innerTypeName = extractOptionInnerType(typeName);
-            var optionalPrimitiveMethod = optionalPrimitiveAccessMethod(innerTypeName);
+        private static ConfigFieldParam analyzeOptionType(String paramName, TypeRef type, Elements elements) {
+            var innerType = type.argumentOf(OPTION).or(type);
 
-            if (optionalPrimitiveMethod != null) {
-                return new ConfigFieldParam(paramName,
-                                            ConfigAccessKind.OPTIONAL_PRIMITIVE,
-                                            optionalPrimitiveMethod,
-                                            "",
-                                            "");
-            }
-            // Optional value object: Option<Url> → getString folded into Result<Option<Url>> via the factory
-            var voInfo = findValueObjectFactory(innerTypeName, elements);
-
-            if (voInfo != null) {
-                var voType = importTracker.use(innerTypeName);
-
-                return new ConfigFieldParam(paramName,
-                                            ConfigAccessKind.OPTIONAL_VALUE_OBJECT,
-                                            "getString",
-                                            voType,
-                                            voInfo.factoryMethodName());
-            }
-            // Unknown optional type — fall back to optional string
-            return new ConfigFieldParam(paramName, ConfigAccessKind.OPTIONAL_PRIMITIVE, "getString", "", "");
+            return Option.option(OPTIONAL_PRIMITIVE_METHODS.get(innerType))
+                         .map(method -> new ConfigFieldParam(paramName,
+                                                             ConfigAccessKind.OPTIONAL_PRIMITIVE,
+                                                             method,
+                                                             Option.none()))
+                         // Optional value object: Option<Url> → getString folded into Result<Option<Url>> via the factory
+                         .orElse(() -> findValueObjectFactory(innerType, elements).map(vo -> new ConfigFieldParam(paramName,
+                                                                                                                  ConfigAccessKind.OPTIONAL_VALUE_OBJECT,
+                                                                                                                  "getString",
+                                                                                                                  Option.some(vo))))
+                         // Unknown optional type — fall back to optional string
+                         .or(() -> new ConfigFieldParam(paramName,
+                                                        ConfigAccessKind.OPTIONAL_PRIMITIVE,
+                                                        "getString",
+                                                        Option.none()));
         }
 
-        private static ConfigFieldParam analyzeValueObjectType(String paramName,
-                                                               String typeName,
-                                                               Elements elements,
-                                                               ImportTracker importTracker) {
-            var voInfo = findValueObjectFactory(typeName, elements);
-
-            if (voInfo != null) {
-                var voType = importTracker.use(typeName);
-
-                return new ConfigFieldParam(paramName,
-                                            ConfigAccessKind.REQUIRED_VALUE_OBJECT,
-                                            "requireString",
-                                            voType,
-                                            voInfo.factoryMethodName());
-            }
-            // Unknown type without factory — fall back to requireString
-            return new ConfigFieldParam(paramName, ConfigAccessKind.REQUIRED_PRIMITIVE, "requireString", "", "");
-        }
-
-        /// Extract inner type name from Option<X> type string.
-        private static String extractOptionInnerType(String optionTypeName) {
-            var prefix = "org.pragmatica.lang.Option<";
-
-            if (optionTypeName.startsWith(prefix) && optionTypeName.endsWith(">")) {
-                return optionTypeName.substring(prefix.length(), optionTypeName.length() - 1);
-            }
-
-            return optionTypeName;
-        }
-
-        /// Returns ConfigFacade require* method for primitive/boxed types, or null if not a primitive.
-        private static String primitiveAccessMethod(String typeName) {
-            return switch (typeName) {
-                case "java.lang.String" -> "requireString";
-                case "int", "java.lang.Integer" -> "requireInt";
-                case "long", "java.lang.Long" -> "requireLong";
-                case "double", "java.lang.Double" -> "requireDouble";
-                case "boolean", "java.lang.Boolean" -> "requireBoolean";
-                default -> null;
-            };
-        }
-
-        /// Returns ConfigFacade get* method for optional primitive types, or null if not a primitive.
-        private static String optionalPrimitiveAccessMethod(String innerTypeName) {
-            return switch (innerTypeName) {
-                case "java.lang.String" -> "getString";
-                case "java.lang.Integer" -> "getInt";
-                case "java.lang.Long" -> "getLong";
-                case "java.lang.Double" -> "getDouble";
-                case "java.lang.Boolean" -> "getBoolean";
-                default -> null;
-            };
+        private static ConfigFieldParam analyzeValueObjectType(String paramName, TypeRef type, Elements elements) {
+            return findValueObjectFactory(type, elements).map(vo -> new ConfigFieldParam(paramName,
+                                                                                         ConfigAccessKind.REQUIRED_VALUE_OBJECT,
+                                                                                         "requireString",
+                                                                                         Option.some(vo)))
+                                         // Unknown type without factory — fall back to requireString
+                                         .or(() -> new ConfigFieldParam(paramName,
+                                                                        ConfigAccessKind.REQUIRED_PRIMITIVE,
+                                                                        "requireString",
+                                                                        Option.none()));
         }
 
         /// Check if a type has a JBCT factory method: static typeName(String) returning Result<T>.
-        private static ValueObjectInfo findValueObjectFactory(String qualifiedName, Elements elements) {
-            var typeElement = elements.getTypeElement(qualifiedName);
+        private static Option<ValueObjectInfo> findValueObjectFactory(TypeRef type, Elements elements) {
+            return type.declaration(elements)
+                       .flatMap(typeElement -> valueObjectFactoryOf(type, typeElement));
+        }
 
-            if (typeElement == null) {
-                return null;
-            }
-
+        private static Option<ValueObjectInfo> valueObjectFactoryOf(TypeRef type, TypeElement typeElement) {
             var simpleName = typeElement.getSimpleName().toString();
             var factoryName = lowercaseFirstStatic(simpleName);
 
@@ -472,20 +461,18 @@ final class ResourceProvisioningGenerator {
                     continue;
                 }
 
-                var paramType = method.getParameters().getFirst().asType().toString();
+                var paramType = TypeRef.of(method.getParameters().getFirst().asType());
 
-                if (!"java.lang.String".equals(paramType)) {
+                if (!paramType.equals(STRING)) {
                     continue;
                 }
 
-                var returnType = method.getReturnType().toString();
-
-                if (returnType.startsWith("org.pragmatica.lang.Result<")) {
-                    return new ValueObjectInfo(factoryName);
+                if (TypeRef.of(method.getReturnType()).isParameterizationOf(RESULT)) {
+                    return Option.some(new ValueObjectInfo(type, factoryName));
                 }
             }
 
-            return null;
+            return Option.none();
         }
 
         private static String lowercaseFirstStatic(String name) {
@@ -515,24 +502,38 @@ final class ResourceProvisioningGenerator {
         /// Generates the full config access expression for use inside Result.all().
         ///
         /// @param configPrefix the config facade access expression (e.g. "ctx.config()" or "config")
-        String configAccessExpression(String configPrefix, String section, String tomlKey) {
-            var configCall = configPrefix + "." + facadeMethod + "(\"" + section + "\", \"" + tomlKey + "\")";
+        Code configAccessExpression(String configPrefix, String section, String tomlKey) {
+            var configCall = Code.of("$L.$L($S, $S)", configPrefix, facadeMethod, section, tomlKey);
 
             return switch (kind) {
                 case REQUIRED_PRIMITIVE, REQUIRED_STRING_LIST -> configCall;
                 // #1098: the typed get* answer Result<Option<T>> — a malformed value is a failure
                 // that must reach Result.all; only getString is a bare Option<String> to wrap.
                 case OPTIONAL_PRIMITIVE -> "getString".equals(facadeMethod)
-                                           ? "Result.success(" + configCall + ")"
+                                           ? Code.of("Result.success($C)", configCall)
                                            : configCall;
-                case REQUIRED_VALUE_OBJECT -> configCall + ".flatMap(" + valueObjectType + "::" + valueObjectFactory + ")";
+                case REQUIRED_VALUE_OBJECT -> valueObject.map(vo -> Code.of("$C.flatMap($T::$L)",
+                                                                            configCall,
+                                                                            vo.type(),
+                                                                            vo.factoryMethodName())).or(configCall);
                 // #1429: a present but invalid value fails the chain with the factory's own cause, as the
                 // typed get* readers do since #1098; nothing validates it earlier, so it must never be unwrapped.
-                case OPTIONAL_VALUE_OBJECT -> configCall + ".fold(() -> Result.<" + OPTION_FQN + "<" + valueObjectType + ">>success(" + OPTION_FQN + ".none()), s -> " + valueObjectType + "." + valueObjectFactory + "(s).map(" + OPTION_FQN + "::some))";
+                case OPTIONAL_VALUE_OBJECT -> valueObject.map(vo -> optionalValueObject(configCall, vo)).or(configCall);
             };
+        }
+
+        private static Code optionalValueObject(Code configCall, ValueObjectInfo vo) {
+            return Code.of("$C.fold(() -> Result.<$Q<$T>>success($Q.none()), s -> $T.$L(s).map($Q::some))",
+                           configCall,
+                           OPTION,
+                           vo.type(),
+                           OPTION,
+                           vo.type(),
+                           vo.factoryMethodName(),
+                           OPTION);
         }
     }
 
-    /// Info about a detected JBCT value object factory method.
-    record ValueObjectInfo(String factoryMethodName) {}
+    /// Info about a detected JBCT value object factory method: the value object's type and its factory's name.
+    record ValueObjectInfo(TypeRef type, String factoryMethodName) {}
 }

@@ -53,17 +53,17 @@ class TypeRefApiTest {
 
         assertThat(list.isSameAs("java.util.List<java.lang.String>")).isTrue();
         assertThat(list.isSameAs("java.util.List")).isFalse();
-        assertThat(list.isParameterizationOf("java.util.List")).isTrue();
-        assertThat(list.isParameterizationOf("java.util.Set")).isFalse();
+        assertThat(list.isParameterizationOf(TypeRef.of("java.util.List"))).isTrue();
+        assertThat(list.isParameterizationOf(TypeRef.of("java.util.Set"))).isFalse();
     }
 
     @Test
     void argumentOfUnwrapsExactlyTheNamedGeneric() {
         var option = TypeRef.of("org.pragmatica.lang.Option<a.B>");
 
-        assertThat(option.argumentOf("org.pragmatica.lang.Option").map(arg -> arg.isSameAs("a.B")).or(false)).isTrue();
-        assertThat(option.argumentOf("java.util.List").isPresent()).isFalse();
-        assertThat(TypeRef.of("a.B").argumentOf("org.pragmatica.lang.Option").isPresent()).isFalse();
+        assertThat(option.argumentOf(TypeRef.of("org.pragmatica.lang.Option")).map(arg -> arg.isSameAs("a.B")).or(false)).isTrue();
+        assertThat(option.argumentOf(TypeRef.of("java.util.List")).isPresent()).isFalse();
+        assertThat(TypeRef.of("a.B").argumentOf(TypeRef.of("org.pragmatica.lang.Option")).isPresent()).isFalse();
     }
 
     @Test

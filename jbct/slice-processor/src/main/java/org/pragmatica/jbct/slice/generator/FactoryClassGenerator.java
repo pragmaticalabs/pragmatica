@@ -433,11 +433,14 @@ public class FactoryClassGenerator {
                                        ImportTracker importTracker,
                                        Map<String, ResolvedTopicConstant> publisherBindings) {
         var sliceName = model.simpleName();
+        var writer = classBodyWriter(out, importTracker);
         var entries = new ArrayList<AllEntry>();
         // Resource deps
         for (var resource : resourceDeps) {
             entries.add(new AllEntry(resource.parameterName(),
-                                     resources.generateResourceProvideCall(resource, importTracker, publisherBindings)));
+                                     writer.render(resources.generateResourceProvideCall(writer,
+                                                                                         resource,
+                                                                                         publisherBindings))));
         }
         // Interceptor deps (deduplicated)
         var interceptorEntries = collectUniqueInterceptors(model);

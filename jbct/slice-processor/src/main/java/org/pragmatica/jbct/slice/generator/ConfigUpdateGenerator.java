@@ -3,8 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.slice.generator;
 
-import java.util.ArrayList;
-
 import org.pragmatica.jbct.slice.generator.source.Code;
 import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.generator.source.TypeRef;
@@ -13,9 +11,7 @@ import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.lang.Option;
 
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.camelToSnakeCase;
 
 
 /// Generates the `notifyConfigUpdate(...)` method of the slice adapter: one branch per config section the slice
@@ -97,41 +93,19 @@ final class ConfigUpdateGenerator {
                                             DependencyModel dep,
                                             String configSection,
                                             TypeRef configType) {
-        var factoryParams = resources.analyzeConfigRecordFactory(dep, out.importTracker());
+        var factoryParams = resources.analyzeConfigRecordFactory(dep);
 
         if (factoryParams.isEmpty()) {
             return Code.of("Result.success(new $T())", configType);
         }
 
-        var factoryMethod = lowercaseFirst(dep.interfaceSimpleName());
-        var accessExprs = new ArrayList<String>();
-        var leafNames = new ArrayList<String>();
+        var members = ResourceProvisioningGenerator.configAccessExpressions(factoryParams, "config", configSection);
 
-        for (int i = 0; i < factoryParams.size(); i++) {
-            var param = factoryParams.get(i);
-            var tomlKey = camelToSnakeCase(param.name());
-
-            accessExprs.add(param.configAccessExpression("config", escapeJavaString(configSection), tomlKey));
-            leafNames.add("c" + (i + 1));
-        }
-
-        if (accessExprs.size() > BatchedAll.MAX_FLAT_ARITY) {
-            // TRANSITIONAL: BatchedAll still takes and answers expression text.
-            return Code.literal(BatchedAll.renderConfigExpression("Result",
-                                                                  accessExprs,
-                                                                  leafNames,
-                                                                  out.render(Code.of("$T", configType)),
-                                                                  factoryMethod,
-                                                                  ""));
-        }
-
-        var members = Code.join(accessExprs.stream().map(Code::literal).toList(),
-                                ",\n                ");
-
-        return Code.of("Result.all(\n                $C\n            ).flatMap($T::$L)",
-                       members,
-                       configType,
-                       factoryMethod);
+        return ResourceProvisioningGenerator.configParseExpression(out,
+                                                                   members,
+                                                                   configType,
+                                                                   lowercaseFirst(dep.interfaceSimpleName()),
+                                                                   "");
     }
 
     private Option<DependencyModel> findConfigDependencyForType(SliceModel model, TypeRef paramType) {

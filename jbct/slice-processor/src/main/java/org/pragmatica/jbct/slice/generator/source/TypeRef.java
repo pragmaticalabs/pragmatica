@@ -38,14 +38,14 @@ public final class TypeRef {
         return name.equals(qualifiedName);
     }
 
-    /// True when this is `rawQualifiedName<...>`, a parameterization of that generic type.
-    public boolean isParameterizationOf(String rawQualifiedName) {
-        return name.startsWith(rawQualifiedName + "<");
+    /// True when this is `raw<...>`, a parameterization of the generic type `raw`.
+    public boolean isParameterizationOf(TypeRef raw) {
+        return name.startsWith(raw.name + "<");
     }
 
-    /// The argument of `rawQualifiedName<argument>` when this type is exactly that single-argument form.
-    public Option<TypeRef> argumentOf(String rawQualifiedName) {
-        var prefix = rawQualifiedName + "<";
+    /// The argument of `raw<argument>` when this type is exactly that single-argument form.
+    public Option<TypeRef> argumentOf(TypeRef raw) {
+        var prefix = raw.name + "<";
 
         return name.startsWith(prefix) && name.endsWith(">")
                ? Option.some(new TypeRef(name.substring(prefix.length(), name.length() - 1)))
