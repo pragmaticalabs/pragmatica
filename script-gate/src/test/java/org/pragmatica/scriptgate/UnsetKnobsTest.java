@@ -55,8 +55,10 @@ class UnsetKnobsTest {
         System.setProperty(SCRATCH_UNSET, sentinel);
         try {
             new UnsetPropertyPruner().testPlanExecutionStarted(null);
-            assertThat(System.getProperty(SCRATCH_EMPTY)).as("`-Dname=` is a value, not the unset sentinel").isEqualTo("");
-            assertThat(System.getProperty(SCRATCH_UNSET)).as("control: the sentinel-valued one is pruned in the same pass").isNull();
+            assertThat(System.getProperty(SCRATCH_EMPTY)).as("`-Dname=` is a value, not the unset sentinel")
+                      .isEqualTo("");
+            assertThat(System.getProperty(SCRATCH_UNSET)).as("control: the sentinel-valued one is pruned in the same pass")
+                      .isNull();
         } finally {
             System.clearProperty(SCRATCH_EMPTY);
             System.clearProperty(SCRATCH_UNSET);

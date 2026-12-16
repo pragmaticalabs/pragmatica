@@ -46,13 +46,10 @@ import static org.assertj.core.api.Assertions.fail;
 class DeclaredTestPropertiesTest {
     /// Read in some JVM, never declared, with the reason it need not be. Each entry must still be read (a stale one is red).
     private static final Map<String, String> EXEMPT = exemptions();
-
     /// Unresolvable name positions, by file: the names that file reads there, each of which must be declared or exempt.
     private static final Map<String, Dynamic> DYNAMIC = dynamics();
-
     /// Prefixes a config provider scans system properties for, with why that is bounded.
     private static final Map<String, String> PREFIXES = prefixes();
-
     /// Files that read the whole system property table, with why that is bounded.
     private static final Map<String, String> BULK_READERS = bulkReaders();
 
@@ -63,7 +60,6 @@ class DeclaredTestPropertiesTest {
                                                                  "aether/resource/api/src/test/java/org/pragmatica/aether/resource/TopicConfigTest.java");
 
     private static final Pattern KNOB = Pattern.compile("<([\\w.\\-]+)>\\$\\{test\\.unset\\}</\\1>");
-
     private static Index index;
     private static Map<String, String> poms;
     private static Set<String> declared;
@@ -95,9 +91,12 @@ class DeclaredTestPropertiesTest {
 
     /// The guard itself: the one assertion both the repository run and the planted-file run go through.
     private static void assertNoUndeclaredReads(Index scanned, Scope scope, String where) {
-        assertThat(TestPropertyScan.undeclared(scanned, scope, declared, EXEMPT.keySet()))
-        .as("system properties read under " + where + " with no declaration (name -> first site). Declare in the root pom, or classify in EXEMPT")
-        .isEmpty();
+        assertThat(TestPropertyScan.undeclared(scanned,
+                                               scope,
+                                               declared,
+                                               EXEMPT.keySet())).as("system properties read under " + where
+                                                                   + " with no declaration (name -> first site). Declare in the root pom, or classify in EXEMPT")
+                  .isEmpty();
     }
 
     @Test
@@ -105,13 +104,11 @@ class DeclaredTestPropertiesTest {
         var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
 
         Files.writeString(source.resolve("Planted.java"), "class Planted { String v = System.getProperty(\"x.y\"); }\n");
-
         var planted = TestPropertyScan.scan(tree);
 
-        assertThatThrownBy(() -> assertNoUndeclaredReads(planted, Scope.TEST, "src/test"))
-        .isInstanceOf(AssertionError.class)
-        .hasMessageContaining("x.y")
-        .hasMessageContaining("planted/src/test/java/Planted.java:1");
+        assertThatThrownBy(() -> assertNoUndeclaredReads(planted, Scope.TEST, "src/test")).isInstanceOf(AssertionError.class)
+                          .hasMessageContaining("x.y")
+                          .hasMessageContaining("planted/src/test/java/Planted.java:1");
     }
 
     @Test
@@ -126,10 +123,11 @@ class DeclaredTestPropertiesTest {
                             .forEach(read -> unresolved.add(read.where() + " " + read.token()));
         }
 
-        assertThat(unresolved).as("reads whose name the scan cannot resolve; list the file in DYNAMIC with the names it reads").isEmpty();
+        assertThat(unresolved).as("reads whose name the scan cannot resolve; list the file in DYNAMIC with the names it reads")
+                  .isEmpty();
         DYNAMIC.forEach((file, dynamic) -> assertThat(dynamic.names()).as("names read at an unresolved site in " + file)
-                                                                      .allSatisfy(name -> assertThat(declared.contains(name) || EXEMPT.containsKey(name)).as(name)
-                                                                                                                                                         .isTrue()));
+                                                     .allSatisfy(name -> assertThat(declared.contains(name) || EXEMPT.containsKey(name)).as(name)
+                                                                                   .isTrue()));
     }
 
     @Test
@@ -137,15 +135,12 @@ class DeclaredTestPropertiesTest {
         var files = new TreeSet<String>();
 
         for (var scope : Scope.values()) {
-            TestPropertyScan.reads(index, scope)
-                            .unresolved()
-                            .forEach(read -> files.add(read.file()));
+            TestPropertyScan.reads(index, scope).unresolved().forEach(read -> files.add(read.file()));
         }
 
         var stale = DYNAMIC.keySet().stream().filter(file -> !files.contains(file)).toList();
 
         assertThat(stale).as("DYNAMIC files with no unresolved read left (delete them)").isEmpty();
-
         var missing = new ArrayList<String>();
 
         DYNAMIC.forEach((file, dynamic) -> dynamic.names()
@@ -160,15 +155,13 @@ class DeclaredTestPropertiesTest {
         var read = new TreeSet<String>();
 
         for (var scope : Scope.values()) {
-            read.addAll(TestPropertyScan.reads(index, scope)
-                                        .named()
-                                        .keySet());
+            read.addAll(TestPropertyScan.reads(index, scope).named().keySet());
         }
 
         assertThat(EXEMPT.keySet().stream().filter(name -> !read.contains(name)).toList()).as("EXEMPT names nobody reads any more (delete them)")
-                                                                                          .isEmpty();
+                  .isEmpty();
         assertThat(EXEMPT.keySet().stream().filter(declared::contains).toList()).as("EXEMPT names that are declared now (delete them)")
-                                                                                  .isEmpty();
+                  .isEmpty();
     }
 
     @Test
@@ -178,8 +171,8 @@ class DeclaredTestPropertiesTest {
         var blocks = TestPropertyScan.blocks(root);
         var problems = new ArrayList<String>();
 
-        assertThat(blocks).as("the root pom configures surefire and failsafe, one systemPropertyVariables block each").hasSize(2);
-
+        assertThat(blocks).as("the root pom configures surefire and failsafe, one systemPropertyVariables block each")
+                  .hasSize(2);
         for (var knob : knobs) {
             for (var block : blocks) {
                 if (!block.contains("<" + knob + ">${" + knob + "}</" + knob + ">")) {
@@ -197,16 +190,11 @@ class DeclaredTestPropertiesTest {
         var read = new TreeSet<String>();
 
         for (var scope : Scope.values()) {
-            read.addAll(TestPropertyScan.reads(index, scope)
-                                        .named()
-                                        .keySet());
+            read.addAll(TestPropertyScan.reads(index, scope).named().keySet());
         }
 
         DYNAMIC.values().forEach(dynamic -> read.addAll(dynamic.names()));
-
-        var dead = knobs(poms.get("pom.xml")).stream()
-                                              .filter(knob -> !read.contains(knob))
-                                              .toList();
+        var dead = knobs(poms.get("pom.xml")).stream().filter(knob -> !read.contains(knob)).toList();
 
         assertThat(dead).as("knobs the root pom declares that no source reads (delete the declaration)").isEmpty();
     }
@@ -216,24 +204,46 @@ class DeclaredTestPropertiesTest {
         var prefixes = TestPropertyScan.prefixes(index);
 
         assertThat(prefixes.named().keySet()).as("prefixes handed to a system-property config source: add to PREFIXES with the bound, or fix the read")
-                                             .containsExactlyInAnyOrderElementsOf(PREFIXES.keySet());
-        assertThat(prefixes.unresolved().stream().map(TestPropertyScan.Unresolved::file).filter(file -> !PREFIX_DEFINITIONS.contains(file)).toList())
-        .as("prefix arguments the scan cannot resolve, outside the scan's own definition").isEmpty();
-        assertThat(TestPropertyScan.bulkReads(index).stream().map(site -> site.substring(0, site.lastIndexOf(':'))).distinct().toList())
-        .as("files reading the whole system property table: add to BULK_READERS with the bound")
-        .containsExactlyInAnyOrderElementsOf(BULK_READERS.keySet());
+                  .containsExactlyInAnyOrderElementsOf(PREFIXES.keySet());
+        assertThat(prefixes.unresolved()
+                           .stream()
+                           .map(TestPropertyScan.Unresolved::file)
+                           .filter(file -> !PREFIX_DEFINITIONS.contains(file))
+                           .toList()).as("prefix arguments the scan cannot resolve, outside the scan's own definition")
+                  .isEmpty();
+        assertThat(TestPropertyScan.bulkReads(index)
+                                   .stream()
+                                   .map(site -> site.substring(0,
+                                                               site.lastIndexOf(':')))
+                                   .distinct()
+                                   .toList()).as("files reading the whole system property table: add to BULK_READERS with the bound")
+                  .containsExactlyInAnyOrderElementsOf(BULK_READERS.keySet());
     }
 
     @Test
     void aPlantedUndeclaredRead_isReported() {
-        var planted = index("m/src/test/java/Plant.java", "class Plant { String v = System.getProperty(\"plant.undeclared\", \"d\"); }");
-        var plantedMain = index("m/src/main/java/Plant.java", "class Plant { int v = Integer.getInteger(\"plant.main\", 1); }");
+        var planted = index("m/src/test/java/Plant.java",
+                            "class Plant { String v = System.getProperty(\"plant.undeclared\", \"d\"); }");
+        var plantedMain = index("m/src/main/java/Plant.java",
+                                "class Plant { int v = Integer.getInteger(\"plant.main\", 1); }");
 
         assertThat(TestPropertyScan.undeclared(planted, Scope.TEST, Set.of("something.else"), Set.of())).containsOnlyKeys("plant.undeclared");
-        assertThat(TestPropertyScan.undeclared(planted, Scope.MAIN, Set.of(), Set.of())).as("a src/test read is not a src/main read").isEmpty();
+        assertThat(TestPropertyScan.undeclared(planted,
+                                               Scope.MAIN,
+                                               Set.of(),
+                                               Set.of())).as("a src/test read is not a src/main read")
+                  .isEmpty();
         assertThat(TestPropertyScan.undeclared(plantedMain, Scope.MAIN, Set.of(), Set.of())).containsOnlyKeys("plant.main");
-        assertThat(TestPropertyScan.undeclared(planted, Scope.TEST, Set.of("plant.undeclared"), Set.of())).as("declared: green").isEmpty();
-        assertThat(TestPropertyScan.undeclared(planted, Scope.TEST, Set.of(), Set.of("plant.undeclared"))).as("exempt: green").isEmpty();
+        assertThat(TestPropertyScan.undeclared(planted,
+                                               Scope.TEST,
+                                               Set.of("plant.undeclared"),
+                                               Set.of())).as("declared: green")
+                  .isEmpty();
+        assertThat(TestPropertyScan.undeclared(planted,
+                                               Scope.TEST,
+                                               Set.of(),
+                                               Set.of("plant.undeclared"))).as("exempt: green")
+                  .isEmpty();
     }
 
     @Test
@@ -273,7 +283,8 @@ class DeclaredTestPropertiesTest {
                                                                      "local.constant",
                                                                      "chain.value",
                                                                      "annotation.name");
-        assertThat(reads.unresolved()).extracting(TestPropertyScan.Unresolved::token).containsExactlyInAnyOrder("variable", "");
+        assertThat(reads.unresolved()).extracting(TestPropertyScan.Unresolved::token)
+                  .containsExactlyInAnyOrder("variable", "");
         assertThat(TestPropertyScan.bulkReads(index("m/src/test/java/Forms.java", source))).hasSize(1);
     }
 
@@ -291,7 +302,8 @@ class DeclaredTestPropertiesTest {
                   </project>
                   """;
 
-        assertThat(TestPropertyScan.declared(Map.of("pom.xml", pom))).containsExactlyInAnyOrder("from.block", "from.argline");
+        assertThat(TestPropertyScan.declared(Map.of("pom.xml", pom))).containsExactlyInAnyOrder("from.block",
+                                                                                                "from.argline");
     }
 
     private static Index index(String file, String source) {
@@ -312,7 +324,8 @@ class DeclaredTestPropertiesTest {
 
         for (var path : SourceWalk.files(root)) {
             if (path.getFileName().toString().equals("pom.xml")) {
-                poms.put(root.relativize(path).toString(), Files.readString(path));
+                poms.put(root.relativize(path).toString(),
+                         Files.readString(path));
             }
         }
 
@@ -332,7 +345,13 @@ class DeclaredTestPropertiesTest {
         var surefire = "provided by surefire/failsafe in every fork";
         var exempt = new TreeMap<String, String>();
 
-        for (var name : List.of("java.home", "java.class.path", "java.version", "java.io.tmpdir", "os.name", "os.arch", "user.dir")) {
+        for (var name : List.of("java.home",
+                                "java.class.path",
+                                "java.version",
+                                "java.io.tmpdir",
+                                "os.name",
+                                "os.arch",
+                                "user.dir")) {
             exempt.put(name, jvm);
         }
 
@@ -354,7 +373,8 @@ class DeclaredTestPropertiesTest {
                      new Dynamic("production wiring `Sources.sources(System::getProperty, ...)`: the gate asks the function for its seam and os.arch by name",
                                  Set.of("aether.jvm-gate.runtime-version", "os.arch")));
         dynamics.put("aether/resource/api/src/test/java/org/pragmatica/aether/resource/SharedPoolsFrayTest.java",
-                     new Dynamic("bump/read pair over counters the test writes itself; the names are the test's own", Set.of()));
+                     new Dynamic("bump/read pair over counters the test writes itself; the names are the test's own",
+                                 Set.of()));
         dynamics.put("generated-project-gate/src/test/java/org/pragmatica/generatedgate/GeneratedProjectsBuildIT.java",
                      new Dynamic("require(name) over the gate.* properties generated-project-gate/pom.xml declares in its failsafe block",
                                  Set.of("gate.maven.home", "gate.repo.local", "gate.version")));

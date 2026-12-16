@@ -41,11 +41,9 @@ sealed interface TestPropertyScan {
         MAIN("/src/main/"),
         TEST("/src/test/");
         private final String marker;
-
         Scope(String marker) {
             this.marker = marker;
         }
-
         boolean holds(String file) {
             return ("/" + file).contains(marker);
         }
@@ -92,9 +90,7 @@ sealed interface TestPropertyScan {
     }
 
     String LITERAL = "\"(?:[^\"\\\\\\n]|\\\\.)*\"";
-
     String REFERENCE = "[A-Za-z_][\\w.]*";
-
     String NAME = "(" + LITERAL + "|" + REFERENCE + ")";
 
     Pattern READ = Pattern.compile("\\b(?:System\\s*\\.\\s*getProperty|Boolean\\s*\\.\\s*getBoolean|Integer\\s*\\.\\s*getInteger|Long\\s*\\.\\s*getLong)\\s*\\(\\s*" + NAME);
@@ -104,15 +100,10 @@ sealed interface TestPropertyScan {
     Pattern METHOD_REFERENCE = Pattern.compile("\\b(?:System|Boolean|Integer|Long)::get(?:Property|Boolean|Integer|Long)\\b");
 
     Pattern BULK = Pattern.compile("\\bSystem\\s*(?:\\.\\s*getProperties\\s*\\(|::\\s*getProperties\\b)");
-
     Pattern PREFIX = Pattern.compile("\\b(?:withSystemProperties|systemPropertyConfigSource)\\s*\\(\\s*" + NAME);
-
     Pattern CONSTANT = Pattern.compile("\\bString\\s+(\\w+)\\s*=\\s*" + NAME + "\\s*;");
-
     Pattern TYPE = Pattern.compile("\\b(?:class|interface|record|enum)\\s+(\\w+)");
-
     Pattern STATIC_IMPORT = Pattern.compile("\\bimport\\s+static\\s+[\\w.]*?(\\w+)\\.(\\w+)\\s*;");
-
     int MAX_CHAIN = 6;
 
     /// The index of every `.java` file under `root` that sits in a `src/main` or `src/test` tree.
@@ -120,9 +111,7 @@ sealed interface TestPropertyScan {
         var facts = new ArrayList<Facts>();
 
         for (var path : SourceWalk.files(root)) {
-            var relative = root.relativize(path)
-                               .toString()
-                               .replace('\\', '/');
+            var relative = root.relativize(path).toString().replace('\\', '/');
 
             if (relative.endsWith(".java") && (Scope.MAIN.holds(relative) || Scope.TEST.holds(relative))) {
                 facts.add(facts(relative, Files.readString(path)));
@@ -140,29 +129,30 @@ sealed interface TestPropertyScan {
         var types = new HashSet<String>();
         var staticImports = new HashMap<String, String>();
 
-        matches(CONSTANT, code).forEach(match -> constants.put(match.group(1),
-                                                              match.group(2)));
+        matches(CONSTANT, code).forEach(match -> constants.put(match.group(1), match.group(2)));
         matches(TYPE, code).forEach(match -> types.add(match.group(1)));
-        matches(STATIC_IMPORT, code).forEach(match -> staticImports.put(match.group(2),
-                                                                       match.group(1)));
-
+        matches(STATIC_IMPORT, code).forEach(match -> staticImports.put(match.group(2), match.group(1)));
         var reads = new ArrayList<Use>();
 
         uses(READ, code, masked, reads);
         uses(ANNOTATION, code, masked, reads);
         matches(METHOD_REFERENCE, code).stream()
-                                       .filter(match -> inCode(masked, match.start()))
-                                       .forEach(match -> reads.add(new Use(lineOf(code, match.start()), "")));
-
+               .filter(match -> inCode(masked,
+                                       match.start()))
+               .forEach(match -> reads.add(new Use(lineOf(code,
+                                                          match.start()),
+                                                   "")));
         var prefixes = new ArrayList<Use>();
 
         uses(PREFIX, code, masked, prefixes);
-
         var bulk = new ArrayList<Use>();
 
         matches(BULK, code).stream()
-                           .filter(match -> inCode(masked, match.start()))
-                           .forEach(match -> bulk.add(new Use(lineOf(code, match.start()), "")));
+               .filter(match -> inCode(masked,
+                                       match.start()))
+               .forEach(match -> bulk.add(new Use(lineOf(code,
+                                                         match.start()),
+                                                  "")));
 
         return new Facts(file, constants, types, staticImports, reads, prefixes, bulk);
     }
@@ -209,11 +199,12 @@ sealed interface TestPropertyScan {
         var missing = new TreeMap<String, String>();
 
         reads(index, scope).named()
-                           .forEach((name, sites) -> {
-                                        if (!declared.contains(name) && !exempt.contains(name)) {
-                                            missing.put(name, sites.getFirst());
-                                        }
-                                    });
+             .forEach((name, sites) -> {
+                          if (!declared.contains(name) && !exempt.contains(name)) {
+                              missing.put(name,
+                                          sites.getFirst());
+                          }
+                      });
 
         return missing;
     }
@@ -230,10 +221,11 @@ sealed interface TestPropertyScan {
 
     /// The inner text of every `<systemPropertyVariables>` block of one pom, in document order.
     static List<String> blocks(String pom) {
-        return matches(Pattern.compile("<systemPropertyVariables>(.*?)</systemPropertyVariables>", Pattern.DOTALL),
+        return matches(Pattern.compile("<systemPropertyVariables>(.*?)</systemPropertyVariables>",
+                                       Pattern.DOTALL),
                        withoutComments(pom)).stream()
-                                            .map(block -> block.group(1))
-                                            .toList();
+                      .map(block -> block.group(1))
+                      .toList();
     }
 
     private static Set<String> declaredIn(String pom) {
@@ -252,9 +244,10 @@ sealed interface TestPropertyScan {
 
     /// The element names directly opened in `block` (a block's entries are flat).
     static List<String> children(String block) {
-        return matches(Pattern.compile("<([\\w.\\-]+)>"), block).stream()
-                                                                .map(match -> match.group(1))
-                                                                .toList();
+        return matches(Pattern.compile("<([\\w.\\-]+)>"),
+                       block).stream()
+                      .map(match -> match.group(1))
+                      .toList();
     }
 
     private static String withoutComments(String xml) {
@@ -272,8 +265,7 @@ sealed interface TestPropertyScan {
 
         if (names.size() == 1) {
             named.computeIfAbsent(names.iterator().next(),
-                                  key -> new ArrayList<>())
-                 .add(from.file() + ":" + use.line());
+                                  key -> new ArrayList<>()).add(from.file() + ":" + use.line());
         } else {
             unresolved.add(new Unresolved(from.file(), use.line(), use.token()));
         }
@@ -318,18 +310,20 @@ sealed interface TestPropertyScan {
             return typeHolders(index, imported);
         }
 
-        var declaring = index.byFile().values().stream()
-                             .filter(facts -> facts.constants().containsKey(name))
-                             .toList();
+        var declaring = index.byFile().values().stream().filter(facts -> facts.constants()
+                                                                              .containsKey(name)).toList();
 
-        return declaring.size() == 1 ? declaring : List.of();
+        return declaring.size() == 1
+               ? declaring
+               : List.of();
     }
 
     private static List<Facts> typeHolders(Index index, String qualifier) {
         var simple = qualifier.substring(qualifier.lastIndexOf('.') + 1);
 
         return index.filesByType()
-                    .getOrDefault(simple, List.of())
+                    .getOrDefault(simple,
+                                  List.of())
                     .stream()
                     .map(index.byFile()::get)
                     .toList();
@@ -337,11 +331,13 @@ sealed interface TestPropertyScan {
 
     private static void uses(Pattern pattern, String code, String masked, List<Use> into) {
         matches(pattern, code).stream()
-                              .filter(match -> inCode(masked, match.start()))
-                              .forEach(match -> into.add(new Use(lineOf(code, match.start()),
-                                                                 match.groupCount() > 0
-                                                                 ? match.group(match.groupCount())
-                                                                 : "")));
+               .filter(match -> inCode(masked,
+                                       match.start()))
+               .forEach(match -> into.add(new Use(lineOf(code,
+                                                         match.start()),
+                                                  match.groupCount() > 0
+                                                  ? match.group(match.groupCount())
+                                                  : "")));
     }
 
     /// A match starts in code, not inside a string literal (the masked view blanks literal bodies, so a match starting there is a space).
@@ -356,7 +352,9 @@ sealed interface TestPropertyScan {
         var i = 0;
 
         while (i < code.length()) {
-            i = code.startsWith("\"\"\"", i) ? copy(code, i, 3, out) : maskedToken(code, i, out);
+            i = code.startsWith("\"\"\"", i)
+                ? copy(code, i, 3, out)
+                : maskedToken(code, i, out);
         }
 
         return out.toString();
@@ -376,17 +374,20 @@ sealed interface TestPropertyScan {
         }
 
         out.append(quote);
-
         var j = i + 1;
 
         while (j < code.length() && code.charAt(j) != quote && code.charAt(j) != '\n') {
-            var width = code.charAt(j) == '\\' && j + 1 < code.length() ? 2 : 1;
+            var width = code.charAt(j) == '\\' && j + 1 < code.length()
+                        ? 2
+                        : 1;
 
             out.append(" ".repeat(width));
             j += width;
         }
 
-        return j < code.length() && code.charAt(j) == quote ? copy(code, j, 1, out) : j;
+        return j < code.length() && code.charAt(j) == quote
+               ? copy(code, j, 1, out)
+               : j;
     }
 
     private static List<MatchResult> matches(Pattern pattern, String text) {
@@ -429,16 +430,28 @@ sealed interface TestPropertyScan {
         if (source.startsWith("/*", i)) {
             var end = source.indexOf("*/", i + 2);
 
-            return blank(source, i, end < 0 ? source.length() : end + 2, out);
+            return blank(source,
+                         i,
+                         end < 0
+                         ? source.length()
+                         : end + 2,
+                         out);
         }
 
         if (source.startsWith("\"\"\"", i)) {
             var end = textBlockEnd(source, i + 3);
 
             out.append("\"\"\"");
-            blank(source, i + 3, end < 0 ? source.length() : end, out);
+            blank(source,
+                  i + 3,
+                  end < 0
+                  ? source.length()
+                  : end,
+                  out);
 
-            return end < 0 ? source.length() : closeTextBlock(end, out);
+            return end < 0
+                   ? source.length()
+                   : closeTextBlock(end, out);
         }
 
         if (source.charAt(i) == '"' || source.charAt(i) == '\'') {
@@ -460,7 +473,7 @@ sealed interface TestPropertyScan {
             }
         }
 
-        return - 1;
+        return -1;
     }
 
     /// Copies the closing delimiter at `end`, so it is not mistaken for the opening of another block; returns the index after it.
@@ -471,10 +484,14 @@ sealed interface TestPropertyScan {
     }
 
     private static int blank(String source, int from, int to, StringBuilder out) {
-        var end = to < 0 ? source.length() : to;
+        var end = to < 0
+                  ? source.length()
+                  : to;
 
         for (var i = from; i < end; i++) {
-            out.append(source.charAt(i) == '\n' ? '\n' : ' ');
+            out.append(source.charAt(i) == '\n'
+                       ? '\n'
+                       : ' ');
         }
 
         return end;
@@ -485,7 +502,6 @@ sealed interface TestPropertyScan {
         var i = start + 1;
 
         out.append(quote);
-
         while (i < source.length() && source.charAt(i) != quote && source.charAt(i) != '\n') {
             if (source.charAt(i) == '\\' && i + 1 < source.length()) {
                 out.append(source.charAt(i++));
