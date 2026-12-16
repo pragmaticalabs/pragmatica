@@ -35,7 +35,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///   * A throwing `swimLeaveEmitter` does NOT prevent `jvmExit` from running
 ///     (drain is uninterruptible by best-effort side effects).
 class DrainProcedureTest {
-    private static final DrainReason TEST_REASON = DrainReason.OPERATOR_COMMAND;
+    private static final DrainReason TEST_REASON = DrainReason.COMMANDED;
 
     /// #2014: only a COMMANDED drain counts as planned for `QuorumLost` suppression. A QUORUM_LOSS self-drain is the
     /// node that really lost quorum and must stay loud. Returning `true` for every reason turns the second test red.

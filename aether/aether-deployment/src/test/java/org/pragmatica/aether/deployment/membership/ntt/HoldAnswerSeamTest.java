@@ -31,7 +31,7 @@ import static org.awaitility.Awaitility.await;
 /// D1 C3: the hold-answer seam in [DrainProcedure]'s quiesced exit gate. The types are pinned arm by arm; the gate is pinned by
 /// the supplier being consulted (positive control) and by the exit happening only on NOT_HELD. The grace fork must ignore it.
 class HoldAnswerSeamTest {
-    private static final DrainReason TEST_REASON = DrainReason.OPERATOR_COMMAND;
+    private static final DrainReason TEST_REASON = DrainReason.COMMANDED;
     private static final Duration SETTLE = Duration.ofMillis(400);
 
     @Nested
