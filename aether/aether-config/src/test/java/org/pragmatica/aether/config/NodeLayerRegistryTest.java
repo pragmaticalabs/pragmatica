@@ -75,9 +75,9 @@ class NodeLayerRegistryTest {
 
     @Test
     void misspelledSection_isRefusedNamingTheNearMiss() {
-        var message = refusal("[conssensus]\nx = 1\n");
+        var message = refusal("[clustr]\nx = 1\n");
 
-        assertThat(message).contains("conssensus").contains("[consensus]");
+        assertThat(message).contains("clustr").contains("[cluster]");
     }
 
     @Test
