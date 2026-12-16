@@ -301,7 +301,8 @@ public final class ChaosRoutes {
         return cluster.killNode(nodeId)
                       .map(_ -> logAndBuildNodeKilledResponse(cluster, eventLogger, nodeId, wasLeader))
                       .onFailure(cause -> eventLogger.accept(new EventLogEntry("KILL_FAILED",
-                                                                               "Failed to kill node " + nodeId + ": " + cause.message())));
+                                                                               "Failed to kill node " + nodeId
+                                                                              + ": " + cause.message())));
     }
 
     private static NodeActionResponse logAndBuildNodeKilledResponse(EmberCluster cluster,

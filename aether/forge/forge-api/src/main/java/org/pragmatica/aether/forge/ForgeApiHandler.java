@@ -113,10 +113,9 @@ public final class ForgeApiHandler {
 
     private static void executeChaosEvent(EmberCluster cluster, ChaosEvent event) {
         switch (event) {
-            case ChaosEvent.NodeKill kill -> cluster.killNode(kill.nodeId(), false)
-                                                    .onFailure(cause -> log.error("Chaos node kill of {} failed: {}",
-                                                                                  kill.nodeId(),
-                                                                                  cause.message()));
+            case ChaosEvent.NodeKill kill -> cluster.killNode(kill.nodeId(), false).onFailure(cause -> log.error("Chaos node kill of {} failed: {}",
+                                                                                                                 kill.nodeId(),
+                                                                                                                 cause.message()));
             case ChaosEvent.LatencySpike _ -> {}
             case ChaosEvent.SliceCrash _ -> {}
             case ChaosEvent.InvocationFailure _ -> {}
