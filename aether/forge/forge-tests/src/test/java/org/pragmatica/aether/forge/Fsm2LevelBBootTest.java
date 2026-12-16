@@ -79,7 +79,6 @@ class Fsm2LevelBBootTest {
     @BeforeAll
     void setUp() {
         cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "lvb");
-        cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT)
              .pollInterval(Duration.ofMillis(500))
