@@ -368,7 +368,8 @@ class ConfigLoaderSharedTierTest {
         void typoForShared_isRefused_namingIt() {
             assertThat(refusal(S3_SECTION.replace("[storage.content.shared]", "[storage.foo.shard]")).message())
                 .contains("[storage.foo.shard]")
-                .contains("only [storage.<name>.shared] and [storage.encryption.keys] sub-sections are accepted");
+                .contains("did you mean [storage.*.shared]")
+                .contains("accepted under [storage]: [storage], [storage.*], [storage.*.shared], [storage.encryption], [storage.encryption.keys]");
         }
 
         /// O1: the keyring accepts only the `keys` table the loader reads; a typo there would boot with no keys.
@@ -400,7 +401,8 @@ class ConfigLoaderSharedTierTest {
         @Test
         void everyUnknownSubSection_isNamed_sorted() {
             assertThat(refusal("[storage.z.y]\nk = 1\n[storage.a.b]\nk = 1\n[storage.m.n.o]\nk = 1\n").message())
-                .contains("[storage.a.b], [storage.m.n.o], [storage.z.y]:");
+                .containsSubsequence("[storage.a.b]", "[storage.m.n.o]", "[storage.z.y]")
+                .contains("accepted under [storage]: [storage], [storage.*], [storage.*.shared], [storage.encryption], [storage.encryption.keys]");
         }
 
         /// CONTROL: the keyring with its sub-table, and an instance with its shared section, load. Nothing nested under
