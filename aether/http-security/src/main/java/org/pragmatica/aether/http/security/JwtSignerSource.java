@@ -5,19 +5,18 @@ package org.pragmatica.aether.http.security;
 
 import org.pragmatica.aether.config.JwtConfig;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.utils.Causes;
 
 
-/// #3800 lane A SKELETON: what a runtime stamps into the [org.pragmatica.aether.slice.ProvisioningContext] for the
-/// JwtSigner resource factory. It carries the means to obtain a signer and nothing else: no accessor returns the
-/// [JwtConfig], its secret, or anything derived from them. A runtime builds it from the SAME [JwtConfig] its
-/// authenticator is built from. Lane B replaces the stub: the source captures the config privately and [#signer]
-/// answers [JwtSigner#jwtSigner].
+/// What a runtime stamps into the [org.pragmatica.aether.slice.ProvisioningContext] for the JwtSigner resource
+/// factory (#3800). It carries the means to obtain a signer and nothing else: no accessor returns the [JwtConfig],
+/// its secret, or anything derived from them, and it is a lambda over the config, so neither its `toString` nor
+/// serialization can name the key. A runtime builds it from the SAME [JwtConfig] its authenticator is built from.
 public interface JwtSignerSource {
-    /// The signer for the runtime's own verifier, or a SecurityError when the runtime holds no signing secret.
+    /// The signer for the runtime's own verifier, or a [SecurityError] when the runtime holds no signing secret
+    /// (JWKS mode, no secret, or a secret below the minimum length).
     Result<JwtSigner> signer();
 
     static JwtSignerSource jwtSignerSource(JwtConfig config) {
-        return () -> Causes.cause("skeleton: not implemented").result();
+        return () -> JwtSigner.jwtSigner(config);
     }
 }

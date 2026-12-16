@@ -25,6 +25,7 @@ import org.pragmatica.aether.http.AppHttpServer;
 import org.pragmatica.aether.http.HttpRoutePublisher;
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.forward.AccessibilityFilter;
+import org.pragmatica.aether.http.security.JwtSignerSource;
 import org.pragmatica.aether.invoke.AdaptiveSampler;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
@@ -355,7 +356,8 @@ public sealed interface SliceRuntimeAssembly {
                                                                          cacheDhtClient,
                                                                          contentStorage,
                                                                          kvStore,
-                                                                         operatorWarningSink));
+                                                                         operatorWarningSink,
+                                                                         jwtSignerSource(config.appHttp())));
 
         return new SliceInvokerOutputs(abTestManager, sliceInvoker, scheduledTaskManager);
     }
@@ -655,7 +657,8 @@ public sealed interface SliceRuntimeAssembly {
                                                   DHTClient cacheDhtClient,
                                                   StorageInstance contentStorage,
                                                   KVStore<AetherKey, AetherValue> kvStore,
-                                                  OperatorWarningSink operatorWarningSink) {
+                                                  OperatorWarningSink operatorWarningSink,
+                                                  Option<JwtSignerSource> jwtSignerSource) {
         spi.registerExtension(TopicSubscriptionRegistry.class, topicSubscriptionRegistry);
         spi.registerExtension(SliceInvoker.class, sliceInvoker);
         registerDhtExtensions(spi, replicatedDhtClient, cacheDhtClient);
@@ -689,6 +692,20 @@ public sealed interface SliceRuntimeAssembly {
         // #1564 / #1617 (R10): the replication warnings a stream, durable topic or durable entity raises when it
         // activates reach this node's cluster event log through its own operator-warning sink.
         spi.registerExtension(OperatorWarningSink.class, operatorWarningSink);
+        // #3800 (RULING C-3800-1): the app's JwtSigner is provisioned from this extension, so the signing secret never
+        // reaches application code. Absent unless this node's authenticator is a JWT validator: JwtSignerFactory then
+        // refuses by name (E2) instead of handing out a signer the node's own authenticator would never accept.
+        jwtSignerSource.onPresent(source -> spi.registerExtension(JwtSignerSource.class, source));
+    }
+
+    /// #3800 E4: the signing source is built from the SAME [org.pragmatica.aether.config.JwtConfig] instance that
+    /// `AppHttpServer` builds its authenticator from (`config.appHttp()`), and only where that authenticator is a JWT
+    /// validator; API-key, none, and JWT mode without a config stamp nothing.
+    static Option<JwtSignerSource> jwtSignerSource(AppHttpConfig appHttp) {
+        return switch (appHttp.securityMode()) {
+            case JWT -> appHttp.jwtConfig().map(JwtSignerSource::jwtSignerSource);
+            case API_KEY, NONE -> Option.none();
+        };
     }
 
     record unused() implements SliceRuntimeAssembly {}

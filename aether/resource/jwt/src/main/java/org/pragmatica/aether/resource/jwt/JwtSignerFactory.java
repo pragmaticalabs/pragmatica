@@ -4,20 +4,23 @@
 package org.pragmatica.aether.resource.jwt;
 
 import org.pragmatica.aether.http.security.JwtSigner;
+import org.pragmatica.aether.http.security.JwtSignerSource;
+import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.resource.ResourceFactory;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.utils.Causes;
 
 
-/// #3800 lane A SKELETON. Every provision answers a plain (non-security) failure, so the red-first tests fail on their
-/// assertions, not on compilation. Lane B replaces [#provision] with: read the runtime-stamped extension, refuse with a
-/// named SecurityError when it is absent or holds no signing secret, else hand the application its signer.
+/// Provisions the application's [JwtSigner] from the [JwtSignerSource] the runtime stamps (#3800). The signing
+/// authority is the runtime's: the factory reads no configuration, and the application receives a signer, never the key.
+/// A runtime that holds no signing secret (JWKS mode, no secret, JWT disabled, nothing stamped) is refused with a
+/// named [SecurityError] at provision time, never a signer that fails on its first use.
 public final class JwtSignerFactory implements ResourceFactory<JwtSigner, JwtSignerConfig> {
-    private static final Cause NOT_IMPLEMENTED = Causes.cause("skeleton: not implemented");
+    private static final Cause NOT_STAMPED = new SecurityError.KeyNotFound("JWT signing is unavailable: the runtime stamped no signing source"
+                                                                          + " (JWT authentication is not configured with an HS256 secret)");
 
     @Override
     public Class<JwtSigner> resourceType() {
@@ -36,11 +39,14 @@ public final class JwtSignerFactory implements ResourceFactory<JwtSigner, JwtSig
 
     @Override
     public Promise<JwtSigner> provision(JwtSignerConfig config) {
-        return NOT_IMPLEMENTED.promise();
+        return NOT_STAMPED.promise();
     }
 
     @Override
     public Promise<JwtSigner> provision(JwtSignerConfig config, ProvisioningContext context) {
-        return NOT_IMPLEMENTED.promise();
+        return context.extension(JwtSignerSource.class)
+                      .mapError(_ -> NOT_STAMPED)
+                      .flatMap(JwtSignerSource::signer)
+                      .async();
     }
 }

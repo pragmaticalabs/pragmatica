@@ -12,7 +12,7 @@ import org.pragmatica.aether.http.security.JwtSigner;
 import org.pragmatica.aether.slice.annotation.ResourceQualifier;
 
 
-/// #3800 lane A SKELETON: qualifier of the application's [JwtSigner]. The signer is provisioned by [JwtSignerFactory]
+/// Qualifier (#3800) of the application's [JwtSigner]. The signer is provisioned by [JwtSignerFactory]
 /// from an extension the runtime stamps; the application never receives the signing key.
 @ResourceQualifier(type = JwtSigner.class, config = "jwt")
 @Retention(RetentionPolicy.RUNTIME)

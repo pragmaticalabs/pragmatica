@@ -4,7 +4,7 @@
 package org.pragmatica.aether.resource.jwt;
 
 
-/// #3800 lane A SKELETON: the factory reads no configuration; the signing authority is the runtime's, never the
+/// The factory reads no configuration; the signing authority is the runtime's, never the
 /// application's. Present only because a resource factory has a config type.
 public record JwtSignerConfig() {
     public static JwtSignerConfig jwtSignerConfig() {
