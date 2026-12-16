@@ -85,6 +85,14 @@ public sealed interface TlsError extends Cause {
                  + "' failed to build: " + cause.message()
                  + "; refusing to start without TLS";
         }
+
+        @Override
+        public String clientMessage() {
+            return "TLS (" + side
+                 + ") configuration of server '" + serverName
+                 + "' failed to build: " + cause.clientMessage()
+                 + "; refusing to start without TLS";
+        }
     }
 
     /// The private key does not belong to the certificate: each half is valid, so a TLS context would build and then

@@ -51,6 +51,14 @@ public sealed interface HttpServerError extends Cause {
                  + "' could not be resolved: " + cause.message()
                  + "; refusing to start";
         }
+
+        @Override
+        public String clientMessage() {
+            return "Bind host '" + host
+                 + "' of HTTP server '" + serverName
+                 + "' could not be resolved: " + cause.clientMessage()
+                 + "; refusing to start";
+        }
     }
 
     /// The TLS configuration could not be turned into a server context; the server refuses to start rather
@@ -63,6 +71,14 @@ public sealed interface HttpServerError extends Cause {
                  + ") failed to build: " + cause.message()
                  + "; refusing to start without TLS";
         }
+
+        @Override
+        public String clientMessage() {
+            return "TLS configuration of HTTP server '" + serverName
+                 + "' (port " + port
+                 + ") failed to build: " + cause.clientMessage()
+                 + "; refusing to start without TLS";
+        }
     }
 
     /// A certificate rotation was refused because the new TLS material did not build; the listener keeps serving
@@ -72,6 +88,12 @@ public sealed interface HttpServerError extends Cause {
         public String message() {
             return "TLS certificate rotation of HTTP server '" + serverName
                  + "' refused, keeping the current certificate: " + cause.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "TLS certificate rotation of HTTP server '" + serverName
+                 + "' refused, keeping the current certificate: " + cause.clientMessage();
         }
     }
 
@@ -95,6 +117,11 @@ public sealed interface HttpServerError extends Cause {
         @Override
         public String message() {
             return "Request target could not be decoded: " + cause.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Request target could not be decoded: " + cause.clientMessage();
         }
     }
 }

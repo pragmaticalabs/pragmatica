@@ -152,6 +152,13 @@ public sealed interface ConfigError extends Cause {
         }
 
         @Override
+        public String clientMessage() {
+            return "Failed to resolve secret '${secrets:" + secretPath
+                 + "}' in config key '" + key
+                 + "': " + underlying.clientMessage();
+        }
+
+        @Override
         public Option<Cause> source() {
             return some(underlying);
         }
