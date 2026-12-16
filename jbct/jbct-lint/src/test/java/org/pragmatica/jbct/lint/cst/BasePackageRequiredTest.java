@@ -311,11 +311,25 @@ class BasePackageRequiredTest {
         assertNoRefusal(plan(formatOnly));
     }
 
+    /// Every registered rule that reads the key is switched off, taken from [StructureRules] so a new row is covered.
     @Test
     void everyRuleThatReadsTheKeyOff_theRootDoesNotReadTheKey() throws IOException {
-        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n"));
+        var root = mainSources(module(BUSINESS + rulesOff(StructureRules.baseReaders())));
 
         assertNoRefusal(plan(root));
+    }
+
+    /// `JBCT-ANC-01` and `JBCT-ANC-02` read the key like the TREE rules do (#2528): either left on alone keeps it required.
+    @Test
+    void aWholeRootAnchorRuleLeftOn_stillReadsTheKey() throws IOException {
+        var withoutAnc01 = StructureRules.baseReaders().stream().filter(id -> !id.equals("JBCT-ANC-01")).toList();
+        var root = mainSources(module(BUSINESS + rulesOff(withoutAnc01)));
+
+        assertInstanceOf(ConfigError.BasePackageRequired.class, refusalOf(plan(root)));
+    }
+
+    private static String rulesOff(List<String> ruleIds) {
+        return ruleIds.stream().map(id -> id + " = \"off\"\n").collect(Collectors.joining("", "[lint.rules]\n", ""));
     }
 
     /// `JBCT-ANC-05` reads the base package like the TREE rules do (#2528): left on alone, it keeps the key required.

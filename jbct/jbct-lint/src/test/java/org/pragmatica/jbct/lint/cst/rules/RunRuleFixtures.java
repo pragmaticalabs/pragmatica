@@ -61,8 +61,8 @@ public final class RunRuleFixtures {
     }
 
     private static final List<RunRuleFixture> FIXTURES = List.of(
-        // JBCT-ANC-01: two anchors in one package, each flagged on its type line.
-        fixture("JBCT-ANC-01", 5,
+        // JBCT-ANC-01: two anchors in one package, each flagged on its type-declaration line (6, below the annotation).
+        fixture("JBCT-ANC-01", 6,
                 files("app.two.First", slice("app.two", "First"),
                       "app.two.Second", slice("app.two", "Second"),
                       "app.pay.Pay", useCase("app.pay", "Pay")),

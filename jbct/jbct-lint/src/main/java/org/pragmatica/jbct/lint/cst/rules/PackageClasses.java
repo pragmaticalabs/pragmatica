@@ -46,13 +46,20 @@ public sealed interface PackageClasses permits PackageClasses.unused {
     /// The ancestors of `name` from its parent up to and including the base package; none for a package outside the base
     /// package and for the base package itself.
     static List<String> ancestors(PackageTree tree, String name) {
-        return PackageTree.anc(tree.root(), name) && !tree.root()
-                                                          .equals(name)
-               ? Stream.concat(Stream.of(parentOf(name)),
-                               ancestors(tree,
-                                         parentOf(name)).stream())
-                       .toList()
+        return belowRoot(tree, name)
+               ? parentAndAbove(tree, parentOf(name))
                : List.of();
+    }
+
+    private static boolean belowRoot(PackageTree tree, String name) {
+        return PackageTree.anc(tree.root(), name) && !tree.root()
+                                                          .equals(name);
+    }
+
+    private static List<String> parentAndAbove(PackageTree tree, String parent) {
+        return Stream.concat(Stream.of(parent),
+                             ancestors(tree, parent).stream())
+                     .toList();
     }
 
     private static Map<String, Integer> anchorsPerPackage(List<FileFacts> files) {
@@ -98,9 +105,13 @@ public sealed interface PackageClasses permits PackageClasses.unused {
     private static PackageClass anchoredPlainClass(PackageTree tree, Map<String, Integer> anchors, String name) {
         return anchoredBelow(tree, anchors, name)
                ? PackageClass.GROUPING
-               : anchors.getOrDefault(name, 0) == 1
-                 ? PackageClass.USE_CASE_NODE
-                 : unanchoredClass(tree, anchors, name);
+               : leafClass(tree, anchors, name);
+    }
+
+    private static PackageClass leafClass(PackageTree tree, Map<String, Integer> anchors, String name) {
+        return anchors.getOrDefault(name, 0) == 1
+               ? PackageClass.USE_CASE_NODE
+               : unanchoredClass(tree, anchors, name);
     }
 
     private static PackageClass unanchoredClass(PackageTree tree, Map<String, Integer> anchors, String name) {
@@ -113,11 +124,14 @@ public sealed interface PackageClasses permits PackageClasses.unused {
     private static boolean anchoredBelow(PackageTree tree, Map<String, Integer> anchors, String name) {
         return anchors.entrySet()
                       .stream()
-                      .anyMatch(entry -> entry.getValue() > 0
-                                         && entry.getKey()
-                                                 .startsWith(name + SEPARATOR)
-                                         && plain(tree,
-                                                  entry.getKey()));
+                      .anyMatch(perPackage -> holdsAnchorBelow(tree, perPackage, name));
+    }
+
+    private static boolean holdsAnchorBelow(PackageTree tree, Map.Entry<String, Integer> entry, String name) {
+        return entry.getValue() > 0
+               && entry.getKey()
+                       .startsWith(name + SEPARATOR)
+               && plain(tree, entry.getKey());
     }
 
     private static boolean ownedByUseCase(PackageTree tree, Map<String, Integer> anchors, String name) {

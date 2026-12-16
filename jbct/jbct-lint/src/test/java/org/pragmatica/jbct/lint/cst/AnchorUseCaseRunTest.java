@@ -191,7 +191,8 @@ class AnchorUseCaseRunTest extends StructureRunSupport {
         assertEquals(List.of("JBCT-ANC-02:Stray.java"), anc(plus(flat(), "app.shared.Stray", other)));
     }
 
-    /// The finding is on the anchor's own line, so a second anchor beside a suppressed one still shows.
+    /// The finding is on the anchor's type-declaration line (the `interface` line, below the annotation), so a second
+    /// anchor beside a suppressed one still shows.
     @Test
     void theFindingSitsOnTheAnchorLine() throws IOException {
         var module = module(ROOTED);
@@ -199,7 +200,7 @@ class AnchorUseCaseRunTest extends StructureRunSupport {
         write(module, plus(flat(), "app.shared.Stray", useCase("app.shared", "Stray")));
         var lines = findings(linted(module), "JBCT-ANC-02").map(diagnostic -> diagnostic.line()).toList();
 
-        assertEquals(List.of(5), lines);
+        assertEquals(List.of(6), lines);
     }
 
     @Test

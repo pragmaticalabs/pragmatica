@@ -49,19 +49,27 @@ public class CstAnchorRolePackageRule implements RunRule {
     }
 
     private static Stream<Diagnostic> sharedBelowUseCase(AnchorLayout layout) {
-        return topmostSharedBelowUseCase(layout).flatMap(name -> layout.firstFile(name)
-                                                                       .stream())
-                                        .flatMap(facts -> sharedFinding(layout, facts));
+        return topmostSharedBelowUseCase(layout).flatMap(name -> firstFileFindings(layout, name));
+    }
+
+    private static Stream<Diagnostic> firstFileFindings(AnchorLayout layout, String name) {
+        return layout.firstFile(name)
+                     .stream()
+                     .flatMap(facts -> sharedFinding(layout, facts));
     }
 
     private static Stream<String> topmostSharedBelowUseCase(AnchorLayout layout) {
         return layout.classes()
                      .keySet()
                      .stream()
-                     .filter(name -> layout.classes()
-                                           .get(name) == PackageClass.SHARED)
-                     .filter(name -> belowUseCase(layout, name))
-                     .filter(name -> !sharedParent(layout, name));
+                     .filter(name -> sharedBelowUseCaseTop(layout, name));
+    }
+
+    private static boolean sharedBelowUseCaseTop(AnchorLayout layout, String name) {
+        return layout.classes()
+                     .get(name) == PackageClass.SHARED
+               && belowUseCase(layout, name)
+               && !sharedParent(layout, name);
     }
 
     private static Stream<Diagnostic> sharedFinding(AnchorLayout layout, FileFacts facts) {
