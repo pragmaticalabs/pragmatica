@@ -5,6 +5,7 @@ package org.pragmatica.jbct.slice.generator;
 
 import java.util.List;
 
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.MethodModel;
 
 
@@ -12,7 +13,7 @@ import org.pragmatica.jbct.slice.model.MethodModel;
 /// is the fully-qualified name of the record the callee's factory decodes it as, whose tag that record's codec
 /// writes.
 record ProxyMethodInfo(String name,
-                       String responseType,
+                       TypeRef responseType,
                        List<ProxyParamInfo> params,
                        String requestRecordName,
                        String receiverRecordName) {
@@ -24,7 +25,7 @@ record ProxyMethodInfo(String name,
     static boolean takesCaller(List<ProxyParamInfo> params) {
         return params.stream()
                      .anyMatch(p -> p.type()
-                                     .equals(MethodModel.SECURITY_CONTEXT_TYPE));
+                                     .isSameAs(MethodModel.SECURITY_CONTEXT_TYPE));
     }
 
     /// The parameters encoded as the payload: all but the security ones of a [#takesCaller] call.
@@ -41,8 +42,8 @@ record ProxyMethodInfo(String name,
         return wireParams().size() > 1;
     }
 
-    private static boolean isSecurityType(String type) {
-        return type.equals(MethodModel.SECURITY_CONTEXT_TYPE) || type.equals(MethodModel.PRINCIPAL_TYPE);
+    private static boolean isSecurityType(TypeRef type) {
+        return type.isSameAs(MethodModel.SECURITY_CONTEXT_TYPE) || type.isSameAs(MethodModel.PRINCIPAL_TYPE);
     }
 
     boolean hasNoParams() {
@@ -57,9 +58,9 @@ record ProxyMethodInfo(String name,
         return params.size() > 1;
     }
 
-    String effectiveRequestType() {
+    TypeRef effectiveRequestType() {
         if (hasNoParams()) {
-            return "Unit";
+            return TypeRef.of("org.pragmatica.lang.Unit");
         }
 
         if (hasSingleParam()) {

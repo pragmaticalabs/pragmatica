@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.slice.BuildInfo;
+import org.pragmatica.jbct.slice.generator.source.Code;
 import org.pragmatica.jbct.slice.generator.source.ImportTracker;
 import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.model.DependencyModel;
@@ -238,6 +239,11 @@ public class FactoryClassGenerator {
         return SourceWriter.sourceWriter(out, importTracker, 1);
     }
 
+    /// TRANSITIONAL adapter (#3931): as [#classBodyWriter], positioned inside the factory's `create` method body.
+    private static SourceWriter createBodyWriter(PrintWriter out, ImportTracker importTracker) {
+        return SourceWriter.sourceWriter(out, importTracker, 2);
+    }
+
     private boolean hasMultiParamMethods(SliceModel model) {
         return model.methods()
                     .stream()
@@ -285,16 +291,20 @@ public class FactoryClassGenerator {
     private void generateProxyRequestRecords(PrintWriter out,
                                              Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
                                              ImportTracker importTracker) {
+        var writer = classBodyWriter(out, importTracker);
+
         for (var methods : proxyMethodsCache.values()) {
             for (var method : methods) {
                 if (method.hasPayloadRecord()) {
                     var reqComponents = method.wireParams()
                                               .stream()
-                                              .map(p -> importTracker.use(p.type()) + " " + p.name())
-                                              .collect(Collectors.joining(", "));
+                                              .map(p -> Code.of("$T $L",
+                                                                p.type(),
+                                                                p.name()))
+                                              .toList();
 
-                    out.println("    record " + method.requestRecordName() + "(" + reqComponents + ") {}");
-                    out.println();
+                    writer.line("record $L($C) {}", method.requestRecordName(), Code.join(reqComponents, ", "));
+                    writer.blank();
                 }
             }
         }
@@ -333,7 +343,7 @@ public class FactoryClassGenerator {
         for (var dep : terraTarget()
                        ? List.<DependencyModel> of()
                        : sliceDeps) {
-            proxies.generateLocalProxyRecord(out, dep, proxyMethodsCache, importTracker);
+            proxies.generateLocalProxyRecord(createBodyWriter(out, importTracker), dep, proxyMethodsCache);
             out.println();
         }
         // Generate wrapper record if method interceptors are present
@@ -461,7 +471,8 @@ public class FactoryClassGenerator {
             for (var method : methods) {
                 var handle = new HandleInfo(dep, method);
 
-                entries.add(new AllEntry(handle.varName(), proxies.generateMethodHandleCall(handle, importTracker)));
+                entries.add(new AllEntry(handle.varName(),
+                                         writer.render(proxies.generateMethodHandleCall(handle))));
             }
         }
         // Analyze plain interface factory params and add resource provisions

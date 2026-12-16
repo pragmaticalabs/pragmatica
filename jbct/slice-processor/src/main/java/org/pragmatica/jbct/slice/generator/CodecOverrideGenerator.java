@@ -21,6 +21,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.slice.generator.source.ImportTracker;
+import org.pragmatica.jbct.slice.generator.source.TransitionalTypeText;
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
@@ -444,9 +446,9 @@ final class CodecOverrideGenerator {
                                                     List<CodecTypeEntry> entries) {
         for (var methodList : proxyMethodsCache.values()) {
             for (var method : methodList) {
-                addCodecEntryByName(method.responseType(), importTracker, seen, entries);
+                addCodecEntryByName(qualifiedName(method.responseType()), importTracker, seen, entries);
                 for (var param : method.params()) {
-                    addCodecEntryByName(param.type(), importTracker, seen, entries);
+                    addCodecEntryByName(qualifiedName(param.type()), importTracker, seen, entries);
                 }
 
                 addProxyPayloadRecordCodecEntry(model, method, importTracker, seen, entries);
@@ -471,7 +473,7 @@ final class CodecOverrideGenerator {
         var components = method.wireParams()
                                .stream()
                                .map(p -> componentInfo(p.name(),
-                                                       p.type(),
+                                                       qualifiedName(p.type()),
                                                        importTracker))
                                .toList();
 
@@ -583,6 +585,11 @@ final class CodecOverrideGenerator {
         }
 
         return CodecTypeEntry.opaque(qualifiedName, simpleName);
+    }
+
+    /// TRANSITIONAL (#3931): this emitter keys its codec plan on qualified-name text, see [TransitionalTypeText].
+    private static String qualifiedName(TypeRef type) {
+        return TransitionalTypeText.qualifiedName(type);
     }
 
     private String getQualifiedTypeName(TypeMirror type) {

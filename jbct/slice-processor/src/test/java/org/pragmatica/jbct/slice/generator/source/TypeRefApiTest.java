@@ -71,4 +71,9 @@ class TypeRefApiTest {
         assertThat(TypeRef.of("a.B")).isEqualTo(TypeRef.of("a.B")).hasSameHashCodeAs(TypeRef.of("a.B"));
         assertThat(TypeRef.of("a.B")).isNotEqualTo(TypeRef.of("a.C"));
     }
+
+    @Test
+    void transitionalBridgeAnswersTheGivenName() {
+        assertThat(TransitionalTypeText.qualifiedName(TypeRef.of("java.util.List<a.B>"))).isEqualTo("java.util.List<a.B>");
+    }
 }

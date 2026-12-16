@@ -14,7 +14,6 @@ import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
-import java.io.PrintWriter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -22,14 +21,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import org.pragmatica.jbct.slice.generator.source.ImportTracker;
+import org.pragmatica.jbct.slice.generator.source.Code;
+import org.pragmatica.jbct.slice.generator.source.SourceWriter;
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.topic.MessageContextRule;
 import org.pragmatica.lang.Option;
 
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 
 
 /// Generates the local proxy records through which a slice calls its slice dependencies, and the model of the
@@ -37,6 +37,10 @@ import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString
 final class DependencyProxyGenerator {
     static final String CALLER_REQUEST_TYPE = "org.pragmatica.aether.slice.CallerRequest";
     private static final String PROMISE_QUALIFIED_NAME = "org.pragmatica.lang.Promise";
+    private static final TypeRef CALLER_REQUEST = TypeRef.of(CALLER_REQUEST_TYPE);
+    private static final TypeRef SECURITY_CONTEXT = TypeRef.of(MethodModel.SECURITY_CONTEXT_TYPE);
+    /// Continuation indent of the `methodHandle(...)` arguments, aligned under its first argument.
+    private static final String CONTINUATION = " ".repeat(53);
 
     private final ProcessingEnvironment processingEnv;
     private final Elements elements;
@@ -164,14 +168,14 @@ final class DependencyProxyGenerator {
     private ProxyMethodInfo toProxyMethodInfo(DependencyModel dep,
                                               ExecutableElement method,
                                               ExecutableType resolved,
-                                              String responseType) {
+                                              TypeRef responseType) {
         var names = method.getParameters();
         var resolvedTypes = resolved.getParameterTypes();
         var params = new ArrayList<ProxyParamInfo>(names.size());
 
         for (int i = 0; i < names.size(); i++) {
             params.add(new ProxyParamInfo(names.get(i).getSimpleName().toString(),
-                                          resolvedTypes.get(i).toString()));
+                                          TypeRef.of(resolvedTypes.get(i))));
         }
 
         var name = method.getSimpleName().toString();
@@ -192,147 +196,122 @@ final class DependencyProxyGenerator {
                                                       : "Request");
     }
 
-    void generateLocalProxyRecord(PrintWriter out,
+    /// Writes the proxy record of `dep` at the writer's depth (inside the factory's `create` method).
+    void generateLocalProxyRecord(SourceWriter out,
                                   DependencyModel dep,
-                                  Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                  ImportTracker importTracker) {
-        var recordName = dep.localRecordName();
-        var interfaceName = dep.interfaceLocalName();
+                                  Map<String, List<ProxyMethodInfo>> proxyMethodsCache) {
         var methods = proxyMethodsCache.get(dep.interfaceQualifiedName());
         // Generate record with MethodHandle components (multi-param payload records are factory-level, see
         // generateProxyRequestRecords)
-        var components = new ArrayList<String>();
+        var components = methods.stream().map(DependencyProxyGenerator::handleComponent).toList();
 
-        for (var m : methods) {
-            var respType = importTracker.use(m.responseType());
-
-            if (m.takesCaller()) {
-                components.add("MethodHandle<" + respType
-                              + ", " + importTracker.use(CALLER_REQUEST_TYPE)
-                              + "> " + m.name()
-                              + "Handle");
-            } else if (m.hasNoParams()) {
-                components.add("MethodHandle<" + respType + ", Unit> " + m.name() + "Handle");
-            } else if (m.hasSingleParam()) {
-                components.add("MethodHandle<" + respType
-                              + ", " + importTracker.use(m.params().getFirst().type())
-                              + "> " + m.name()
-                              + "Handle");
-            } else {
-                components.add("MethodHandle<" + respType + ", " + m.requestRecordName() + "> " + m.name() + "Handle");
-            }
-        }
-
-        out.println("        record " + recordName
-                   + "(" + String.join(", ", components)
-                   + ") implements " + interfaceName
-                   + " {");
+        out.line("record $L($C) implements $L {",
+                 dep.localRecordName(),
+                 Code.join(components, ", "),
+                 dep.interfaceLocalName());
+        out.indent();
         // Generate method implementations
         for (var method : methods) {
-            generateProxyMethod(out, method, importTracker);
+            generateProxyMethod(out, method);
         }
 
-        out.println("        }");
+        out.outdent();
+        out.line("}");
     }
 
-    private void generateProxyMethod(PrintWriter out, ProxyMethodInfo method, ImportTracker importTracker) {
-        var respType = importTracker.use(method.responseType());
+    private static Code handleComponent(ProxyMethodInfo method) {
+        return Code.of("MethodHandle<$T, $C> $LHandle", method.responseType(), handleRequestType(method), method.name());
+    }
 
-        out.println();
-        out.println("            @Override");
+    /// The request type a handle of `method` is typed with: the [CallerRequest] of a caller-taking call, `Unit` for
+    /// none, the parameter's own type for one, the factory-level request record otherwise.
+    private static Code handleRequestType(ProxyMethodInfo method) {
         if (method.takesCaller()) {
-            generateCallerProxyMethod(out, method, importTracker, respType);
-        } else if (method.hasNoParams()) {
-            out.println("            public Promise<" + respType + "> " + method.name() + "() {");
-            out.println("                return " + method.name() + "Handle.invoke(Unit.unit());");
-        } else if (method.hasSingleParam()) {
-            out.println("            public Promise<" + respType
-                       + "> " + method.name()
-                       + "(" + importTracker.use(method.params().getFirst().type())
-                       + " " + method.params().getFirst().name()
-                       + ") {");
-            out.println("                return " + method.name()
-                       + "Handle.invoke(" + callArgument(method.params().getFirst(),
-                                                         importTracker)
-                       + ");");
-        } else {
-            var paramList = method.params()
-                                  .stream()
-                                  .map(p -> importTracker.use(p.type()) + " " + p.name())
-                                  .collect(Collectors.joining(", "));
-            var argList = method.params()
-                                .stream()
-                                .map(p -> callArgument(p, importTracker))
-                                .collect(Collectors.joining(", "));
-
-            out.println("            public Promise<" + respType + "> " + method.name() + "(" + paramList + ") {");
-            out.println("                return " + method.name()
-                       + "Handle.invoke(new " + method.requestRecordName()
-                       + "(" + argList
-                       + "));");
+            return Code.of("$T", CALLER_REQUEST);
         }
 
-        out.println("            }");
+        if (method.hasNoParams()) {
+            return Code.literal("Unit");
+        }
+
+        if (method.hasSingleParam()) {
+            return Code.of("$T",
+                           method.params().getFirst().type());
+        }
+
+        return Code.literal(method.requestRecordName());
     }
 
-    /// #2157: a call whose callee takes a `SecurityContext` hands its handle a [CallerRequest]: the payload (the wire
-    /// parameters: none, one, or their request record) and the caller's identity, taken from the `SecurityContext`
-    /// argument exactly as the caller holds it (none when it is unauthenticated or absent).
-    private void generateCallerProxyMethod(PrintWriter out,
-                                           ProxyMethodInfo method,
-                                           ImportTracker importTracker,
-                                           String respType) {
-        var paramList = method.params()
-                              .stream()
-                              .map(p -> importTracker.use(p.type()) + " " + p.name())
-                              .collect(Collectors.joining(", "));
+    private void generateProxyMethod(SourceWriter out, ProxyMethodInfo method) {
+        out.blank();
+        out.line("@Override");
+        out.line("public Promise<$T> $L($C) {", method.responseType(), method.name(), paramList(method));
+        out.indent();
+        out.line("return $LHandle.invoke($C);", method.name(), invokeArgument(method));
+        out.outdent();
+        out.line("}");
+    }
+
+    private static Code paramList(ProxyMethodInfo method) {
+        return Code.join(method.params().stream().map(p -> Code.of("$T $L", p.type(), p.name())).toList(),
+                         ", ");
+    }
+
+    /// The argument the handle is invoked with: the payload, which for a [ProxyMethodInfo#takesCaller] call travels in a
+    /// [CallerRequest] beside the caller's identity (#2157): taken from the `SecurityContext` argument exactly as the
+    /// caller holds it (none when it is unauthenticated or absent).
+    private static Code invokeArgument(ProxyMethodInfo method) {
+        return method.takesCaller()
+               ? callerRequest(method)
+               : payload(method);
+    }
+
+    private static Code callerRequest(ProxyMethodInfo method) {
         // takesCaller() guarantees the parameter; were it absent, `callerIdentity(null)` is "no identity", never a grant.
         var contextParam = method.params()
                                  .stream()
                                  .filter(p -> p.type()
-                                               .equals(MethodModel.SECURITY_CONTEXT_TYPE))
+                                               .isSameAs(MethodModel.SECURITY_CONTEXT_TYPE))
                                  .map(ProxyParamInfo::name)
                                  .findFirst()
                                  .orElse("null");
-        var identity = importTracker.use(MethodModel.SECURITY_CONTEXT_TYPE) + ".callerIdentity(" + contextParam + ")";
 
-        out.println("            public Promise<" + respType + "> " + method.name() + "(" + paramList + ") {");
-        out.println("                return " + method.name()
-                   + "Handle.invoke(" + importTracker.use(CALLER_REQUEST_TYPE)
-                   + ".callerRequest(" + callerPayload(method, importTracker)
-                   + ", " + identity
-                   + "));");
+        return Code.of("$T.callerRequest($C, $T.callerIdentity($L))",
+                       CALLER_REQUEST,
+                       payload(method),
+                       SECURITY_CONTEXT,
+                       contextParam);
     }
 
-    private String callerPayload(ProxyMethodInfo method, ImportTracker importTracker) {
+    private static Code payload(ProxyMethodInfo method) {
         var wire = method.wireParams();
 
         if (wire.isEmpty()) {
-            return "Unit.unit()";
+            return Code.literal("Unit.unit()");
         }
 
         if (wire.size() == 1) {
-            return callArgument(wire.getFirst(), importTracker);
+            return callArgument(wire.getFirst());
         }
 
-        var argList = wire.stream().map(p -> callArgument(p, importTracker)).collect(Collectors.joining(", "));
+        var argList = Code.join(wire.stream().map(DependencyProxyGenerator::callArgument).toList(),
+                                ", ");
         // `new` is deliberate (owner ruling on #3019, 2026-11-10): the record is processor-synthesised and only wraps the call's parameters as they are, so it cannot fail.
-        return "new " + method.requestRecordName() + "(" + argList + ")";
+        return Code.of("new $L($C)", method.requestRecordName(), argList);
     }
 
     /// The argument expression of an inter-slice call. A `RequestHeaders` argument that the caller passes as null is
     /// sent as empty headers instead of failing in the wire layer: absent headers and no headers are the same fact
-    /// (#2879). Every other argument is passed through unchanged.
-    private static String callArgument(ProxyParamInfo param, ImportTracker importTracker) {
+    /// (#2879). Every other argument is passed through unchanged. The `RequestHeaders` test is a type identity, and
+    /// the `isSameAs` predicate of [TypeRef] is that test.
+    private static Code callArgument(ProxyParamInfo param) {
         return param.type()
-                    .equals(MethodModel.REQUEST_HEADERS_TYPE)
-               ? nullAsEmptyHeaders(param.name(),
-                                    importTracker.use(param.type()))
-               : param.name();
-    }
-
-    private static String nullAsEmptyHeaders(String name, String headersType) {
-        return "(" + name + " == null ? " + headersType + ".empty() : " + name + ")";
+                    .isSameAs(MethodModel.REQUEST_HEADERS_TYPE)
+               ? Code.of("($L == null ? $T.empty() : $L)",
+                         param.name(),
+                         param.type(),
+                         param.name())
+               : Code.literal(param.name());
     }
 
     /// The erasure check is load-bearing (#612): without it, ANY generic return type yielded its
@@ -340,13 +319,13 @@ final class DependencyProxyGenerator {
     /// and generated a wrong-shaped proxy method, while non-generic returns vanished without a
     /// diagnostic. Now only a genuine Promise extracts; everything else reports (see
     /// [#reportNonPromiseDependencyMethod]).
-    private Option<String> extractPromiseTypeArg(TypeMirror type) {
+    private Option<TypeRef> extractPromiseTypeArg(TypeMirror type) {
         if (type instanceof DeclaredType dt && dt.asElement() instanceof TypeElement typeElement && typeElement.getQualifiedName()
                                                                                                                .contentEquals(PROMISE_QUALIFIED_NAME)) {
             var typeArgs = dt.getTypeArguments();
 
             if (!typeArgs.isEmpty()) {
-                return Option.some(typeArgs.getFirst().toString());
+                return Option.some(TypeRef.of(typeArgs.getFirst()));
             }
         }
 
@@ -396,35 +375,14 @@ final class DependencyProxyGenerator {
                                    method);
     }
 
-    String generateMethodHandleCall(HandleInfo handle, ImportTracker importTracker) {
-        var artifact = escapeJavaString(handle.dep().fullArtifact().or(() -> "UNRESOLVED"));
-        var methodName = escapeJavaString(handle.method().name());
-        var requestType = resolveProxyRequestType(handle, importTracker);
-        var responseType = importTracker.use(handle.method().responseType());
-
-        return "ctx.invoker().methodHandle(\"" + artifact
-             + "\", \"" + methodName
-             + "\",\n"
-             + "                                                     new TypeToken<" + requestType
-             + ">() {},\n"
-             + "                                                     new TypeToken<" + responseType
-             + ">() {}).async()";
-    }
-
-    private String resolveProxyRequestType(HandleInfo handle, ImportTracker importTracker) {
-        if (handle.method().takesCaller()) {
-            return importTracker.use(CALLER_REQUEST_TYPE);
-        }
-
-        if (handle.method().hasNoParams()) {
-            return "Unit";
-        }
-
-        if (handle.method().hasSingleParam()) {
-            return importTracker.use(handle.method().params().getFirst().type());
-        }
-
-        return handle.method()
-                     .requestRecordName();
+    /// The `methodHandle(...)` expression that creates the handle for `handle`'s method.
+    Code generateMethodHandleCall(HandleInfo handle) {
+        return Code.of("ctx.invoker().methodHandle($S, $S,\n" + CONTINUATION
+                      + "new TypeToken<$C>() {},\n" + CONTINUATION
+                      + "new TypeToken<$T>() {}).async()",
+                       handle.dep().fullArtifact().or(() -> "UNRESOLVED"),
+                       handle.method().name(),
+                       handleRequestType(handle.method()),
+                       handle.method().responseType());
     }
 }

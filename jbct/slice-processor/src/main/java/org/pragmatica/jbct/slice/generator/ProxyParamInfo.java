@@ -3,4 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.slice.generator;
 
-record ProxyParamInfo(String name, String type) {}
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
+
+
+record ProxyParamInfo(String name, TypeRef type) {}
