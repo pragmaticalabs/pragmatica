@@ -70,7 +70,11 @@ class NodeLayerReaderTest {
                                                                          Map.entry("storage.*.shared|kind",
                                                                                    List.of("\"dht\"", "\"s3\"")),
                                                                          Map.entry("storage.*.shared|credentials",
-                                                                                   List.of("\"env\"", "\"instance\"")));
+                                                                                   List.of("\"env\"", "\"instance\"")),
+                                                                         Map.entry("slice|repositories",
+                                                                                   List.of("[\"local\"]", "[\"builtin\"]")),
+                                                                         Map.entry("slice|artifact_archive_retention",
+                                                                                   List.of("\"7d\"", "\"36h\"")));
 
     /// The keys an S3 shared tier needs besides the one under test, so a changed value is read instead of refused as missing.
     private static final List<String> S3_PREREQUISITES = List.of("endpoint", "region", "bucket", "credentials");
@@ -131,9 +135,37 @@ class NodeLayerReaderTest {
         };
     }
 
-    /// The header, the keys the section needs to read the one under test, then the key itself.
+    /// The `[app-http]` keys `ConfigLoader.buildJwtConfig` reads: it runs only when `jwks_url` is present.
+    private static final List<String> JWT_KEYS = List.of("issuer",
+                                                         "audience",
+                                                         "role_claim",
+                                                         "jwks_cache_ttl_seconds",
+                                                         "clock_skew_seconds",
+                                                         "auth_schemes");
+
+    /// Both `[app-http.tls]` keys are read together (`parseAppTls` yields a TLS identity only when both are present).
+    private static final List<String> TLS_KEYS = List.of("cert_path", "key_path");
+
+    /// The context that makes the loader read the key under test: sections before the key's own (`before`), keys of its
+    /// own section it needs (`context`), sections after it (`after`). Both documents of a pair carry the same context.
     private static String document(Entry entry, String value) {
-        return "[" + entry.concreteScope() + "]\n" + context(entry) + entry.key() + " = " + value + "\n";
+        return before(entry) + "[" + entry.concreteScope() + "]\n" + context(entry) + entry.key() + " = " + value + "\n"
+               + after(entry);
+    }
+
+    /// `[kubernetes]` is read only when the environment is KUBERNETES (`populateKubernetesConfig`); docker is the default.
+    private static String before(Entry entry) {
+        return entry.scope().equals("kubernetes")
+               ? "[cluster]\nenvironment = \"kubernetes\"\n\n"
+               : "";
+    }
+
+    /// `[storage.encryption]` is valid only with a non-empty keyring holding the active key
+    /// (`StorageEncryptionConfigValidator`); both keys the `active_key_id` pair names are present, so each value is read.
+    private static String after(Entry entry) {
+        return entry.scope().equals("storage.encryption")
+               ? "\n[storage.encryption.keys]\nalpha = \"${secrets:a}\"\nbeta = \"${secrets:b}\"\n"
+               : "";
     }
 
     private static String context(Entry entry) {
@@ -143,8 +175,23 @@ class NodeLayerReaderTest {
                                   .equals("enabled")
                              ? ""
                              : "enabled = true\n";
+            case "app-http" -> JWT_KEYS.contains(entry.key())
+                               ? "jwks_url = \"https://keys.example/jwks\"\n"
+                               : "";
+            case "app-http.tls" -> otherTlsKey(entry);
+            case "storage.encryption" -> entry.key()
+                                              .equals("active_key_id")
+                                         ? ""
+                                         : "active_key_id = \"alpha\"\n";
             default -> "";
         };
+    }
+
+    private static String otherTlsKey(Entry entry) {
+        return TLS_KEYS.stream()
+                       .filter(key -> !key.equals(entry.key()))
+                       .map(key -> key + " = \"x\"\n")
+                       .reduce("", String::concat);
     }
 
     private static String s3Context(Entry entry) {
