@@ -237,5 +237,12 @@ class LogCheck(unittest.TestCase):
         self.assertEqual([], problems)
 
 
+class CheckedInCopy(unittest.TestCase):
+    def test_the_checked_in_list_matches_the_poms_of_this_repository(self):
+        problems = gate.doc_violations(gate.ROOT / "pom.xml", gate.ROOT / gate.DOC, gate.ROOT / gate.EXCLUSIONS)
+        self.assertEqual([], problems, "the checked-in JBCT gate list is stale or an exclusion has no reason: "
+                         "run `python3 tools/jbct-gate-coverage.py write-docs` and document it in tools/jbct-gate-exclusions.txt")
+
+
 if __name__ == "__main__":
     unittest.main()
