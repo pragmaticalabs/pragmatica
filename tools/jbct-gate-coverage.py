@@ -28,6 +28,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC = "docs/contributors/jbct-gate-coverage.md"
 EXCLUSIONS = "tools/jbct-gate-exclusions.txt"
 DEFAULT_PROFILE_STEP = "default"
+STANDALONE_STEP = "standalone"
+IGNORED_DIRS = {".git", ".m2-local", "target", "node_modules", "wt"}
+# The steps ci.yml runs the gate for: the default reactor, the with-e2e profile (forge-tests), and the poms outside any reactor.
+# A module that only a profile outside this set adds is never examined by CI whatever its jbct.skip says.
+CI_STEPS = (DEFAULT_PROFILE_STEP, "with-e2e", STANDALONE_STEP)
 
 
 def text(element, path):
@@ -87,6 +92,11 @@ def reactor(root_pom):
                     walk(child / "pom.xml" if child.is_dir() else child, profile_id)
 
     walk(root_pom, None)
+    # Poms no <modules> list reaches (standalone blueprints and example apps): the gate sees them only if a CI step names them.
+    for pom in sorted(ROOT.rglob("pom.xml")):
+        pom = pom.resolve()
+        if pom not in modules and not set(pom.relative_to(ROOT).parts) & IGNORED_DIRS:
+            modules[pom] = Module(pom, STANDALONE_STEP, None)
     return modules
 
 
@@ -109,7 +119,9 @@ def classify(module, modules):
     include_tests = effective_property(module, modules, "jbct.includeTests", "false") == "true"
     main = len(module.java_files("src/main/java"))
     tests = len(module.java_files("src/test/java"))
-    if skip:
+    if main == 0 and tests == 0:
+        status = "NO-SOURCES"
+    elif skip:
         status = "SKIPPED"
     elif main > 0:
         status = "GATED"
@@ -117,8 +129,6 @@ def classify(module, modules):
         status = "GATED"
     elif tests > 0:
         status = "VACUOUS"
-    else:
-        status = "NO-SOURCES"
     return status, main, tests, skip, include_tests
 
 
@@ -127,14 +137,178 @@ def rows(root_pom):
     result = []
     for module in modules.values():
         status, main, tests, skip, include_tests = classify(module, modules)
-        tests_gated = "-" if status in ("SKIPPED", "NO-SOURCES") else ("yes" if include_tests else "no")
-        if status == "GATED" and main == 0:
-            main_gated = "-"
-        elif status in ("SKIPPED", "NO-SOURCES", "VACUOUS"):
-            main_gated = "-"
-        else:
-            main_gated = "yes"
+        if module.step not in CI_STEPS and status != "NO-SOURCES":
+            status = "PROFILE-ONLY"
         result.append({"path": module.path(), "artifact": module.artifact_id, "step": module.step, "status": status,
-                       "main": main, "tests": tests, "main_gated": main_gated, "tests_gated": tests_gated,
-                       "has_main": main > 0, "has_tests": tests > 0})
-    return sorted(result, key=lambda row: (row["step"] != DEFAULT_PROFILE_STEP, row["step"], row["path"]))
+                       "main": main, "tests": tests, "include_tests": include_tests})
+    return sorted(result, key=lambda row: (CI_STEPS.index(row["step"]) if row["step"] in CI_STEPS else len(CI_STEPS), row["step"], row["path"]))
+
+
+NEEDS_REASON = ("SKIPPED", "VACUOUS", "PROFILE-ONLY")
+
+
+def exclusions(path):
+    """{module path: reason} from the exclusions file: `path | reason` lines, `#` comments."""
+    found = {}
+    if not path.is_file():
+        return found
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, reason = (part.strip() for part in line.partition("|"))
+        if not separator or not reason:
+            raise SystemExit(f"{path}:{number}: expected `module path | reason`")
+        found[key] = reason
+    return found
+
+
+def render_table(root_pom, reasons):
+    lines = ["| Module | Artifact | Step | Main sources examined | Test sources examined | Status | Why not (when not GATED) |",
+             "|---|---|---|---|---|---|---|"]
+    for row in rows(root_pom):
+        main = "yes" if row["status"] == "GATED" and row["main"] > 0 else "-"
+        tests = "yes" if row["status"] == "GATED" and row["include_tests"] and row["tests"] > 0 else "no" \
+            if row["status"] in ("GATED", "VACUOUS") and row["tests"] > 0 else "-"
+        why = reasons.get(row["path"], "") if row["status"] in NEEDS_REASON else ""
+        lines.append(f"| {row['path']} | {row['artifact']} | {row['step']} | {main} | {tests} | {row['status']} | {why} |")
+    return "\n".join(lines)
+
+
+BEGIN = "<!-- BEGIN GENERATED: python3 tools/jbct-gate-coverage.py table -->"
+END = "<!-- END GENERATED -->"
+
+
+def doc_violations(root_pom, doc_path, reasons_path):
+    reasons = exclusions(reasons_path)
+    problems = []
+    needing = {row["path"] for row in rows(root_pom) if row["status"] in NEEDS_REASON}
+    for path in sorted(needing - set(reasons)):
+        problems.append(f"{path}: not examined by the gate and no reason in {reasons_path.name} (no module is excluded because nobody noticed)")
+    for path in sorted(set(reasons) - needing):
+        problems.append(f"{path}: has a reason in {reasons_path.name} but the poms now gate it or it no longer exists: delete the entry")
+    doc = doc_path.read_text() if doc_path.is_file() else ""
+    if BEGIN not in doc or END not in doc:
+        problems.append(f"{doc_path}: generated block markers missing")
+    else:
+        held = doc.split(BEGIN, 1)[1].split(END, 1)[0].strip()
+        if held != render_table(root_pom, reasons).strip():
+            problems.append(f"{doc_path}: stale against the poms; regenerate with `python3 tools/jbct-gate-coverage.py write-docs`")
+    return problems
+
+
+HEADER = re.compile(r"---\s+\S*jbct\S*:check\s+\(.*?\)\s+@\s+(\S+)\s+---")
+ANY_HEADER = re.compile(r"\[INFO\] ---\s")
+RUNNING = re.compile(r"Running JBCT check on (\d+) Java file")
+SKIPPING = re.compile(r"Skipping JBCT check")
+NOTHING = re.compile(r"JBCT check examined NOTHING in (\S+?):")
+NO_FILES = re.compile(r"No Java files found")
+
+
+def parse_log(lines):
+    """{artifactId: ("running", n) | ("skipped", 0) | ("nothing", 0)} for every module the check goal ran at, in the log."""
+    outcomes = {}
+    current = None
+    for line in lines:
+        header = HEADER.search(line)
+        if header:
+            current = header.group(1)
+            outcomes[current] = ("silent", 0)
+            continue
+        if ANY_HEADER.search(line) or "Reactor Summary" in line:
+            current = None
+            continue
+        if current is None:
+            continue
+        running = RUNNING.search(line)
+        if running:
+            outcomes[current] = ("running", int(running.group(1)))
+        elif SKIPPING.search(line):
+            outcomes[current] = ("skipped", 0)
+        elif NOTHING.search(line) or NO_FILES.search(line):
+            outcomes[current] = ("nothing", 0)
+    return outcomes
+
+
+def log_violations(root_pom, reasons_path, step, log_lines):
+    """(violations, summary) for one gate run's Maven output against what the poms say that run's reactor holds."""
+    reasons = exclusions(reasons_path)
+    expected = {row["artifact"]: row for row in rows(root_pom)
+                if row["step"] == step or (step == DEFAULT_PROFILE_STEP and row["step"] == DEFAULT_PROFILE_STEP)}
+    outcomes = parse_log(log_lines)
+    problems = []
+    examined = 0
+    modules = 0
+    for artifact, (kind, count) in sorted(outcomes.items()):
+        row = expected.get(artifact)
+        if row is None:
+            problems.append(f"{artifact}: the gate ran here but the poms-derived list does not know this module")
+            continue
+        if kind == "running" and count > 0:
+            examined += count
+            modules += 1
+            if row["status"] != "GATED":
+                problems.append(f"{artifact}: examined {count} file(s) but the coverage list says {row['status']}")
+        elif row["status"] == "GATED":
+            problems.append(f"{artifact}: the coverage list says GATED but the gate reported {kind}: it examined NOTHING")
+        elif kind == "nothing" and row["status"] == "VACUOUS" and row["path"] in reasons:
+            pass
+        elif kind == "skipped" and row["status"] == "SKIPPED" and row["path"] in reasons:
+            pass
+        elif row["status"] == "NO-SOURCES":
+            pass
+        else:
+            problems.append(f"{artifact}: gate reported {kind} but the list says {row['status']} (documented: {row['path'] in reasons})")
+    for artifact, row in sorted(expected.items()):
+        if artifact not in outcomes and row["status"] in ("GATED",):
+            problems.append(f"{artifact}: coverage list says GATED but the gate never ran at it (module missing from this run's reactor)")
+    summary = (f"JBCT gate examined {examined} Java file(s) in {modules} module(s); "
+               f"{sum(1 for v in outcomes.values() if v[0] == 'skipped')} module(s) skipped, "
+               f"{sum(1 for v in outcomes.values() if v[0] == 'nothing')} examined nothing (all documented in {DOC})")
+    return problems, summary
+
+
+def main():
+    arguments = sys.argv[1:]
+    root_pom = ROOT / "pom.xml"
+    reasons_path = ROOT / EXCLUSIONS
+    doc_path = ROOT / DOC
+    if not arguments or arguments[0] not in ("table", "write-docs", "check-docs", "check-log"):
+        print(__doc__)
+        return 2
+    if arguments[0] == "table":
+        print(render_table(root_pom, exclusions(reasons_path)))
+        return 0
+    if arguments[0] == "write-docs":
+        doc = doc_path.read_text()
+        head, rest = doc.split(BEGIN, 1)
+        tail = rest.split(END, 1)[1]
+        doc_path.write_text(head + BEGIN + "\n\n" + render_table(root_pom, exclusions(reasons_path)) + "\n\n" + END + tail)
+        return 0
+    if arguments[0] == "check-docs":
+        problems = doc_violations(root_pom, doc_path, reasons_path)
+        for problem in problems:
+            print(problem)
+        if not problems:
+            print("JBCT gate coverage doc matches the poms")
+        return 1 if problems else 0
+    step = DEFAULT_PROFILE_STEP
+    logs = []
+    index = 1
+    while index < len(arguments):
+        if arguments[index] == "--step":
+            step = arguments[index + 1]
+            index += 2
+        else:
+            logs.append(arguments[index])
+            index += 1
+    lines = [line for log in logs for line in Path(log).read_text(errors="replace").splitlines()]
+    problems, summary = log_violations(root_pom, reasons_path, step, lines)
+    print(summary)
+    for problem in problems:
+        print("VIOLATION " + problem)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
