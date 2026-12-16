@@ -51,7 +51,9 @@ public final class PersistenceAdder {
 
     /// Create a PersistenceAdder with an optional package override.
     public static Result<PersistenceAdder> persistenceAdder(Path projectDir, String packageOverride) {
-        return ProjectConfig.projectConfig(projectDir).flatMap(config -> buildPersistenceAdder(projectDir, packageOverride, config));
+        return ProjectConfig.projectConfig(projectDir).flatMap(config -> buildPersistenceAdder(projectDir,
+                                                                                               packageOverride,
+                                                                                               config));
     }
 
     /// Add persistence support to the project.
@@ -87,12 +89,18 @@ public final class PersistenceAdder {
     }
 
     /// The override when given, else the `io` package of the project's slices (see [SlicePackages#ioPackage]).
-    private static Result<String> resolvePersistencePackage(Path projectDir, ProjectConfig config, String packageOverride) {
+    private static Result<String> resolvePersistencePackage(Path projectDir,
+                                                            ProjectConfig config,
+                                                            String packageOverride) {
         return Option.option(packageOverride)
                      .filter(Verify.Is::notBlank)
-                     .fold(() -> SlicePackages.slicePackages(projectDir)
-                                              .map(slices -> SlicePackages.ioPackage(config.basePackage(), slices)),
+                     .fold(() -> ioPackageOfSlices(projectDir, config),
                            spec -> Result.success(config.resolvePackage(spec)));
+    }
+
+    private static Result<String> ioPackageOfSlices(Path projectDir, ProjectConfig config) {
+        return SlicePackages.slicePackages(projectDir).map(slices -> SlicePackages.ioPackage(config.basePackage(),
+                                                                                             slices));
     }
 
     private Result<Unit> createDirectories() {

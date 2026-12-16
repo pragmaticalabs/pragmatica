@@ -1,17 +1,16 @@
 package org.pragmatica.jbct.init;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
-import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
-import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.io.FileOps;
 
 
 /// Where the slices of an existing project live, and where their shared I/O code goes.
@@ -30,21 +29,21 @@ public sealed interface SlicePackages permits SlicePackages.Sealed {
     static Result<List<String>> slicePackages(Path projectDir) {
         var sources = projectDir.resolve("src/main/java");
 
-        if (!Files.isDirectory(sources)) {
-            return Result.success(List.of());
-        }
+        return Files.isDirectory(sources)
+               ? FileOps.walk(sources, SlicePackages::isJavaFile).flatMap(SlicePackages::slicePackagesOf)
+               : Result.success(List.of());
+    }
 
-        try (var files = Files.walk(sources)) {
-            var packages = new TreeSet<String>();
+    private static Result<List<String>> slicePackagesOf(List<Path> files) {
+        return Result.allOf(files.stream().map(FileOps::readString).toList()).map(SlicePackages::distinctSlicePackages);
+    }
 
-            for (var file : files.filter(SlicePackages::isJavaFile).toList()) {
-                slicePackage(Files.readString(file)).onPresent(packages::add);
-            }
-
-            return Result.success(List.copyOf(packages));
-        } catch (IOException e) {
-            return Causes.cause("Failed to scan " + sources + " for slices: " + e.getMessage()).result();
-        }
+    private static List<String> distinctSlicePackages(List<String> sources) {
+        return sources.stream()
+                      .flatMap(source -> slicePackage(source).stream())
+                      .distinct()
+                      .sorted()
+                      .toList();
     }
 
     /// The `io` package for the given slice packages: under their lowest common ancestor, else under the base package.
@@ -55,15 +54,14 @@ public sealed interface SlicePackages permits SlicePackages.Sealed {
     }
 
     private static String commonAncestor(List<String> packages) {
-        var prefix = packages.isEmpty()
-                     ? new String[0]
-                     : segments(packages.getFirst());
-
-        for (var packageName : packages) {
-            prefix = commonPrefix(prefix, segments(packageName));
-        }
-
-        return String.join(".", prefix);
+        return packages.isEmpty()
+               ? ""
+               : String.join(".",
+                             packages.stream()
+                                     .skip(1)
+                                     .map(SlicePackages::segments)
+                                     .reduce(segments(packages.getFirst()),
+                                             SlicePackages::commonPrefix));
     }
 
     /// The package of a source that declares a slice, empty for any other source.
@@ -82,7 +80,9 @@ public sealed interface SlicePackages permits SlicePackages.Sealed {
     }
 
     private static boolean isJavaFile(Path path) {
-        return Files.isRegularFile(path) && path.getFileName().toString().endsWith(".java");
+        return Files.isRegularFile(path) && path.getFileName()
+                                                .toString()
+                                                .endsWith(".java");
     }
 
     private static String[] segments(String packageName) {
@@ -90,13 +90,12 @@ public sealed interface SlicePackages permits SlicePackages.Sealed {
     }
 
     private static String[] commonPrefix(String[] first, String[] second) {
-        var length = 0;
+        var shared = IntStream.range(0,
+                                     Math.min(first.length, second.length))
+                              .takeWhile(index -> first[index].equals(second[index]))
+                              .count();
 
-        while (length < first.length && length < second.length && first[length].equals(second[length])) {
-            length++;
-        }
-
-        return Arrays.copyOf(first, length);
+        return Arrays.copyOf(first, (int) shared);
     }
 
     final class Sealed implements SlicePackages {

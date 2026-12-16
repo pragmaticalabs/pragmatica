@@ -4,11 +4,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Option;
 
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 class SlicePackagesTest {
     @TempDir
@@ -30,14 +32,13 @@ class SlicePackagesTest {
 
     @Test
     void slicePackage_wildcardImport_isRecognised() {
-        assertThat(SlicePackages.slicePackage(SLICE.replace("annotation.Slice;", "annotation.*;")))
-                  .isEqualTo(Option.some("com.example.shop.cart"));
+        assertThat(SlicePackages.slicePackage(SLICE.replace("annotation.Slice;", "annotation.*;"))).isEqualTo(Option.some("com.example.shop.cart"));
     }
 
     @Test
     void slicePackage_sameSimpleNameFromAnotherLibrary_isNotASlice() {
-        assertThat(SlicePackages.slicePackage(SLICE.replace("org.pragmatica.aether.slice.annotation.Slice", "other.lib.Slice")))
-                  .isEqualTo(Option.none());
+        assertThat(SlicePackages.slicePackage(SLICE.replace("org.pragmatica.aether.slice.annotation.Slice",
+                                                            "other.lib.Slice"))).isEqualTo(Option.none());
     }
 
     @Test
@@ -47,11 +48,13 @@ class SlicePackagesTest {
 
     @Test
     void slicePackages_scansMainSources_distinctAndSorted() throws Exception {
-        write("com/example/shop/checkout/Checkout.java", SLICE.replace("shop.cart", "shop.checkout").replace("Cart", "Checkout"));
+        write("com/example/shop/checkout/Checkout.java",
+              SLICE.replace("shop.cart", "shop.checkout").replace("Cart", "Checkout"));
         write("com/example/shop/cart/Cart.java", SLICE);
-        write("com/example/shop/cart/CartItem.java", "package com.example.shop.cart;\n\nrecord CartItem(String sku) {}\n");
-
-        assertThat(SlicePackages.slicePackages(tempDir).unwrap()).containsExactly("com.example.shop.cart", "com.example.shop.checkout");
+        write("com/example/shop/cart/CartItem.java",
+              "package com.example.shop.cart;\n\nrecord CartItem(String sku) {}\n");
+        assertThat(SlicePackages.slicePackages(tempDir).unwrap()).containsExactly("com.example.shop.cart",
+                                                                                  "com.example.shop.checkout");
     }
 
     @Test
@@ -71,10 +74,10 @@ class SlicePackagesTest {
 
     @Test
     void ioPackage_severalSlices_isUnderTheirLowestCommonAncestor() {
-        assertThat(SlicePackages.ioPackage("com.example.shop", List.of("com.example.shop.cart", "com.example.shop.checkout")))
-                  .isEqualTo("com.example.shop.io");
-        assertThat(SlicePackages.ioPackage("com.example.shop", List.of("com.example.shop.sales.cart", "com.example.shop.sales.checkout")))
-                  .isEqualTo("com.example.shop.sales.io");
+        assertThat(SlicePackages.ioPackage("com.example.shop",
+                                           List.of("com.example.shop.cart", "com.example.shop.checkout"))).isEqualTo("com.example.shop.io");
+        assertThat(SlicePackages.ioPackage("com.example.shop",
+                                           List.of("com.example.shop.sales.cart", "com.example.shop.sales.checkout"))).isEqualTo("com.example.shop.sales.io");
     }
 
     private void write(String relative, String content) throws Exception {
