@@ -316,51 +316,68 @@ class ConfigLoaderSharedTierTest {
 
     /// Secrets and unknown keys nested under the shared section: sub-tables, dotted keys, any case. Mutations that
     /// redden them: inspect only the section's own keys (sub-tables load), or compare secret names case-sensitively.
+    /// Everything nested under a shared tier -- a sub-table, or a dotted key, which the TOML parser stores as one -- is
+    /// refused by the node layer as a whole section: it may carry a secret, and the layer judges sections, so the
+    /// refusal names the section and the credential sources, never a value.
     @Nested
     class NestedUnderShared {
+        private static final String CREDENTIAL_SOURCES = "credentials to 'env', 'file:<path>' or 'instance'";
 
         @Test
         void secretInASubTable_isRejected() {
             var cause = refusal(S3_SECTION + "\n[storage.content.shared.creds]\nsecret_access_key = \"wJalrXUtnFEMI\"\n");
 
-            assertThat(cause).isInstanceOf(SharedTierConfigError.InlineSecretRejected.class);
-            assertThat(cause.message()).contains("creds.secret_access_key").doesNotContain("wJalrXUtnFEMI");
+            assertThat(cause).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(cause.message()).contains("[storage.content.shared.creds]")
+                                       .contains("inline secrets are rejected")
+                                       .contains(CREDENTIAL_SOURCES)
+                                       .doesNotContain("wJalrXUtnFEMI");
         }
 
         @Test
         void secretAsADottedKey_isRejected() {
             var cause = refusal(S3_SECTION + "aws.secret_access_key = \"wJalrXUtnFEMI\"\n");
 
-            assertThat(cause).isInstanceOf(SharedTierConfigError.InlineSecretRejected.class);
-            assertThat(cause.message()).contains("aws.secret_access_key").doesNotContain("wJalrXUtnFEMI");
+            assertThat(cause).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(cause.message()).contains("[storage.content.shared.aws]")
+                                       .contains("inline secrets are rejected")
+                                       .contains(CREDENTIAL_SOURCES)
+                                       .doesNotContain("wJalrXUtnFEMI");
         }
 
+        /// A secret name in another case is no longer a secret to the layer, which matches keys exactly: it is an unknown
+        /// key (a nested one, a section). Either way it is refused and its value is never echoed.
         @Test
         void secretKey_isRejectedCaseInsensitively() {
-            assertThat(refusal(S3_SECTION + "Secret_Access_Key = \"wJalrXUtnFEMI\"\n"))
-                .isInstanceOf(SharedTierConfigError.InlineSecretRejected.class);
-            assertThat(refusal(S3_SECTION + "AWS.SESSION_TOKEN = \"t\"\n"))
-                .isInstanceOf(SharedTierConfigError.InlineSecretRejected.class);
+            var upperKey = refusal(S3_SECTION + "Secret_Access_Key = \"wJalrXUtnFEMI\"\n");
+            var upperDotted = refusal(S3_SECTION + "AWS.SESSION_TOKEN = \"t\"\n");
+
+            assertThat(upperKey).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(upperKey.message()).contains("Secret_Access_Key").doesNotContain("wJalrXUtnFEMI");
+            assertThat(upperDotted).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(upperDotted.message()).contains("[storage.content.shared.AWS]").contains(CREDENTIAL_SOURCES);
         }
 
         @Test
         void secretSubTableWithoutTheSharedSection_isRejected() {
-            assertThat(refusal("[storage.content.shared.creds]\npassword = \"p\"\n"))
-                .isInstanceOf(SharedTierConfigError.InlineSecretRejected.class);
+            var cause = refusal("[storage.content.shared.creds]\npassword = \"p\"\n");
+
+            assertThat(cause).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(cause.message()).contains("[storage.content.shared.creds]").contains(CREDENTIAL_SOURCES);
         }
 
         @Test
-        void nonSecretSubTable_isAnUnknownKey() {
+        void nonSecretSubTable_isRefused() {
             var cause = refusal(S3_SECTION + "\n[storage.content.shared.tuning]\nretries = 3\n");
 
-            assertThat(cause).isInstanceOf(SharedTierConfigError.UnknownKey.class);
-            assertThat(cause.message()).contains("tuning");
+            assertThat(cause).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(cause.message()).contains("[storage.content.shared.tuning]");
         }
     }
 
-    /// A `[storage.<name>.<sub>]` section that is neither the keyring nor a shared tier is refused, naming every such
-    /// section, sorted. Mutation that reddens it: drop `refuseUnknownStorageSubSections` (the sections are then
-    /// silently dropped and the load succeeds).
+    /// A `[storage.<name>.<sub>]` section that is neither the keyring nor a shared tier is refused by the node layer,
+    /// naming every such section, sorted, and the sections accepted under `[storage]`. Mutation that reddens it:
+    /// register the section as a free map in `NodeLayer` (the section is then silently accepted and the load succeeds).
     @Nested
     class SubSections {
 

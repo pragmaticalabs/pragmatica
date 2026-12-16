@@ -205,6 +205,8 @@ final class NodeLayerModel {
         timeouts.scaling|{evaluation_interval,warmup_period,slice_cooldown,community_cooldown}|REMOVED|NONE|no node component reads it
         # GUESS: note text. SharedTierConfig.SECRET_KEYS: inline secrets are rejected; the note names the credential sources SharedTierConfig names.
         storage.*.shared|{access_key,access_key_id,aws_access_key_id,secret,secret_key,secret_access_key,aws_secret_access_key,session_token,aws_session_token,password,token}|REMOVED|NONE|inline secrets are rejected; set credentials to 'env', 'file:<path>' or 'instance'
+        # GUESS: note text. A sub-table or dotted key under a shared tier would carry a nested secret; the registry judges sections, so the whole nested section is refused with the same credential sources.
+        storage.*.shared.*||REMOVED|NONE|no table or dotted key is accepted under [storage.<name>.shared]; inline secrets are rejected, set credentials to 'env', 'file:<path>' or 'instance'
         # --- belongs in another place (facts-tl66-a batch 6; [timeouts.worker] twins are dead, so heartbeat_* and metrics_aggregation carry no key row) ---
         worker|cluster_port|BELONGS_IN|NONE|[cluster.ports] cluster
         worker|zone|BELONGS_IN|NONE|the AETHER_ZONE environment variable

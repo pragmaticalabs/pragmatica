@@ -315,6 +315,8 @@ public sealed interface NodeLayer {
                                         "aws_session_token",
                                         "password",
                                         "token"),
+                                removed("storage.*.shared.*",
+                                        "no table or dotted key is accepted under [storage.<name>.shared]; inline secrets are rejected, set credentials to 'env', 'file:<path>' or 'instance'"),
                                 belongsIn("worker", "[cluster.ports] cluster", "cluster_port"),
                                 belongsIn("worker", "the AETHER_ZONE environment variable", "zone"),
                                 belongsIn("worker.swim", "[timeouts.swim]", "period", "probe_timeout", "suspect_timeout"))
