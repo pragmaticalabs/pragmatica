@@ -1150,6 +1150,8 @@ The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifica
 
 | ID     | Check                                                                 | Source Type | Severity |
 |--------|-----------------------------------------------------------------------|-------------|----------|
+The ids below are the registry `PreflightRule` (`aether-config`): an id is defined once here and there, never reused or renumbered. PF-29..PF-33 were never assigned. A spec that plans new checks takes ids above the highest one in this table.
+
 | PF-01  | Source type valid; `inherit` resolves                                 | All         | Error    |
 | PF-02  | Runtime profile for each sub-table exists                             | All         | Error    |
 | PF-03  | Cloud credentials valid (API call)                                    | Cloud       | Error    |
@@ -1176,7 +1178,15 @@ The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifica
 | PF-24  | Management port not open to `0.0.0.0/0` while the management plane's effective `security_mode` is `"none"` (its own `[management] security_mode`, else inherited from `[app-http]`) ; also refuses a `security_mode` no node can honour (`[management]` `jwt`, or an unrecognised value in either section) | Cloud       | Error    |
 | PF-27  | A host is declared by at most one SSH source (PF-09 is intra-source)   | SSH         | Error    |
 
+| PF-25  | `[operations.auto_heal] enabled = false` refused: the flag has no runtime effect, so accepting it would silently do nothing (#575/#675) | All | Error |
+| PF-26  | A key the runtime never reads is refused instead of silently ignored: `[operations.auto_heal]` tunables (#675) and `replacement_ceiling` on a non-cloud source (#1049) | All | Error |
 ### 12.2 Cluster-Level Checks
+| PF-28  | A cloud source carries every credential key its provider requires (`CloudCredentialSchema`), and its `node_config` `[cloud.credentials]` location (region/zone/location) does not disagree with the source's own (#2059, #2066) | Cloud | Error |
+| PF-34  | A source whose `[app-http] security_mode` is `"jwt"` carries a usable `jwks_url` (#909) | All | Error |
+| PF-35  | The composed node config loads under the node's own loader: no wrong-typed value, invalid enumerated token, boolean, duration or size, or removed key (#1455) | All | Error |
+| PF-36  | The cluster name fits the provider's server-name budget (`<cluster>-<nodeId>`, at most 63 characters on Hetzner) | Cloud | Error |
+| PF-37  | `cost_class = "spot"` only where a `spot` role is allowed: on a cloud source whose provider supports preemptible instances | All | Error |
+| PF-38  | The fleet cap is the cluster-level `[cluster] max_nodes`; `node_config.cluster.max_nodes` on a source is refused | All | Error |
 
 | ID     | Check                                                                 | Severity |
 |--------|-----------------------------------------------------------------------|----------|
