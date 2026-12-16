@@ -280,7 +280,6 @@ the file counts, skips and `examined NOTHING` lines (that machinery is the same)
 rc4's rules, not the head's. Second, the table says what is *examined*, not that the examined code is *clean*: a module
 may be gated with its findings pinned to warnings in its own `jbct.toml`.
 
-CI hook (not wired here, for the lane that owns `ci.yml`): add `python3 tools/jbct-gate-coverage.py check-docs` and
-`python3 -B -m unittest discover -s tools -p test_jbct_gate_coverage.py` to the static-gates job next to the other
-`tools/` checks, and pipe the gate step's output into `check-log` so a run that stops examining what the list says
-fails.
+CI wiring: the `static-gates` job step `JBCT gate coverage list` runs `python3 -B -m unittest discover -s tools -p test_jbct_gate_coverage.py`
+and `python3 -B tools/jbct-gate-coverage.py check-docs`, so a stale list or an exclusion without a reason fails the PR. Not wired:
+piping the gate step's output into `check-log`, which would fail a run that stops examining what the list says.
