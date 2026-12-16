@@ -39,12 +39,12 @@ import org.slf4j.LoggerFactory;
 /// Keeps a node of one deployment engine out of a cluster of the other (phase-3 design 8.2, D1, W-29). The engine is a committed cluster fact:
 /// `DeploymentEngineKey` is minted with the cluster's lineage, and **every refusal is a node refusing itself**, on positive evidence only.
 ///
-/// | Committed state this node observes | FSM2 node | LEGACY node |
-/// |---|---|---|
-/// | marker = FSM2 | opens | **refuses itself** |
-/// | marker = LEGACY | **refuses itself** | opens |
-/// | incarnation present, marker absent (a pre-phase-3 cluster, G-2) | **refuses itself** | opens |
-/// | both absent (genesis still running) | **waits**: closed, no WARN, never refuses | opens |
+/// | Committed state this node observes | FSM2 node |
+/// |---|---|
+/// | marker = FSM2 | opens |
+/// | marker = LEGACY | **refuses itself** |
+/// | incarnation present, marker absent (a pre-phase-3 cluster, G-2) | **refuses itself** |
+/// | both absent (genesis still running) | **waits**: closed, no WARN, never refuses |
 ///
 /// **The window.** A refusal is measured from an observed committed `LeaderValue`, never from "runtime ready". When the evidence of a mismatch
 /// is first seen with a leader committed, one WARN `deployment-engine-mismatch` names the evidence and the recovery, and the node exits only if
@@ -110,7 +110,6 @@ public final class EngineMarkerGuard {
         MISMATCH
     }
 
-    private final DeploymentEngine configured;
     private final NodeId self;
     private final long windowMs;
     private final Reader reader;
@@ -131,15 +130,13 @@ public final class EngineMarkerGuard {
 
     private Runnable cancelWindow = () -> {};
 
-    private EngineMarkerGuard(DeploymentEngine configured,
-                              NodeId self,
+    private EngineMarkerGuard(NodeId self,
                               long windowMs,
                               Reader reader,
                               TimerService clock,
                               LongSupplier wallClock,
                               OperatorWarningSink warnings,
                               Consumer<String> exit) {
-        this.configured = configured;
         this.self = self;
         this.windowMs = windowMs;
         this.reader = reader;
@@ -147,20 +144,16 @@ public final class EngineMarkerGuard {
         this.wallClock = wallClock;
         this.warnings = warnings;
         this.exit = exit;
-        this.state = configured == DeploymentEngine.LEGACY
-                     ? State.OPEN
-                     : State.WAITING;
     }
 
-    public static EngineMarkerGuard engineMarkerGuard(DeploymentEngine configured,
-                                                      NodeId self,
+    public static EngineMarkerGuard engineMarkerGuard(NodeId self,
                                                       long windowMs,
                                                       Reader reader,
                                                       TimerService clock,
                                                       LongSupplier wallClock,
                                                       OperatorWarningSink warnings,
                                                       Consumer<String> exit) {
-        return new EngineMarkerGuard(configured, self, windowMs, reader, clock, wallClock, warnings, exit);
+        return new EngineMarkerGuard(self, windowMs, reader, clock, wallClock, warnings, exit);
     }
 
     public synchronized State state() {
@@ -290,13 +283,7 @@ public final class EngineMarkerGuard {
     }
 
     private Verdict verdict() {
-        var marker = reader.marker();
-        var incarnation = reader.incarnationPresent();
-
-        return switch (configured) {
-            case FSM2 -> fsm2Verdict(marker, incarnation);
-            case LEGACY, UNKNOWN -> legacyVerdict(marker);
-        };
+        return fsm2Verdict(reader.marker(), reader.incarnationPresent());
     }
 
     private static Verdict fsm2Verdict(Option<DeploymentEngineValue> marker, boolean incarnationPresent) {
@@ -314,13 +301,6 @@ public final class EngineMarkerGuard {
         return value.engine() == DeploymentEngine.FSM2
                ? Verdict.OPEN
                : Verdict.MISMATCH;
-    }
-
-    private static Verdict legacyVerdict(Option<DeploymentEngineValue> marker) {
-        return marker.filter(value -> value.engine() == DeploymentEngine.FSM2)
-                     .isPresent()
-               ? Verdict.MISMATCH
-               : Verdict.OPEN;
     }
 
     private void decide(Verdict verdict) {
@@ -443,7 +423,7 @@ public final class EngineMarkerGuard {
     /// The evidence, then the recovery (design 8.2, H-5): the node's configured engine; the committed marker's engine, writer and time, or the
     /// absence of a marker beside a present incarnation; and what an operator does about it.
     private String describe() {
-        return "Deployment engine mismatch: this node is configured for " + configured
+        return "Deployment engine mismatch: this node is configured for " + DeploymentEngine.FSM2
              + "; the cluster's committed state says " + committed()
              + ". Recovery: a node's engine is not an operator setting, so restarting it changes nothing. A cluster formed by an earlier build (marker absent,"
              + " incarnation present) cannot be upgraded in place: form a new cluster on this build and start it with `restore = \"fresh\"`; backups taken from that cluster do not restore into this build (#3310). If the committed"

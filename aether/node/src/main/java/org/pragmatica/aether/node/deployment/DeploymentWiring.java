@@ -136,8 +136,7 @@ public final class DeploymentWiring {
                                                     MeterRegistry registry,
                                                     OperatorWarningSink warnings,
                                                     Runnable exit) {
-        var guard = EngineMarkerGuard.engineMarkerGuard(config.deploymentEngine(),
-                                                        config.self(),
+        var guard = EngineMarkerGuard.engineMarkerGuard(config.self(),
                                                         engineMismatchWindowMs(config),
                                                         EngineMarkerGuard.readerOver(store),
                                                         FsmTimers.sharedScheduler(),
@@ -150,7 +149,7 @@ public final class DeploymentWiring {
         // thread, a wiring bug) maps to 0, which FsmRuntime drops and counts as dropped_revision (watermark >= 0): the fail-safe Fsm2Routes
         // documents. NodeFsmInterpreterTest (aRevisionZeroKvInput_againstAFreshWatermark_isDropped_notStepped) pins the drop; the binding itself is
         // pinned by DeploymentWiringProductionBindingTest; Fsm2RoutesTest pins only that the stamp reads 0 outside the dispatch.
-        var wiring = deploymentWiring(config.deploymentEngine(),
+        var wiring = deploymentWiring(DeploymentEngine.FSM2,
                                       worker,
                                       registry,
                                       guard,
