@@ -34,7 +34,6 @@ import org.pragmatica.lang.utils.Causes;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
-import static org.pragmatica.jbct.slice.generator.DependencyProxyGenerator.CALLER_REQUEST_TYPE;
 import static org.pragmatica.jbct.slice.generator.SliceAdapterGenerator.effectiveParamTypeString;
 
 
@@ -529,7 +528,7 @@ public class FactoryClassGenerator {
             for (var method : methods) {
                 var handle = new HandleInfo(dep, method);
 
-                entries.add(new AllEntry(handle.varName(), generateMethodHandleCall(handle, importTracker)));
+                entries.add(new AllEntry(handle.varName(), proxies.generateMethodHandleCall(handle, importTracker)));
             }
         }
         // Analyze plain interface factory params and add resource provisions
@@ -1016,42 +1015,5 @@ public class FactoryClassGenerator {
                     .stream()
                     .map(DependencyModel::parameterName)
                     .toList();
-    }
-
-    private record HandleInfo(DependencyModel dep, ProxyMethodInfo method) {
-        String varName() {
-            return dep.parameterName() + "_" + method.name();
-        }
-    }
-
-    private String generateMethodHandleCall(HandleInfo handle, ImportTracker importTracker) {
-        var artifact = escapeJavaString(handle.dep.fullArtifact().or(() -> "UNRESOLVED"));
-        var methodName = escapeJavaString(handle.method.name());
-        var requestType = resolveProxyRequestType(handle, importTracker);
-        var responseType = importTracker.use(handle.method.responseType());
-
-        return "ctx.invoker().methodHandle(\"" + artifact
-             + "\", \"" + methodName
-             + "\",\n"
-             + "                                                     new TypeToken<" + requestType
-             + ">() {},\n"
-             + "                                                     new TypeToken<" + responseType
-             + ">() {}).async()";
-    }
-
-    private String resolveProxyRequestType(HandleInfo handle, ImportTracker importTracker) {
-        if (handle.method.takesCaller()) {
-            return importTracker.use(CALLER_REQUEST_TYPE);
-        }
-
-        if (handle.method.hasNoParams()) {
-            return "Unit";
-        }
-
-        if (handle.method.hasSingleParam()) {
-            return importTracker.use(handle.method.params().getFirst().type());
-        }
-
-        return handle.method.requestRecordName();
     }
 }

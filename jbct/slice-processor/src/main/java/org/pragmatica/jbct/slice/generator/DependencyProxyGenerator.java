@@ -28,6 +28,7 @@ import org.pragmatica.jbct.slice.topic.MessageContextRule;
 import org.pragmatica.lang.Option;
 
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
+import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 
 
 /// Generates the local proxy records through which a slice calls its slice dependencies, and the model of the
@@ -392,5 +393,37 @@ final class DependencyProxyGenerator {
                                                                                                                                                                                                                                                                resolved.getReturnType(),
                                                                                                                                                                                                                                                                inheritedNote),
                                    method);
+    }
+
+    String generateMethodHandleCall(HandleInfo handle, ImportTracker importTracker) {
+        var artifact = escapeJavaString(handle.dep().fullArtifact().or(() -> "UNRESOLVED"));
+        var methodName = escapeJavaString(handle.method().name());
+        var requestType = resolveProxyRequestType(handle, importTracker);
+        var responseType = importTracker.use(handle.method().responseType());
+
+        return "ctx.invoker().methodHandle(\"" + artifact
+             + "\", \"" + methodName
+             + "\",\n"
+             + "                                                     new TypeToken<" + requestType
+             + ">() {},\n"
+             + "                                                     new TypeToken<" + responseType
+             + ">() {}).async()";
+    }
+
+    private String resolveProxyRequestType(HandleInfo handle, ImportTracker importTracker) {
+        if (handle.method().takesCaller()) {
+            return importTracker.use(CALLER_REQUEST_TYPE);
+        }
+
+        if (handle.method().hasNoParams()) {
+            return "Unit";
+        }
+
+        if (handle.method().hasSingleParam()) {
+            return importTracker.use(handle.method().params().getFirst().type());
+        }
+
+        return handle.method()
+                     .requestRecordName();
     }
 }
