@@ -4750,17 +4750,7 @@ public interface AetherNode extends ManageableNode {
     /// #231 Step 2 — leader-pin the remaining control-plane components. Each mirrors
     /// toggleCtmOnLeaderChange:
     /// activate() on leader gain, deactivate() on leader loss. All return Promise<Unit> (discarded
-    /// like the template). CDM — TaskGroup DEPLOYMENT.
-    @SuppressWarnings("JBCT-RET-01")
-    private static void toggleCdmOnLeaderChange(LeaderNotification.LeaderChange change, ClusterDeploymentManager cdm) {
-        if (change.localNodeIsLeader()) {
-            cdm.activate();
-        } else {
-            cdm.deactivate();
-        }
-    }
-
-    /// LoadBalancer — TaskGroup DEPLOYMENT; routed AFTER CDM (reconciles CDM-produced routes).
+    /// like the template). LoadBalancer — TaskGroup DEPLOYMENT.
     @SuppressWarnings("JBCT-RET-01")
     private static void toggleLbOnLeaderChange(LeaderNotification.LeaderChange change, LoadBalancerManager lbm) {
         if (change.localNodeIsLeader()) {
@@ -5090,34 +5080,10 @@ public interface AetherNode extends ManageableNode {
                                                                                                      appHttpServer::httpRoutePublisher);
         var kvRouterBuilder = KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
                                                   .onPut(AetherKey.AppBlueprintKey.class,
-                                                         deploymentWiring.legacy("B1.cdm.AppBlueprintKey.put",
-                                                                                 clusterDeploymentManager::onAppBlueprintPut))
-                                                  .onPut(AetherKey.AppBlueprintKey.class,
                                                          securityOverrideSynchronizer::onAppBlueprintPut)
                                                   .onRemove(AetherKey.AppBlueprintKey.class,
                                                             securityOverrideSynchronizer::onAppBlueprintRemove)
-                                                  .onPut(AetherKey.SliceTargetKey.class,
-                                                         deploymentWiring.legacy("B1.cdm.SliceTargetKey.put",
-                                                                                 clusterDeploymentManager::onSliceTargetPut))
-                                                  .onPut(AetherKey.VersionRoutingKey.class,
-                                                         deploymentWiring.legacy("B1.cdm.VersionRoutingKey.put",
-                                                                                 clusterDeploymentManager::onVersionRoutingPut))
-                                                  .onRemove(AetherKey.AppBlueprintKey.class,
-                                                            deploymentWiring.legacy("B1.cdm.AppBlueprintKey.remove",
-                                                                                    clusterDeploymentManager::onAppBlueprintRemove))
-                                                  .onRemove(AetherKey.SliceTargetKey.class,
-                                                            deploymentWiring.legacy("B1.cdm.SliceTargetKey.remove",
-                                                                                    clusterDeploymentManager::onSliceTargetRemove))
-                                                  .onRemove(AetherKey.VersionRoutingKey.class,
-                                                            deploymentWiring.legacy("B1.cdm.VersionRoutingKey.remove",
-                                                                                    clusterDeploymentManager::onVersionRoutingRemove))
                                                   .onPut(AetherKey.SliceTargetKey.class, controlLoop::onSliceTargetPut)
-                                                  .onPut(AetherKey.SliceTargetKey.class,
-                                                         deploymentWiring.legacy("B1.ndm.SliceTargetKey.put",
-                                                                                 nodeDeploymentManager::onSliceTargetPut))
-                                                  .onPut(AetherKey.VersionRoutingKey.class,
-                                                         deploymentWiring.legacy("B1.ndm.VersionRoutingKey.put",
-                                                                                 nodeDeploymentManager::onVersionRoutingPut))
                                                   .onRemove(AetherKey.SliceTargetKey.class,
                                                             controlLoop::onSliceTargetRemove)
                                                   .onPut(AetherKey.AlertThresholdKey.class,
@@ -5157,63 +5123,10 @@ public interface AetherNode extends ManageableNode {
                                                          scheduledTaskStateRegistry::onStatePut)
                                                   .onRemove(AetherKey.ScheduledTaskStateKey.class,
                                                             scheduledTaskStateRegistry::onStateRemove)
-                                                  // Membership v2: the NodeLifecycleKey atom is deleted. NodeDeploymentManager and
-                                                  // ClusterDeploymentManager derive membership from MembershipDecision (routed near the
-                                                  // generationSnapshotPublisher wiring above); there are no remaining NodeLifecycleKey consumers.
-                                                  .onPut(AetherKey.ActivationDirectiveKey.class,
-                                                         deploymentWiring.legacy("B1.cdm.ActivationDirectiveKey.put",
-                                                                                 clusterDeploymentManager::onActivationDirectivePut))
-                                                  .onRemove(AetherKey.ActivationDirectiveKey.class,
-                                                            deploymentWiring.legacy("B1.cdm.ActivationDirectiveKey.remove",
-                                                                                    clusterDeploymentManager::onActivationDirectiveRemove))
-                                                  .onPut(AetherKey.SchemaVersionKey.class,
-                                                         deploymentWiring.legacy("B1.cdm.SchemaVersionKey.put",
-                                                                                 clusterDeploymentManager::onSchemaVersionPut))
-                                                  .onPut(AetherKey.NodeArtifactKey.class,
-                                                         deploymentWiring.legacy("B1.ndm.NodeArtifactKey.put",
-                                                                                 nodeDeploymentManager::onNodeArtifactPut))
-                                                  .onPut(AetherKey.NodeArtifactKey.class,
-                                                         deploymentWiring.legacy("B1.cdm.NodeArtifactKey.put",
-                                                                                 clusterDeploymentManager::onNodeArtifactPut))
-                                                  // B21 (spec 1.6.1): the readers outside the two FSMs. Under FSM2 these LEGACY routes
-                                                  // are counted drops and the readers follow the observed rows (registerReaders below).
-                                                  .onPut(AetherKey.NodeArtifactKey.class,
-                                                         deploymentWiring.legacy("B21.endpoints.NodeArtifactKey.put",
-                                                                                 endpointRegistry::onNodeArtifactPut))
-                                                  .onPut(AetherKey.NodeArtifactKey.class,
-                                                         deploymentWiring.legacy("B21.tracker.NodeArtifactKey.put",
-                                                                                 artifactMetricsCollector.deploymentTracker()::onNodeArtifactPut))
-                                                  .onPut(AetherKey.NodeArtifactKey.class,
-                                                         deploymentWiring.legacy("B21.deploymentMap.NodeArtifactKey.put",
-                                                                                 deploymentMap::onNodeArtifactPut))
-                                                  .onPut(AetherKey.NodeArtifactKey.class,
-                                                         deploymentWiring.legacy("B21.controlLoop.NodeArtifactKey.put",
-                                                                                 controlLoop::onNodeArtifactPut))
-                                                  .onPut(AetherKey.NodeArtifactKey.class,
-                                                         deploymentWiring.legacy("B21.events.NodeArtifactKey.put",
-                                                                                 eventAggregator::onNodeArtifactPut))
                                                   .onPut(AetherKey.CommunityKey.class, eventAggregator::onCommunityPut)
                                                   .onPut(AetherKey.FsmWarningKey.class, eventAggregator::onFsmWarningPut)
                                                   .onPut(AetherKey.GovernorAnnouncementKey.class,
                                                          eventAggregator::onGovernorAnnouncementPut)
-                                                  .onRemove(AetherKey.NodeArtifactKey.class,
-                                                            deploymentWiring.legacy("B1.ndm.NodeArtifactKey.remove",
-                                                                                    nodeDeploymentManager::onNodeArtifactRemove))
-                                                  .onRemove(AetherKey.NodeArtifactKey.class,
-                                                            deploymentWiring.legacy("B1.cdm.NodeArtifactKey.remove",
-                                                                                    clusterDeploymentManager::onNodeArtifactRemove))
-                                                  .onRemove(AetherKey.NodeArtifactKey.class,
-                                                            deploymentWiring.legacy("B21.endpoints.NodeArtifactKey.remove",
-                                                                                    endpointRegistry::onNodeArtifactRemove))
-                                                  .onRemove(AetherKey.NodeArtifactKey.class,
-                                                            deploymentWiring.legacy("B21.tracker.NodeArtifactKey.remove",
-                                                                                    artifactMetricsCollector.deploymentTracker()::onNodeArtifactRemove))
-                                                  .onRemove(AetherKey.NodeArtifactKey.class,
-                                                            deploymentWiring.legacy("B21.deploymentMap.NodeArtifactKey.remove",
-                                                                                    deploymentMap::onNodeArtifactRemove))
-                                                  .onRemove(AetherKey.NodeArtifactKey.class,
-                                                            deploymentWiring.legacy("B21.controlLoop.NodeArtifactKey.remove",
-                                                                                    controlLoop::onNodeArtifactRemove))
                                                   .onPut(AetherKey.NodeRoutesKey.class,
                                                          httpRouteRegistry::onNodeRoutesPut)
                                                   .onPut(AetherKey.NodeRoutesKey.class, appHttpServer::onNodeRoutesPut)
@@ -5258,11 +5171,6 @@ public interface AetherNode extends ManageableNode {
         // No onRemove — the high-water is monotonic by definition, so ownership/governor removes are intentionally ignored.
         kvRouterBuilder.onPut(AetherKey.GovernorAnnouncementKey.class,
                               ownershipEpochHighWater::onGovernorAnnouncementPut);
-        // #731 round 3: re-run the dead-worker sweep on every committed reannouncement, not only on
-        // the one-shot 2s deferredTopologyRecheck timer (ClusterDeploymentState onEntry).
-        kvRouterBuilder.onPut(AetherKey.GovernorAnnouncementKey.class,
-                              deploymentWiring.legacy("B1.cdm.GovernorAnnouncementKey.put",
-                                                      clusterDeploymentManager::onGovernorAnnouncementPut));
         kvRouterBuilder.onPut(AetherKey.DhtPartitionOwnershipKey.class, ownershipEpochHighWater::onDhtOwnershipPut);
         kvRouterBuilder.onPut(AetherKey.StreamPartitionOwnershipKey.class,
                               ownershipEpochHighWater::onStreamPartitionOwnershipPut);
@@ -5274,9 +5182,6 @@ public interface AetherNode extends ManageableNode {
                                  eventAggregator::onStreamPartitionOwnershipRemove);
         deploymentWiring.registerKv(kvRouterBuilder);
         entries.addAll(kvRouterBuilder.build().asRouteEntries());
-        entries.add(MessageRouter.Entry.route(ClusterStateNotification.class,
-                                              deploymentWiring.legacyGated("B2.ClusterStateNotification",
-                                                                           nodeDeploymentManager::onQuorumStateChange)));
         entries.add(MessageRouter.Entry.route(ClusterStateNotification.class, controlLoop::onQuorumStateChange));
         entries.add(MessageRouter.Entry.route(ClusterStateNotification.class, metricsScheduler::onQuorumStateChange));
         entries.add(MessageRouter.Entry.route(ClusterStateNotification.class,
@@ -5298,12 +5203,6 @@ public interface AetherNode extends ManageableNode {
                                               consumerGroupCoordinator::onLeaderChange));
         entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                               change -> toggleCtmOnLeaderChange(change, clusterTopologyManager)));
-        // #231 Step 2 — CDM (DEPLOYMENT) leader-pinned. LoadBalancer (DEPLOYMENT) MUST be registered
-        // AFTER CDM since it reconciles routes CDM produces.
-        entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
-                                              deploymentWiring.legacyGatedLeaderToggle("B7.LeaderChange",
-                                                                                       change -> toggleCdmOnLeaderChange(change,
-                                                                                                                         clusterDeploymentManager))));
         loadBalancerManager.onPresent(lbm -> entries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
                                                                                    change -> toggleLbOnLeaderChange(change,
                                                                                                                     lbm))));
@@ -5335,15 +5234,6 @@ public interface AetherNode extends ManageableNode {
                                               scheduledTaskManager::onNodeDecommissioned));
         entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailed.class,
                                               rollbackManager::onAllInstancesFailed));
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeJoined.class,
-                                              deploymentWiring.legacy("B9.cdm.NodeJoined",
-                                                                      clusterDeploymentManager::onMembershipDecision)));
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class,
-                                              deploymentWiring.legacy("B9.cdm.NodeRemoved",
-                                                                      clusterDeploymentManager::onMembershipDecision)));
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class,
-                                              deploymentWiring.legacy("B9.cdm.NodeDecommissioned",
-                                                                      clusterDeploymentManager::onMembershipDecision)));
         // #728: the non-core join channel. Workers never appear in MembershipDecision (the core
         // topology stream), so without this route assignNodeRole is unreachable for exactly the
         // nodes that need a community — they reach FSM Member and are never assigned a role.
@@ -5370,30 +5260,6 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class, sliceInvoker::onNodeRemoved));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class,
                                               sliceInvoker::onNodeDecommissioned));
-        // RC1 Step 2: route the new lifecycle-projection variants into CDM so the
-        // dropped `onNodeLifecyclePut` listener's work (drain eviction, etc.) is
-        // covered through the single canonical MembershipDecision channel.
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeJoining.class,
-                                              deploymentWiring.legacy("B9.cdm.NodeJoining",
-                                                                      clusterDeploymentManager::onMembershipDecision)));
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDraining.class,
-                                              deploymentWiring.legacy("B9.cdm.NodeDraining",
-                                                                      clusterDeploymentManager::onMembershipDecision)));
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeFailedDrain.class,
-                                              deploymentWiring.legacy("B9.cdm.NodeFailedDrain",
-                                                                      clusterDeploymentManager::onMembershipDecision)));
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeShuttingDown.class,
-                                              deploymentWiring.legacy("B9.cdm.NodeShuttingDown",
-                                                                      clusterDeploymentManager::onMembershipDecision)));
-        // RC1 Step 2: NodeDeploymentManager consumes MembershipDecision.NodeShuttingDown
-        // to trigger self-shutdown after its `onNodeLifecyclePut` listener was retired.
-        entries.add(MessageRouter.Entry.route(MembershipDecision.NodeShuttingDown.class,
-                                              deploymentWiring.legacy("B9.ndm.NodeShuttingDown",
-                                                                      nodeDeploymentManager::onMembershipDecision)));
-        // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-        entries.add(MessageRouter.Entry.route(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown.class,
-                                              deploymentWiring.legacy("B9.cdm.SelfShutdown",
-                                                                      clusterDeploymentManager::onSelfShutdown)));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeJoined.class,
                                               clusterTopologyManager::onMembershipDecision));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class,
