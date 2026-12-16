@@ -33,6 +33,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.AsyncCloseable;
+import org.pragmatica.lang.io.TimeSpan;
 
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
@@ -128,6 +129,22 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     /// @return NettyHttpOperations instance with HTTP/3 and shared event loop
     public static NettyHttpOperations nettyHttpOperations(QuicSslContext quicSslContext, EventLoopGroup eventLoop) {
         return new NettyHttpOperations(eventLoop, option(quicSslContext), false);
+    }
+
+    /// Creates NettyHttpOperations with HTTP/3 QUIC support, a shared event loop and a per-stream idle timeout (#2022).
+    ///
+    /// STUB (lane A of #2022): the idle timeout is accepted and NOT enforced yet; lane B implements the guard in
+    /// `Http3ResponseHandler`. The red tests in `NettyHttpOperationsStreamIdleTest` compile against this signature.
+    ///
+    /// @param quicSslContext QUIC SSL context for HTTP/3 connections
+    /// @param eventLoop Shared event loop group
+    /// @param streamIdleTimeout Longest time between two received frames of one response stream
+    ///
+    /// @return NettyHttpOperations instance with HTTP/3, shared event loop and stream idle guard
+    public static NettyHttpOperations nettyHttpOperations(QuicSslContext quicSslContext,
+                                                          EventLoopGroup eventLoop,
+                                                          TimeSpan streamIdleTimeout) {
+        return nettyHttpOperations(quicSslContext, eventLoop);
     }
 
     @Override
