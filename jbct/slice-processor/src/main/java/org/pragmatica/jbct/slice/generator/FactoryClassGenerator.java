@@ -32,7 +32,7 @@ import org.pragmatica.lang.utils.Causes;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
-import static org.pragmatica.jbct.slice.generator.SliceAdapterGenerator.effectiveParamTypeString;
+import static org.pragmatica.jbct.slice.generator.SliceAdapterGenerator.effectiveParamType;
 import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.collectUniqueInterceptors;
 import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.generateNonDirectAsyncFactoryCall;
 import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.generateInterceptorWrapping;
@@ -368,12 +368,14 @@ public class FactoryClassGenerator {
         var wrapperName = sliceName + "Wrapper";
         // Generate record components - one Fn1 per method
         var components = new ArrayList<String>();
+        // TRANSITIONAL (#3931): the components are joined as text for the unconverted record header below.
+        var writer = SourceWriter.sourceWriter(out, importTracker, 0);
 
         for (var method : model.methods()) {
             var responseType = importTracker.use(method.responseType().toString());
-            var effectiveParamType = effectiveParamTypeString(method, model, importTracker);
+            var paramType = writer.render(effectiveParamType(method));
 
-            components.add("Fn1<Promise<" + responseType + ">, " + effectiveParamType + "> " + method.name() + "Fn");
+            components.add("Fn1<Promise<" + responseType + ">, " + paramType + "> " + method.name() + "Fn");
         }
 
         out.println("        record " + wrapperName
@@ -456,7 +458,7 @@ public class FactoryClassGenerator {
         var interceptorEntries = collectUniqueInterceptors(model);
 
         for (var ie : interceptorEntries) {
-            entries.add(new AllEntry(ie.varName(), generateInterceptorProvideCall(ie, model, importTracker)));
+            entries.add(new AllEntry(ie.varName(), writer.render(generateInterceptorProvideCall(ie))));
         }
         // Slice method handles
         for (var dep : sliceDeps) {
@@ -591,11 +593,16 @@ public class FactoryClassGenerator {
         var factoryCall = sliceName + "." + model.factoryMethodName() + "(" + String.join(", ", factoryArgs) + ")";
 
         if (isNonDirect) {
-            generateNonDirectAsyncFactoryCall(out, model, factoryCall, interceptorEntries, importTracker);
+            // TRANSITIONAL (#3931): the interceptor emitter writes through a writer over the shared `out`, 3 levels in.
+            generateNonDirectAsyncFactoryCall(SourceWriter.sourceWriter(out, importTracker, 3),
+                                              model,
+                                              factoryCall,
+                                              interceptorEntries);
         } else if (model.hasMethodInterceptors()) {
             out.println("            var impl = " + factoryCall + ";");
             out.println();
-            generateInterceptorWrapping(out, model, interceptorEntries, "            ", importTracker);
+            // TRANSITIONAL (#3931): as above, 3 levels in.
+            generateInterceptorWrapping(SourceWriter.sourceWriter(out, importTracker, 3), model, interceptorEntries);
         } else {
             out.println("            return " + factoryCall + ";");
         }
@@ -609,7 +616,8 @@ public class FactoryClassGenerator {
                                       Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams,
                                       ImportTracker importTracker) {
         if (model.hasMethodInterceptors()) {
-            generateNoDepInterceptorBody(out, model, sliceName, importTracker);
+            // TRANSITIONAL (#3931): as above, 2 levels in.
+            generateNoDepInterceptorBody(SourceWriter.sourceWriter(out, importTracker, 2), model, sliceName);
 
             return;
         }

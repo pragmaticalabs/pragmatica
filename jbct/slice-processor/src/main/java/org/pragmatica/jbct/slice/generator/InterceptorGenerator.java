@@ -3,15 +3,17 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.slice.generator;
 
-import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import org.pragmatica.jbct.slice.generator.source.ImportTracker;
+import org.pragmatica.jbct.slice.generator.source.Code;
+import org.pragmatica.jbct.slice.generator.source.SourceWriter;
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.KeyExtractorInfo;
 import org.pragmatica.jbct.slice.model.MethodModel;
@@ -19,10 +21,9 @@ import org.pragmatica.jbct.slice.model.ResourceQualifierModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.lang.Option;
 
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
-import static org.pragmatica.jbct.slice.generator.SliceAdapterGenerator.effectiveParamTypeString;
+import static org.pragmatica.jbct.slice.generator.SliceAdapterGenerator.effectiveParamType;
 
 
 /// Generates the interceptor parts of a slice factory: collects the distinct method interceptors, provisions them and
@@ -100,170 +101,101 @@ final class InterceptorGenerator {
         return name;
     }
 
-    static void generateNonDirectAsyncFactoryCall(PrintWriter out,
+    static void generateNonDirectAsyncFactoryCall(SourceWriter writer,
                                                   SliceModel model,
                                                   String factoryCall,
-                                                  List<InterceptorEntry> interceptorEntries,
-                                                  ImportTracker importTracker) {
+                                                  List<InterceptorEntry> interceptorEntries) {
         var hasInterceptors = model.hasMethodInterceptors();
 
         if (hasInterceptors) {
             // Open the wrapping chain
             switch (model.factoryReturnKind()) {
-                case OPTION -> out.println("            return " + factoryCall + ".toResult().map(impl -> {");
-                case RESULT -> out.println("            return " + factoryCall + ".map(impl -> {");
-                case PROMISE -> out.println("            return " + factoryCall + ".map(impl -> {");
+                case OPTION -> writer.line("return $L.toResult().map(impl -> {",
+                                           factoryCall);
+                case RESULT -> writer.line("return $L.map(impl -> {",
+                                           factoryCall);
+                case PROMISE -> writer.line("return $L.map(impl -> {",
+                                            factoryCall);
                 default -> throw new IllegalStateException("DIRECT should not reach here");
             }
 
-            generateInterceptorWrapping(out, model, interceptorEntries, "                ", importTracker);
+            writer.indent();
+            generateInterceptorWrapping(writer, model, interceptorEntries);
+            writer.outdent();
             switch (model.factoryReturnKind()) {
-                case RESULT, OPTION -> out.println("            }).async();");
-                case PROMISE -> out.println("            });");
+                case RESULT, OPTION -> writer.line("}).async();");
+                case PROMISE -> writer.line("});");
                 default -> throw new IllegalStateException("DIRECT should not reach here");
             }
         } else {
             switch (model.factoryReturnKind()) {
-                case RESULT -> out.println("            return " + factoryCall + ".async();");
-                case OPTION -> out.println("            return " + factoryCall + ".toResult().async();");
-                case PROMISE -> out.println("            return " + factoryCall + ";");
+                case RESULT -> writer.line("return $L.async();", factoryCall);
+                case OPTION -> writer.line("return $L.toResult().async();",
+                                           factoryCall);
+                case PROMISE -> writer.line("return $L;", factoryCall);
                 default -> throw new IllegalStateException("DIRECT should not reach here");
             }
         }
     }
 
-    static void generateNoDepInterceptorBody(PrintWriter out,
-                                             SliceModel model,
-                                             String sliceName,
-                                             ImportTracker importTracker) {
+    static void generateNoDepInterceptorBody(SourceWriter writer, SliceModel model, String sliceName) {
         if (model.factoryReturnKind() != SliceModel.FactoryReturnKind.DIRECT) {
-            generateNonDirectNoDepInterceptorBody(out, model, sliceName, importTracker);
+            generateNonDirectNoDepInterceptorBody(writer, model, sliceName);
 
             return;
         }
 
-        var wrapperName = sliceName + "Wrapper";
         var factoryArgs = model.dependencies().stream().map(DependencyModel::parameterName).toList();
 
-        out.println("        var impl = " + sliceName
-                   + "." + model.factoryMethodName()
-                   + "(" + String.join(", ", factoryArgs)
-                   + ");");
-        out.println();
+        writer.line("var impl = $L.$L($L);", sliceName, model.factoryMethodName(), String.join(", ", factoryArgs));
+        writer.blank();
         // Generate wrapped functions
         for (var method : model.methods()) {
-            var wrappedVar = method.name() + "Wrapped";
-            var responseType = importTracker.use(method.responseType().toString());
-            var effectiveType = effectiveParamTypeString(method, model, importTracker);
-
-            if (method.hasNoParams()) {
-                out.println("        Fn1<Promise<" + responseType
-                           + ">, Unit> " + wrappedVar
-                           + " = _unit -> impl." + method.name()
-                           + "();");
-            } else if (method.hasSingleParam()) {
-                out.println("        Fn1<Promise<" + responseType
-                           + ">, " + effectiveType
-                           + "> " + wrappedVar
-                           + " = impl::" + method.name()
-                           + ";");
-            } else {
-                var requestRecordName = capitalize(method.name()) + "Request";
-                var argList = method.parameters()
-                                    .stream()
-                                    .map(p -> "req." + p.name() + "()")
-                                    .collect(Collectors.joining(", "));
-
-                out.println("        Fn1<Promise<" + responseType
-                           + ">, " + requestRecordName
-                           + "> " + wrappedVar
-                           + " = req -> impl." + method.name()
-                           + "(" + argList
-                           + ");");
-            }
+            writer.line(wrappedFunction(method));
         }
 
-        out.println();
-        var wrappedArgs = model.methods().stream().map(m -> m.name() + "Wrapped").toList();
-
-        out.println("        " + sliceName
-                   + " wrapped = new " + wrapperName
-                   + "(" + String.join(", ", wrappedArgs)
-                   + ");");
-        out.println("        return Promise.success(wrapped);");
+        writer.blank();
+        writeWrapperConstruction(writer, model, sliceName);
+        writer.line("return Promise.success(wrapped);");
     }
 
-    private static void generateNonDirectNoDepInterceptorBody(PrintWriter out,
-                                                              SliceModel model,
-                                                              String sliceName,
-                                                              ImportTracker importTracker) {
-        var wrapperName = sliceName + "Wrapper";
+    private static void generateNonDirectNoDepInterceptorBody(SourceWriter writer, SliceModel model, String sliceName) {
         var factoryArgs = model.dependencies().stream().map(DependencyModel::parameterName).toList();
         var factoryCall = sliceName + "." + model.factoryMethodName() + "(" + String.join(", ", factoryArgs) + ")";
         // Open the chain
         switch (model.factoryReturnKind()) {
-            case OPTION -> out.println("        return " + factoryCall + ".toResult().map(impl -> {");
-            case RESULT -> out.println("        return " + factoryCall + ".map(impl -> {");
-            case PROMISE -> out.println("        return " + factoryCall + ".map(impl -> {");
+            case OPTION -> writer.line("return $L.toResult().map(impl -> {",
+                                       factoryCall);
+            case RESULT -> writer.line("return $L.map(impl -> {",
+                                       factoryCall);
+            case PROMISE -> writer.line("return $L.map(impl -> {",
+                                        factoryCall);
             default -> throw new IllegalStateException("DIRECT should not reach here");
         }
+
+        writer.indent();
         // Generate wrapped functions (deeper indent)
         for (var method : model.methods()) {
-            var wrappedVar = method.name() + "Wrapped";
-            var responseType = importTracker.use(method.responseType().toString());
-            var effectiveType = effectiveParamTypeString(method, model, importTracker);
-
-            if (method.hasNoParams()) {
-                out.println("            Fn1<Promise<" + responseType
-                           + ">, Unit> " + wrappedVar
-                           + " = _unit -> impl." + method.name()
-                           + "();");
-            } else if (method.hasSingleParam()) {
-                out.println("            Fn1<Promise<" + responseType
-                           + ">, " + effectiveType
-                           + "> " + wrappedVar
-                           + " = impl::" + method.name()
-                           + ";");
-            } else {
-                var requestRecordName = capitalize(method.name()) + "Request";
-                var argList = method.parameters()
-                                    .stream()
-                                    .map(p -> "req." + p.name() + "()")
-                                    .collect(Collectors.joining(", "));
-
-                out.println("            Fn1<Promise<" + responseType
-                           + ">, " + requestRecordName
-                           + "> " + wrappedVar
-                           + " = req -> impl." + method.name()
-                           + "(" + argList
-                           + ");");
-            }
+            writer.line(wrappedFunction(method));
         }
 
-        out.println();
-        var wrappedArgs = model.methods().stream().map(m -> m.name() + "Wrapped").toList();
-
-        out.println("            " + sliceName
-                   + " wrapped = new " + wrapperName
-                   + "(" + String.join(", ", wrappedArgs)
-                   + ");");
-        out.println("            return wrapped;");
+        writer.blank();
+        writeWrapperConstruction(writer, model, sliceName);
+        writer.line("return wrapped;");
+        writer.outdent();
         // Close the chain
         switch (model.factoryReturnKind()) {
-            case RESULT, OPTION -> out.println("        }).async();");
-            case PROMISE -> out.println("        });");
+            case RESULT, OPTION -> writer.line("}).async();");
+            case PROMISE -> writer.line("});");
             default -> throw new IllegalStateException("DIRECT should not reach here");
         }
     }
 
-    /// Generate interceptor wrapping for each method.
+    /// Generate interceptor wrapping for each method, at the writer's current depth.
     /// Interceptors compose inside-out: last annotation = innermost, first = outermost.
-    static void generateInterceptorWrapping(PrintWriter out,
+    static void generateInterceptorWrapping(SourceWriter writer,
                                             SliceModel model,
-                                            List<InterceptorEntry> allInterceptors,
-                                            String indent,
-                                            ImportTracker importTracker) {
-        var wrapperName = model.simpleName() + "Wrapper";
+                                            List<InterceptorEntry> allInterceptors) {
         // Build dedup key -> varName map
         var interceptorVarMap = new LinkedHashMap<String, String>();
 
@@ -273,120 +205,106 @@ final class InterceptorGenerator {
         }
 
         for (var method : model.methods()) {
-            var wrappedVar = method.name() + "Wrapped";
-
             if (method.hasInterceptors()) {
-                // Build interceptor chain inside-out
-                var interceptors = method.interceptors();
-                String expression;
-
-                if (method.hasNoParams()) {
-                    expression = "(Unit _unit) -> impl." + method.name() + "()";
-                } else if (method.hasSingleParam()) {
-                    expression = "impl::" + method.name();
-                } else {
-                    var requestRecordName = capitalize(method.name()) + "Request";
-                    var argList = method.parameters()
-                                        .stream()
-                                        .map(p -> "req." + p.name() + "()")
-                                        .collect(Collectors.joining(", "));
-
-                    expression = "(" + requestRecordName + " req) -> impl." + method.name() + "(" + argList + ")";
-                }
-
-                for (int i = interceptors.size() - 1; i >= 0; i--) {
-                    var ic = interceptors.get(i);
-                    var icVarName = interceptorVarMap.get(provisionKey(ic, method));
-
-                    expression = icVarName + ".intercept(" + expression + ")";
-                }
-
-                out.println(indent + "var " + wrappedVar + " = " + expression + ";");
+                writer.line("var $L = $L;", method.name() + "Wrapped", interceptedExpression(method, interceptorVarMap));
             } else {
-                var responseType = importTracker.use(method.responseType().toString());
-                var effectiveType = effectiveParamTypeString(method, model, importTracker);
-
-                if (method.hasNoParams()) {
-                    out.println(indent
-                               + "Fn1<Promise<" + responseType
-                               + ">, Unit> " + wrappedVar
-                               + " = _unit -> impl." + method.name()
-                               + "();");
-                } else if (method.hasSingleParam()) {
-                    out.println(indent
-                               + "Fn1<Promise<" + responseType
-                               + ">, " + effectiveType
-                               + "> " + wrappedVar
-                               + " = impl::" + method.name()
-                               + ";");
-                } else {
-                    var requestRecordName = capitalize(method.name()) + "Request";
-                    var argList = method.parameters()
-                                        .stream()
-                                        .map(p -> "req." + p.name() + "()")
-                                        .collect(Collectors.joining(", "));
-
-                    out.println(indent
-                               + "Fn1<Promise<" + responseType
-                               + ">, " + requestRecordName
-                               + "> " + wrappedVar
-                               + " = req -> impl." + method.name()
-                               + "(" + argList
-                               + ");");
-                }
+                writer.line(wrappedFunction(method));
             }
         }
 
-        out.println();
+        writer.blank();
+        writeWrapperConstruction(writer, model, model.simpleName());
+        writer.line("return wrapped;");
+    }
+
+    /// The method's function wrapped by its interceptors, built inside-out from the last annotation to the first.
+    private static String interceptedExpression(MethodModel method, Map<String, String> interceptorVarMap) {
+        var interceptors = method.interceptors();
+        var expression = method.hasNoParams()
+                         ? "(Unit _unit) -> impl." + method.name() + "()"
+                         : method.hasSingleParam()
+                           ? "impl::" + method.name()
+                           : "(" + requestRecordName(method)
+                            + " req) -> impl." + method.name()
+                            + "(" + requestArgList(method)
+                            + ")";
+
+        for (int i = interceptors.size() - 1; i >= 0; i--) {
+            var icVarName = interceptorVarMap.get(provisionKey(interceptors.get(i), method));
+
+            expression = icVarName + ".intercept(" + expression + ")";
+        }
+
+        return expression;
+    }
+
+    /// The statement declaring the method's function, `Fn1<Promise<Response>, Request> nameWrapped = ...;`, with the
+    /// method called directly on `impl`.
+    private static Code wrappedFunction(MethodModel method) {
+        var initializer = method.hasNoParams()
+                          ? "_unit -> impl." + method.name() + "()"
+                          : method.hasSingleParam()
+                            ? "impl::" + method.name()
+                            : "req -> impl." + method.name() + "(" + requestArgList(method) + ")";
+
+        return Code.of("Fn1<Promise<$T>, $C> $L = $L;",
+                       TypeRef.of(method.responseType()),
+                       effectiveParamType(method),
+                       method.name() + "Wrapped",
+                       initializer);
+    }
+
+    private static void writeWrapperConstruction(SourceWriter writer, SliceModel model, String sliceName) {
         var wrappedArgs = model.methods().stream().map(m -> m.name() + "Wrapped").toList();
 
-        out.println(indent + model.simpleName()
-                   + " wrapped = new " + wrapperName
-                   + "(" + String.join(", ", wrappedArgs)
-                   + ");");
-        out.println(indent + "return wrapped;");
+        writer.line("$L wrapped = new $L($L);", sliceName, sliceName + "Wrapper", String.join(", ", wrappedArgs));
+    }
+
+    private static String requestRecordName(MethodModel method) {
+        return capitalize(method.name()) + "Request";
+    }
+
+    private static String requestArgList(MethodModel method) {
+        return method.parameters()
+                     .stream()
+                     .map(p -> "req." + p.name() + "()")
+                     .collect(Collectors.joining(", "));
     }
 
     /// Generate interceptor provisioning call with optional ProvisioningContext.
-    static String generateInterceptorProvideCall(InterceptorEntry entry,
-                                                 SliceModel model,
-                                                 ImportTracker importTracker) {
+    static Code generateInterceptorProvideCall(InterceptorEntry entry) {
         var qualifier = entry.qualifier();
-        var configSection = escapeJavaString(qualifier.configSection());
-        var typeName = importTracker.use(qualifier.resourceType().toString());
+        var typeName = TypeRef.of(qualifier.resourceType());
 
-        return findKeyInfoForInterceptor(entry).fold(() -> "ctx.resources().provide(" + typeName
-                                                          + ".class, \"" + configSection
-                                                          + "\")",
-                                                     ki -> generateProvideWithContext(configSection,
+        return findKeyInfoForInterceptor(entry).fold(() -> Code.of("ctx.resources().provide($T.class, $S)",
+                                                                   typeName,
+                                                                   qualifier.configSection()),
+                                                     ki -> generateProvideWithContext(qualifier.configSection(),
                                                                                       ki,
                                                                                       entry.firstMethod(),
-                                                                                      model,
-                                                                                      importTracker,
                                                                                       typeName));
     }
 
-    private static String generateProvideWithContext(String configSection,
-                                                     KeyExtractorInfo ki,
-                                                     MethodModel method,
-                                                     SliceModel model,
-                                                     ImportTracker importTracker,
-                                                     String typeName) {
-        var paramType = effectiveParamTypeString(method, model, importTracker);
-        var responseType = importTracker.use(method.responseType().toString());
+    /// A multi-line expression: its continuation lines carry their absolute indentation, as the text of a [Code] is
+    /// copied verbatim and only its first line is indented by the writer.
+    private static Code generateProvideWithContext(String configSection,
+                                                   KeyExtractorInfo ki,
+                                                   MethodModel method,
+                                                   TypeRef typeName) {
+        var keyType = TypeRef.of(ki.keyType());
 
-        return "ctx.resources().provide(" + typeName
-             + ".class, \"" + configSection
-             + "\",\n"
-             + "                ProvisioningContext.provisioningContext()\n"
-             + "                    .withTypeToken(new TypeToken<" + importTracker.use(ki.keyType())
-             + ">() {})\n"
-             + "                    .withTypeToken(new TypeToken<" + responseType
-             + ">() {})\n"
-             + "                    .withKeyExtractor((Fn1<" + importTracker.use(ki.keyType())
-             + ", " + paramType
-             + ">) " + ki.extractorExpression()
-             + "))";
+        return Code.of("ctx.resources().provide($T.class, $S,\n"
+                      + "                ProvisioningContext.provisioningContext()\n"
+                      + "                    .withTypeToken(new TypeToken<$T>() {})\n"
+                      + "                    .withTypeToken(new TypeToken<$T>() {})\n"
+                      + "                    .withKeyExtractor((Fn1<$T, $C>) $L))",
+                       typeName,
+                       configSection,
+                       keyType,
+                       TypeRef.of(method.responseType()),
+                       keyType,
+                       effectiveParamType(method),
+                       ki.extractorExpression());
     }
 
     /// The key extractor of the method this entry was provisioned FOR — its own, never another
@@ -401,11 +319,10 @@ final class InterceptorGenerator {
         // Check multi-param key resolution — use simple record name (inner record of factory class)
         if (method.multiParamKeyParam().isPresent()) {
             var keyParam = method.multiParamKeyParam().expect("checked with isPresent above");
-            var requestRecordName = capitalize(method.name()) + "Request";
 
             return KeyExtractorInfo.single(keyParam.type().toString(),
                                            keyParam.name(),
-                                           requestRecordName)
+                                           requestRecordName(method))
                                    .fold(_ -> Option.none(),
                                          Option::some);
         }

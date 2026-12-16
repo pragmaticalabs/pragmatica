@@ -11,8 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.pragmatica.jbct.slice.generator.source.Code;
 import org.pragmatica.jbct.slice.generator.source.ImportTracker;
 import org.pragmatica.jbct.slice.generator.source.SourceWriter;
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
@@ -475,17 +477,15 @@ final class SliceAdapterGenerator {
                : "((" + importTracker.use(param.type().toString()) + ") __caller.request())";
     }
 
-    /// Returns the effective parameter type string for a method.
-    /// 0-param -> "Unit", 1-param -> the param type, N-param -> generated request record name.
-    static String effectiveParamTypeString(MethodModel method, SliceModel model, ImportTracker importTracker) {
-        if (method.hasNoParams()) {
-            return "Unit";
-        }
-
-        if (method.hasSingleParam()) {
-            return importTracker.use(method.parameters().getFirst().type().toString());
-        }
-
-        return capitalize(method.name()) + "Request";
+    /// The effective parameter type of a method as source: `Unit` for no parameter, the parameter type for one,
+    /// the generated request record for several. The request record is a nested record of the generated class,
+    /// named but never imported, so it is literal text, not a [TypeRef].
+    static Code effectiveParamType(MethodModel method) {
+        return method.hasNoParams()
+               ? Code.literal("Unit")
+               : method.hasSingleParam()
+                 ? Code.of("$T",
+                           TypeRef.of(method.parameters().getFirst().type()))
+                 : Code.literal(capitalize(method.name()) + "Request");
     }
 }
