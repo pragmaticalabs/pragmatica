@@ -23,6 +23,7 @@ import java.sql.SQLTransactionRollbackException;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.SqlStates;
 
 
 /// Typed error causes for JOOQ operations.
@@ -133,9 +134,7 @@ public sealed interface JooqError extends Cause {
             case SQLTimeoutException e -> new Timeout(e.getMessage());
             case SQLIntegrityConstraintViolationException e -> ConstraintViolation.constraintViolation(e.getMessage());
             case SQLTransactionRollbackException e -> new TransactionRollback(e.getMessage());
-            case SQLException e -> Option.option(e.getSQLState()).filter(state -> state.startsWith("08")).map(_ -> (JooqError) ConnectionFailed.connectionFailed(e.getMessage(),
-                                                                                                                                                                 e)).or(() -> new QueryFailed(sql,
-                                                                                                                                                                                              e.getMessage()));
+            case SQLException e -> sqlFailure(e, new QueryFailed(sql, e.getMessage()));
             default -> DatabaseFailure.databaseFailure(throwable);
         };
     }
@@ -147,5 +146,26 @@ public sealed interface JooqError extends Cause {
     /// @return Corresponding JooqError
     static JooqError fromException(Throwable throwable) {
         return fromException(throwable, "N/A");
+    }
+
+    /// Maps a SQLException by the meaning of its SQLSTATE, decided by [SqlStates] and nowhere else.
+    ///
+    /// @param e exception to map
+    /// @param other mapping for a SQLSTATE that means nothing special, or an exception that reports none
+    ///
+    /// @return Corresponding JooqError
+    private static JooqError sqlFailure(SQLException e, JooqError other) {
+        return Option.option(e.getSQLState())
+                     .map(state -> classified(state, e, other))
+                     .or(other);
+    }
+
+    private static JooqError classified(String state, SQLException e, JooqError other) {
+        return switch (SqlStates.classify(state)) {
+            case CONSTRAINT_VIOLATION -> ConstraintViolation.constraintViolation(e.getMessage());
+            case ROLLBACK -> new TransactionRollback(e.getMessage());
+            case TRANSIENT_CONNECTION -> ConnectionFailed.connectionFailed(e.getMessage(), e);
+            case OTHER -> other;
+        };
     }
 }
