@@ -50,22 +50,22 @@ class FactoryInterceptorCorpusTest {
     // ---------------------------------------------------------------- Aether target
 
     @Test void interceptor_noDeps_directFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Echo echo() { return Promise::success; }")));
     }
 
     @Test void interceptor_noDeps_promiseFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Promise<Echo> echo() { return Promise.success(Promise::success); }")));
     }
 
     @Test void interceptor_noDeps_resultFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Result<Echo> echo() { return Result.success(Promise::success); }")));
     }
 
     @Test void interceptor_noDeps_optionFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Option<Echo> echo() { return Option.none(); }")));
     }
 
@@ -75,22 +75,22 @@ class FactoryInterceptorCorpusTest {
     }
 
     @Test void interceptor_deps_directFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Echo echo(Stock stock) { return Promise::success; }"), stock()));
     }
 
     @Test void interceptor_deps_promiseFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Promise<Echo> echo(Stock stock) { return Promise.success(Promise::success); }"), stock()));
     }
 
     @Test void interceptor_deps_resultFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Result<Echo> echo(Stock stock) { return Result.success(Promise::success); }"), stock()));
     }
 
     @Test void interceptor_deps_optionFactory() throws Exception {
-        succeeds(compile(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compile(slice("Echo", "@Retry Promise<String> speak(String name);",
                                "static Option<Echo> echo(Stock stock) { return Option.none(); }"), stock()));
     }
 
@@ -128,12 +128,12 @@ class FactoryInterceptorCorpusTest {
     // ---------------------------------------------------------------- Terra target
 
     @Test void terra_interceptor_noDeps_directFactory() throws Exception {
-        succeeds(compileTerra(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compileTerra(slice("Echo", "@Retry Promise<String> speak(String name);",
                                     "static Echo echo() { return Promise::success; }")));
     }
 
     @Test void terra_interceptor_noDeps_promiseFactory() throws Exception {
-        succeeds(compileTerra(slice("Echo", "@Retry Promise<String> echo(String name);",
+        succeeds(compileTerra(slice("Echo", "@Retry Promise<String> speak(String name);",
                                     "static Promise<Echo> echo() { return Promise.success(Promise::success); }")));
     }
 
@@ -161,13 +161,12 @@ class FactoryInterceptorCorpusTest {
             import org.pragmatica.aether.slice.MethodInterceptor;
             import org.pragmatica.aether.slice.annotation.*;
             import org.pragmatica.lang.*;
-            import sample.dep.Stock;
-            @Slice public interface %s {
+            %s@Slice public interface %s {
             %s
             %s
             %s
             }
-            """.formatted(name, ANNOTATIONS, methods, factory);
+            """.formatted(factory.contains("Stock") ? "import sample.dep.Stock;\n" : "", name, ANNOTATIONS, methods, factory);
     }
 
     private static JavaFileObject stock() {
