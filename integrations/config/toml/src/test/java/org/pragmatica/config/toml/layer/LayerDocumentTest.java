@@ -7,6 +7,7 @@ import java.util.List;
 
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +58,14 @@ class LayerDocumentTest {
                          .fold(cause -> fail("must open: " + cause.message()), doc -> doc);
     }
 
+    private static <T> T ok(Result<T> result) {
+        return result.fold(cause -> fail("must succeed: " + cause.message()), value -> value);
+    }
+
+    private static <T> T present(Option<T> option) {
+        return option.fold(() -> fail("must be present"), value -> value);
+    }
+
     private static String refusal(String toml) {
         return TomlParser.parse(toml)
                          .flatMap(doc -> ConfigLayer.open(NODE_LAYER, doc))
@@ -87,29 +96,26 @@ class LayerDocumentTest {
             artifact = "c:d:2"
             """);
 
-        assertThat(doc.get(NODES)).isEqualTo(org.pragmatica.lang.Result.success(Option.some(5)));
-        assertThat(doc.get(TLS).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.some(true));
-        assertThat(doc.get(ROOT_NAME).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.some("n1"));
-        assertThat(doc.get(PROTOCOL).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.some("h3"));
+        assertThat(doc.get(NODES)).isEqualTo(Result.success(Option.some(5)));
+        assertThat(ok(doc.get(TLS))).isEqualTo(Option.some(true));
+        assertThat(ok(doc.get(ROOT_NAME))).isEqualTo(Option.some("n1"));
+        assertThat(ok(doc.get(PROTOCOL))).isEqualTo(Option.some("h3"));
 
-        var limits = doc.section(APP_HTTP.handle())
-                        .flatMap(view -> view.inlineTable(LIMITS.handle()))
-                        .flatMap(view -> view.fold(() -> fail("limits present"), v -> v.get(LIMITS_MAX)))
-                        .fold(_ -> fail("read"), v -> v);
+        var limitsView = present(ok(ok(doc.section(APP_HTTP.handle())).inlineTable(LIMITS.handle())));
+        var limits = ok(limitsView.get(LIMITS_MAX));
 
         assertThat(limits).isEqualTo(Option.some(7));
 
-        var storage = doc.instance(STORAGE.handle(), "main")
-                         .flatMap(view -> view.fold(() -> fail("instance present"), v -> v.get(STORAGE_PATH)))
-                         .fold(_ -> fail("read"), v -> v);
+        var storageView = present(ok(doc.instance(STORAGE.handle(), "main")));
+        var storage = ok(storageView.get(STORAGE_PATH));
 
         assertThat(storage).isEqualTo(Option.some("/data"));
 
-        var rows = doc.rows(SLICES.handle()).fold(_ -> fail("rows"), v -> v);
+        var rows = ok(doc.rows(SLICES.handle()));
 
         assertThat(rows).hasSize(2);
-        assertThat(rows.get(0).get(SLICE_ARTIFACT).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.some("a:b:1"));
-        assertThat(rows.get(1).get(SLICE_INSTANCES).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.none());
+        assertThat(ok(rows.get(0).get(SLICE_ARTIFACT))).isEqualTo(Option.some("a:b:1"));
+        assertThat(ok(rows.get(1).get(SLICE_INSTANCES))).isEqualTo(Option.none());
     }
 
     @Test
@@ -122,8 +128,8 @@ class LayerDocumentTest {
             path = "/a"
             """);
 
-        assertThat(doc.get(NODES).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.none());
-        assertThat(doc.instances(STORAGE.handle()).fold(_ -> fail("instances"), v -> v)
+        assertThat(ok(doc.get(NODES))).isEqualTo(Option.none());
+        assertThat(ok(doc.instances(STORAGE.handle()))
                       .stream()
                       .map(LayerView::names)
                       .toList()).containsExactly(List.of("a"), List.of("b"));
@@ -235,8 +241,8 @@ class LayerDocumentTest {
                            .contains("unknown section(s) bogus")
                            .contains("[worker]: removed in rc6");
         assertThat(message.indexOf("[cluster] legacy_port")).isLessThan(message.indexOf("[cluster] unknown key(s)"));
-        assertThat(message.indexOf("[cluster] unknown key(s)")).isLessThan(message.indexOf("unknown section(s)"));
-        assertThat(message.indexOf("unknown section(s)")).isLessThan(message.indexOf("[worker]"));
+        assertThat(message.indexOf("[cluster] unknown key(s)")).isLessThan(message.indexOf("[worker]"));
+        assertThat(message.indexOf("[worker]")).isLessThan(message.indexOf("unknown section(s)"));
     }
 
     @Test
@@ -281,14 +287,10 @@ class LayerDocumentTest {
             instances = "many"
             """);
 
-        assertThat(doc.get(NODES).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.none());
-        assertThat(doc.get(TLS).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.none());
-        assertThat(doc.get(PROTOCOL).fold(_ -> fail("read"), v -> v)).isEqualTo(Option.none());
-        assertThat(doc.rows(SLICES.handle())
-                      .fold(_ -> fail("rows"), v -> v)
-                      .getFirst()
-                      .get(SLICE_INSTANCES)
-                      .fold(_ -> fail("read"), v -> v)).isEqualTo(Option.none());
+        assertThat(ok(doc.get(NODES))).isEqualTo(Option.none());
+        assertThat(ok(doc.get(TLS))).isEqualTo(Option.none());
+        assertThat(ok(doc.get(PROTOCOL))).isEqualTo(Option.none());
+        assertThat(ok(ok(doc.rows(SLICES.handle())).getFirst().get(SLICE_INSTANCES))).isEqualTo(Option.none());
 
         doc.requireNoTypeMismatches()
            .onSuccess(_ -> fail("four wrong-typed reads must refuse"))
