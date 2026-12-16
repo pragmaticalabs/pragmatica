@@ -5,11 +5,8 @@ package org.pragmatica.aether.config.cluster;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -19,6 +16,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.testlogging.SourceWalk;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -90,30 +88,16 @@ class PreflightRuleRegistryTest {
         }
     }
 
-    /// Every `src/main/java` source file under `aether/` (the modules that mention PF ids), build output excluded.
+    /// Every `src/main/java` source file under `aether/` (the modules that mention PF ids). The walk is SourceWalk's (#3703):
+    /// it prunes `target/`, which a parallel build creates and deletes mid-walk.
     private static List<Path> mainSources() {
-        var found = new ArrayList<Path>();
-
         try {
-            Files.walkFileTree(RepoPaths.repoFile("aether"), new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    return dir.getFileName().toString().equals("target") ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (file.toString().endsWith(".java") && file.toString().contains("/src/main/java/")) {
-                        found.add(file);
-                    }
-
-                    return FileVisitResult.CONTINUE;
-                }
-            });
+            return SourceWalk.files(RepoPaths.repoFile("aether"))
+                             .stream()
+                             .filter(file -> file.toString().endsWith(".java") && file.toString().contains("/src/main/java/"))
+                             .toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-
-        return found;
     }
 }
