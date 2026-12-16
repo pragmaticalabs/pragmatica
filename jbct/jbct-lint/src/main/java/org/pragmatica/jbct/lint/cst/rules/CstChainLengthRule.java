@@ -11,7 +11,11 @@ import org.pragmatica.jbct.parser.RuleKind;
 import static org.pragmatica.jbct.parser.CstNodes.*;
 
 
-/// JBCT-SEQ-01: Chain length limit (2-5 steps).
+/// JBCT-SEQ-01: Chain length advisory (a chain over five steps).
+///
+/// ADVISORY, never a requirement (#3797). A long linear chain is acceptable when it mirrors the real process;
+/// the finding prompts a look at the process's structure, not a split into an invented hierarchy. The severity is
+/// WARNING in `LintConfig.DEFAULT` and nothing built in raises it.
 ///
 /// A chain is counted as the depth-0 `.name(` occurrences in ONE statement, so a nested lambda's
 /// dots — which sit inside the enclosing call's parentheses — are correctly ignored. A LOCAL TYPE
@@ -26,7 +30,7 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// chain nobody wrote. Fixing that is a change to the measurement itself, not a scoping filter.
 public class CstChainLengthRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-SEQ-01";
-    private static final int MAX_CHAIN_LENGTH = 5;
+    private static final int ADVISORY_CHAIN_LENGTH = 5;
 
     @Override
     public String ruleId() {
@@ -41,7 +45,7 @@ public class CstChainLengthRule implements CstLintRule {
         // Find statements with long method chains
         return findAllStatements(root).stream()
                                 .filter(stmt -> !isLocalTypeDeclaration(stmt))
-                                .filter(stmt -> countChainedCalls(stmt) > MAX_CHAIN_LENGTH)
+                                .filter(stmt -> countChainedCalls(stmt) > ADVISORY_CHAIN_LENGTH)
                                 .map(stmt -> createDiagnostic(stmt, ctx));
     }
 
@@ -109,7 +113,10 @@ public class CstChainLengthRule implements CstLintRule {
                                      ctx.fileName(),
                                      startLine(stmt),
                                      startColumn(stmt),
-                                     "Method chain has " + chainLength + " steps (max " + MAX_CHAIN_LENGTH + ")",
-                                     "Long chains reduce readability. Split into intermediate variables or extract methods.");
+                                     "Method chain has " + chainLength
+                                    + " steps (advisory threshold " + ADVISORY_CHAIN_LENGTH
+                                    + ")",
+                                     "A long linear chain is acceptable when it reflects the real process. Check whether the "
+                                    + "process has a natural structure that the chain hides; do not split it into an invented hierarchy.");
     }
 }
