@@ -1,6 +1,5 @@
 package org.pragmatica.scriptgate;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -109,21 +108,27 @@ sealed interface TestPropertyScan {
 
     /// The index of every `.java` file under `root` that sits in a `src/main` or `src/test` tree.
     static Index scan(Path root) {
-        return Result.lift(() -> walk(root)).unwrap();
+        return Result.lift(() -> SourceWalk.files(root))
+                     .map(paths -> indexOf(root, paths))
+                     .unwrap();
     }
 
-    private static Index walk(Path root) throws IOException {
+    private static Index indexOf(Path root, List<Path> paths) {
         var facts = new ArrayList<Facts>();
 
-        for (var path : SourceWalk.files(root)) {
+        for (var path : paths) {
             var relative = root.relativize(path).toString().replace('\\', '/');
 
             if (relative.endsWith(".java") && (Scope.MAIN.holds(relative) || Scope.TEST.holds(relative))) {
-                facts.add(facts(relative, Files.readString(path)));
+                facts.add(facts(relative, read(path)));
             }
         }
 
         return Index.index(facts);
+    }
+
+    private static String read(Path path) {
+        return Result.lift(() -> Files.readString(path)).unwrap();
     }
 
     /// The facts of one file; `source` is the raw text.

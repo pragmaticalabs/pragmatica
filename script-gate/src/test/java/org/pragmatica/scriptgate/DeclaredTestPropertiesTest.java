@@ -107,14 +107,11 @@ class DeclaredTestPropertiesTest {
     }
 
     private static void plant(Path tree) {
-        Result.lift(() -> writePlanted(tree)).unwrap();
-    }
+        var source = Result.lift(() -> Files.createDirectories(tree.resolve("planted/src/test/java"))).unwrap();
 
-    private static Path writePlanted(Path tree) throws IOException {
-        var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
-
-        return Files.writeString(source.resolve("Planted.java"),
-                                 "class Planted { String v = System.getProperty(\"x.y\"); }\n");
+        Result.lift(() -> Files.writeString(source.resolve("Planted.java"),
+                                            "class Planted { String v = System.getProperty(\"x.y\"); }\n"))
+              .unwrap();
     }
 
     @Test
@@ -326,16 +323,12 @@ class DeclaredTestPropertiesTest {
     }
 
     private static Map<String, String> poms(Path root) {
-        return Result.lift(() -> readPoms(root)).unwrap();
-    }
-
-    private static Map<String, String> readPoms(Path root) throws IOException {
         var poms = new TreeMap<String, String>();
 
-        for (var path : SourceWalk.files(root)) {
+        for (var path : Result.lift(() -> SourceWalk.files(root)).unwrap()) {
             if (path.getFileName().toString().equals("pom.xml")) {
                 poms.put(root.relativize(path).toString(),
-                         Files.readString(path));
+                         Result.lift(() -> Files.readString(path)).unwrap());
             }
         }
 
