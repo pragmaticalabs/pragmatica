@@ -110,8 +110,7 @@ class DeclaredTestPropertiesTest {
         var source = Result.lift(() -> Files.createDirectories(tree.resolve("planted/src/test/java"))).unwrap();
 
         Result.lift(() -> Files.writeString(source.resolve("Planted.java"),
-                                            "class Planted { String v = System.getProperty(\"x.y\"); }\n"))
-              .unwrap();
+                                            "class Planted { String v = System.getProperty(\"x.y\"); }\n")).unwrap();
     }
 
     @Test
