@@ -171,32 +171,17 @@ public final class ConfigLoader {
 
             mergeCliOverrides(overrides, builder);
 
-            return refuseRemovedTargetRf(doc).flatMap(_ -> refuseUnknownUploadKeys(doc))
-                                        .flatMap(_ -> refuseNonPositiveStreamingMemory(doc))
-                                        .flatMap(_ -> refuseUnsupportedSecurityModes(doc))
-                                        .flatMap(_ -> parseReadLinearization(doc))
-                                        .map(mode -> applyReadLinearization(builder.build(),
-                                                                            mode))
-                                        .flatMap(config -> refuseUnknownStorageSubSections(doc).flatMap(_ -> refuseBlankStoragePaths(doc))
-                                                                                          .flatMap(_ -> attachSharedTiers(doc,
-                                                                                                                          config)));
+            return refuseUnknownUploadKeys(doc).flatMap(_ -> refuseNonPositiveStreamingMemory(doc))
+                                          .flatMap(_ -> refuseUnsupportedSecurityModes(doc))
+                                          .flatMap(_ -> parseReadLinearization(doc))
+                                          .map(mode -> applyReadLinearization(builder.build(),
+                                                                              mode))
+                                          .flatMap(config -> refuseUnknownStorageSubSections(doc).flatMap(_ -> refuseBlankStoragePaths(doc))
+                                                                                            .flatMap(_ -> attachSharedTiers(doc,
+                                                                                                                            config)));
         } catch (IllegalArgumentException e) {
             return ConfigError.invalidConfig(e.getMessage()).result();
         }
-    }
-
-    /// #1777 track 1: the DHT takes its replication from the cluster's committed `[replication]` section, like
-    /// streams. A node-local `[dht.replication] target_rf` would be a second source of truth — and one that
-    /// could differ between nodes, which then disagree on placement — so a config that still sets it is refused,
-    /// naming where the setting lives now, rather than silently ignored.
-    private static Result<Unit> refuseRemovedTargetRf(TomlDocument doc) {
-        return doc.getString("dht.replication", "target_rf")
-                  .isPresent() || doc.getInt("dht.replication", "target_rf")
-                                     .isPresent()
-               ? ConfigError.invalidConfig("[dht.replication] target_rf is removed: the DHT replication factor and "
-                                          + "confirmation factor come from the cluster's [replication] section "
-                                          + "(replication_factor, confirmation_factor)").result()
-               : Result.unitResult();
     }
 
     /// Parse the `[durable-entity] read-linearization` ops knob (spec §8.1, durable-entity primitive).

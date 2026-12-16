@@ -262,7 +262,8 @@ public sealed interface NodeLayer {
                                         "cloud.secrets",
                                         "storage.encryption.keys"),
                                 removed("dht.replication",
-                                        "replication factor is derived from the cluster size",
+                                        "the DHT replication factor and confirmation factor come from the cluster's [replication] section "
+                                       + "(replication_factor, confirmation_factor)",
                                         "target_rf"),
                                 removed("worker", "worker nodes were folded into the node layer"),
                                 removed("worker.swim", "worker membership uses the cluster SWIM settings"),

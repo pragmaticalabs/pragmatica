@@ -190,8 +190,8 @@ final class NodeLayerModel {
         {cloud.credentials,cloud.compute,cloud.load_balancer,cloud.discovery,cloud.secrets}||FREE_MAP|NONE|
         storage.encryption.keys||FREE_MAP|NONE|
         # --- removed ---
-        # GUESS: note text for target_rf.
-        dht.replication|target_rf|REMOVED|NONE|replication factor is derived from the cluster size
+        # GUESS: note text for target_rf (names the cluster's [replication] section; ConfigLoaderTest pins it).
+        dht.replication|target_rf|REMOVED|NONE|the DHT replication factor and confirmation factor come from the cluster's [replication] section (replication_factor, confirmation_factor)
         worker||REMOVED|NONE|worker nodes were folded into the node layer
         worker.swim||REMOVED|NONE|worker membership uses the cluster SWIM settings
         # The 24 [timeouts.*] keys that ConfigLoader parses and no main code reads (re-verified S1a4).
