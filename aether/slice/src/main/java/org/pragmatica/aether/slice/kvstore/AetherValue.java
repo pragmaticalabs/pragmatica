@@ -880,6 +880,10 @@ public sealed interface AetherValue {
     /// gives a hold up: [#fenceReleases] is always false, so the holder token gates no write of this row itself.
     ///
     /// `leaseExpiresAtMs` is not here: the lease is self-written under its own key (membership §7.2, F-2).
+    ///
+    /// **Wave 1 populates only the core default.** `communityId`, `storageId`, `placement`, `drain`, `drainOutcome`, `replacedBy`
+    /// and `freedAtMs` are `Option.none()` until their writers land; the fields are here now because the §7.2 shape fixes the
+    /// record, and a later field addition is a wire break.
     record NodeRecordValue(long recordEpoch,
                            NodePhase phase,
                            NodeRecordRole role,
