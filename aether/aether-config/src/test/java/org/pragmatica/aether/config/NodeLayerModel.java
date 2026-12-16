@@ -99,12 +99,14 @@ final class NodeLayerModel {
         cluster|environment|LIVE|STRING|
         cluster|{nodes,core_max,max_nodes}|LIVE|INT|
         cluster|tls|LIVE|BOOL|
+        # Written by BootstrapOverlayGenerator into every bootstrapped node TOML; read through ConfigurationProvider, not ConfigLoader.
+        cluster|{name,genesis_voters}|LIVE|STRING|
         cluster.ports|{management,cluster}|LIVE|INT|
-        cluster.ports|management_protocol|LIVE|TOKEN|
+        cluster.ports|management_protocol|LIVE|TOKEN|"h1"
         dht.replication|cooldown_delay|LIVE|TIME_SPAN|
         dht.replication|cooldown_delay_ms|LIVE|LONG|
         dht.replication|cooldown_rate|LIVE|INT|
-        durable-entity|read-linearization|LIVE|TOKEN|
+        durable-entity|read-linearization|LIVE|TOKEN|"no-op-round"
         membership|split_timeout|LIVE|TIME_SPAN|
         streaming|{publish_forward_timeout,read_forward_timeout,isr_lag_max,promotion_escape_after}|LIVE|TIME_SPAN|
         streaming|{seal_run_age,replication_batch_max_delay,owner_lease,owner_lease_renewal}|LIVE|TIME_SPAN|
@@ -125,7 +127,8 @@ final class NodeLayerModel {
         app-http|port|LIVE|INT|
         app-http|{max_request_size,min_body_rate}|LIVE|DATA_SIZE|
         app-http|{security_mode,api_version_header,jwks_url,jwt_algorithm,issuer,audience,role_claim}|LIVE|STRING|
-        app-http|{protocol,api_versioning_detection}|LIVE|TOKEN|
+        app-http|protocol|LIVE|TOKEN|"h1"
+        app-http|api_versioning_detection|LIVE|TOKEN|"path"
         app-http|read_timeout|LIVE|TIME_SPAN|
         app-http|{jwks_cache_ttl_seconds,clock_skew_seconds}|LIVE|LONG|
         app-http|{auth_schemes,api_keys}|LIVE|STRING_LIST|
