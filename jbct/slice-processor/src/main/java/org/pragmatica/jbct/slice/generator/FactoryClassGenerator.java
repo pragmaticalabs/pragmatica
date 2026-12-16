@@ -212,7 +212,10 @@ public class FactoryClassGenerator {
         bodyOut.println();
         // createSlice() method
         if (!terraTarget()) {
-            adapter.generateCreateSliceMethod(bodyOut, model, proxyMethodsCache, importTracker, jsonSettings);
+            adapter.generateCreateSliceMethod(classBodyWriter(bodyOut, importTracker),
+                                              model,
+                                              proxyMethodsCache,
+                                              jsonSettings);
         }
         // notifyConfigUpdate() method (only if config update methods or JSON codec settings exist)
         if (model.hasConfigUpdateSubscriptions() || jsonSettings) {

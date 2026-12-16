@@ -5,6 +5,7 @@ package org.pragmatica.jbct.slice.generator;
 
 import javax.annotation.processing.ProcessingEnvironment;
 import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -12,7 +13,6 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.slice.generator.source.Code;
-import org.pragmatica.jbct.slice.generator.source.ImportTracker;
 import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.DependencyModel;
@@ -21,7 +21,6 @@ import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
 import org.pragmatica.jbct.slice.model.PlainInterfaceModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.computeSliceArtifactCoordinate;
@@ -35,7 +34,12 @@ import static org.pragmatica.jbct.slice.generator.FactoryClassGenerator.wireRequ
 final class SliceAdapterGenerator {
     /// Carrier the runtime hands a context-carrying subscriber (#386 D5): the adapter accepts it,
     /// unpacks it, and invokes the user method with `(T event, MessageContext context)`.
-    private static final String CONTEXTUAL_EVENT_TYPE = "org.pragmatica.aether.slice.topic.ContextualEvent";
+    private static final TypeRef CONTEXTUAL_EVENT_TYPE = TypeRef.of("org.pragmatica.aether.slice.topic.ContextualEvent");
+
+    /// The carrier the bridge hands a caller-taking method (#2157).
+    private static final TypeRef CALLER_REQUEST = TypeRef.of(CALLER_REQUEST_TYPE);
+    /// The security context handed to a `SecurityContext` or `Principal` parameter of a caller-taking method.
+    private static final TypeRef SECURITY_CONTEXT = TypeRef.of(MethodModel.SECURITY_CONTEXT_TYPE);
     /// The implicit provision of a routed slice's JSON codec settings (#2378); `resources.toml` `[json]`, live.
     private static final String JSON_SETTINGS_PROVIDE = "ctx.resources().provide(JsonCodecSettings.class, \"json\")";
 
@@ -51,10 +55,10 @@ final class SliceAdapterGenerator {
         this.codecs = codecs;
     }
 
-    void generateCreateSliceMethod(PrintWriter out,
+    /// Writes the `createSlice` method at the writer's current depth (inside the factory class body).
+    void generateCreateSliceMethod(SourceWriter out,
                                    SliceModel model,
                                    Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                   ImportTracker importTracker,
                                    boolean jsonSettings) {
         var sliceName = model.simpleName();
         var methodName = lowercaseFirst(sliceName);
@@ -69,30 +73,34 @@ final class SliceAdapterGenerator {
                                      .toList()
                               : List.<PlainInterfaceModel> of();
 
-        out.println("    public static Promise<Slice> " + methodName + "Slice(SliceCreationContext ctx) {");
+        out.line("public static Promise<Slice> $L(SliceCreationContext ctx) {", methodName + "Slice");
+        out.indent();
         // Generate local adapter record — add step fields when transitive methods exist
-        var recordComponents = sliceName
-                             + " delegate, ResourceProviderFacade resources" + (jsonSettings
-                                                                                ? ", JsonCodecSettings jsonCodecSettings"
-                                                                                : "");
+        var recordComponents = new ArrayList<Code>();
+
+        recordComponents.add(Code.of("$L delegate", sliceName));
+        recordComponents.add(Code.literal("ResourceProviderFacade resources"));
+        if (jsonSettings) {
+            recordComponents.add(Code.literal("JsonCodecSettings jsonCodecSettings"));
+        }
 
         for (var step : transitiveSteps) {
             var stepDep = findDependencyByParamName(model, step.parameterName());
 
             if (stepDep != null) {
-                var stepType = importTracker.use(stepDep.interfaceQualifiedName());
-
-                recordComponents += ", " + stepType + " " + step.parameterName();
+                recordComponents.add(Code.of("$T $L",
+                                             TypeRef.of(stepDep.interfaceQualifiedName()),
+                                             step.parameterName()));
             }
         }
 
-        out.println("        record " + sliceRecordName
-                   + "(" + recordComponents
-                   + ") implements Slice, " + sliceName
-                   + " {");
-        out.println("            @Override");
-        out.println("            public List<SliceMethod<?, ?>> methods() {");
-        out.println("                return List.of(");
+        out.line("record $L($C) implements Slice, $L {", sliceRecordName, Code.join(recordComponents, ", "), sliceName);
+        out.indent();
+        out.line("@Override");
+        out.line("public List<SliceMethod<?, ?>> methods() {");
+        out.indent();
+        out.line("return List.of(");
+        out.indent();
         // Generate SliceMethod entries for each direct method
         var methods = model.methods();
         var totalEntries = methods.size() + countTransitiveMethods(transitiveSteps);
@@ -106,8 +114,8 @@ final class SliceAdapterGenerator {
                         ? ","
                         : "";
 
-            generateSliceMethodEntry(out, method, "delegate", null, importTracker);
-            out.println("                    )" + comma);
+            generateSliceMethodEntry(out, method, "delegate", null);
+            out.line(")$L", comma);
         }
         // Generate SliceMethod entries for transitive methods
         for (var step : transitiveSteps) {
@@ -117,72 +125,78 @@ final class SliceAdapterGenerator {
                             ? ","
                             : "";
 
-                generateSliceMethodEntry(out, method, step.parameterName(), step.parameterName(), importTracker);
-                out.println("                    )" + comma);
+                generateSliceMethodEntry(out, method, step.parameterName(), step.parameterName());
+                out.line(")$L", comma);
             }
         }
 
-        out.println("                );");
-        out.println("            }");
+        out.outdent();
+        out.line(");");
+        out.outdent();
+        out.line("}");
         // Generate stop() override for resource cleanup
-        out.println();
-        out.println("            @Override");
-        out.println("            public Promise<Unit> stop() {");
-        out.println("                return resources.releaseAll(\"" + escapeJavaString(sliceArtifactCoordinate)
-                   + "\");");
-        out.println("            }");
+        out.blank();
+        out.line("@Override");
+        out.line("public Promise<Unit> stop() {");
+        out.indent();
+        out.line("return resources.releaseAll($S);", sliceArtifactCoordinate);
+        out.outdent();
+        out.line("}");
         // Generate codec() override
-        // TRANSITIONAL (#3931): the writer wraps this method's `out` and tracker until this file is converted; depth 3 is
-        // the 12-space indent of the lines around it.
-        codecs.generateCodecOverride(SourceWriter.sourceWriter(out, importTracker, 3), model, proxyMethodsCache);
+        codecs.generateCodecOverride(out, model, proxyMethodsCache);
         if (jsonSettings) {
-            out.println();
-            out.println("            @Override");
-            out.println("            public JsonCodecSettings jsonCodecSettings() {");
-            out.println("                return jsonCodecSettings;");
-            out.println("            }");
+            out.blank();
+            out.line("@Override");
+            out.line("public JsonCodecSettings jsonCodecSettings() {");
+            out.indent();
+            out.line("return jsonCodecSettings;");
+            out.outdent();
+            out.line("}");
         }
         // Generate delegate methods for the slice interface
         for (var method : methods) {
-            out.println();
-            out.println("            @Override");
-            var responseType = importTracker.use(method.responseType().toString());
+            out.blank();
+            out.line("@Override");
+            var responseType = TypeRef.of(method.responseType());
             // These overrides mirror the interface signature, so they branch on the DECLARED
             // parameters rather than the payload view: a context-carrying subscriber declares two
             // parameters and must be overridden with both, or the record fails to implement it.
             var declared = method.parameters();
 
             if (declared.isEmpty()) {
-                out.println("            public Promise<" + responseType + "> " + method.name() + "() {");
-                out.println("                return delegate." + method.name() + "();");
+                out.line("public Promise<$T> $L() {", responseType, method.name());
+                out.indent();
+                out.line("return delegate.$L();", method.name());
             } else if (declared.size() == 1) {
-                var paramType = importTracker.use(declared.getFirst().type().toString());
+                var paramType = TypeRef.of(declared.getFirst().type());
 
-                out.println("            public Promise<" + responseType
-                           + "> " + method.name()
-                           + "(" + paramType
-                           + " " + declared.getFirst().name()
-                           + ") {");
-                out.println("                return delegate." + method.name() + "(" + declared.getFirst().name() + ");");
+                out.line("public Promise<$T> $L($T $L) {",
+                         responseType,
+                         method.name(),
+                         paramType,
+                         declared.getFirst().name());
+                out.indent();
+                out.line("return delegate.$L($L);",
+                         method.name(),
+                         declared.getFirst().name());
             } else {
-                var paramList = declared.stream()
-                                        .map(p -> importTracker.use(p.type().toString()) + " " + p.name())
-                                        .collect(Collectors.joining(", "));
+                var paramList = Code.join(declared.stream().map(SliceAdapterGenerator::declaredParameter).toList(),
+                                          ", ");
                 var argList = declared.stream().map(MethodParameterInfo::name).collect(Collectors.joining(", "));
 
-                out.println("            public Promise<" + responseType
-                           + "> " + method.name()
-                           + "(" + paramList
-                           + ") {");
-                out.println("                return delegate." + method.name() + "(" + argList + ");");
+                out.line("public Promise<$T> $L($C) {", responseType, method.name(), paramList);
+                out.indent();
+                out.line("return delegate.$L($L);", method.name(), argList);
             }
 
-            out.println("            }");
+            out.outdent();
+            out.line("}");
         }
 
-        out.println("        }");
-        out.println();
-        out.println("        var resources = ctx.resources();");
+        out.outdent();
+        out.line("}");
+        out.blank();
+        out.line("var resources = ctx.resources();");
         if (hasTransitive) {
             // Construct plain interface steps independently for transitive method exposure.
             // Steps with resource params need those resources provisioned first.
@@ -198,11 +212,7 @@ final class SliceAdapterGenerator {
                     if (!params.isEmpty()) {
                         stepResourceParams.put(step.parameterName(), params);
                         for (var param : params) {
-                            stepResourceEntries.add(new AllEntry(param.varName(),
-                                                                 "ctx.resources().provide(" + importTracker.use(param.qualifiedResourceTypeName())
-                                                                + ".class, \"" + escapeJavaString(param.qualifier()
-                                                                                                       .configSection())
-                                                                + "\")"));
+                            stepResourceEntries.add(new AllEntry(param.varName(), out.render(resourceProvision(param))));
                         }
                     }
                 }
@@ -219,8 +229,7 @@ final class SliceAdapterGenerator {
                                              methodName,
                                              sliceRecordName,
                                              transitiveSteps,
-                                             stepResourceParams,
-                                             importTracker);
+                                             stepResourceParams);
             } else {
                 // Need to provision step resources in parallel with create()
                 generateTransitiveWithResources(out,
@@ -230,68 +239,70 @@ final class SliceAdapterGenerator {
                                                 transitiveSteps,
                                                 stepResourceEntries,
                                                 stepResourceParams,
-                                                importTracker,
                                                 jsonSettings);
             }
         } else if (jsonSettings) {
-            out.println("        return Promise.all(" + methodName + "(ctx), " + JSON_SETTINGS_PROVIDE + ")");
-            out.println("                      .map((impl, jsonCodecSettings) -> new " + sliceRecordName
-                       + "(impl, resources, jsonCodecSettings));");
+            out.line("return Promise.all($L(ctx), $L)", methodName, JSON_SETTINGS_PROVIDE);
+            out.line("              .map((impl, jsonCodecSettings) -> new $L(impl, resources, jsonCodecSettings));",
+                     sliceRecordName);
         } else {
-            out.println("        return " + methodName + "(ctx)");
-            out.println("                   .map(impl -> new " + sliceRecordName + "(impl, resources));");
+            out.line("return $L(ctx)", methodName);
+            out.line("           .map(impl -> new $L(impl, resources));", sliceRecordName);
         }
 
-        out.println("    }");
+        out.outdent();
+        out.line("}");
     }
 
-    private void generateTransitiveMapClosure(PrintWriter out,
+    /// A parameter declaration, `Type name`, of the slice interface method being overridden.
+    private static Code declaredParameter(MethodParameterInfo parameter) {
+        return Code.of("$T $L",
+                       TypeRef.of(parameter.type()),
+                       parameter.name());
+    }
+
+    /// The provision of a plain-interface step's resource: `ctx.resources().provide(Type.class, "section")`.
+    private static Code resourceProvision(PlainInterfaceFactoryParam param) {
+        return Code.of("ctx.resources().provide($T.class, $S)",
+                       TypeRef.of(param.qualifiedResourceTypeName()),
+                       param.qualifier().configSection());
+    }
+
+    private void generateTransitiveMapClosure(SourceWriter out,
                                               SliceModel model,
                                               String methodName,
                                               String sliceRecordName,
                                               List<PlainInterfaceModel> transitiveSteps,
-                                              Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams,
-                                              ImportTracker importTracker) {
-        out.println("        return " + methodName + "(ctx)");
-        out.println("                   .map(impl -> {");
-        for (var step : transitiveSteps) {
-            var stepDep = findDependencyByParamName(model, step.parameterName());
-
-            if (stepDep != null) {
-                var factoryMethodName = lowercaseFirst(stepDep.interfaceSimpleName());
-                var params = stepResourceParams.getOrDefault(step.parameterName(), List.of());
-                var argList = params.stream()
-                                    .map(PlainInterfaceFactoryParam::varName)
-                                    .collect(Collectors.joining(", "));
-
-                out.println("                       var " + step.parameterName()
-                           + " = " + importTracker.use(stepDep.interfaceQualifiedName())
-                           + "." + factoryMethodName
-                           + "(" + argList
-                           + ");");
-            }
-        }
-
+                                              Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams) {
+        out.line("return $L(ctx)", methodName);
+        out.indent();
+        out.indent();
+        out.line("   .map(impl -> {");
+        out.indent();
+        writeStepConstruction(out, model, transitiveSteps, stepResourceParams, "   ");
         var ctorArgs = "impl, resources";
 
         for (var step : transitiveSteps) {
             ctorArgs += ", " + step.parameterName();
         }
 
-        out.println("                       return new " + sliceRecordName + "(" + ctorArgs + ");");
-        out.println("                   });");
+        out.line("   return new $L($L);", sliceRecordName, ctorArgs);
+        out.outdent();
+        out.line("   });");
+        out.outdent();
+        out.outdent();
     }
 
-    private void generateTransitiveWithResources(PrintWriter out,
+    private void generateTransitiveWithResources(SourceWriter out,
                                                  SliceModel model,
                                                  String methodName,
                                                  String sliceRecordName,
                                                  List<PlainInterfaceModel> transitiveSteps,
                                                  List<AllEntry> stepResourceEntries,
                                                  Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams,
-                                                 ImportTracker importTracker,
                                                  boolean jsonSettings) {
         // Use Promise.all to provision step resources in parallel with create()
+        // TRANSITIONAL (#3931): the leaves are expression text, as `BatchedAll` and `AllEntry` still take strings.
         var leafExprs = new ArrayList<String>();
 
         leafExprs.add(methodName + "(ctx)");
@@ -301,48 +312,88 @@ final class SliceAdapterGenerator {
         varNames.add("impl");
         stepResourceEntries.forEach(e -> varNames.add(e.varName()));
         if (leafExprs.size() <= BatchedAll.MAX_FLAT_ARITY) {
-            out.println("        return Promise.all(");
+            out.line("return Promise.all(");
+            out.indent();
             for (int i = 0; i < leafExprs.size(); i++) {
                 var comma = (i < leafExprs.size() - 1)
                             ? ","
                             : "";
 
-                out.println("            " + leafExprs.get(i) + comma);
+                out.line("$L$L", leafExprs.get(i), comma);
             }
 
-            out.println("        )");
-            out.println("        .map((" + String.join(", ", varNames) + ") -> {");
+            out.outdent();
+            out.line(")");
+            out.line(".map(($L) -> {",
+                     String.join(", ", varNames));
+            out.indent();
             generateTransitiveResourceBody(out,
                                            model,
                                            sliceRecordName,
                                            transitiveSteps,
                                            stepResourceParams,
-                                           importTracker,
                                            jsonSettings);
-            out.println("        });");
+            out.outdent();
+            out.line("});");
         } else {
             // More than 15 provisioned values (create() + step resources): batch to stay within the
             // core Promise.all ceiling while keeping the parallel provisioning semantics.
-            var openParens = BatchedAll.openBatchedPromiseBody(out, leafExprs, varNames, "map");
+            var openParens = openBatchedPromiseBody(out, leafExprs, varNames);
 
+            out.indent();
             generateTransitiveResourceBody(out,
                                            model,
                                            sliceRecordName,
                                            transitiveSteps,
                                            stepResourceParams,
-                                           importTracker,
                                            jsonSettings);
-            BatchedAll.closeBatchedPromiseBody(out, openParens);
+            out.outdent();
+            closeBatchedPromiseBody(out, openParens);
         }
     }
 
-    private void generateTransitiveResourceBody(PrintWriter out,
+    /// TRANSITIONAL (#3931): `BatchedAll` writes through a [java.io.PrintWriter] with absolute indentation and is
+    /// shared with `FactoryClassGenerator`, which a later lane converts; the text it writes is carried onto the
+    /// writer unchanged.
+    private static int openBatchedPromiseBody(SourceWriter out, List<String> leafExprs, List<String> varNames) {
+        var buffer = new StringWriter();
+        var openParens = BatchedAll.openBatchedPromiseBody(new PrintWriter(buffer), leafExprs, varNames, "map");
+
+        out.withPrintWriter(0, (writer, indentation) -> writer.print(buffer));
+
+        return openParens;
+    }
+
+    /// TRANSITIONAL (#3931): see [#openBatchedPromiseBody].
+    private static void closeBatchedPromiseBody(SourceWriter out, int openParens) {
+        out.withPrintWriter(0, (writer, indentation) -> BatchedAll.closeBatchedPromiseBody(writer, openParens));
+    }
+
+    private void generateTransitiveResourceBody(SourceWriter out,
                                                 SliceModel model,
                                                 String sliceRecordName,
                                                 List<PlainInterfaceModel> transitiveSteps,
                                                 Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams,
-                                                ImportTracker importTracker,
                                                 boolean jsonSettings) {
+        writeStepConstruction(out, model, transitiveSteps, stepResourceParams, "");
+        var ctorArgs = jsonSettings
+                       ? "impl, resources, jsonCodecSettings"
+                       : "impl, resources";
+
+        for (var step : transitiveSteps) {
+            ctorArgs += ", " + step.parameterName();
+        }
+
+        out.line("return new $L($L);", sliceRecordName, ctorArgs);
+    }
+
+    /// One `var step = Interface.factory(resources...);` line per plain-interface step that has a dependency;
+    /// `alignment` is the text between the writer's indentation and the statement.
+    private void writeStepConstruction(SourceWriter out,
+                                       SliceModel model,
+                                       List<PlainInterfaceModel> transitiveSteps,
+                                       Map<String, List<PlainInterfaceFactoryParam>> stepResourceParams,
+                                       String alignment) {
         for (var step : transitiveSteps) {
             var stepDep = findDependencyByParamName(model, step.parameterName());
 
@@ -353,81 +404,67 @@ final class SliceAdapterGenerator {
                                     .map(PlainInterfaceFactoryParam::varName)
                                     .collect(Collectors.joining(", "));
 
-                out.println("            var " + step.parameterName()
-                           + " = " + importTracker.use(stepDep.interfaceQualifiedName())
-                           + "." + factoryMethodName
-                           + "(" + argList
-                           + ");");
+                out.line("$Lvar $L = $T.$L($L);",
+                         alignment,
+                         step.parameterName(),
+                         TypeRef.of(stepDep.interfaceQualifiedName()),
+                         factoryMethodName,
+                         argList);
             }
         }
-
-        var ctorArgs = jsonSettings
-                       ? "impl, resources, jsonCodecSettings"
-                       : "impl, resources";
-
-        for (var step : transitiveSteps) {
-            ctorArgs += ", " + step.parameterName();
-        }
-
-        out.println("            return new " + sliceRecordName + "(" + ctorArgs + ");");
     }
 
     /// Generate a single SliceMethod entry for the methods() list.
     /// When stepPrefix is non-null, the method name is qualified with the step parameter name.
-    private void generateSliceMethodEntry(PrintWriter out,
+    private void generateSliceMethodEntry(SourceWriter out,
                                           MethodModel method,
                                           String delegateExpr,
-                                          String stepPrefix,
-                                          ImportTracker importTracker) {
+                                          String stepPrefix) {
         var qualifiedName = (stepPrefix != null)
                             ? stepPrefix + capitalize(method.name())
                             : method.name();
-        var escapedMethodName = escapeJavaString(qualifiedName);
-        var responseType = importTracker.use(method.responseType().toString());
+        var responseType = TypeRef.of(method.responseType());
 
-        out.println("                    new SliceMethod<>(");
-        out.println("                        MethodName.methodName(\"" + escapedMethodName
-                   + "\").expect(\"method name literal: " + escapedMethodName
-                   + "\"),");
+        out.line("new SliceMethod<>(");
+        out.indent();
+        out.line("MethodName.methodName($S).expect($S),",
+                 qualifiedName,
+                 "method name literal: " + qualifiedName);
         if (method.hasMessageContext()) {
             // #386 D5: the dispatcher delivers a ContextualEvent; the adapter unpacks it so the user
             // method keeps its declared (T event, MessageContext context) shape.
-            var contextualEvent = importTracker.use(CONTEXTUAL_EVENT_TYPE);
-            var eventType = importTracker.use(method.payloadParameters().getFirst().type().toString());
-
-            out.println("                        contextual -> " + delegateExpr
-                       + "." + method.name()
-                       + "((" + eventType
-                       + ") contextual.event(), contextual.context()),");
-            out.println("                        new TypeToken<" + responseType + ">() {},");
-            out.println("                        new TypeToken<" + contextualEvent + ">() {}");
+            var eventType = TypeRef.of(method.payloadParameters().getFirst().type());
+            // The response and carrier types are registered before the event type: that order decides which of two
+            // same-named types keeps the simple name, and it is the order the lines have always resolved them in.
+            out.register(responseType);
+            out.register(CONTEXTUAL_EVENT_TYPE);
+            out.line("contextual -> $L.$L(($T) contextual.event(), contextual.context()),",
+                     delegateExpr,
+                     method.name(),
+                     eventType);
+            out.line("new TypeToken<$T>() {},", responseType);
+            out.line("new TypeToken<$T>() {}", CONTEXTUAL_EVENT_TYPE);
         } else if (method.takesCaller()) {
             // #2157: the bridge delivers a CallerRequest (the decoded payload and the caller's identity); the adapter
             // hands the identity to the security parameters, so the user method keeps its declared shape.
-            var callerRequest = importTracker.use(CALLER_REQUEST_TYPE);
-            var argList = method.parameters()
-                                .stream()
-                                .map(p -> callerArgument(method, p, importTracker))
-                                .collect(Collectors.joining(", "));
+            // Registered before the arguments, as above.
+            out.register(responseType);
+            out.register(CALLER_REQUEST);
+            var argList = Code.join(method.parameters().stream().map(p -> callerArgument(method, p)).toList(),
+                                    ", ");
 
-            out.println("                        __caller -> " + delegateExpr
-                       + "." + method.name()
-                       + "(" + argList
-                       + "),");
-            out.println("                        new TypeToken<" + responseType + ">() {},");
-            out.println("                        new TypeToken<" + callerRequest + ">() {}");
+            out.line("__caller -> $L.$L($C),", delegateExpr, method.name(), argList);
+            out.line("new TypeToken<$T>() {},", responseType);
+            out.line("new TypeToken<$T>() {}", CALLER_REQUEST);
         } else if (method.hasNoParams()) {
-            out.println("                        _unit -> " + delegateExpr + "." + method.name() + "(),");
-            out.println("                        new TypeToken<" + responseType + ">() {},");
-            out.println("                        new TypeToken<Unit>() {}");
+            out.line("_unit -> $L.$L(),", delegateExpr, method.name());
+            out.line("new TypeToken<$T>() {},", responseType);
+            out.line("new TypeToken<Unit>() {}");
         } else if (method.hasSingleParam()) {
-            out.println("                        " + delegateExpr + "::" + method.name() + ",");
-            out.println("                        new TypeToken<" + responseType + ">() {},");
-            out.println("                        new TypeToken<" + importTracker.use(method.parameters()
-                                                                                           .getFirst()
-                                                                                           .type()
-                                                                                           .toString())
-                       + ">() {}");
+            out.line("$L::$L,", delegateExpr, method.name());
+            out.line("new TypeToken<$T>() {},", responseType);
+            out.line("new TypeToken<$T>() {}",
+                     TypeRef.of(method.parameters().getFirst().type()));
         } else {
             var requestRecordName = capitalize(method.name()) + "Request";
             var argList = method.parameters()
@@ -435,13 +472,12 @@ final class SliceAdapterGenerator {
                                 .map(p -> "request." + p.name() + "()")
                                 .collect(Collectors.joining(", "));
 
-            out.println("                        request -> " + delegateExpr
-                       + "." + method.name()
-                       + "(" + argList
-                       + "),");
-            out.println("                        new TypeToken<" + responseType + ">() {},");
-            out.println("                        new TypeToken<" + requestRecordName + ">() {}");
+            out.line("request -> $L.$L($L),", delegateExpr, method.name(), argList);
+            out.line("new TypeToken<$T>() {},", responseType);
+            out.line("new TypeToken<$L>() {}", requestRecordName);
         }
+
+        out.outdent();
     }
 
     private int countTransitiveMethods(List<PlainInterfaceModel> transitiveSteps) {
@@ -462,19 +498,21 @@ final class SliceAdapterGenerator {
 
     /// The argument a caller-taking method (#2157) is given for `param`: the caller's context for a `SecurityContext`,
     /// its principal for a `Principal`, and the payload (or its record component) for every other parameter.
-    private String callerArgument(MethodModel method, MethodParameterInfo param, ImportTracker importTracker) {
+    private static Code callerArgument(MethodModel method, MethodParameterInfo param) {
         if (MethodModel.isSecurityContextParam(param)) {
-            return importTracker.use(MethodModel.SECURITY_CONTEXT_TYPE) + ".securityContext(__caller.caller())";
+            return Code.of("$T.securityContext(__caller.caller())",
+                           SECURITY_CONTEXT);
         }
 
         if (MethodModel.isPrincipalParam(param)) {
-            return importTracker.use(MethodModel.SECURITY_CONTEXT_TYPE)
-                 + ".securityContext(__caller.caller()).principal()";
+            return Code.of("$T.securityContext(__caller.caller()).principal()",
+                           SECURITY_CONTEXT);
         }
 
         return hasWireRequestRecord(method)
-               ? "((" + wireRequestRecordName(method) + ") __caller.request())." + param.name() + "()"
-               : "((" + importTracker.use(param.type().toString()) + ") __caller.request())";
+               ? Code.of("(($L) __caller.request()).$L()", wireRequestRecordName(method), param.name())
+               : Code.of("(($T) __caller.request())",
+                         TypeRef.of(param.type()));
     }
 
     /// The effective parameter type of a method as source: `Unit` for no parameter, the parameter type for one,
