@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.pragmatica.jbct.slice.generator.source.ImportTracker;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;

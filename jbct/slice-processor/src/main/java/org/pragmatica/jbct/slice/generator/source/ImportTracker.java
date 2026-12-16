@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
-package org.pragmatica.jbct.slice.generator;
+package org.pragmatica.jbct.slice.generator.source;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -12,16 +12,20 @@ import java.util.Set;
 
 /// Tracks imports during two-phase code generation.
 /// Resolves qualified names to simple names where possible, falling back to FQCN on collisions.
-final class ImportTracker {
+///
+/// TRANSITIONAL (#3931): public only because emitters not yet converted to [SourceWriter] still call [#use] with a
+/// qualified-name string. Converted emitters never touch it: a type reaches the output only as a [TypeRef] rendered
+/// by the [SourceWriter]. A later lane makes this class package-private.
+public final class ImportTracker {
     private final String currentPackage;
     private final Map<String, String> simpleToQualified = new LinkedHashMap<>();
     private final Set<String> conflicts = new LinkedHashSet<>();
 
-    ImportTracker(String currentPackage) {
+    public ImportTracker(String currentPackage) {
         this.currentPackage = currentPackage;
     }
 
-    String use(String qualifiedName) {
+    public String use(String qualifiedName) {
         if (qualifiedName == null || qualifiedName.isEmpty()) {
             return qualifiedName;
         }
@@ -70,7 +74,7 @@ final class ImportTracker {
         return qualifiedName;
     }
 
-    List<String> imports() {
+    public List<String> imports() {
         return simpleToQualified.values()
                                 .stream()
                                 .filter(q -> !isInCurrentPackage(q) && !isJavaLang(q))

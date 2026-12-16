@@ -6,6 +6,7 @@ package org.pragmatica.jbct.slice.generator;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 
+import org.pragmatica.jbct.slice.generator.source.ImportTracker;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;

@@ -6,6 +6,8 @@ package org.pragmatica.jbct.slice.generator;
 import javax.annotation.processing.ProcessingEnvironment;
 import java.util.Locale;
 
+import org.pragmatica.jbct.slice.generator.source.Code;
+
 
 /// String and naming helpers shared by the slice factory generators.
 final class NamingHelpers {
@@ -13,26 +15,7 @@ final class NamingHelpers {
 
     /// Escapes a string for safe embedding in Java string literals.
     static String escapeJavaString(String input) {
-        if (input == null) {
-            return "";
-        }
-
-        var sb = new StringBuilder(input.length());
-
-        for (int i = 0; i < input.length(); i++) {
-            char c = input.charAt(i);
-
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> sb.append(c);
-            }
-        }
-
-        return sb.toString();
+        return Code.escapeJavaString(input);
     }
 
     /// Converts first letter to lowercase following JBCT naming conventions.
