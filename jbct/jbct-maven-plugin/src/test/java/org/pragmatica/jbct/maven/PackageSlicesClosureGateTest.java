@@ -143,8 +143,11 @@ class PackageSlicesClosureGateTest {
         writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class", SLICE_DIR + "/BuyTicketFactory$1buyTicketSlice");
         writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory$1buyTicketSlice.class");
 
-        assertDoesNotThrow(() -> bundle(classesDir, List.of()),
-                           "a method-local record bundled with its factory and referenced from it is closed");
+        var bundled = assertDoesNotThrow(() -> bundle(classesDir, List.of()),
+                                         "a method-local record bundled with its factory and referenced from it is closed");
+
+        assertTrue(bundled.contains(SLICE_DIR + "/BuyTicketFactory$1buyTicketSlice"),
+                   "the local record must ship although the manifest does not declare it, got: " + bundled);
     }
 
     /// The gate resolves a declared class EXACTLY. javac numbers a local class `Outer$<n>name` and the number is
@@ -245,15 +248,16 @@ class PackageSlicesClosureGateTest {
                            "a pom-type dependency has nothing to bundle and is not an error");
     }
 
-    private void bundle(Path classesDir, List<Artifact> classpath) throws Exception {
-        bundle(MANIFEST_TEXT, classesDir, classpath);
+    private Set<String> bundle(Path classesDir, List<Artifact> classpath) throws Exception {
+        return bundle(MANIFEST_TEXT, classesDir, classpath);
     }
 
-    private void bundle(String manifestText, Path classesDir, List<Artifact> classpath) throws Exception {
+    private Set<String> bundle(String manifestText, Path classesDir, List<Artifact> classpath) throws Exception {
         var manifest = SliceManifest.load(new ByteArrayInputStream(manifestText.getBytes(StandardCharsets.UTF_8)))
                                     .unwrap();
         var mojo = new PackageSlicesMojo();
         var archiver = new JarArchiver();
+        var bundled = new HashSet<String>();
 
         archiver.setDestFile(tempDir.resolve("out.jar").toFile());
         set(mojo, "classesDirectory", classesDir.toFile());
@@ -264,7 +268,9 @@ class PackageSlicesClosureGateTest {
                archiver,
                manifest,
                Map.of(),
-               new HashSet<String>());
+               bundled);
+
+        return bundled;
     }
 
     private void bundleExternal(List<Artifact> external) throws Exception {

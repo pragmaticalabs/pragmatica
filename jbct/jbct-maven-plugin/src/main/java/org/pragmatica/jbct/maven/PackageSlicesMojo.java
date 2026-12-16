@@ -78,6 +78,15 @@ public class PackageSlicesMojo extends AbstractMojo {
     private static final String SLICE_MANIFEST_DIR = "META-INF/slice/";
     private static final String CLASS_SUFFIX = ".class";
 
+    private static final Set<String> PRIMITIVE_TYPES = Set.of("boolean",
+                                                              "byte",
+                                                              "char",
+                                                              "short",
+                                                              "int",
+                                                              "long",
+                                                              "float",
+                                                              "double");
+
     /// Candidate internal names as they appear in a class file's UTF-8 constants: slash-separated
     /// Java identifiers (`org/example/Order`, `org/example/Order$Line`). Deliberately over-matches —
     /// see [#addReferencedClasses].
@@ -575,6 +584,8 @@ public class PackageSlicesMojo extends AbstractMojo {
     /// - Names outside the project root are not gated: the slice compiled against them, so the classpath
     ///   is complete for them, and the node's framework jars are not visible at build time.
     /// - A name that is a package of the output or of a classpath jar is a string constant, not a class.
+    /// - A class DECLARED in the slice manifest must exist, under that exact name, in the module output or a
+    ///   classpath jar; see [#declaredClassResolves].
     /// Limits: a class path assembled at run time is not seen; a project-root string constant that looks
     /// like a class path would be a false positive (none in the 27 bundles measured for #767).
     private void verifyClosure(SliceManifest manifest, Set<String> bundled) throws MojoExecutionException {
@@ -588,8 +599,9 @@ public class PackageSlicesMojo extends AbstractMojo {
         var problems = new ArrayList<String>();
 
         for (var className : manifest.allImplClasses()) {
-            if (SliceManifest.classToPathsWithInner(className, classesPath).isEmpty()) {
-                problems.add(className + " (declared in the slice manifest, no class file in the module output)");
+            if (!declaredClassResolves(className, available, accounted)) {
+                problems.add(className
+                            + " (declared in the slice manifest, in neither the module output nor any classpath jar)");
             }
         }
 
@@ -614,6 +626,22 @@ public class PackageSlicesMojo extends AbstractMojo {
                                                                                                                                            ? "; ..."
                                                                                                                                            : ""));
         }
+    }
+
+    /// Whether a class named in the slice manifest exists where the build can get it, under EXACTLY that name:
+    /// compiled into the module output (annotation-processor output included, it is compiled there), or in a
+    /// classpath jar (request, response and message types commonly live in a shared module).
+    ///
+    /// An array type (`byte[]`) is a type, not a class: its element type is looked up, and a primitive element
+    /// has no file. A method-local class is never matched by a source name: javac numbers it `Outer$<n>name`, the
+    /// number is not stable and two methods can declare the same simple name, so a loose match could satisfy one
+    /// class with another. The generator therefore does not declare local records; the factory's bytecode reaches
+    /// them and the reference rule gates them.
+    private static boolean declaredClassResolves(String declared, Set<String> available, Set<String> accounted) {
+        var element = declared.replace("[]", "");
+        var internal = toInternalName(SliceManifest.classToPath(element));
+
+        return PRIMITIVE_TYPES.contains(element) || available.contains(internal) || accounted.contains(internal);
     }
 
     /// Which names the gate considers project references; see [#verifyClosure].

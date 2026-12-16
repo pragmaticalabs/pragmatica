@@ -366,15 +366,10 @@ public class ManifestGenerator {
         classes.add(model.qualifiedName());
         // Generated factory class
         classes.add(model.packageName() + "." + model.simpleName() + "Factory");
-        // Factory inner classes (adapter record for createSlice)
-        var adapterName = Character.toLowerCase(model.simpleName().charAt(0)) + model.simpleName().substring(1)
-                        + "Slice";
-
-        classes.add(model.packageName() + "." + model.simpleName() + "Factory$" + adapterName);
-        // Proxy records for all dependencies
-        for (var dep : model.dependencies()) {
-            classes.add(model.packageName() + "." + model.simpleName() + "Factory$" + dep.localRecordName());
-        }
+        // The adapter record of createSlice and the proxy records of the dependencies are declared INSIDE factory
+        // methods. javac names a local class `Factory$<n>name`, a number unknown here, so no name declared from
+        // source can match a class file; they ship as nested classes of the factory and are gated through its
+        // bytecode references (#767).
         // For resource deps where the interface type differs from the resource type
         // (e.g., @PgSql persistence interfaces), include the interface and its generated factory
         for (var dep : model.dependencies()) {
