@@ -102,7 +102,8 @@ public final class LayerDocument {
                                       table.layer(),
                                       table.name())
                            .flatMap(() -> HandleChecks.kind(table, TableKey.Kind.FREE_MAP))
-                           .flatMap(() -> HandleChecks.nameCount(table.name(), 0))
+                           .flatMap(() -> HandleChecks.nameCount(table.name(),
+                                                                 0))
                            .flatMap(() -> scalars(table.name()));
     }
 
