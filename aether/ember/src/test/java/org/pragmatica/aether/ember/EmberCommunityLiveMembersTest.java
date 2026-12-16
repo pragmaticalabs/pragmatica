@@ -22,7 +22,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -36,13 +35,13 @@ import org.pragmatica.lang.utils.Causes;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 
-/// #3159: the community live-member count the management API serves (`ManageableNode#communityLiveMembers`) is the SAME number under both
-/// deployment engines. It used to come from the LEGACY `ClusterDeploymentManager` alone, which is never active under FSM2, so an FSM2 leader
-/// answered "absent" for a community with a committed roster. A real three-node cluster per engine: the leader commits a one-member roster
+/// #3159: the community live-member count the management API serves (`ManageableNode#communityLiveMembers`) is the committed roster count. It
+/// used to come from a LEGACY-only source that is never active under FSM2, so an FSM2 leader answered "absent" for a community with a committed
+/// roster. A real three-node cluster: the leader commits a one-member roster
 /// whose member is a live follower (answering the leader's pings, so the leader's wired liveness view does not observe it absent) and the
 /// leader's own reading is polled; a follower never reports a count (it is not the observer).
 @PortBudget
-class EmberCommunityLiveMembersEnginesTest {
+class EmberCommunityLiveMembersTest {
     private static final int CLUSTER_SIZE = 3;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_OFFSET = 80;
@@ -71,23 +70,10 @@ class EmberCommunityLiveMembersEnginesTest {
 
     @Test
     @Timeout(300)
-    void communityLiveMembers_isTheCommittedRosterCount_underLegacy() {
-        assertRosterCountAndFollowerAbsence(DeploymentEngine.LEGACY);
-    }
-
-    @Test
-    @Timeout(300)
     void communityLiveMembers_isTheCommittedRosterCount_underFsm2() {
-        assertRosterCountAndFollowerAbsence(DeploymentEngine.FSM2);
-    }
-
-    private void assertRosterCountAndFollowerAbsence(DeploymentEngine engine) {
-        cluster = EmberTestPorts.startedCluster(PORTS, candidate -> {
-            var started = emberCluster(CLUSTER_SIZE, candidate, candidate + MGMT_OFFSET, candidate + APP_OFFSET, "clm");
-
-            started.withDeploymentEngine(engine);
-            return started;
-        }, START_BOUND);
+        cluster = EmberTestPorts.startedCluster(PORTS,
+                                                candidate -> emberCluster(CLUSTER_SIZE, candidate, candidate + MGMT_OFFSET, candidate + APP_OFFSET, "clm"),
+                                                START_BOUND);
         await("a leader is elected", () -> cluster.currentLeader().isPresent());
         var leader = leader();
         var member = cluster.allNodes().stream().map(AetherNode::self).filter(id -> !id.equals(leader.self())).findFirst().orElseThrow();
@@ -95,11 +81,11 @@ class EmberCommunityLiveMembersEnginesTest {
         commit(leader, ActivationDirectiveKey.activationDirectiveKey(member), ActivationDirectiveValue.worker(COMMUNITY, ""));
         commit(leader, GovernorAnnouncementKey.forCommunity(COMMUNITY), GovernorAnnouncementValue.governorAnnouncementValue(member, List.of(member), ""));
 
-        await("the leader serves the roster count (engine " + engine + ")", () -> leader.communityLiveMembers(COMMUNITY).equals(Option.some(1)));
-        await("the management route serves the same count (engine " + engine + ")", () -> routeLiveMembers().equals(Option.some("1")));
+        await("the leader serves the roster count", () -> leader.communityLiveMembers(COMMUNITY).equals(Option.some(1)));
+        await("the management route serves the same count", () -> routeLiveMembers().equals(Option.some("1")));
         var follower = cluster.allNodes().stream().filter(node -> !node.self().equals(leader.self())).findFirst().orElseThrow();
 
-        assertThat(follower.communityLiveMembers(COMMUNITY)).as("a follower is not the observer (engine %s)", engine).isEqualTo(Option.none());
+        assertThat(follower.communityLiveMembers(COMMUNITY)).as("a follower is not the observer").isEqualTo(Option.none());
     }
 
     /// `liveMembers` of the single-community route over real HTTP on the leader's management port: the instance the route reads is the one

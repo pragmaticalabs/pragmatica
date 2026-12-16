@@ -20,7 +20,6 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -83,10 +82,7 @@ class EmberObservedSourceBootTokenTest {
     }
 
     private static EmberCluster fsm2Cluster(int base) {
-        var built = emberCluster(CORES, base, base + MGMT_OFFSET, base + APP_OFFSET, "tok");
-
-        built.withDeploymentEngine(DeploymentEngine.FSM2);
-        return built;
+        return emberCluster(CORES, base, base + MGMT_OFFSET, base + APP_OFFSET, "tok");
     }
 
     @Test
