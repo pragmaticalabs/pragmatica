@@ -10,9 +10,8 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.config.CommunitySizing;
+import org.pragmatica.aether.config.cluster.CommunityPolicy;
 import org.pragmatica.aether.deployment.cluster.CommunityGrowthPolicy;
-import org.pragmatica.aether.deployment.cluster.CommunityPolicyView;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
@@ -49,7 +48,6 @@ class Rc5ParityTripwireTest {
     private static final NodeId W2 = node("worker-2");
     private static final NodeId W3 = node("worker-3");
     private static final NodeId W4 = node("worker-4");
-    private static final int SETTINGS_TARGET = 100;
     private static final String CLUSTER = """
         config_version = "1.0.0"
         [cluster]
@@ -204,21 +202,25 @@ class Rc5ParityTripwireTest {
 
     // -- #241: the committed community policy in derived-community assignment ---------------------------------------------
     // Legacy (rc5 2bb886e86, 31d5989db): `ClusterDeploymentState.assignDerivedCommunity` reads the COMMITTED `[community_policy]`
-    // (`CommunityPolicyView`): `max_size` is the derived community's target size, and `growth = true` routes the join through
-    // `CommunityGrowthPolicy` (join, mint `<source>-w-N`, refuse) under the `CommunityAdmissionLedger`. FSM2's J5 (`Directory.assignWorker`)
-    // commits `<source>-w-0` with the node-level `Settings.communityTargetSize()`.
+    // (the committed-policy view, now `CommunityPolicies.committed`): `max_size` is the derived community's target size, and `growth = true`
+    // routes the join through `CommunityGrowthPolicy` (join, mint `<source>-w-N`, refuse) under the admission ledger. FSM2's J5
+    // (`Directory.assignWorker`) commits `<source>-w-0` with the node-level `Settings.communityTargetSize()`.
     private static MbWorld workersOfEastUnder(String policy) {
         var w = MbWorld.world(CORE_1, CORE_2, CORE_3)
                        .seams(seams -> seams.withMemberSource(Map.of(W1, "east", W2, "east", W3, "east", W4, "east")));
 
-        w.h.seedQuietly(ClusterConfigKey.CURRENT,
-                        new ClusterConfigValue(Option.some(CLUSTER + policy), "test", "1.0.0", List.of(), 3, 3, "forge", 1L, 0L));
+        w.h.seedQuietly(ClusterConfigKey.CURRENT, committedConfig(policy));
 
         return w.activate();
     }
 
-    private static CommunityPolicyView legacyView(MbWorld w) {
-        return CommunityPolicyView.communityPolicyView(w.h.store, CommunitySizing.communitySizing(SETTINGS_TARGET, 3));
+    private static ClusterConfigValue committedConfig(String policy) {
+        return new ClusterConfigValue(Option.some(CLUSTER + policy), "test", "1.0.0", List.of(), 3, 3, "forge", 1L, 0L);
+    }
+
+    /// The `[community_policy]` the committed config text carries, read through the production parser.
+    private static CommunityPolicy committedPolicy(String policy) {
+        return CommunityPolicies.committed(committedConfig(policy)).unwrap();
     }
 
     private static void join(MbWorld w, NodeId node, long token) {
@@ -241,25 +243,28 @@ class Rc5ParityTripwireTest {
     /// R-CF.16 (#241): enabled by F2c.
     @Test
     void parity_aDerivedCommunity_takesTheCommittedMaxSize_likeLegacy() {
-        var w = workersOfEastUnder("[community_policy]\nmax_size = 7\n");
+        var policy = "[community_policy]\nmax_size = 7\n";
+        var w = workersOfEastUnder(policy);
 
         join(w, W1, 21L);
         assertThat(communityValue(w, "east-w-0").map(CommunityValue::targetSize)).as("#241 parity: " + PARITY
                                                                                 + ": the derived community's target is the committed max_size")
-                                                                            .isEqualTo(Option.some(legacyView(w).current().maxSize()));
+                                                                            .isEqualTo(Option.some(committedPolicy(policy).maxSize()));
     }
 
-    /// The legacy growth decision for the fourth worker, over the community the first three filled.
-    private static CommunityGrowthPolicy.Decision legacyDecisionForTheFourth(MbWorld w) {
+    /// The growth decision for the fourth worker, over the community the first three filled.
+    private static CommunityGrowthPolicy.Decision growthDecisionForTheFourth(MbWorld w) {
         var filled = communityValue(w, "east-w-0").unwrap();
 
         return CommunityGrowthPolicy.pick("east",
                                           List.of(CommunityGrowthPolicy.Candidate.candidate("east-w-0", filled.state(), 3)),
-                                          legacyView(w).current());
+                                          committedPolicy(GROWTH_POLICY));
     }
 
+    private static final String GROWTH_POLICY = "[community_policy]\nmax_size = 3\ngrowth = true\n";
+
     private static MbWorld fourWorkersUnderGrowth() {
-        var w = workersOfEastUnder("[community_policy]\nmax_size = 3\ngrowth = true\n");
+        var w = workersOfEastUnder(GROWTH_POLICY);
 
         join(w, W1, 21L);
         join(w, W2, 22L);
@@ -274,7 +279,7 @@ class Rc5ParityTripwireTest {
     void parity_growth_theFourthWorkerTakesTheGrowthDecision_likeLegacy() {
         var w = fourWorkersUnderGrowth();
 
-        assertThat(legacyDecisionForTheFourth(w)).as("the legacy growth policy mints for the fourth worker")
+        assertThat(growthDecisionForTheFourth(w)).as("the growth policy mints for the fourth worker")
                                                  .isEqualTo(CommunityGrowthPolicy.Decision.Mint.mint("east-w-1"));
         assertThat(communityOf(w, W4)).as("#241 parity: " + PARITY + ": the fourth worker takes the community the growth policy decides")
                                       .isEqualTo("east-w-1");
