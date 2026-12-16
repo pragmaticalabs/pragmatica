@@ -30,8 +30,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 
-/// A booted node's storage degrade warnings reach its own event aggregator (A0b). The leader's awaiting-target warning once pinned here has
-/// its FSM2 counterpart in `EmberLeaderAwaitedTargetFsm2Test`.
+/// Boots the real node and checks what its event aggregator holds. The #1109 awaiting-target warning test of the removed legacy
+/// cluster deployment manager is deleted with it (#2768).
 class AetherNodeLeaderAwaitedTargetBootTest {
     @TempDir
     Path tempDir;

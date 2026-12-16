@@ -51,14 +51,10 @@ class ConfigChangeFeedWiringTest {
         ResourceProvider.clear();
     }
 
+    /// The listener names an assembled and started node's applier holds, in the order it runs them.
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void fsm2Node_theApplierPublishesToTheFeed_beforeTheDeploymentFsmListener() {
-        assertFeedRunsFirst();
-    }
-
-    /// The listener names an assembled and started node's applier holds, in the order it runs them.
-    private void assertFeedRunsFirst() {
+    void node_theApplierPublishesToTheFeed_beforeTheDeploymentFsmListener() {
         var assembled = AetherNode.aetherNode(configuredNode(tempDir), () -> {})
                                   .onFailure(cause -> fail("assembly must succeed: " + cause.message()))
                                   .unwrap();

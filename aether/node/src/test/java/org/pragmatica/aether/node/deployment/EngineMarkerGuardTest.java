@@ -53,8 +53,8 @@ class EngineMarkerGuardTest {
     private boolean incarnation;
     private Option<LeaderValue> leader = Option.some(new LeaderValue(MINTER, 1L));
 
-    private EngineMarkerGuard guard(DeploymentEngine engine) {
-        return EngineMarkerGuard.engineMarkerGuard(engine, SELF, WINDOW_MS, new EngineMarkerGuard.Reader() {
+    private EngineMarkerGuard guard() {
+        return EngineMarkerGuard.engineMarkerGuard(SELF, WINDOW_MS, new EngineMarkerGuard.Reader() {
             @Override
             public Option<DeploymentEngineValue> marker() {
                 return marker;
@@ -98,7 +98,7 @@ class EngineMarkerGuardTest {
     class Fsm2Node {
         @Test
         void anFsm2Marker_opensTheGate_andRunsWhatWasParked() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             guard.whenOpen("activate", () -> activations.add("activate"));
             assertThat(activations).as("closed until the marker is read").isEmpty();
@@ -116,7 +116,7 @@ class EngineMarkerGuardTest {
         /// The marker names LEGACY: the node refuses itself, after one WARN window, with the evidence and the recovery in the text.
         @Test
         void aLegacyMarker_refusesTheNode_afterOneWarnWindow() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -140,7 +140,7 @@ class EngineMarkerGuardTest {
         /// G-2: an incarnation with no marker is positive, durable evidence of a pre-phase-3 (LEGACY) cluster.
         @Test
         void anIncarnationWithoutAMarker_isAPrePhase3Cluster_andRefusesTheNode() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             incarnation = true;
             guard.evaluate();
@@ -154,7 +154,7 @@ class EngineMarkerGuardTest {
         /// G-2 / MT-29: with both keys absent genesis is still running. The node waits: no WARN, no window, no exit, however long it takes.
         @Test
         void bothKeysAbsent_waitsForever_neverWarnsNeverRefuses() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             guard.whenOpen("activate", () -> activations.add("activate"));
             guard.evaluate();
@@ -171,7 +171,7 @@ class EngineMarkerGuardTest {
         /// mint lands it opens and runs what it parked.
         @Test
         void aLateGenesisMember_neverRefuses_andOpensWhenTheMintLands() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             guard.whenOpen("activate", () -> activations.add("activate"));
             guard.evaluate();
@@ -190,7 +190,7 @@ class EngineMarkerGuardTest {
         /// starts nothing.
         @Test
         void theWindowStartsAtAnObservedLeader_notBefore() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -215,7 +215,7 @@ class EngineMarkerGuardTest {
         /// A mismatch that clears inside the window (a restore replaced the marker) cancels the exit.
         @Test
         void aMismatchThatClearsInsideTheWindow_cancelsTheExit() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -233,7 +233,7 @@ class EngineMarkerGuardTest {
         /// not exit before it ends and does not WARN again.
         @Test
         void aRepeatedEvaluation_insideTheWindow_neitherRefusesNorWarnsAgain() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -255,7 +255,7 @@ class EngineMarkerGuardTest {
         /// the second short.
         @Test
         void aMismatchThatClearsAndReturns_startsANewWindow_theOldExitIsGone() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -281,7 +281,7 @@ class EngineMarkerGuardTest {
         /// dropped with the refusal.
         @Test
         void aMismatchingNode_activatesNothing_beforeItExits() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -296,7 +296,7 @@ class EngineMarkerGuardTest {
 
         @Test
         void aParkedActivation_isReplacedByALaterOneOfTheSameName() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             guard.whenOpen("leader", () -> activations.add("activate"));
             guard.whenOpen("leader", () -> activations.add("deactivate"));
@@ -309,7 +309,7 @@ class EngineMarkerGuardTest {
 
         @Test
         void aParkedActivation_keepsAParkedDeactivationAheadOfIt_soTheFsmReincarnates() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(FSM2_MARKER);
             incarnation = true;
@@ -330,7 +330,7 @@ class EngineMarkerGuardTest {
 
         @Test
         void aLaterDeactivation_supersedesAParkedDeactivateActivatePair() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             guard.whenOpen("leader", () -> activations.add("deactivate-1"));
             guard.whenOpenAfterParked("leader", () -> activations.add("activate"));
@@ -344,7 +344,7 @@ class EngineMarkerGuardTest {
 
         @Test
         void aParkedActivation_withNothingParkedUnderTheName_runsAlone() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             guard.whenOpenAfterParked("leader", () -> activations.add("activate"));
             marker = Option.some(FSM2_MARKER);
@@ -386,7 +386,7 @@ class EngineMarkerGuardTest {
         /// Drain order across names is the order each name was first parked, and a re-put under a name keeps that position.
         @Test
         void drainOrder_isFirstParkedPosition_andARePutKeepsIt() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             guard.whenOpen("leader", () -> activations.add("D1"));
             guard.whenOpen("entry", () -> activations.add("E1"));
@@ -402,7 +402,7 @@ class EngineMarkerGuardTest {
 
         /// Parks the sequence under "leader" with the "entry" action at position `other` (-1: none), then opens the gate; `activations` is cleared first.
         private Option<String> parkAndOpen(String sequence, int other) {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.none();
             incarnation = false;
@@ -482,11 +482,16 @@ class EngineMarkerGuardTest {
 
     @Nested
     class Actions {
-        /// With no drained work pending, a running action never makes a deciding thread wait: the guard sits on the default (LEGACY) path of every gated hook, and `evaluate`
-        /// is called from the KV dispatch, so it must not queue behind legacy work.
+        /// With no drained work pending, a running action never makes a deciding thread wait: the guard sits on the path of every gated hook, and `evaluate`
+        /// is called from the KV dispatch, so it must not queue behind a running action. The gate is opened first (an FSM2 marker), so the action runs at once.
         @Test
         void evaluate_neverWaitsForARunningAction() throws Exception {
-            var guard = guard(DeploymentEngine.LEGACY);
+            var guard = guard();
+
+            marker = Option.some(FSM2_MARKER);
+            incarnation = true;
+            guard.evaluate();
+            assertThat(guard.isOpen()).as("fixture: the gate is open, the action runs at once").isTrue();
             var entered = new CountDownLatch(1);
             var release = new CountDownLatch(1);
             var runner = Thread.ofPlatform().start(() -> guard.whenOpen("slow", () -> hold(entered, release)));
@@ -504,7 +509,7 @@ class EngineMarkerGuardTest {
         /// takes.
         @Test
         void anActionAdmittedAfterTheOpening_neverOvertakesTheParkedOnes() throws Exception {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
             var entered = new CountDownLatch(1);
             var release = new CountDownLatch(1);
 
@@ -934,7 +939,7 @@ class EngineMarkerGuardTest {
         private EngineMarkerGuard sharedGuard(AtomicReference<Option<DeploymentEngineValue>> marker,
                                               AtomicBoolean incarnation,
                                               ManualClock clock) {
-            return EngineMarkerGuard.engineMarkerGuard(DeploymentEngine.FSM2, SELF, WINDOW_MS, new EngineMarkerGuard.Reader() {
+            return EngineMarkerGuard.engineMarkerGuard(SELF, WINDOW_MS, new EngineMarkerGuard.Reader() {
                 @Override
                 public Option<DeploymentEngineValue> marker() {
                     return marker.get();
@@ -962,53 +967,6 @@ class EngineMarkerGuardTest {
         }
     }
 
-    @Nested
-    class LegacyNode {
-        @Test
-        void noMarkerAtAll_runs() {
-            var guard = guard(DeploymentEngine.LEGACY);
-
-            guard.whenOpen("activate", () -> activations.add("activate"));
-            guard.evaluate();
-
-            assertThat(guard.isOpen()).isTrue();
-            assertThat(activations).containsExactly("activate");
-        }
-
-        @Test
-        void aLegacyMarker_andAPrePhase3Cluster_run() {
-            var guard = guard(DeploymentEngine.LEGACY);
-
-            incarnation = true;
-            guard.evaluate();
-            assertThat(guard.isOpen()).as("incarnation present, marker absent").isTrue();
-            marker = Option.some(LEGACY_MARKER);
-            guard.evaluate();
-            assertThat(guard.isOpen()).as("marker LEGACY").isTrue();
-            assertThat(mismatchWarnings()).isEmpty();
-        }
-
-        /// An FSM2 marker: the LEGACY node refuses itself after the window, and while the window runs it activates neither engine's FSMs (a
-        /// LEGACY newcomer in an FSM2 cluster would otherwise write `NodeArtifactKey` goals for one window).
-        @Test
-        void anFsm2Marker_refusesTheNode_andGatesItsActivationDuringTheWindow() {
-            var guard = guard(DeploymentEngine.LEGACY);
-
-            guard.whenOpen("leader", () -> activations.add("before-the-marker"));
-            assertThat(activations).as("open until a mismatching marker is read").containsExactly("before-the-marker");
-            marker = Option.some(FSM2_MARKER);
-            incarnation = true;
-            guard.evaluate();
-            guard.whenOpen("leader", () -> activations.add("during-the-window"));
-
-            assertThat(guard.state()).isEqualTo(State.MISMATCH_WINDOW);
-            assertThat(activations).as("MT-30: the mismatch activation gate").containsExactly("before-the-marker");
-            clock.advance(WINDOW_MS);
-            assertThat(exits).hasSize(1);
-            assertThat(mismatchWarnings().getFirst().message()).contains("configured for LEGACY").contains("engine=FSM2");
-        }
-    }
-
     /// D.6 row 1 (know 7cc9e79f61): `deployment-engine-mismatch` is closed by `deployment-engine-matched`, same subject (the node), when its
     /// window ends without a refusal, and with the reason `node-refused-itself` when the node refuses itself (its subject leaves).
     @Nested
@@ -1016,7 +974,7 @@ class EngineMarkerGuardTest {
         /// Red when: a mismatch that clears inside the window raises no `deployment-engine-matched` for the node, or raises it twice.
         @Test
         void aMismatchThatClearsInsideTheWindow_closesTheWarning() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -1035,7 +993,7 @@ class EngineMarkerGuardTest {
         /// Red when: a window that ends because the cluster's engine is undecided again leaves the warning open.
         @Test
         void aMismatchThatTurnsUndecided_closesTheWarning() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -1051,7 +1009,7 @@ class EngineMarkerGuardTest {
         /// Subject gone. Red when: the node that refuses itself exits without closing its warning, or the close lacks the reason.
         @Test
         void aRefusal_closesTheWarning_withTheReasonNodeRefusedItself() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;
@@ -1067,7 +1025,7 @@ class EngineMarkerGuardTest {
         /// Red when: a recovery is raised for a window that was never reported (no leader observed yet), or for a node that never mismatched.
         @Test
         void anUnreportedMismatch_orAMatchingNode_raisesNoRecovery() {
-            var guard = guard(DeploymentEngine.FSM2);
+            var guard = guard();
 
             marker = Option.some(LEGACY_MARKER);
             incarnation = true;

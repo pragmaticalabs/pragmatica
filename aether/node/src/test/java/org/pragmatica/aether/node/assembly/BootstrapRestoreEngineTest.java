@@ -51,11 +51,11 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/// #2767 kill test for the mutant "`ClusterBootstrapAssembly.bootstrapRegistrars` hands the `BackupRestoreCoordinator` a fixed engine
-/// instead of `config.deploymentEngine()`": the restore of a backup that carries no engine marker must end with a marker
-/// of the engine the NODE IS CONFIGURED for. The test goes through the real registrar wiring (the coordinator is built by the assembly, not
+/// #2767 kill test for the mutant "`ClusterBootstrapAssembly.bootstrapRegistrars` hands the `BackupRestoreCoordinator` a LEGACY engine":
+/// the restore of a backup that carries no engine marker must end with an FSM2 marker (FSM2 is the only engine a node runs, #2768).
+/// The test goes through the real registrar wiring (the coordinator is built by the assembly, not
 /// by the test), restores a markerless backup (a synthetic fixture; it makes no claim about any release) from a real git remote into a store holding no marker, and reads the marker the restore left.
-/// Both engines are asserted, so the engine cannot be a constant. The coordinator's own rule is pinned by `BackupRestoreCoordinatorTest`.
+/// The coordinator's own rule is pinned by `BackupRestoreCoordinatorTest`.
 class BootstrapRestoreEngineTest {
     private static final NodeId SELF = NodeId.nodeId("restore-1").unwrap();
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
@@ -66,21 +66,15 @@ class BootstrapRestoreEngineTest {
     Path temp;
 
     @Test
-    void restoringAMarkerlessBackup_underAnFsm2Config_leavesAnFsm2Marker() {
-        assertThat(markerLeftByRestoreUnder(DeploymentEngine.FSM2)).isEqualTo(DeploymentEngine.FSM2);
-    }
-
-    @Test
-    void restoringAMarkerlessBackup_underALegacyConfig_leavesALegacyMarker() {
-        assertThat(markerLeftByRestoreUnder(DeploymentEngine.LEGACY)).isEqualTo(DeploymentEngine.LEGACY);
+    void restoringAMarkerlessBackup_leavesAnFsm2Marker() {
+        assertThat(markerLeftByRestore()).isEqualTo(DeploymentEngine.FSM2);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private DeploymentEngine markerLeftByRestoreUnder(DeploymentEngine configured) {
+    private DeploymentEngine markerLeftByRestore() {
         var remote = seededRemote();
         var config = mock(AetherNodeConfig.class);
 
-        when(config.deploymentEngine()).thenReturn(configured);
         when(config.self()).thenReturn(SELF);
         when(config.clusterSecret()).thenReturn(Option.none());
         when(config.backupConfig()).thenReturn(Option.some(new BackupConfig(true,
