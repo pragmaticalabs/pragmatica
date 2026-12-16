@@ -729,6 +729,23 @@ final class RuleFixtures {
                 }
                 """),
 
+        // JBCT-IO-01: an I/O reference outside an io package (the harness tree is rooted at com.example).
+        fixture("JBCT-IO-01", 4,
+                """
+                package com.example.orders;
+                import java.net.URI;
+                class Endpoint {
+                    URI uri;
+                }
+                """,
+                """
+                package com.example.io;
+                import java.net.URI;
+                class Endpoint {
+                    URI uri;
+                }
+                """),
+
         // JBCT-STATIC-01: prefer static import for Pragmatica factory calls.
         fixture("JBCT-STATIC-01", 3,
                 """

@@ -224,6 +224,10 @@ public class CstLinter {
         // A use-case shape carries @UseCase or @Slice
                                   new CstAnchorNetRule(),
         // JBCT-ANC-05
+        // I/O references (JBCT-IO-*, #2528)
+        // Business code does not reference an I/O package
+                                  new CstIoReferenceRule(),
+        // JBCT-IO-01
         // Static imports (JBCT-STATIC-*)
                                   new CstStaticImportRule(),
         // JBCT-STATIC-01

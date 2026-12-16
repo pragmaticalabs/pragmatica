@@ -199,6 +199,20 @@ annotations is one anchor.
   records or a static factory returning its own type) that carries no anchor. Judged only in a main root with a
   package tree, inside it.
 
+### I/O references
+
+Business code does not reference an I/O package. A file of the package tree whose role is not `io` (an `io` segment below
+`[project] basePackage` makes an I/O package; `shared` is not one) is business code; the static factories of the step
+interfaces nested in an anchored use case are I/O code as well.
+
+- `JBCT-IO-01` (WARNING): a reference in business code to a package of the I/O catalog: `java.io`, `java.nio` (not
+  `java.nio.charset`), `java.net`, `java.sql`, `javax.net`, Spring, Jakarta/JavaX persistence/servlet/ws, Jackson, jOOQ,
+  Hibernate, Reactor core, Micrometer and `org.pragmatica.aether.resource`. A use counts (a simple name an import binds,
+  a fully-qualified name, a call qualifier such as `Files.readString(path)`), an import alone does not; an on-demand
+  import of a catalog package is flagged at its own line, as the names it binds are unknown. A name an on-demand import
+  binds is not read as a use. Judged only in a main root with a package tree, inside it. It coexists with `JBCT-MIX-01`
+  for now: both can fire on one import line.
+
 Every structure rule prints a coverage line per run, `JBCT-TREE-01: judged K of N file(s)` (`0 of N` included).
 
 ### Architecture / layering rules
