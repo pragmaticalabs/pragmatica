@@ -41,6 +41,225 @@ Statuses in the table:
 ## The list
 
 <!-- BEGIN GENERATED: python3 tools/jbct-gate-coverage.py table -->
+
+| Module | Artifact | Step | Main sources examined | Test sources examined | Status | Why not (when not GATED) |
+|---|---|---|---|---|---|---|
+| . | pragmatica | default | - | - | NO-SOURCES |  |
+| aether | aether | default | - | - | NO-SOURCES |  |
+| aether/aether-config | aether-config | default | yes | no | GATED |  |
+| aether/aether-control | aether-control | default | yes | no | GATED |  |
+| aether/aether-deployment | aether-deployment | default | yes | no | GATED |  |
+| aether/aether-dht | aether-dht | default | yes | no | GATED |  |
+| aether/aether-invoke | aether-invoke | default | yes | no | GATED |  |
+| aether/aether-management-api | aether-management-api | default | yes | no | GATED |  |
+| aether/aether-metrics | aether-metrics | default | yes | no | GATED |  |
+| aether/aether-setup | aether-setup | default | yes | no | GATED |  |
+| aether/aether-storage | aether-storage | default | yes | no | GATED |  |
+| aether/aether-stream | aether-stream | default | yes | no | GATED |  |
+| aether/cli | cli | default | yes | no | GATED |  |
+| aether/db-migrations | db-migrations | default | yes | no | GATED |  |
+| aether/dead-surface-gate | dead-surface-gate | default | - | no | VACUOUS | Test-only (27 test files, no main): a scanner of other modules' code, it owns no production code. Its parent sets `jbct.skip=false`, so the goal runs and logs `examined NOTHING`; a green result says nothing about it. rc4 forced run with `includeTests`: see the facts file of #880. |
+| aether/e2e-tests/echo-slice | echo-slice | default | yes | - | GATED |  |
+| aether/e2e-tests/echo-slice-v2 | echo-slice-v2 | default | yes | - | GATED |  |
+| aether/e2e-tests/versioned-slice | versioned-slice | default | yes | - | GATED |  |
+| aether/ember | ember | default | yes | no | GATED |  |
+| aether/environment | environment | default | - | - | NO-SOURCES |  |
+| aether/environment-integration | environment-integration | default | yes | no | GATED |  |
+| aether/environment/aws | environment-aws | default | yes | no | GATED |  |
+| aether/environment/azure | environment-azure | default | yes | no | GATED |  |
+| aether/environment/docker | environment-docker | default | yes | no | GATED |  |
+| aether/environment/gcp | environment-gcp | default | yes | no | GATED |  |
+| aether/environment/hetzner | environment-hetzner | default | yes | no | GATED |  |
+| aether/forge | forge | default | - | - | NO-SOURCES |  |
+| aether/forge/forge-api | forge-api | default | yes | no | GATED |  |
+| aether/forge/forge-core | forge-core | default | yes | no | GATED |  |
+| aether/forge/forge-load | forge-load | default | yes | no | GATED |  |
+| aether/forge/forge-simulator | forge-simulator | default | yes | no | GATED |  |
+| aether/http-handler-api | http-handler-api | default | yes | no | GATED |  |
+| aether/http-routing-adapter | http-routing-adapter | default | yes | no | GATED |  |
+| aether/http-security | http-security | default | yes | no | GATED |  |
+| aether/node | node | default | yes | no | GATED |  |
+| aether/pg-tools | aether-pg-tools | default | - | - | NO-SOURCES |  |
+| aether/pg-tools/pg-codegen | pg-codegen | default | yes | no | GATED |  |
+| aether/pg-tools/pg-maven-plugin | pg-maven-plugin | default | yes | - | GATED |  |
+| aether/pg-tools/pg-parser | pg-parser | default | yes | no | GATED |  |
+| aether/pg-tools/pg-schema | pg-schema | default | yes | no | GATED |  |
+| aether/pg-tools/pg-test-corpus | pg-test-corpus | default | - | - | NO-SOURCES |  |
+| aether/pg-tools/sql-splitter | sql-splitter | default | yes | no | GATED |  |
+| aether/resource | resource | default | - | - | NO-SOURCES |  |
+| aether/resource/api | resource-api | default | yes | no | GATED |  |
+| aether/resource/db-async | resource-db-async | default | yes | no | GATED |  |
+| aether/resource/db-jdbc | resource-db-jdbc | default | yes | no | GATED |  |
+| aether/resource/db-jooq | resource-db-jooq | default | yes | no | GATED |  |
+| aether/resource/db-jooq-api | resource-db-jooq-api | default | yes | - | GATED |  |
+| aether/resource/db-jooq-async | resource-db-jooq-async | default | yes | no | GATED |  |
+| aether/resource/db-jooq-r2dbc | resource-db-jooq-r2dbc | default | yes | no | GATED |  |
+| aether/resource/db-r2dbc | resource-db-r2dbc | default | yes | no | GATED |  |
+| aether/resource/durable-entity | resource-durable-entity | default | yes | no | GATED |  |
+| aether/resource/durable-entity-pg | resource-durable-entity-pg | default | yes | no | GATED |  |
+| aether/resource/http | resource-http | default | yes | no | GATED |  |
+| aether/resource/interceptors | resource-interceptors | default | yes | no | GATED |  |
+| aether/resource/json | resource-json | default | yes | no | GATED |  |
+| aether/resource/notification | resource-notification | default | yes | no | GATED |  |
+| aether/resource/scheduler-pg | resource-scheduler-pg | default | yes | no | GATED |  |
+| aether/resource/services | resource-services | default | - | - | NO-SOURCES |  |
+| aether/resource/services/artifact-repo | artifact-repo | default | yes | no | GATED |  |
+| aether/slice | slice | default | yes | no | GATED |  |
+| aether/slice-annotations | slice-annotations | default | yes | - | GATED |  |
+| aether/slice-api | slice-api | default | yes | no | GATED |  |
+| aether/slice-testkit | slice-testkit | default | yes | no | GATED |  |
+| cli-docs-gate | cli-docs-gate | default | - | - | SKIPPED | Test-only (4 test files, no main): diffs the live CLI specs against the Markdown. `jbct.skip` is inherited `true` from the root pom, so the goal prints `Skipping JBCT check`. Not gated because `includeTests` is not flipped globally (#880). |
+| core | core | default | yes | no | GATED |  |
+| examples | examples | default | - | - | NO-SOURCES |  |
+| examples/banking | banking | default | - | - | NO-SOURCES |  |
+| examples/banking/account | banking-account | default | yes | no | GATED |  |
+| examples/banking/exchange | banking-exchange | default | yes | - | GATED |  |
+| examples/banking/fraud | banking-fraud | default | yes | - | GATED |  |
+| examples/banking/shared | banking-shared | default | yes | - | GATED |  |
+| examples/banking/transfer | banking-transfer | default | yes | no | GATED |  |
+| examples/catalog | catalog | default | yes | no | GATED |  |
+| examples/comprehensive-persistence | comprehensive-persistence | default | yes | no | GATED |  |
+| examples/ecommerce | ecommerce | default | - | - | NO-SOURCES |  |
+| examples/ecommerce/fulfillment | fulfillment | default | yes | - | GATED |  |
+| examples/ecommerce/inventory | inventory | default | yes | - | GATED |  |
+| examples/ecommerce/payment | payment | default | yes | - | GATED |  |
+| examples/ecommerce/place-order | place-order | default | yes | no | GATED |  |
+| examples/ecommerce/pricing | pricing | default | yes | - | GATED |  |
+| examples/ecommerce/shared | shared | default | yes | - | GATED |  |
+| examples/jooq-xml-showcase | jooq-xml-showcase | default | - | - | NO-SOURCES |  |
+| examples/notification-hub | notification-hub | default | - | - | NO-SOURCES |  |
+| examples/notification-hub/notification-analytics | notification-hub-notification-analytics | default | yes | - | GATED |  |
+| examples/notification-hub/notification-emailer | notification-hub-notification-emailer | default | yes | - | GATED |  |
+| examples/notification-hub/notification-service | notification-hub-notification-service | default | yes | - | GATED |  |
+| examples/pg-showcase | pg-showcase | default | yes | - | GATED |  |
+| examples/pragmatica-lite | examples-pragmatica-lite | default | - | - | SKIPPED | `jbct.skip` inherited `true` from the root pom. 9 main files; rc4 forced run: 31 lint errors in this module. Not gated until those are fixed. |
+| examples/pricing-engine | pricing-engine | default | yes | - | GATED |  |
+| examples/step-composition | step-composition | default | yes | - | GATED |  |
+| generated-project-gate | generated-project-gate | default | - | - | SKIPPED | Test-only (3 test files, no main); `jbct.skip` inherited `true`. The module itself runs each generated project's own format-check and lint (#1998), which is the gate that matters for what it produces. Not gated because `includeTests` is not flipped globally. |
+| integrations | integrations | default | - | - | NO-SOURCES |  |
+| integrations/cloud | cloud | default | - | - | NO-SOURCES |  |
+| integrations/cloud/aws | aws | default | yes | no | GATED |  |
+| integrations/cloud/azure | azure | default | yes | no | GATED |  |
+| integrations/cloud/gcp | gcp | default | yes | no | GATED |  |
+| integrations/cloud/hetzner | hetzner | default | yes | no | GATED |  |
+| integrations/cluster | cluster | default | yes | no | GATED |  |
+| integrations/config | config | default | - | - | NO-SOURCES |  |
+| integrations/config/config-service | config-service | default | yes | no | GATED |  |
+| integrations/config/toml | toml | default | yes | no | GATED |  |
+| integrations/consensus | consensus | default | yes | no | GATED |  |
+| integrations/db | db | default | - | - | NO-SOURCES |  |
+| integrations/db/jdbc | jdbc | default | yes | no | GATED |  |
+| integrations/db/jooq | jooq | default | yes | no | GATED |  |
+| integrations/db/jooq-r2dbc | jooq-r2dbc | default | yes | no | GATED |  |
+| integrations/db/jpa | jpa | default | yes | no | GATED |  |
+| integrations/db/postgres-async | postgres-async | default | yes | no | GATED |  |
+| integrations/db/postgres-r2dbc-adapter | postgres-r2dbc-adapter | default | yes | no | GATED |  |
+| integrations/db/r2dbc | r2dbc | default | yes | no | GATED |  |
+| integrations/dht | dht | default | yes | no | GATED |  |
+| integrations/email-http | email-http | default | yes | no | GATED |  |
+| integrations/http-routing | http-routing | default | yes | no | GATED |  |
+| integrations/json | json | default | - | - | NO-SOURCES |  |
+| integrations/json/jackson | jackson | default | yes | no | GATED |  |
+| integrations/kafka-client | kafka-client | default | yes | no | GATED |  |
+| integrations/messaging | messaging | default | yes | no | GATED |  |
+| integrations/metrics | metrics | default | - | - | NO-SOURCES |  |
+| integrations/metrics/micrometer | micrometer | default | yes | no | GATED |  |
+| integrations/net | net | default | - | - | NO-SOURCES |  |
+| integrations/net/http-client | http-client | default | yes | no | GATED |  |
+| integrations/net/http-server | http-server | default | yes | no | GATED |  |
+| integrations/net/http-types | http-types | default | yes | no | GATED |  |
+| integrations/net/redis | redis | default | yes | no | GATED |  |
+| integrations/net/smtp | smtp | default | yes | no | GATED |  |
+| integrations/net/tcp | tcp | default | yes | no | GATED |  |
+| integrations/serialization | serialization | default | - | - | NO-SOURCES |  |
+| integrations/serialization/api | serialization-api | default | yes | no | GATED |  |
+| integrations/serialization/codec-processor | serialization-codec-processor | default | yes | no | GATED |  |
+| integrations/serialization/json | serialization-json | default | yes | no | GATED |  |
+| integrations/serialization/json-codegen | serialization-json-codegen | default | yes | - | GATED |  |
+| integrations/serialization/json-tests | serialization-json-tests | default | - | no | VACUOUS | Test-only (26 test files, no main) inside the gated integrations tree: the goal runs and logs `examined NOTHING`, so a green result says nothing about it. Left out because `includeTests` is not flipped globally (#880). |
+| integrations/statemachine | statemachine | default | yes | no | GATED |  |
+| integrations/storage | storage | default | yes | no | GATED |  |
+| integrations/swim | swim | default | yes | no | GATED |  |
+| integrations/utility | utility | default | yes | no | GATED |  |
+| integrations/xml | xml | default | - | - | NO-SOURCES |  |
+| integrations/xml/jackson-xml | jackson-xml | default | yes | no | GATED |  |
+| jbct | jbct-parent | default | - | - | NO-SOURCES |  |
+| jbct/jbct-async-check | jbct-async-check | default | yes | no | GATED |  |
+| jbct/jbct-cli | jbct-cli | default | yes | no | GATED |  |
+| jbct/jbct-core | jbct-core | default | yes | no | GATED |  |
+| jbct/jbct-derive | jbct-derive | default | yes | no | GATED |  |
+| jbct/jbct-format | jbct-format | default | yes | no | GATED |  |
+| jbct/jbct-init | jbct-init | default | yes | no | GATED |  |
+| jbct/jbct-lint | jbct-lint | default | yes | no | GATED |  |
+| jbct/jbct-maven-plugin | jbct-maven-plugin | default | yes | no | GATED |  |
+| jbct/jbct-parser | jbct-parser | default | yes | no | GATED |  |
+| jbct/slice-processor | slice-processor | default | yes | no | GATED |  |
+| jbct/slice-processor-tests | slice-processor-tests | default | yes | no | GATED |  |
+| port-bind-gate | port-bind-gate | default | - | - | SKIPPED | `jbct.skip` inherited `true` from the root pom. 4 main files; rc4 forced run: 1 file needs formatting, 0 lint errors. Not gated yet; formatting it is the whole distance. |
+| script-gate | script-gate | default | - | yes | GATED |  |
+| terra | terra | default | - | - | NO-SOURCES |  |
+| terra/conduit-acceptance | conduit-terra | default | yes | no | GATED |  |
+| terra/example-apps | terra-example-apps | default | - | - | NO-SOURCES |  |
+| terra/example-apps/banking-account | terra-banking-account | default | - | - | NO-SOURCES |  |
+| terra/example-apps/banking-app | terra-banking-app | default | - | - | NO-SOURCES |  |
+| terra/example-apps/banking-exchange | terra-banking-exchange | default | - | - | NO-SOURCES |  |
+| terra/example-apps/banking-fraud | terra-banking-fraud | default | - | - | NO-SOURCES |  |
+| terra/example-apps/banking-shared | terra-banking-shared | default | - | - | NO-SOURCES |  |
+| terra/example-apps/banking-transfer | terra-banking-transfer | default | - | - | NO-SOURCES |  |
+| terra/example-apps/comprehensive-persistence | terra-comprehensive-persistence | default | - | - | NO-SOURCES |  |
+| terra/example-apps/ecommerce-app | terra-ecommerce-app | default | - | - | NO-SOURCES |  |
+| terra/example-apps/ecommerce-fulfillment | terra-ecommerce-fulfillment | default | - | - | NO-SOURCES |  |
+| terra/example-apps/ecommerce-inventory | terra-ecommerce-inventory | default | - | - | NO-SOURCES |  |
+| terra/example-apps/ecommerce-order | terra-ecommerce-order | default | - | - | NO-SOURCES |  |
+| terra/example-apps/ecommerce-payment | terra-ecommerce-payment | default | - | - | NO-SOURCES |  |
+| terra/example-apps/ecommerce-pricing | terra-ecommerce-pricing | default | - | - | NO-SOURCES |  |
+| terra/example-apps/ecommerce-shared | terra-ecommerce-shared | default | - | - | NO-SOURCES |  |
+| terra/example-apps/pg-showcase | terra-pg-showcase | default | - | - | NO-SOURCES |  |
+| terra/example-apps/pricing-engine | terra-pricing-engine | default | - | - | NO-SOURCES |  |
+| terra/example-apps/step-composition | terra-step-composition | default | - | - | NO-SOURCES |  |
+| terra/example-apps/tests | terra-example-app-tests | default | - | - | SKIPPED | Test-only (1 test file, no main); `jbct.skip` inherited `true`. Its tests need the terra zip that only `package` builds. Not gated because `includeTests` is not flipped globally. |
+| terra/example-apps/url-shortener | terra-url-shortener | default | - | - | NO-SOURCES |  |
+| terra/example-apps/url-shortener-v2 | terra-url-shortener-v2 | default | - | - | NO-SOURCES |  |
+| terra/examples | terra-examples | default | - | - | SKIPPED | `jbct.skip` inherited `true` from the root pom (the terra tree does not override it). 6 main files; rc4 forced run: 1 file needs formatting, 0 lint errors. Not gated yet. |
+| terra/http | terra-http | default | - | - | SKIPPED | `jbct.skip` inherited `true` (the terra tree does not override it). 9 main files; rc4 forced run: 0 format issues, 0 lint errors (warnings only). Clean at rc4, so gating it is a one-line pom change; not done here because it changes what CI examines and the head's rules were not run on it. |
+| terra/launcher | terra-launcher | default | - | - | SKIPPED | `jbct.skip` inherited `true` (the terra tree does not override it). 5 main files; rc4 forced run: 0 format issues, 0 lint errors (warnings only). Clean at rc4; gating is a one-line pom change, not done here (see terra/http). |
+| terra/management | terra-management | default | yes | no | GATED |  |
+| terra/maven-plugin | terra-maven-plugin | default | - | - | SKIPPED | `jbct.skip` inherited `true` (the terra tree does not override it). 2 main files; rc4 forced run: 1 file needs formatting, 0 lint errors. Not gated yet. |
+| terra/runtime | terra-runtime | default | - | - | SKIPPED | `jbct.skip` inherited `true` (the terra tree does not override it). 8 main files; rc4 forced run: 0 format issues, 0 lint errors (warnings only). Clean at rc4; gating is a one-line pom change, not done here (see terra/http). |
+| test-logging | test-logging | default | - | - | SKIPPED | `jbct.skip` inherited `true`. 1 examined main file (the other two are excluded in jbct.toml with reasons); rc4 forced run: 1 format issue, 3 lint errors. Not gated yet. |
+| test-plan-witness | test-plan-witness | default | yes | - | GATED |  |
+| testing | testing | default | - | - | SKIPPED | `jbct.skip` inherited `true`. 13 main files; rc4 forced run: 0 format issues, 1 lint error. Not gated yet; one lint error is the whole distance. |
+| aether/e2e-tests | e2e-tests | with-e2e | - | - | NO-SOURCES |  |
+| aether/forge/forge-tests | forge-tests | with-e2e | - | yes | GATED |  |
+| aether/tests/blueprints/test-durable-topic | test-durable-topic | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-echo | test-echo | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-entity | test-entity | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-full | test-full | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-persistence | test-persistence | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-stream | test-stream | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-stream-acked | test-stream-acked | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-stream-consumer | test-stream-consumer | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-stream-multipart | test-stream-multipart | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-stream-repl | test-stream-repl | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-topic-tier-pub | test-topic-tier-pub | standalone | yes | - | GATED |  |
+| aether/tests/blueprints/test-topic-tier-sub | test-topic-tier-sub | standalone | yes | - | GATED |  |
+| examples/url-shortener | url-shortener | standalone | yes | no | GATED |  |
+| examples/url-shortener-v2 | url-shortener | standalone | yes | no | GATED |  |
+| integrations/serialization/benchmark | serialization-benchmark | benchmark | - | - | PROFILE-ONLY | JMH benchmark (4 main files), only the `benchmark` profile adds it, which CI never activates; the integrations tree sets `jbct.skip=false`, so the profile run would gate it. Outside the default reactor by design: it is built on demand, not by CI. |
+| aether/cloud-tests | cloud-tests | with-cloud-tests | - | - | PROFILE-ONLY | Test-only (7 test files, no main) and only the `with-cloud-tests` profile adds it, which CI never activates: its tests provision Hetzner cloud servers. Even with the profile the gate would examine nothing without `includeTests`. |
+
+| jbct.toml `[files]` exclude | Module(s) it drops files from |
+|---|---|
+| `**/pg/codegen/processor/QueryAnnotationProcessor.java` | aether/pg-tools/pg-codegen |
+| `**/pg/codegen/processor/TypeMirrorResolver.java` | aether/pg-tools/pg-codegen |
+| `**/pg/codegen/processor/MethodNameParser.java` | aether/pg-tools/pg-codegen |
+| `**/pg/maven/LintMojo.java` | aether/pg-tools/pg-maven-plugin |
+| `**/pg/maven/GenerateMojo.java` | aether/pg-tools/pg-maven-plugin |
+| `**/jbct/parser/Java25Parser.java` | jbct/jbct-parser |
+| `**/src/main/java/org/pragmatica/jbct/parser/v6/**` | jbct/jbct-parser |
+| `**/testlogging/RefusingHttpClient.java` | test-logging |
+| `**/testlogging/SourceWalk.java` | test-logging |
+
 <!-- END GENERATED -->
 
 Regenerate with `python3 tools/jbct-gate-coverage.py write-docs`. Add or change a reason in
