@@ -17,8 +17,10 @@ import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
 
@@ -54,9 +56,11 @@ class DeclaredTestPropertiesTest {
     /// Files that read the whole system property table, with why that is bounded.
     private static final Map<String, String> BULK_READERS = bulkReaders();
 
-    /// Files whose prefix argument is a parameter, not a prefix: the definition of the scan itself.
+    /// Files whose prefix argument is a parameter, not a prefix: the definition of the scan itself, and a test helper whose callers
+    /// pass `aether.` (already in [#PREFIXES]).
     private static final Set<String> PREFIX_DEFINITIONS = Set.of("integrations/config/config-service/src/main/java/org/pragmatica/config/ConfigurationProvider.java",
-                                                                 "integrations/config/config-service/src/main/java/org/pragmatica/config/source/SystemPropertyConfigSource.java");
+                                                                 "integrations/config/config-service/src/main/java/org/pragmatica/config/source/SystemPropertyConfigSource.java",
+                                                                 "aether/resource/api/src/test/java/org/pragmatica/aether/resource/TopicConfigTest.java");
 
     private static final Pattern KNOB = Pattern.compile("<([\\w.\\-]+)>\\$\\{test\\.unset\\}</\\1>");
 
@@ -81,16 +85,33 @@ class DeclaredTestPropertiesTest {
 
     @Test
     void testReads_areDeclaredOrExempt() {
-        assertThat(TestPropertyScan.undeclared(index, Scope.TEST, declared, EXEMPT.keySet()))
-        .as("system properties read under src/test with no declaration (name -> first site). Declare in the root pom, or classify in EXEMPT")
-        .isEmpty();
+        assertNoUndeclaredReads(index, Scope.TEST, "src/test");
     }
 
     @Test
     void mainReads_areDeclaredOrExempt() {
-        assertThat(TestPropertyScan.undeclared(index, Scope.MAIN, declared, EXEMPT.keySet()))
-        .as("system properties read under src/main (reachable from any test that runs that code) with no declaration (name -> first site)")
+        assertNoUndeclaredReads(index, Scope.MAIN, "src/main (reachable from any test that runs that code)");
+    }
+
+    /// The guard itself: the one assertion both the repository run and the planted-file run go through.
+    private static void assertNoUndeclaredReads(Index scanned, Scope scope, String where) {
+        assertThat(TestPropertyScan.undeclared(scanned, scope, declared, EXEMPT.keySet()))
+        .as("system properties read under " + where + " with no declaration (name -> first site). Declare in the root pom, or classify in EXEMPT")
         .isEmpty();
+    }
+
+    @Test
+    void aPlantedReadInASourceTree_failsTheGuard(@TempDir Path tree) throws IOException {
+        var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
+
+        Files.writeString(source.resolve("Planted.java"), "class Planted { String v = System.getProperty(\"x.y\"); }\n");
+
+        var planted = TestPropertyScan.scan(tree);
+
+        assertThatThrownBy(() -> assertNoUndeclaredReads(planted, Scope.TEST, "src/test"))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("x.y")
+        .hasMessageContaining("planted/src/test/java/Planted.java:1");
     }
 
     @Test
@@ -236,6 +257,7 @@ class DeclaredTestPropertiesTest {
                              System.getProperty(variable);
                              var f = System::getProperty;
                              var all = System.getProperties();
+                             String quoted = "System.getProperty(\\\"in.string\\\") System::getProperty System.getProperties()";
                              System.getenv("NOT_A_PROPERTY");
                          }
                          @EnabledIfSystemProperty(named = "annotation.name", matches = ".+")
@@ -310,7 +332,7 @@ class DeclaredTestPropertiesTest {
         var surefire = "provided by surefire/failsafe in every fork";
         var exempt = new TreeMap<String, String>();
 
-        for (var name : List.of("java.home", "java.class.path", "java.version", "java.io.tmpdir", "os.name", "os.arch", "user.dir", "user.home")) {
+        for (var name : List.of("java.home", "java.class.path", "java.version", "java.io.tmpdir", "os.name", "os.arch", "user.dir")) {
             exempt.put(name, jvm);
         }
 

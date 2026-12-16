@@ -135,6 +135,7 @@ sealed interface TestPropertyScan {
     /// The facts of one file; `source` is the raw text.
     static Facts facts(String file, String source) {
         var code = codeView(source);
+        var masked = maskLiterals(code);
         var constants = new HashMap<String, String>();
         var types = new HashSet<String>();
         var staticImports = new HashMap<String, String>();
@@ -147,17 +148,21 @@ sealed interface TestPropertyScan {
 
         var reads = new ArrayList<Use>();
 
-        uses(READ, code, reads);
-        uses(ANNOTATION, code, reads);
-        matches(METHOD_REFERENCE, code).forEach(match -> reads.add(new Use(lineOf(code, match.start()), "")));
+        uses(READ, code, masked, reads);
+        uses(ANNOTATION, code, masked, reads);
+        matches(METHOD_REFERENCE, code).stream()
+                                       .filter(match -> inCode(masked, match.start()))
+                                       .forEach(match -> reads.add(new Use(lineOf(code, match.start()), "")));
 
         var prefixes = new ArrayList<Use>();
 
-        uses(PREFIX, code, prefixes);
+        uses(PREFIX, code, masked, prefixes);
 
         var bulk = new ArrayList<Use>();
 
-        matches(BULK, code).forEach(match -> bulk.add(new Use(lineOf(code, match.start()), "")));
+        matches(BULK, code).stream()
+                           .filter(match -> inCode(masked, match.start()))
+                           .forEach(match -> bulk.add(new Use(lineOf(code, match.start()), "")));
 
         return new Facts(file, constants, types, staticImports, reads, prefixes, bulk);
     }
@@ -330,11 +335,58 @@ sealed interface TestPropertyScan {
                     .toList();
     }
 
-    private static void uses(Pattern pattern, String code, List<Use> into) {
-        matches(pattern, code).forEach(match -> into.add(new Use(lineOf(code, match.start()),
+    private static void uses(Pattern pattern, String code, String masked, List<Use> into) {
+        matches(pattern, code).stream()
+                              .filter(match -> inCode(masked, match.start()))
+                              .forEach(match -> into.add(new Use(lineOf(code, match.start()),
                                                                  match.groupCount() > 0
                                                                  ? match.group(match.groupCount())
                                                                  : "")));
+    }
+
+    /// A match starts in code, not inside a string literal (the masked view blanks literal bodies, so a match starting there is a space).
+    private static boolean inCode(String masked, int start) {
+        return masked.charAt(start) != ' ';
+    }
+
+    /// `code` with the body of every string and character literal replaced by spaces (same length, quotes kept), so a read spelled
+    /// inside a string is not mistaken for one. Text-block delimiters and their blanked bodies pass through.
+    static String maskLiterals(String code) {
+        var out = new StringBuilder(code.length());
+        var i = 0;
+
+        while (i < code.length()) {
+            i = code.startsWith("\"\"\"", i) ? copy(code, i, 3, out) : maskedToken(code, i, out);
+        }
+
+        return out.toString();
+    }
+
+    private static int copy(String code, int from, int length, StringBuilder out) {
+        out.append(code, from, from + length);
+
+        return from + length;
+    }
+
+    private static int maskedToken(String code, int i, StringBuilder out) {
+        var quote = code.charAt(i);
+
+        if (quote != '"' && quote != '\'') {
+            return copy(code, i, 1, out);
+        }
+
+        out.append(quote);
+
+        var j = i + 1;
+
+        while (j < code.length() && code.charAt(j) != quote && code.charAt(j) != '\n') {
+            var width = code.charAt(j) == '\\' && j + 1 < code.length() ? 2 : 1;
+
+            out.append(" ".repeat(width));
+            j += width;
+        }
+
+        return j < code.length() && code.charAt(j) == quote ? copy(code, j, 1, out) : j;
     }
 
     private static List<MatchResult> matches(Pattern pattern, String text) {
