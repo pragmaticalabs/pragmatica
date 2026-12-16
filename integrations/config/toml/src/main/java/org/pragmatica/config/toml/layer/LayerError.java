@@ -25,8 +25,19 @@ public sealed interface LayerError extends Cause {
     /// An open-section instance was addressed with the wrong number of name segments.
     record WrongNames(String pattern, int expected, int actual, String message) implements LayerError {}
 
+    /// A free-map section holds a value that is not a scalar (string, integer, float or boolean).
+    record NotScalar(String section, List<String> keys, String message) implements LayerError {}
+
     static LayerError refused(String layer, List<String> findings) {
         return new Refused(layer, findings, "Config layer '" + layer + "' refused: " + String.join("; ", findings));
+    }
+
+    static LayerError notScalar(String section, List<String> keys) {
+        return new NotScalar(section,
+                             keys,
+                             "Free-map section [" + section
+                            + "] is read as scalars only, but key(s) " + String.join(", ", keys)
+                            + " hold a non-scalar value");
     }
 
     static LayerError foreignKey(String keyLayer, String key, String documentLayer) {

@@ -3,15 +3,16 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.config.toml.layer;
 
-/// A handle for a registered table: a fixed section, an open (pattern) section, a table array or an
-/// inline table. Made only by the layer's [LayerBuilder].
+/// A handle for a registered table: a fixed section, an open (pattern) section, a table array, an
+/// inline table or a free-form map section. Made only by the layer's [LayerBuilder].
 public sealed interface TableKey permits TableHandle {
     /// What kind of table this handle names.
     enum Kind {
         SECTION,
         OPEN_SECTION,
         TABLE_ARRAY,
-        INLINE_TABLE
+        INLINE_TABLE,
+        FREE_MAP
     }
 
     /// The layer whose builder created this handle.

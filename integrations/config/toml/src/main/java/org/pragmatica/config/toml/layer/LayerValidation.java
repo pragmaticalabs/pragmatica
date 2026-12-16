@@ -44,8 +44,19 @@ sealed interface LayerValidation {
     }
 
     private static Stream<String> unknownSections(ConfigLayer layer, TomlDocument document) {
-        return unknownNames("unknown section(s) ",
-                            document.sectionNames().stream().filter(layer::isUnregisteredSection));
+        var unregistered = document.sectionNames().stream().filter(layer::isUnregisteredSection).toList();
+
+        return layer.admitsResourceBound()
+               ? unregistered.stream()
+                             .flatMap(section -> nearMissFinding(layer, section))
+               : unknownNames("unknown section(s) ", unregistered.stream());
+    }
+
+    private static Stream<String> nearMissFinding(ConfigLayer layer, String section) {
+        return NearMiss.suggestion(layer, section).fold(Stream::empty,
+                                                        registered -> Stream.of("[" + section
+                                                                               + "]: did you mean [" + registered
+                                                                               + "]"));
     }
 
     private static Stream<String> tableArrayFindings(ConfigLayer layer, TomlDocument document) {
@@ -122,7 +133,7 @@ sealed interface LayerValidation {
         return switch (rule) {
             case Entry.Removed removed -> Stream.of(subject + ": removed in rc6: " + removed.note());
             case Entry.BelongsIn belongsIn -> Stream.of(subject + ": belongs in " + belongsIn.layer());
-            case Entry.Live _, Entry.LiveTable _ -> Stream.empty();
+            case Entry.Live _, Entry.LiveTable _, Entry.FreeMap _ -> Stream.empty();
         };
     }
 }

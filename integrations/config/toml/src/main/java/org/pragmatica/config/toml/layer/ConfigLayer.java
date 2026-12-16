@@ -5,6 +5,7 @@ package org.pragmatica.config.toml.layer;
 
 import java.util.Comparator;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.lang.Option;
@@ -19,7 +20,9 @@ import static org.pragmatica.lang.Result.success;
 /// The key registry of one config layer (node, cluster bootstrap, blueprint, ...): which sections,
 /// section patterns and table arrays exist, and what every key in them is -- live, removed, or
 /// belonging to another layer. A TOML key is accepted iff it is registered for the layer and the
-/// section it appears in; [#open] is the only way to a [LayerDocument].
+/// section it appears in; [#open] is the only way to a [LayerDocument]. A layer that opted in
+/// ([LayerBuilder#admitResourceBound()]) also admits a top-level section it does not register, as
+/// resource-bound, unless its name is a near-miss of a registered one.
 ///
 /// Built by [LayerBuilder] only; immutable once built.
 public final class ConfigLayer {
@@ -27,22 +30,26 @@ public final class ConfigLayer {
     private final Map<String, Entry> sections;
     private final Map<String, Entry> patterns;
     private final Map<String, Entry> tableArrays;
+    private final boolean resourceBound;
 
     private ConfigLayer(String name,
                         Map<String, Entry> sections,
                         Map<String, Entry> patterns,
-                        Map<String, Entry> tableArrays) {
+                        Map<String, Entry> tableArrays,
+                        boolean resourceBound) {
         this.name = name;
         this.sections = Map.copyOf(sections);
         this.patterns = Map.copyOf(patterns);
         this.tableArrays = Map.copyOf(tableArrays);
+        this.resourceBound = resourceBound;
     }
 
     static ConfigLayer configLayer(String name,
                                    Map<String, Entry> sections,
                                    Map<String, Entry> patterns,
-                                   Map<String, Entry> tableArrays) {
-        return new ConfigLayer(name, sections, patterns, tableArrays);
+                                   Map<String, Entry> tableArrays,
+                                   boolean resourceBound) {
+        return new ConfigLayer(name, sections, patterns, tableArrays, resourceBound);
     }
 
     /// Start registering a layer; the builder is the only source of key handles.
@@ -92,6 +99,26 @@ public final class ConfigLayer {
         return tableArrayRule(arrayName).isEmpty();
     }
 
+    /// Whether the layer opted in to admitting unregistered sections as resource-bound.
+    boolean admitsResourceBound() {
+        return resourceBound;
+    }
+
+    /// The registered section names an unregistered name can be mistaken for: fixed sections, free-map
+    /// sections and section patterns (wildcards kept as `*`); never the root and never a removed or
+    /// belongs-elsewhere row.
+    Stream<String> liveSectionNames() {
+        return Stream.concat(sections.entrySet().stream(),
+                             patterns.entrySet().stream())
+                     .filter(ConfigLayer::isLiveSection)
+                     .map(Map.Entry::getKey)
+                     .filter(name -> !name.isEmpty());
+    }
+
+    boolean isFreeMap(String section) {
+        return sections.get(section) instanceof Entry.FreeMap;
+    }
+
     boolean isFixedSection(String section) {
         return sections.get(section) instanceof Entry.LiveTable;
     }
@@ -102,6 +129,10 @@ public final class ConfigLayer {
 
     boolean isPattern(String pattern) {
         return patterns.get(pattern) instanceof Entry.LiveTable;
+    }
+
+    private static boolean isLiveSection(Map.Entry<String, Entry> registration) {
+        return registration.getValue() instanceof Entry.LiveTable || registration.getValue() instanceof Entry.FreeMap;
     }
 
     private static boolean instantiates(String pattern, String section) {

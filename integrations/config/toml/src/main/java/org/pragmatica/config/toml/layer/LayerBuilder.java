@@ -18,6 +18,7 @@ public final class LayerBuilder {
     private final Map<String, KeyScope> tableArrays = new LinkedHashMap<>();
     private final Map<String, Entry> sectionRules = new LinkedHashMap<>();
     private final Map<String, Entry> tableArrayRules = new LinkedHashMap<>();
+    private boolean resourceBound = false;
 
     private LayerBuilder(String layerName) {
         this.layerName = layerName;
@@ -32,6 +33,24 @@ public final class LayerBuilder {
         sectionRules.remove(name);
 
         return sections.computeIfAbsent(name, key -> KeyScope.keyScope(layerName, key, key, Kind.SECTION, ""));
+    }
+
+    /// Register a free-form map section (e.g. `cloud.credentials`): every key is accepted, none is typed, and
+    /// the values are read only as scalars through [LayerDocument#freeMap] with the returned handle.
+    public TableKey freeMap(String name) {
+        sections.remove(name);
+        sectionRules.put(name, Entry.FreeMap.freeMap());
+
+        return TableHandle.tableHandle(layerName, name, name, Kind.FREE_MAP, "");
+    }
+
+    /// Opt this layer in to resource-bound sections: a top-level section that is not registered is admitted
+    /// (and listed by [LayerDocument#resourceBoundSections()]) unless its name is a near-miss of a registered
+    /// section name, which refuses with "did you mean". Without this call every unregistered section refuses.
+    public LayerBuilder admitResourceBound() {
+        resourceBound = true;
+
+        return this;
     }
 
     /// Register an open section by name pattern (`*` matches one segment, e.g. `storage.*`): every
@@ -89,7 +108,8 @@ public final class LayerBuilder {
         return ConfigLayer.configLayer(layerName,
                                        merged(sections, sectionRules),
                                        tables(patterns),
-                                       merged(tableArrays, tableArrayRules));
+                                       merged(tableArrays, tableArrayRules),
+                                       resourceBound);
     }
 
     private static Map<String, Entry> merged(Map<String, KeyScope> scopes, Map<String, Entry> rules) {

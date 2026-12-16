@@ -3,14 +3,18 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.config.toml.layer;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+
+import static org.pragmatica.lang.Result.success;
 
 
 /// A [TomlDocument] that [ConfigLayer#open] has verified against its layer's registry: every key in it
@@ -89,10 +93,62 @@ public final class LayerDocument {
                            .map(() -> rowViews(table));
     }
 
+    /// The scalar values of a free-map section as text, in document order (empty when the section is
+    /// absent). The only read of a free map: a value that is not a string, number or boolean fails,
+    /// naming every such key; a handle of another layer or of another kind of table is refused.
+    public Result<Map<String, String>> freeMap(TableKey table) {
+        return HandleChecks.sameLayer(layer.name(),
+                                      table.layer(),
+                                      table.name())
+                           .flatMap(() -> HandleChecks.kind(table, TableKey.Kind.FREE_MAP))
+                           .flatMap(() -> scalars(table.name()));
+    }
+
+    /// The sections this document holds that the layer does not register, admitted as resource-bound:
+    /// sorted, for the node's once-at-boot log. Always empty for a layer that did not opt in.
+    public List<String> resourceBoundSections() {
+        return document.sectionNames()
+                       .stream()
+                       .filter(layer::isUnregisteredSection)
+                       .sorted()
+                       .toList();
+    }
+
     /// The load-time gate of [TomlDocument#requireNoTypeMismatches()], answering this document.
     public Result<LayerDocument> requireNoTypeMismatches() {
         return document.requireNoTypeMismatches()
                        .map(_ -> this);
+    }
+
+    private Result<Map<String, String>> scalars(String section) {
+        Map<String, Object> values = document.sections().getOrDefault(section, Map.of());
+        var offenders = nonScalarKeys(values);
+
+        return offenders.isEmpty()
+               ? success(asText(values))
+               : LayerError.notScalar(section, offenders).result();
+    }
+
+    private static List<String> nonScalarKeys(Map<String, Object> values) {
+        return values.entrySet()
+                     .stream()
+                     .filter(value -> !isScalar(value.getValue()))
+                     .map(Map.Entry::getKey)
+                     .sorted()
+                     .toList();
+    }
+
+    private static Map<String, String> asText(Map<String, Object> values) {
+        return values.entrySet()
+                     .stream()
+                     .collect(Collectors.toMap(Map.Entry::getKey,
+                                               value -> String.valueOf(value.getValue()),
+                                               (first, _) -> first,
+                                               LinkedHashMap::new));
+    }
+
+    private static boolean isScalar(Object value) {
+        return value instanceof CharSequence || value instanceof Number || value instanceof Boolean;
     }
 
     private LayerView view(String scope, String section, List<String> names) {
@@ -128,9 +184,11 @@ public final class LayerDocument {
     }
 
     private boolean instantiates(String pattern, String section) {
-        return ! layer.isFixedSection(section) && layer.matchingPattern(section)
-                                                       .filter(pattern::equals)
-                                                       .isPresent();
+        return ! layer.isFixedSection(section)
+               && !layer.isFreeMap(section)
+               && layer.matchingPattern(section)
+                       .filter(pattern::equals)
+                       .isPresent();
     }
 
     private List<LayerView> rowViews(TableKey table) {

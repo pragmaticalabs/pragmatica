@@ -6,7 +6,7 @@ package org.pragmatica.config.toml.layer;
 import java.util.Map;
 
 
-/// One registry entry: a live value, a live table (its own key table), a key or section that was
+/// One registry entry: a live value, a live table (its own key table), a free-form map section, a key or section that was
 /// removed, or one that belongs to another layer. "Open" never means unchecked: a [LiveTable] always
 /// carries the keys it accepts.
 sealed interface Entry {
@@ -21,6 +21,14 @@ sealed interface Entry {
     record LiveTable(Map<String, Entry> keys) implements Entry {
         static LiveTable liveTable(Map<String, Entry> keys) {
             return new LiveTable(Map.copyOf(keys));
+        }
+    }
+
+    /// A free-form map section: every key is accepted and none is typed; its values are readable only as
+    /// scalars, through [LayerDocument#freeMap]. The one deliberate hole in a registry.
+    record FreeMap() implements Entry {
+        static FreeMap freeMap() {
+            return new FreeMap();
         }
     }
 
