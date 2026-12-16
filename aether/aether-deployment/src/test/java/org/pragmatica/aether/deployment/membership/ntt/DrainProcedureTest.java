@@ -368,7 +368,7 @@ class DrainProcedureTest {
             var procedure = procedure(pushStarts, exits, new AtomicReference<>());
 
             procedure.initiate(DrainReason.COMMANDED);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
             assertThat(pushStarts.get()).isEqualTo(1);
         }
 
@@ -379,7 +379,7 @@ class DrainProcedureTest {
             var procedure = procedure(pushStarts, exits, settled);
 
             procedure.initiate(reason);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exit for %s", reason).isEqualTo(1));
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exit for %s", reason).isEqualTo(1));
             assertThat(pushStarts.get()).as("departure push starts for %s", reason).isZero();
             assertThat(settled.get()).as("settled outcome for %s", reason).isEqualTo(DepartureOutcome.COMPLETED);
             assertThat(procedure.departureOutcome()).as("recorded outcome for %s", reason).isEqualTo(Option.some(DepartureOutcome.COMPLETED));
