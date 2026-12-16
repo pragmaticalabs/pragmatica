@@ -64,11 +64,10 @@ class TierManagementIntegrationTest {
             assertThat(diskTier.usedBytes()).isGreaterThan(0);
 
             // Verify block is now in disk tier only
-            var lcAfterDemotion = metadataStore.getLifecycle(id);
-            lcAfterDemotion.onPresent(lc -> {
-                assertThat(lc.presentIn()).contains(TierLevel.LOCAL_DISK);
-                assertThat(lc.presentIn()).doesNotContain(TierLevel.MEMORY);
-            });
+            // unwrap, not onPresent: a block without a lifecycle record must fail here, not skip the assertions
+            var lcAfterDemotion = metadataStore.getLifecycle(id).unwrap();
+            assertThat(lcAfterDemotion.presentIn()).contains(TierLevel.LOCAL_DISK);
+            assertThat(lcAfterDemotion.presentIn()).doesNotContain(TierLevel.MEMORY);
 
             // Simulate high access count to trigger promotion
             simulateHighAccessCount(id, 100);
@@ -83,19 +82,14 @@ class TierManagementIntegrationTest {
             assertThat(promoted).isGreaterThan(0);
 
             // Verify block is back in memory tier
-            var lcAfterPromotion = metadataStore.getLifecycle(id);
-            lcAfterPromotion.onPresent(lc -> {
-                assertThat(lc.presentIn()).contains(TierLevel.MEMORY);
-                assertThat(lc.presentIn()).contains(TierLevel.LOCAL_DISK);
-            });
+            var lcAfterPromotion = metadataStore.getLifecycle(id).unwrap();
+            assertThat(lcAfterPromotion.presentIn()).contains(TierLevel.MEMORY);
+            assertThat(lcAfterPromotion.presentIn()).contains(TierLevel.LOCAL_DISK);
 
             // Verify data is readable from memory tier
             memoryTier.get(id).await()
                       .onFailure(c -> fail("get failed: " + c.message()))
-                      .onSuccess(opt -> {
-                          assertThat(opt.isPresent()).isTrue();
-                          opt.onPresent(data -> assertThat(data).isEqualTo(CONTENT_A));
-                      });
+                      .onSuccess(opt -> assertThat(opt.unwrap()).isEqualTo(CONTENT_A));
         }
     }
 
