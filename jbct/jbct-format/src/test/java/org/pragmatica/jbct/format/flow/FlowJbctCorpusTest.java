@@ -32,7 +32,7 @@ class FlowJbctCorpusTest {
         assertThat(problems).as("files refused by the content guard or not idempotent").isEmpty();
     }
 
-    private static List<Path> jbctSources() throws IOException {
+    static List<Path> jbctSources() throws IOException {
         var root = Path.of("").toAbsolutePath();
 
         while (root != null && !Files.exists(root.resolve("jbct/jbct-format/pom.xml"))) {
