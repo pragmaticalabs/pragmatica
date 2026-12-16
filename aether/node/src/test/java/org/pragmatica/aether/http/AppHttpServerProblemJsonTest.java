@@ -53,7 +53,8 @@ import static org.pragmatica.lang.Unit.unit;
 /// as a [ProblemDetail] carrying the response status. Each case runs over the real Netty path with a REAL [SliceRouter]
 /// behind the local route, so a router row (route miss, validation, Cause failure, unexpected exception) and an
 /// AppHttpServer row (auth refusal) are asserted on the wire, status + content type + parsed body. The `type` member is
-/// part 2 and stays `about:blank`.
+/// derived from the Cause that caused the answer (#2791 part 2, ONE function `ProblemType.of`); a row with no cause or
+/// an untyped one stays `about:blank`.
 class AppHttpServerProblemJsonTest {
     private static final NodeId SELF_NODE = NodeId.nodeId("problem-node").unwrap();
     private static final Artifact TEST_ARTIFACT = Artifact.artifact("com.example:svc:1.0.0").unwrap();
@@ -93,12 +94,16 @@ class AppHttpServerProblemJsonTest {
     }
 
     private static void assertProblem(Answer answer, int status, String path) {
+        assertProblem(answer, status, path, "about:blank");
+    }
+
+    private static void assertProblem(Answer answer, int status, String path, String type) {
         assertThat(answer.http().statusCode()).isEqualTo(status);
         assertThat(answer.contentType()).startsWith("application/problem+json");
         var problem = answer.problem();
 
         assertThat(problem.status()).isEqualTo(status);
-        assertThat(problem.type()).as("part 2 owns `type`; part 1 leaves it as it is").isEqualTo("about:blank");
+        assertThat(problem.type()).as("type derived from the cause, about:blank when none or untyped").isEqualTo(type);
         assertThat(problem.instance().or("")).isEqualTo(path);
     }
 
@@ -144,7 +149,7 @@ class AppHttpServerProblemJsonTest {
         }
     }
 
-    /// #2791 part 2, RED at base: a typed cause out of a slice route answers a derived URN `type` on the AppHttpServer path.
+    /// #2791 part 2 (red at base, about:blank): a typed cause out of a slice route answers a derived URN `type` on the AppHttpServer path.
     @Test
     void typedCauseFailure_answersTheDerivedUrnType() throws Exception {
         var answer = answer(failing(new OrderError.NotFound("order 7")), "/local/thing");
@@ -161,7 +166,7 @@ class AppHttpServerProblemJsonTest {
         assertThat(answer.problem().type()).isEqualTo("about:blank");
     }
 
-    /// #2791 part 2, RED at base: the AppHttpServer's OWN refusal (sendProblem, a SecurityError cause that the server
+    /// #2791 part 2 (red at base, about:blank): the AppHttpServer's OWN refusal (sendProblem, a SecurityError cause that the server
     /// itself answers before any slice runs) carries the derived URN: the cause is available at the site (:1829) and today
     /// is reduced to a status and text.
     @Test
@@ -178,14 +183,16 @@ class AppHttpServerProblemJsonTest {
         }
     }
 
-    /// The AppHttpServer row: a refusal before any slice runs. Already `application/problem+json` at the base; kept as the
-    /// guard that the encoder change did not move it.
+    /// The AppHttpServer row: a refusal before any slice runs, `application/problem+json`, now typed by its SecurityError.
     @Test
     void authRefusal_is401ProblemJson() throws Exception {
         var server = server(AppHttpConfig.appHttpConfig(0, Set.of("some-valid-key")), okRoute(), SecurityPolicy.apiKeyRequired());
 
         try {
-            assertProblem(new Answer(send(server, "/local/thing", "GET", "")), 401, "/local/thing");
+            assertProblem(new Answer(send(server, "/local/thing", "GET", "")),
+                          401,
+                          "/local/thing",
+                          "urn:pragmatica:problem:security-error.missing-credentials");
         } finally {
             server.stop().await();
         }

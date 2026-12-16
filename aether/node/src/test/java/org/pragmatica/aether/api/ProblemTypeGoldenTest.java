@@ -6,7 +6,6 @@ package org.pragmatica.aether.api;
 
 import java.util.List;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.cluster.ClusterConfigError;
 import org.pragmatica.aether.http.security.SecurityError;
@@ -24,10 +23,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the HTTP runtimes answer from a sealed `*Error` hierarchy, so a rename of the prefix (the GA rename) or of a type shows
 /// as a golden diff accepted on purpose.
 ///
-/// SKELETON: the enabled test pins TODAY's value, `about:blank`, for every row (a tripwire: when the derivation lands it
-/// goes red and says to enable the golden). The real golden is `derivedTypes_matchTheGoldenTable`, `@Disabled` beside it:
-/// enable it, delete the tripwire. The expected URNs below follow the ruled shape `<prefix><root-sealed-name>.<leaf>` in
-/// kebab-case; the kebab rules and the enum-constant rule are GUESSES (see ProblemTypeNamingGoldenTest in http-types).
+/// The derivation has landed: `derivedTypes_matchTheGoldenTable` pins every row (the about:blank tripwire is deleted). The
+/// expected URNs below follow the ruled shape `<prefix><root-sealed-name>.<leaf>` in kebab-case; the kebab rules and the
+/// enum-constant rule are GUESSES (see ProblemTypeNamingGoldenTest in http-types).
 ///
 /// Coverage: this table is the seed, not the whole set. It holds the causes whose answers the runtimes build today;
 /// the fix lane completes it from the full list in the report (ClusterConfigError variants, UploadIngestError variants,
@@ -69,19 +67,7 @@ class ProblemTypeGoldenTest {
         return List.of(Causes.cause("plain"), Causes.fromThrowable(new IllegalStateException("boom")));
     }
 
-    /// TRIPWIRE (enabled): today every row answers about:blank. When this goes red the derivation has landed: enable
-    /// `derivedTypes_matchTheGoldenTable`, delete this test.
-    @Test
-    void todaysTypes_areAllAboutBlank_tripwire() {
-        for (var row : table()) {
-            assertThat(ProblemDetail.fromCause(row.cause(), "/x", "req").type())
-                .as("%s: derivation landed? enable the golden", row.cause().getClass().getName())
-                .isEqualTo("about:blank");
-        }
-    }
-
-    /// The real golden. Disabled until the one derivation function exists (#2791 part 2).
-    @Disabled("#2791 part 2: enable when ProblemDetail derives `type`; delete the tripwire beside it")
+    /// The golden: what the one derivation function answers for every row (#2791 part 2).
     @Test
     void derivedTypes_matchTheGoldenTable() {
         for (var row : table()) {
@@ -91,7 +77,7 @@ class ProblemTypeGoldenTest {
         }
     }
 
-    /// Green today and after: untyped and unexpected causes stay about:blank (ruling condition 3).
+    /// Untyped and unexpected causes stay about:blank (ruling condition 3).
     @Test
     void untypedCauses_stayAboutBlank() {
         for (var cause : untyped()) {

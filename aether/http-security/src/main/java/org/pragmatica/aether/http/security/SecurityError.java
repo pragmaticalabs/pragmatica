@@ -52,6 +52,9 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
     /// the configured scheme.
     SecurityError MISSING_BEARER_TOKEN = new MissingCredentials("JWT token is missing");
     SecurityError MALFORMED_TOKEN = new InvalidCredentials("Malformed JWT token");
+    /// The one cause a refused token is answered as when the client text must not say which check failed (signature,
+    /// issuer, audience, key, not-yet-valid): the 401 `type` is derived from it, so the type hides the check as the text does.
+    SecurityError INVALID_TOKEN = new InvalidCredentials("Invalid token");
 
     record MissingCredentials(String message) implements SecurityError {
         @Override
