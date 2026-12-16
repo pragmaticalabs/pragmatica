@@ -762,18 +762,24 @@ public interface SliceStore {
             return Promise.unitPromise();
         }
 
+        /// The entry is already out of the map, so nothing else will ever retry: the three steps run in order whatever
+        /// the earlier ones did (release the config watches, stop, then unregister and close the class loader), and the
+        /// first failure among the first two is what the caller gets. A failed or timed-out `stop()` therefore never
+        /// leaves the slice registered or its class loader open.
         private Promise<Unit> unloadEntry(Artifact artifact, LoadedSliceEntry entry) {
             log.debug("Unloading slice {}", artifact);
 
-            return releaseConfigWatches(artifact).flatMap(_ -> stopForUnload(entry))
-                                       .map(_ -> cleanup(artifact, entry))
+            return releaseConfigWatches(artifact).fold(released -> stopThenFinish(artifact, entry, released))
                                        .onFailure(cause -> log.warn("Failed to unload slice {}: {}",
                                                                     artifact,
                                                                     cause.message()));
         }
 
-        /// Release BEFORE `stop()`: a failing or timing-out `stop()` skips `cleanup`, and a release placed there
-        /// would be skipped with it. Once this returns no delivery starts; a delivery in flight is awaited
+        private Promise<Unit> stopThenFinish(Artifact artifact, LoadedSliceEntry entry, Result<Unit> released) {
+            return stopForUnload(entry).fold(stopped -> finishUnload(artifact, entry, released.flatMap(_ -> stopped)));
+        }
+
+        /// Release BEFORE `stop()`: once this returns no delivery starts; a delivery in flight is awaited
         /// (bounded by the feed's callback timeout), so a callback never runs against a closed resource.
         private Promise<Unit> releaseConfigWatches(Artifact artifact) {
             return configFeed.map(feed -> feed.releaseAll(artifact.asString()))
@@ -788,8 +794,15 @@ public interface SliceStore {
                    : Promise.unitPromise();
         }
 
+        /// Cleanup cannot change the outcome: it is carried through, failed or not.
+        private Promise<Unit> finishUnload(Artifact artifact, LoadedSliceEntry entry, Result<Unit> outcome) {
+            cleanup(artifact, entry);
+
+            return outcome.async();
+        }
+
         private Unit cleanup(Artifact artifact, LoadedSliceEntry entry) {
-            registry.unregister(artifact);
+            unregisterQuietly(artifact);
             closeClassLoader(entry.classLoader());
             entries.remove(artifact);
             log.debug("Slice {} unloaded", artifact);
