@@ -154,7 +154,11 @@ class PackageSlicesReferenceClosureTest {
     @Test
     void createImplJarClassSet_referenceWithNoCompiledClass_failsTheBuild() throws Exception {
         var classesDir = tempDir.resolve("classes");
-        // "org/example/app/shared/Ghost" has no class file in the output and on no classpath jar
+        // "org/example/app/shared/Ghost" has no class file in the output and on no classpath jar. The
+        // shared package is otherwise compiled into the module (Money, referenced by nobody), so the
+        // module output spans the app root and Ghost is a project-root name: with only the slice
+        // package compiled, the root is the slice package and Ghost would lie outside the gate's scope.
+        writeClass(classesDir, SHARED_DIR + "/Money.class");
         writeClass(classesDir, SLICE_DIR + "/BuyTicket.class", SHARED_DIR + "/Ghost", "java/lang/String");
         writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
         writeClass(classesDir, SLICE_DIR + "/BuyRequest.class");
