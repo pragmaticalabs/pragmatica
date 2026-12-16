@@ -203,8 +203,8 @@ final class NodeLayerModel {
         timeouts.security|{websocket_auth,dns_query,cert_renewal_retry}|REMOVED|NONE|no node component reads it
         timeouts.repository|{http_timeout,locate_timeout}|REMOVED|NONE|no node component reads it
         timeouts.scaling|{evaluation_interval,warmup_period,slice_cooldown,community_cooldown}|REMOVED|NONE|no node component reads it
-        # GUESS: note text. SharedTierConfig.SECRET_KEYS: secrets never live in the TOML.
-        storage.*.shared|{access_key,access_key_id,aws_access_key_id,secret,secret_key,secret_access_key,aws_secret_access_key,session_token,aws_session_token,password,token}|REMOVED|NONE|secrets never live in the TOML; use credentials = env, file:<path> or instance
+        # GUESS: note text. SharedTierConfig.SECRET_KEYS: inline secrets are rejected; the note names the credential sources SharedTierConfig names.
+        storage.*.shared|{access_key,access_key_id,aws_access_key_id,secret,secret_key,secret_access_key,aws_secret_access_key,session_token,aws_session_token,password,token}|REMOVED|NONE|inline secrets are rejected; set credentials to 'env', 'file:<path>' or 'instance'
         # --- belongs in another place (facts-tl66-a batch 6; [timeouts.worker] twins are dead, so heartbeat_* and metrics_aggregation carry no key row) ---
         worker|cluster_port|BELONGS_IN|NONE|[cluster.ports] cluster
         worker|zone|BELONGS_IN|NONE|the AETHER_ZONE environment variable

@@ -303,7 +303,7 @@ public sealed interface NodeLayer {
                                         "slice_cooldown",
                                         "community_cooldown"),
                                 removed("storage.*.shared",
-                                        "secrets never live in the TOML; use credentials = env, file:<path> or instance",
+                                        "inline secrets are rejected; set credentials to 'env', 'file:<path>' or 'instance'",
                                         "access_key",
                                         "access_key_id",
                                         "aws_access_key_id",

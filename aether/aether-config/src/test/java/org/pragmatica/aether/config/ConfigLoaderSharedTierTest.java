@@ -173,19 +173,26 @@ class ConfigLoaderSharedTierTest {
     @Nested
     class Refused {
 
-        /// Mutation that reddens it: drop `refuseSecretKeys` (the key then falls to UnknownKey, a different type).
+        /// The node layer refuses the key before the shared tier is read. Mutation that reddens it: drop the REMOVED
+        /// secret rows of `storage.*.shared` in `NodeLayer` (the key then falls to an unknown-key refusal that names no
+        /// credential source).
         @Test
         void inlineSecretKey_isRejected_withoutEchoingTheValue() {
             var cause = refusal(S3_SECTION + "secret_access_key = \"wJalrXUtnFEMI/K7MDENG\"\n");
 
-            assertThat(cause).isInstanceOf(SharedTierConfigError.InlineSecretRejected.class);
-            assertThat(cause.message()).contains("secret_access_key").doesNotContain("wJalrXUtnFEMI");
+            assertThat(cause).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(cause.message()).contains("secret_access_key")
+                                       .contains("inline secrets are rejected")
+                                       .contains("credentials to 'env', 'file:<path>' or 'instance'")
+                                       .doesNotContain("wJalrXUtnFEMI");
         }
 
         @Test
         void inlineSecretKey_isRejected_evenForKindDht() {
-            assertThat(refusal("[storage.content.shared]\naccess_key_id = \"AKIA123\"\n"))
-                .isInstanceOf(SharedTierConfigError.InlineSecretRejected.class);
+            var cause = refusal("[storage.content.shared]\naccess_key_id = \"AKIA123\"\n");
+
+            assertThat(cause).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(cause.message()).contains("access_key_id").contains("inline secrets are rejected").doesNotContain("AKIA123");
         }
 
         @Test
@@ -227,7 +234,11 @@ class ConfigLoaderSharedTierTest {
 
         @Test
         void unknownKey_isRefused() {
-            assertThat(refusal(S3_SECTION + "multipart = true\n")).isInstanceOf(SharedTierConfigError.UnknownKey.class);
+            var cause = refusal(S3_SECTION + "multipart = true\n");
+
+            assertThat(cause).isInstanceOf(ConfigLoader.ConfigError.InvalidConfig.class);
+            assertThat(cause.message()).contains("multipart")
+                                       .contains("valid keys: bucket, credentials, endpoint, kind, max_inflight, path_style, prefix, region, request_timeout");
         }
 
         @Test
