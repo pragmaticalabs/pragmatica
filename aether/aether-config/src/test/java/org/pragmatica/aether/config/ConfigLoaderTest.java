@@ -1480,12 +1480,14 @@ class ConfigLoaderTest {
         assertThat(ConfigLoader.loadFromString(accepted).isSuccess()).isTrue();
     }
 
-    /// The dashboard's `dashboard_broadcast` timeout was removed with the dashboard. A config file written before that still
-    /// carries it, so the load must not turn that into a refusal; the remaining `[timeouts.observability]` keys in the same
-    /// section must keep applying. Mutation: making the parser refuse unknown keys in the section turns the first block red.
+    /// The dashboard's `dashboard_broadcast` timeout was removed with the dashboard (ruling C-3922-1: a dead key is refused,
+    /// not tolerated). A config file that still carries it is refused with a message that names the section and the key and says
+    /// it was removed in rc6; the same section without that key still applies `event_loop_probe`.
+    /// Mutation: dropping the removed row (or tolerating the key) turns the first block red; refusing the whole section turns the
+    /// second red.
     @Test
-    void loadFromString_retiredDashboardBroadcastKey_isIgnoredAndTheSectionStillApplies() {
-        var toml = """
+    void loadFromString_retiredDashboardBroadcastKey_isRefusedAndTheSectionWithoutItStillApplies() {
+        var retired = """
             [cluster]
             environment = "docker"
             nodes = 3
@@ -1494,9 +1496,22 @@ class ConfigLoaderTest {
             dashboard_broadcast = "500ms"
             event_loop_probe = "50ms"
             """;
+        var current = """
+            [cluster]
+            environment = "docker"
+            nodes = 3
 
-        ConfigLoader.loadFromString(toml)
-            .onFailure(cause -> Assertions.fail("a retired key must not refuse the config: " + cause.message()))
+            [timeouts.observability]
+            event_loop_probe = "50ms"
+            """;
+
+        ConfigLoader.loadFromString(retired)
+            .onSuccess(_ -> Assertions.fail("a removed key must refuse the config"))
+            .onFailure(cause -> assertThat(cause.message()).contains("timeouts.observability")
+                                                           .contains("dashboard_broadcast")
+                                                           .contains("removed in rc6"));
+        ConfigLoader.loadFromString(current)
+            .onFailure(cause -> Assertions.fail("the section without the removed key must load: " + cause.message()))
             .onSuccess(config -> assertThat(config.timeouts().observability().eventLoopProbe().millis()).isEqualTo(50L));
     }
 }
