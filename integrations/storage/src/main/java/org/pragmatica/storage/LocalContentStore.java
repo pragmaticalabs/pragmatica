@@ -123,13 +123,11 @@ final class LocalContentStore implements ContentStore {
     public Promise<Unit> delete(ObjectId id) {
         return catalog.remove(id)
                       .flatMap(removed -> removed.fold(() -> Promise.success(unit()),
-                                                       info -> releaseObject(info.ref()
-                                                                                 .manifest())));
+                                                       info -> releaseObject(info.ref().manifest())));
     }
 
     private Promise<Unit> releaseObject(BlockId manifestId) {
-        return readBlock(manifestId).flatMap(bytes -> ContentManifest.fromBytes(bytes)
-                                                                     .async(MANIFEST_PARSE_FAILED))
+        return readBlock(manifestId).flatMap(bytes -> ContentManifest.fromBytes(bytes).async(MANIFEST_PARSE_FAILED))
                         .fold(read -> read.fold(_ -> releaseAll(List.of(manifestId)),
                                                 manifest -> releaseAll(withManifest(manifestId, manifest))));
     }
@@ -142,6 +140,7 @@ final class LocalContentStore implements ContentStore {
                                           .toList());
 
         ids.add(manifestId);
+
         return ids;
     }
 
