@@ -6,7 +6,7 @@
    "old_text": "                                                                      Option.some((AetherValue) value),",
    "new_text": "                                                                      Option.none(),",
    "expect": [
-    "SchemaStalledResetPinsTest.reset_recordUnchanged_resetToPending_dispatchedOnce"
+    "SchemaStalledResetPinsTest#reset_recordUnchanged_resetToPending_dispatchedOnce"
    ]
   },
   {
@@ -15,7 +15,7 @@
    "old_text": "        if (!namesSelf(ctx, refused.leader())) {",
    "new_text": "        if (false) {",
    "expect": [
-    "SchemaStalledResetPinsTest.reset_newerLeaderCommitsAfterTheCheck_notAcceptedUnderTheNewLeader"
+    "SchemaStalledResetPinsTest#reset_newerLeaderCommitsAfterTheCheck_notAcceptedUnderTheNewLeader"
    ]
   },
   {
@@ -24,8 +24,8 @@
    "old_text": "        if (!moved(m, draft) && draft.attempt() < limit) {",
    "new_text": "        if (draft.attempt() < limit) {",
    "expect": [
-    "SchemaStalledResetPinsTest.reset_recordMovedSinceRead_refused_notResentAndNotDispatched",
-    "SchemaStalledResetPinsTest.reset_recordMovedSinceRead_mirrorLags_refusalCorrectsTheMirror_notResent"
+    "SchemaStalledResetPinsTest#reset_recordMovedSinceRead_refused_notResentAndNotDispatched",
+    "SchemaStalledResetPinsTest#reset_recordMovedSinceRead_mirrorLags_refusalCorrectsTheMirror_notResent"
    ]
   },
   {
@@ -34,7 +34,7 @@
    "old_text": "        if (suspended || m.leader.isEmpty()) {",
    "new_text": "        if (m.leader.isEmpty()) {",
    "expect": [
-    "SchemaStalledResetPinsTest.reset_newerLeaderObservedBeforeTheFlush_nothingIsSubmitted"
+    "SchemaStalledResetPinsTest#reset_newerLeaderObservedBeforeTheFlush_nothingIsSubmitted"
    ]
   },
   {
@@ -43,7 +43,7 @@
    "old_text": "                            .map(lock -> lock.expiresAt() < ctx.nowMs())",
    "new_text": "                            .map(lock -> true)",
    "expect": [
-    "GapSchemaTest.migrating_isResetOnlyWhenItsLockExpired"
+    "GapSchemaTest#migrating_isResetOnlyWhenItsLockExpired"
    ]
   },
   {
@@ -52,7 +52,7 @@
    "old_text": "            case MIGRATING -> m;",
    "new_text": "            case MIGRATING -> dispatch(m, ctx, datasource);",
    "expect": [
-    "G2SchemaScenariosTest.lateMigratingPut_overCompleted_fsm2TakesNoLiveAction"
+    "G2SchemaScenariosTest#lateMigratingPut_overCompleted_fsm2TakesNoLiveAction"
    ]
   }
  ]
