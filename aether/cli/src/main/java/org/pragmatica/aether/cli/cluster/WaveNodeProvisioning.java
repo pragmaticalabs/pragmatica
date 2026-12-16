@@ -419,8 +419,9 @@ sealed interface WaveNodeProvisioning {
     /// that differs from the ledger's the rendered nodes boot unable to join, on paid VMs.
     private static Result<String> clusterSecret(ClusterName clusterName, Fn1<String, String> env) {
         return BootstrapStatePersistence.read(clusterName)
-                                        .mapError(cause -> new JoinInputsUnavailable(clusterName,
-                                                                                     "the bootstrap state for the cluster is unreadable and was left untouched: " + cause.message()))
+                                        .mapError(cause -> JoinInputsUnavailable.framing(clusterName,
+                                                                                         cause,
+                                                                                         text -> "the bootstrap state for the cluster is unreadable and was left untouched: " + text))
                                         .flatMap(state -> persistedOrAmbient(clusterName, state, env));
     }
 
@@ -582,10 +583,19 @@ sealed interface WaveNodeProvisioning {
 
         @Override
         public String message() {
+            return render(cause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return render(cause.clientMessage());
+        }
+
+        private String render(String failure) {
             var sb = new StringBuilder();
             var stillRunning = created.stream().filter(CreatedNode::stillRunning).count();
 
-            sb.append("apply failed part-way: ").append(cause.message()).append('\n');
+            sb.append("apply failed part-way: ").append(failure).append('\n');
             created.forEach(node -> sb.append("    - ")
                                       .append(node.describe())
                                       .append('\n'));
@@ -598,11 +608,30 @@ sealed interface WaveNodeProvisioning {
         }
     }
 
-    record JoinInputsUnavailable(ClusterName clusterName, String reason) implements Cause {
+    /// `clientReason` is the client-safe text of `reason` (#2108): a reason framed around another cause is built with
+    /// [#framing], which derives it from that cause's `clientMessage()`, never its `message()`.
+    record JoinInputsUnavailable(ClusterName clusterName, String reason, String clientReason) implements Cause {
+        public JoinInputsUnavailable(ClusterName clusterName, String reason) {
+            this(clusterName, reason, reason);
+        }
+
+        public static JoinInputsUnavailable framing(ClusterName clusterName, Cause cause, Fn1<String, String> frame) {
+            return new JoinInputsUnavailable(clusterName, frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+        }
+
         @Override
         public String message() {
+            return describe(reason);
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(clientReason);
+        }
+
+        private String describe(String why) {
             return "Refusing to provision for cluster '" + clusterName.value()
-                 + "': " + reason
+                 + "': " + why
                  + ". A node provisioned without them boots unable to join.";
         }
     }

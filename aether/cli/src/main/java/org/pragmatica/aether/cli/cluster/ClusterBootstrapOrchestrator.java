@@ -24,6 +24,7 @@ import org.pragmatica.aether.environment.ProvisionedNode;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -745,10 +746,25 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
     }
 
     sealed interface BootstrapError extends Cause {
-        record ProvisionFailed(String sourceName, String detail) implements BootstrapError {
+        /// `clientDetail` is the client-safe text of `detail` (#2108): a detail framed around another cause is built with
+        /// [#framing], which derives it from that cause's `clientMessage()`, never its `message()`.
+        record ProvisionFailed(String sourceName, String detail, String clientDetail) implements BootstrapError {
+            public ProvisionFailed(String sourceName, String detail) {
+                this(sourceName, detail, detail);
+            }
+
+            public static ProvisionFailed framing(String sourceName, Cause cause, Fn1<String, String> frame) {
+                return new ProvisionFailed(sourceName, frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+            }
+
             @Override
             public String message() {
                 return "Provisioning failed for source '" + sourceName + "': " + detail;
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Provisioning failed for source '" + sourceName + "': " + clientDetail;
             }
         }
 
@@ -826,6 +842,11 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                 return failure.message();
             }
 
+            @Override
+            public String clientMessage() {
+                return failure.clientMessage();
+            }
+
             static Cause resolve(Cause cause, VmFate fate) {
                 return cause instanceof VmSurfaceFailure surface
                        ? surface.followUp(fate)
@@ -898,7 +919,16 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         record BootstrapFailedWithOrphans(Cause originalCause, String cleanupDetail) implements BootstrapError {
             @Override
             public String message() {
-                return originalCause.message() + " — cleanup failed, resources were left behind: " + cleanupDetail;
+                return describe(originalCause.message());
+            }
+
+            @Override
+            public String clientMessage() {
+                return describe(originalCause.clientMessage());
+            }
+
+            private String describe(String original) {
+                return original + " — cleanup failed, resources were left behind: " + cleanupDetail;
             }
         }
 

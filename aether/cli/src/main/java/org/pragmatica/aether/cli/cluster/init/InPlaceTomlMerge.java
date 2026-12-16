@@ -129,7 +129,7 @@ public sealed interface InPlaceTomlMerge {
                             List.copyOf(edits));
 
         return TomlParser.parse(plan.render())
-                         .mapError(cause -> new ClusterInitError.MergeError("the merged text does not parse: " + cause.message()))
+                         .mapError(cause -> ClusterInitError.MergeError.framing(cause, text -> "the merged text does not parse: " + text))
                          .map(_ -> plan);
     }
 
