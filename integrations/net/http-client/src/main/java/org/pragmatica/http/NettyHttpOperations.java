@@ -326,13 +326,19 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
                                      HttpRequest request,
                                      BodyHandler<T> handler,
                                      Promise<HttpResult<T>> promise) {
-        Http3.newRequestStream(quicChannel, new Http3ResponseHandler<>(promise, handler, streamIdleTimeout)).addListener(future -> handleStreamCreated(future, request));
+        Http3.newRequestStream(quicChannel, new Http3ResponseHandler<>(promise, handler, streamIdleTimeout)).addListener(future -> handleStreamCreated(future,
+                                                                                                                                                       request,
+                                                                                                                                                       promise));
     }
 
     @SuppressWarnings({"JBCT-PAT-01", "unchecked"})  // Netty future callback
-    private static void handleStreamCreated(io.netty.util.concurrent.Future<?> future, HttpRequest request) {
+    private static <T> void handleStreamCreated(io.netty.util.concurrent.Future<?> future,
+                                                HttpRequest request,
+                                                Promise<HttpResult<T>> promise) {
         if (!future.isSuccess()) {
             log.error("Failed to create HTTP/3 request stream", future.cause());
+            promise.fail(HttpClientError.fromException(future.cause()));
+
             return;
         }
 
