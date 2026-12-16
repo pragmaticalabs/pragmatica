@@ -198,8 +198,17 @@ public interface PlaceOrder {
         record StockReleaseFailed(Cause paymentFailure, Cause releaseFailure) implements OrderError {
             @Override
             public String message() {
-                return "Payment failed and the reserved stock could not be released: payment failed: " + paymentFailure.message()
-                     + "; stock release ALSO failed: " + releaseFailure.message();
+                return describe(paymentFailure.message(), releaseFailure.message());
+            }
+
+            @Override
+            public String clientMessage() {
+                return describe(paymentFailure.clientMessage(), releaseFailure.clientMessage());
+            }
+
+            private static String describe(String payment, String release) {
+                return "Payment failed and the reserved stock could not be released: payment failed: " + payment
+                     + "; stock release ALSO failed: " + release;
             }
         }
 
