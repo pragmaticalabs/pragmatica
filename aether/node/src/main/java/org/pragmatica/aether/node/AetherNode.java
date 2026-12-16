@@ -2127,7 +2127,7 @@ public interface AetherNode extends ManageableNode {
             /// cannot fail (it only releases), so the deactivation behind it always runs.
             private Promise<Unit> releaseWatchesThenDeactivate() {
                 return configChangeFeed.shutdown()
-                                       .flatMap(() -> deploymentWiring.deactivateCluster(clusterDeploymentManager::deactivate));
+                                       .flatMap(() -> deploymentWiring.deactivateCluster());
             }
 
             /// #903: the shared (unattributed) resource scope is released by no slice's unload, because a
@@ -2978,9 +2978,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                deploymentWiring.source("B22.AllInstancesFailedDetector.activeInstances",
                                                                                                                        () -> ObservedSourceWiring.observedActiveInstances(kvStore,
                                                                                                                                                                           Option.option(membershipFsmRef.get()),
-                                                                                                                                                                          admissionSeam),
-                                                                                                                       () -> activeInstancesByArtifact(deploymentMap,
-                                                                                                                                                       Option.option(membershipFsmRef.get()))),
+                                                                                                                                                                          admissionSeam)),
                                                                                                isLeaderSupplier,
                                                                                                delegateRouter::route,
                                                                                                System::currentTimeMillis);
@@ -3015,7 +3013,7 @@ public interface AetherNode extends ManageableNode {
         // D1-react (KVStore dispatcher design §3.5.1 rows 25/28): registry-driven timer arms run on the scheduler's react executor.
         scheduledTaskManager.installReactExecutor(reactors.executor("ScheduledTaskRegistry"));
         var selfAddress = findSelfAddress(config);
-        // #3028 (design 4 rule 2): the last argument binds: after every delivered replay burst the legacy NDM sweeps the slices it holds without a delivered entry.
+        // The two registrars are no-ops: a FSM2 node has no legacy replay-end sweep or node stop to register (the legacy NDM itself goes with the next slice).
         var nodeDeploymentManager = NodeDeploymentManager.nodeDeploymentManagerFromSnapshot(config.self(),
                                                                                             selfAddress,
                                                                                             delegateRouter,
@@ -3034,18 +3032,16 @@ public interface AetherNode extends ManageableNode {
                                                                                                   .deployment()
                                                                                                   .transitionRetryDelay(),
                                                                                             currentGenerationEpochSupplier,
-                                                                                            deploymentWiring.replayEnd(kvStore),
-                                                                                            deploymentWiring.nodeStop());
+                                                                                            _ -> {},
+                                                                                            _ -> {});
         // #1935: a declared stream consumer that cannot be registered reaches THIS node's event log.
         nodeDeploymentManager.setOperatorWarningSink(operatorWarningSink);
         configChangeFeed.setOperatorWarningSink(operatorWarningSink);
         // B4, B10, B11 (design 8.3): B10 and B11 reach a FSM2 core's cluster FSM as `WorkerJoin` (#2762); B4 is a FSM2 worker's entry edge (F3). B12 is bound to the cluster FSM2 below.
-        var passiveClientActivation = deploymentWiring.passiveClientSwitch(() -> reconcileNodeActivation(() -> runtimeReady(clusterNode),
-                                                                                                         nodeDeploymentManager));
-        var workerAdmissionJoin = deploymentWiring.workerJoin("B10.WorkerAdmission",
-                                                              clusterDeploymentManager::onWorkerJoin);
-        var placementRedrive = deploymentWiring.placementRedrive(clusterDeploymentManager::onNodePlacementPut);
-        var drainReportTarget = deploymentWiring.drainReport(clusterDeploymentManager::onNodeDraining);
+        var passiveClientActivation = deploymentWiring.passiveClientSwitch();
+        var workerAdmissionJoin = deploymentWiring.workerJoin("B10.WorkerAdmission");
+        var placementRedrive = deploymentWiring.placementRedrive();
+        var drainReportTarget = deploymentWiring.drainReport();
         // B14 (design 4.4): under FSM2 a core's leader FSM is judged when the committed snapshot is restored; under LEGACY this adds nothing.
         clusterNode.onStateRestored(deploymentWiring.stateRestored());
         // B18, B19 (design 12 item 4b): under FSM2 the CTM's confirmed reap and the operator --force clear retire the node's directive and
@@ -3832,64 +3828,59 @@ public interface AetherNode extends ManageableNode {
                                                                                                                nodeDraining),
                                                                             nodeReportedStateHolder);
 
-        deploymentWiring.legacyBinding("B6.SelfReady", () -> nodeDeploymentManager.setSelfReadySignal(selfReadySignal));
         // Phase-3 design 4.2, 5.2, 8.3: the FSM2 engine, from this node's real collaborators. A worker gets the node half (F3, P3-D).
-        if (deploymentWiring.isFsm2()) {
-            deploymentWiring.attach(Fsm2System.fsm2System(new Fsm2System.Collaborators(config,
-                                                                                       new AetherValue.ProcessIncarnation(bootIncarnation,
-                                                                                                                          bootToken),
-                                                                                       swimConfig,
-                                                                                       membershipConfig.splitTimeout(),
-                                                                                       kvStore,
-                                                                                       () -> switchableCluster,
-                                                                                       new SliceRuntimeAdapter.Collaborators(config.self(),
-                                                                                                                             sliceStore,
-                                                                                                                             invocationHandler,
-                                                                                                                             nodeCodec,
-                                                                                                                             Option.some(httpRoutePublisher),
-                                                                                                                             Option.some(sliceInvoker),
-                                                                                                                             ConfigNotificationManager.configNotificationManager(),
-                                                                                                                             kvStore,
-                                                                                                                             () -> switchableCluster,
-                                                                                                                             System::currentTimeMillis,
-                                                                                                                             () -> operatorWarningSink),
-                                                                                       () -> sliceStore.loaded()
-                                                                                                       .stream()
-                                                                                                       .map(SliceStore.LoadedSlice::artifact)
-                                                                                                       .collect(Collectors.toSet()),
-                                                                                       selfReadySignal,
-                                                                                       new EffectTranslator.Targets(config.self(),
-                                                                                                                    delegateRouter::route,
-                                                                                                                    () -> operatorWarningSink,
-                                                                                                                    deploymentMeters,
-                                                                                                                    datasource -> schemaOrchestrator.migrateIfNeeded(datasource)),
-                                                                                       new SeamPoller.Sources(cdmCoreCountedMembersSupplier,
-                                                                                                              () -> readyView(metricsCollector.reportedStates(),
-                                                                                                                              nodeReportedStateHolder,
-                                                                                                                              config.self()),
-                                                                                                              stableCdmDrainingNodesSupplier,
-                                                                                                              () -> Option.option(membershipFsmRef.get()).map(MembershipFsm::coreMembers),
-                                                                                                              () -> Option.some(communityHealthRuntime.aliveNodes(membershipFsm.dhtRoutableMembers())),
-                                                                                                              Set::of,
-                                                                                                              () -> deploymentMemberSources(membershipFsm),
-                                                                                                              () -> coreRoleMembers(membershipFsm.memberDescriptors()),
-                                                                                                              () -> membershipFsm.memberDescriptors()
-                                                                                                                                 .keySet(),
-                                                                                                              admissionSeam::tokenOf),
-                                                                                       admissionSeam,
-                                                                                       () -> MembershipInputs.deadSet(membershipFsm.deadMembers()),
-                                                                                       deploymentWiring.guard(),
-                                                                                       FsmTimers.sharedScheduler(),
-                                                                                       configuredWorker(config))));
-        }
+        deploymentWiring.attach(Fsm2System.fsm2System(new Fsm2System.Collaborators(config,
+                                                                                   new AetherValue.ProcessIncarnation(bootIncarnation,
+                                                                                                                      bootToken),
+                                                                                   swimConfig,
+                                                                                   membershipConfig.splitTimeout(),
+                                                                                   kvStore,
+                                                                                   () -> switchableCluster,
+                                                                                   new SliceRuntimeAdapter.Collaborators(config.self(),
+                                                                                                                         sliceStore,
+                                                                                                                         invocationHandler,
+                                                                                                                         nodeCodec,
+                                                                                                                         Option.some(httpRoutePublisher),
+                                                                                                                         Option.some(sliceInvoker),
+                                                                                                                         ConfigNotificationManager.configNotificationManager(),
+                                                                                                                         kvStore,
+                                                                                                                         () -> switchableCluster,
+                                                                                                                         System::currentTimeMillis,
+                                                                                                                         () -> operatorWarningSink),
+                                                                                   () -> sliceStore.loaded()
+                                                                                                   .stream()
+                                                                                                   .map(SliceStore.LoadedSlice::artifact)
+                                                                                                   .collect(Collectors.toSet()),
+                                                                                   selfReadySignal,
+                                                                                   new EffectTranslator.Targets(config.self(),
+                                                                                                                delegateRouter::route,
+                                                                                                                () -> operatorWarningSink,
+                                                                                                                deploymentMeters,
+                                                                                                                datasource -> schemaOrchestrator.migrateIfNeeded(datasource)),
+                                                                                   new SeamPoller.Sources(cdmCoreCountedMembersSupplier,
+                                                                                                          () -> readyView(metricsCollector.reportedStates(),
+                                                                                                                          nodeReportedStateHolder,
+                                                                                                                          config.self()),
+                                                                                                          stableCdmDrainingNodesSupplier,
+                                                                                                          () -> Option.option(membershipFsmRef.get()).map(MembershipFsm::coreMembers),
+                                                                                                          () -> Option.some(communityHealthRuntime.aliveNodes(membershipFsm.dhtRoutableMembers())),
+                                                                                                          Set::of,
+                                                                                                          () -> deploymentMemberSources(membershipFsm),
+                                                                                                          () -> coreRoleMembers(membershipFsm.memberDescriptors()),
+                                                                                                          () -> membershipFsm.memberDescriptors()
+                                                                                                                             .keySet(),
+                                                                                                          admissionSeam::tokenOf),
+                                                                                   admissionSeam,
+                                                                                   () -> MembershipInputs.deadSet(membershipFsm.deadMembers()),
+                                                                                   deploymentWiring.guard(),
+                                                                                   FsmTimers.sharedScheduler(),
+                                                                                   configuredWorker(config))));
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM
         // stuck in Dormant (self-ready/subsystemsReady never fire) so the node reports SYNCING forever.
         // This tick re-dispatches QuorumEstablished only while still Dormant AND consensus is live —
         // a dropped edge self-heals within one interval; a no-op on every healthy node thereafter.
-        var activationDriver = deploymentWiring.activationDriver(() -> runtimeReady(clusterNode),
-                                                                 () -> reconcileNodeActivation(() -> runtimeReady(clusterNode),
-                                                                                               nodeDeploymentManager));
+        var activationDriver = deploymentWiring.activationDriver(() -> runtimeReady(clusterNode));
 
         periodicTasks.defer(() -> SharedScheduler.scheduleAtFixedRate(activationDriver,
                                                                       NDM_ACTIVATION_RECONCILE_INTERVAL));
@@ -4299,37 +4290,6 @@ public interface AetherNode extends ManageableNode {
                                   .onFailure(cause -> LOG.error("Committed [rollback] policy unreadable, automatic rollback OFF: {}",
                                                                 cause.message()))
                                   .or(RollbackConfig.rollbackConfig(false));
-    }
-
-    /// #1573: the ACTIVE instances of every deployed artifact version on nodes the membership FSM still counts,
-    /// as the all-instances-failed detector needs them. An instance left in KV on a node membership has declared
-    /// DEAD serves nothing and is not a host; a counted node that stopped reporting still is — and its stale
-    /// metrics make the version undecidable. An unparsable artifact or node id is skipped, never guessed.
-    private static Map<Artifact, Set<NodeId>> activeInstancesByArtifact(DeploymentMap deploymentMap,
-                                                                        Option<MembershipFsm> membershipFsm) {
-        return membershipFsm.map(fsm -> activeInstancesByArtifact(deploymentMap, fsm))
-                            .or(Map.of());
-    }
-
-    private static Map<Artifact, Set<NodeId>> activeInstancesByArtifact(DeploymentMap deploymentMap,
-                                                                        MembershipFsm membershipFsm) {
-        var result = new HashMap<Artifact, Set<NodeId>>();
-
-        deploymentMap.allDeployments()
-                     .forEach(info -> Artifact.artifact(info.artifact()).onSuccess(artifact -> result.put(artifact,
-                                                                                                          activeNodes(info,
-                                                                                                                      membershipFsm))));
-
-        return Map.copyOf(result);
-    }
-
-    private static Set<NodeId> activeNodes(DeploymentMap.SliceDeploymentInfo info, MembershipFsm membershipFsm) {
-        return info.instances()
-                   .stream()
-                   .filter(instance -> instance.state() == SliceState.ACTIVE)
-                   .map(instance -> new NodeId(instance.nodeId()))
-                   .filter(membershipFsm::isCountedMember)
-                   .collect(Collectors.toUnmodifiableSet());
     }
 
     static Set<NodeId> installedVoterIds(RabiaNode<KVCommand<AetherKey>> node) {
@@ -5158,7 +5118,7 @@ public interface AetherNode extends ManageableNode {
         dynamicConfigManager.onPresent(dcm -> kvRouterBuilder.onPut(AetherKey.ConfigKey.class, dcm::onConfigPut)
                                                              .onRemove(AetherKey.ConfigKey.class, dcm::onConfigRemove));
         // #381: push each applied config change to the registered slices' notifyConfigUpdate.
-        var configApplied = deploymentWiring.configApplied(nodeDeploymentManager::onConfigChanged);
+        var configApplied = deploymentWiring.configApplied();
 
         dynamicConfigManager.onPresent(dcm -> dcm.onApplied(DEPLOYMENT_CONFIG_LISTENER, configApplied));
         kvRouterBuilder.onPut(AetherKey.ConsumerGroupKey.class, consumerGroupRegistry::onConsumerGroupPut);
@@ -5238,14 +5198,13 @@ public interface AetherNode extends ManageableNode {
         // topology stream), so without this route assignNodeRole is unreachable for exactly the
         // nodes that need a community — they reach FSM Member and are never assigned a role.
         entries.add(MessageRouter.Entry.route(WorkerJoinDecision.class,
-                                              deploymentWiring.workerJoin("B10.cdm.WorkerJoin",
-                                                                          clusterDeploymentManager::onWorkerJoin)));
+                                              deploymentWiring.workerJoin("B10.cdm.WorkerJoin")));
         // #731: the non-core leave channel, symmetric to the join route above — a departed
         // worker's REMOVED edge never reaches MembershipDecision either, so without this route
         // handleNodeRemoval is unreachable for a dead worker and its allocation-pool slot and KV
         // footprint (SliceNodeKey/NodeArtifactKey/NodeRoutesKey) linger forever.
         entries.add(MessageRouter.Entry.route(WorkerLeaveDecision.class,
-                                              deploymentWiring.workerLeave(clusterDeploymentManager::onWorkerLeave)));
+                                              deploymentWiring.workerLeave()));
         entries.add(MessageRouter.Entry.route(WorkerLeaveDecision.class,
                                               decision -> {
                                                   var node = decision.nodeId();
