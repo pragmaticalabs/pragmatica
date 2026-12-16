@@ -20,9 +20,15 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -285,6 +291,192 @@ class LazyTest {
         void value_toString() {
             var lazy = Lazy.value("hello");
             assertEquals("Lazy(hello)", lazy.toString());
+        }
+    }
+
+    @Nested
+    class ReleasesInitializer {
+        private static final int PAYLOAD_SIZE = 1 << 16;
+
+        @Test
+        @Timeout(value = 20, unit = TimeUnit.SECONDS)
+        void get_releasesSupplierAndWhatItCaptured() throws InterruptedException {
+            var refs = new ArrayList<WeakReference<Object>>();
+            var lazy = evaluatedLazy(refs);
+
+            awaitCleared(refs);
+
+            assertTrue(allCleared(refs), "supplier capture must be unreachable after a successful get()");
+            assertEquals(PAYLOAD_SIZE, lazy.get());
+        }
+
+        @Test
+        @Timeout(value = 20, unit = TimeUnit.SECONDS)
+        void map_afterEvaluation_releasesParentSupplierAndFunction() throws InterruptedException {
+            var refs = new ArrayList<WeakReference<Object>>();
+            var child = evaluatedMap(refs);
+
+            awaitCleared(refs);
+
+            assertTrue(allCleared(refs), "parent supplier and mapping function must be unreachable through the evaluated child");
+            assertEquals(2 * PAYLOAD_SIZE, child.get());
+        }
+
+        @Test
+        @Timeout(value = 20, unit = TimeUnit.SECONDS)
+        void flatMap_afterEvaluation_releasesParentSupplierAndFunction() throws InterruptedException {
+            var refs = new ArrayList<WeakReference<Object>>();
+            var child = evaluatedFlatMap(refs);
+
+            awaitCleared(refs);
+
+            assertTrue(allCleared(refs), "parent supplier and mapping function must be unreachable through the evaluated child");
+            assertEquals(2 * PAYLOAD_SIZE, child.get());
+        }
+
+        @Test
+        @Timeout(value = 20, unit = TimeUnit.SECONDS)
+        void get_afterFailure_keepsSupplierUntilRetrySucceeds() throws InterruptedException {
+            var refs = new ArrayList<WeakReference<Object>>();
+            var calls = new AtomicInteger(0);
+            var lazy = failingOnceLazy(refs, calls);
+
+            assertThrows(IllegalStateException.class, lazy::get);
+            assertFalse(lazy.isComputed());
+            System.gc();
+            assertFalse(allCleared(refs), "supplier must stay held after a failed get()");
+            assertEquals(PAYLOAD_SIZE, lazy.get());
+            assertEquals(2, calls.get());
+            assertTrue(lazy.isComputed());
+
+            awaitCleared(refs);
+
+            assertTrue(allCleared(refs), "supplier capture must be unreachable once the retry succeeded");
+            assertEquals(PAYLOAD_SIZE, lazy.get());
+            assertEquals(2, calls.get());
+        }
+
+        private static Lazy<Integer> evaluatedLazy(List<WeakReference<Object>> refs) {
+            var payload = new byte[PAYLOAD_SIZE];
+            refs.add(new WeakReference<>(payload));
+            var lazy = Lazy.lazy(() -> payload.length);
+            lazy.get();
+            return lazy;
+        }
+
+        private static Lazy<Integer> evaluatedMap(List<WeakReference<Object>> refs) {
+            var payload = new byte[PAYLOAD_SIZE];
+            var mapperCapture = new byte[PAYLOAD_SIZE];
+            refs.add(new WeakReference<>(payload));
+            refs.add(new WeakReference<>(mapperCapture));
+            var child = Lazy.lazy(() -> payload.length).map(n -> n + mapperCapture.length);
+            child.get();
+            return child;
+        }
+
+        private static Lazy<Integer> evaluatedFlatMap(List<WeakReference<Object>> refs) {
+            var payload = new byte[PAYLOAD_SIZE];
+            var mapperCapture = new byte[PAYLOAD_SIZE];
+            refs.add(new WeakReference<>(payload));
+            refs.add(new WeakReference<>(mapperCapture));
+            var child = Lazy.lazy(() -> payload.length).flatMap(n -> Lazy.value(n + mapperCapture.length));
+            child.get();
+            return child;
+        }
+
+        private static Lazy<Integer> failingOnceLazy(List<WeakReference<Object>> refs, AtomicInteger calls) {
+            var payload = new byte[PAYLOAD_SIZE];
+            refs.add(new WeakReference<>(payload));
+            return Lazy.lazy(() -> failOnFirstCall(calls, payload));
+        }
+
+        private static int failOnFirstCall(AtomicInteger calls, byte[] payload) {
+            if (calls.incrementAndGet() == 1) {
+                throw new IllegalStateException("first call fails");
+            }
+            return payload.length;
+        }
+
+        private static void awaitCleared(List<WeakReference<Object>> refs) throws InterruptedException {
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+
+            while (!allCleared(refs) && System.nanoTime() < deadline) {
+                System.gc();
+                Thread.onSpinWait();
+            }
+        }
+
+        private static boolean allCleared(List<WeakReference<Object>> refs) {
+            return refs.stream().noneMatch(ref -> ref.get() != null);
+        }
+    }
+
+    @Nested
+    class ConcurrentPublication {
+        private static final int THREADS = 32;
+
+        @Test
+        void get_underContention_runsSupplierOnceAndPublishesOneValue() throws Exception {
+            var calls = new AtomicInteger(0);
+            var lazy = Lazy.lazy(() -> slowValue(calls, new Object()));
+
+            var values = readConcurrently(lazy);
+
+            assertEquals(1, calls.get());
+            assertEquals(THREADS, values.size());
+            assertTrue(values.stream().allMatch(value -> value == values.getFirst()));
+        }
+
+        @Test
+        void get_underContention_nullValue_runsSupplierOnceAndPublishesNull() throws Exception {
+            var calls = new AtomicInteger(0);
+            var lazy = Lazy.<Object>lazy(() -> slowValue(calls, null));
+
+            var values = readConcurrently(lazy);
+
+            assertEquals(1, calls.get());
+            assertEquals(THREADS, values.size());
+            assertTrue(values.stream().allMatch(value -> value == null));
+            assertTrue(lazy.isComputed());
+        }
+
+        private static Object slowValue(AtomicInteger calls, Object value) {
+            calls.incrementAndGet();
+            pause();
+            return value;
+        }
+
+        // Holds the lock-owning evaluator long enough for the other readers to pile up behind it, without a sleep.
+        private static void pause() {
+            var end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(20);
+
+            while (System.nanoTime() < end) {
+                Thread.onSpinWait();
+            }
+        }
+
+        private static List<Object> readConcurrently(Lazy<Object> lazy) throws InterruptedException, ExecutionException {
+            var gate = new CountDownLatch(1);
+            var values = new ArrayList<Object>();
+
+            try (ExecutorService executor = Executors.newFixedThreadPool(THREADS)) {
+                var futures = new ArrayList<Future<Object>>();
+
+                for (int i = 0; i < THREADS; i++) {
+                    Callable<Object> reader = () -> {
+                        gate.await();
+                        return lazy.get();
+                    };
+                    futures.add(executor.submit(reader));
+                }
+
+                gate.countDown();
+
+                for (var future : futures) {
+                    values.add(future.get());
+                }
+            }
+            return values;
         }
     }
 }
