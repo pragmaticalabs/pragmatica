@@ -18,16 +18,12 @@
     <modules>
         <module>jooq</module>
         <module>jdbc</module>
-        <module>r2dbc</module>
-        <module>jooq-r2dbc</module>
         <module>postgres-async</module>
-        <module>postgres-r2dbc-adapter</module>
     </modules>
 
     <properties>
         <jooq.version>3.21.1</jooq.version>
         <hikari.version>7.0.2</hikari.version>
-        <r2dbc.version>1.0.0.RELEASE</r2dbc.version>
     </properties>
 
     <dependencyManagement>
@@ -41,11 +37,6 @@
                 <groupId>com.zaxxer</groupId>
                 <artifactId>HikariCP</artifactId>
                 <version>${hikari.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>io.r2dbc</groupId>
-                <artifactId>r2dbc-spi</artifactId>
-                <version>${r2dbc.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

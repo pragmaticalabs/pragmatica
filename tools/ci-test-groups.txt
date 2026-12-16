@@ -26,7 +26,6 @@ g2 integrations/cloud/hetzner  # 3.1 s at run 41351583462
 g2 integrations/cluster  # 57.5 s at run 41351583462
 g2 integrations/config/toml  # 1.7 s at run 41351583462
 g2 integrations/db/jooq  # 0.5 s at run 41351583462
-g2 integrations/db/postgres-r2dbc-adapter  # 11.4 s at run 41351583462
 g2 integrations/dht  # 282.2 s at run 41351583462
 g2 integrations/http-routing  # 4.5 s at run 41351583462
 g2 integrations/kafka-client  # unmeasured (new module, est. 25 s): LPT tie g2/g4 at 1152.5 s, g2 first
@@ -98,9 +97,7 @@ g4 aether/resource/scheduler-pg  # 4.0 s, new module (no run 41351583462 sample)
 g4 aether/slice-testkit  # 7.3 s at run 41351583462
 g4 integrations/cloud/aws  # 5.3 s at run 41351583462
 g4 integrations/db/jdbc  # 25.3 s at run 41351583462
-g4 integrations/db/jooq-r2dbc  # 2.9 s at run 41351583462
 g4 integrations/db/postgres-async  # 75.6 s at run 41351583462
-g4 integrations/db/r2dbc  # 1.7 s at run 41351583462
 g4 integrations/email-http  # 1.5 s at run 41351583462
 g4 integrations/net/http-types  # 0.9 s at run 41351583462
 g4 integrations/net/smtp  # 3.4 s at run 41351583462
