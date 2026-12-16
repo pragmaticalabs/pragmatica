@@ -33,10 +33,19 @@ class RuleRegistryInvariantTest {
     private static final List<String> REGISTRY = CstLinter.defaultRuleIds();
 
     private static Set<String> fixtureRuleIds() {
-        return RuleFixtures.all()
-                           .stream()
-                           .map(RuleFixtures.RuleFixture::ruleId)
-                           .collect(Collectors.toSet());
+        return fixtureRuleIdList().stream()
+                                  .collect(Collectors.toSet());
+    }
+
+    /// The ids of both fixture catalogs, per-file rules ([RuleFixtures]) and run rules ([RunRuleFixtures]).
+    private static List<String> fixtureRuleIdList() {
+        return Stream.concat(RuleFixtures.all()
+                                         .stream()
+                                         .map(RuleFixtures.RuleFixture::ruleId),
+                             RunRuleFixtures.all()
+                                            .stream()
+                                            .map(RunRuleFixtures.RunRuleFixture::ruleId))
+                     .toList();
     }
 
     /// Invariant (a): the linter must not register a rule whose severity is undefined in the
@@ -78,10 +87,7 @@ class RuleRegistryInvariantTest {
     /// One fixture per rule — no accidental duplicate rows masking a coverage gap.
     @Test
     void fixtureCatalog_hasNoDuplicateRuleIds() {
-        var ids = RuleFixtures.all()
-                              .stream()
-                              .map(RuleFixtures.RuleFixture::ruleId)
-                              .toList();
+        var ids = fixtureRuleIdList();
 
         assertEquals(ids.size(),
                      (int) ids.stream()
@@ -108,7 +114,7 @@ class RuleRegistryInvariantTest {
                                     .map(LintRule::ruleId)
                                     .collect(Collectors.toSet());
 
-        assertEquals(Set.of("JBCT-ANC-05", "JBCT-ARCH-01", "JBCT-ARCH-02", "JBCT-ARCH-03", "JBCT-MIX-01", "JBCT-NAM-06",
+        assertEquals(Set.of("JBCT-ANC-01", "JBCT-ANC-02", "JBCT-ANC-05", "JBCT-ARCH-01", "JBCT-ARCH-02", "JBCT-ARCH-03", "JBCT-MIX-01", "JBCT-NAM-06",
                             "JBCT-NAM-07", "JBCT-TREE-01", "JBCT-TREE-02"),
                      businessOnly);
     }
