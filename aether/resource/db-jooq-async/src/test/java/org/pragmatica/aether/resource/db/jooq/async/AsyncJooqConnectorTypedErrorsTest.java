@@ -16,8 +16,8 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.postgres.net.Connectible;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
-import org.pragmatica.postgres.r2dbc.PgAsyncConnectionFactory;
-import org.pragmatica.r2dbc.R2dbcOperations;
+import org.pragmatica.aether.resource.db.jooq.async.internal.postgres.PgAsyncConnectionFactory;
+import org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc.R2dbcOperations;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
