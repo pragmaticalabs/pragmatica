@@ -20,6 +20,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -57,6 +58,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.net.tcp.QuicSslContextFactory;
+import org.pragmatica.testing.PollUntil;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -303,25 +305,15 @@ class NettyHttpOperationsStreamIdleTest {
     }
 
     /// True once the counter is at least `bytes` above `before`: the client holds the body it received.
-    private static boolean awaitHeld(long before, long bytes, long millis) throws Exception {
-        var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
-
-        while (System.nanoTime() < deadline && usedHeap() - before < bytes) {
-            Thread.sleep(10);
-        }
-
-        return usedHeap() - before >= bytes;
+    private static boolean awaitHeld(long before, long bytes, long millis) {
+        return PollUntil.pollUntil(() -> usedHeap() - before, excess -> excess >= bytes, Duration.ofMillis(millis))
+                        .met();
     }
 
     /// The counter's excess over `before` once it is below [#SLACK] or `millis` have passed.
-    private static long awaitReleased(long before, long millis) throws Exception {
-        var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
-
-        while (System.nanoTime() < deadline && usedHeap() - before >= SLACK) {
-            Thread.sleep(10);
-        }
-
-        return usedHeap() - before;
+    private static long awaitReleased(long before, long millis) {
+        return PollUntil.pollUntil(() -> usedHeap() - before, excess -> excess < SLACK, Duration.ofMillis(millis))
+                        .finalValue();
     }
 
     private void startServer(Script script) throws Exception {
