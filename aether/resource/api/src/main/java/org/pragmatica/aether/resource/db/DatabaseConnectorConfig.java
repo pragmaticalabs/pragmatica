@@ -33,7 +33,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                       PoolConfig poolConfig,
                                       Map<String, String> properties,
                                       Option<String> jdbcUrl,
-                                      Option<String> r2dbcUrl,
                                       Option<String> asyncUrl,
                                       Option<String> applicationName,
                                       Option<PoolScope> poolScope) {
@@ -59,7 +58,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                    PoolConfig poolConfig,
                                    Map<String, String> properties,
                                    Option<String> jdbcUrl,
-                                   Option<String> r2dbcUrl,
                                    Option<String> asyncUrl,
                                    Option<String> applicationName) {
         this(name,
@@ -72,7 +70,6 @@ public record DatabaseConnectorConfig(Option<String> name,
              poolConfig,
              properties,
              jdbcUrl,
-             r2dbcUrl,
              asyncUrl,
              applicationName,
              none());
@@ -89,7 +86,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                    PoolConfig poolConfig,
                                    Map<String, String> properties,
                                    Option<String> jdbcUrl,
-                                   Option<String> r2dbcUrl,
                                    Option<String> asyncUrl) {
         this(name,
              type,
@@ -101,7 +97,6 @@ public record DatabaseConnectorConfig(Option<String> name,
              poolConfig,
              properties,
              jdbcUrl,
-             r2dbcUrl,
              asyncUrl,
              none());
     }
@@ -123,7 +118,6 @@ public record DatabaseConnectorConfig(Option<String> name,
              + ", poolConfig=" + poolConfig
              + ", properties=" + properties
              + ", jdbcUrl=" + sanitizeUrl(jdbcUrl)
-             + ", r2dbcUrl=" + sanitizeUrl(r2dbcUrl)
              + ", asyncUrl=" + sanitizeUrl(asyncUrl)
              + ", applicationName=" + applicationName
              + ", poolScope=" + poolScope
@@ -188,7 +182,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                                                           PoolConfig poolConfig,
                                                                           Map<String, String> properties,
                                                                           Option<String> jdbcUrl,
-                                                                          Option<String> r2dbcUrl,
                                                                           Option<String> asyncUrl) {
         return databaseConnectorConfig(name,
                                        type,
@@ -200,7 +193,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                        poolConfig,
                                        properties,
                                        jdbcUrl,
-                                       r2dbcUrl,
                                        asyncUrl,
                                        none());
     }
@@ -215,7 +207,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                                                           PoolConfig poolConfig,
                                                                           Map<String, String> properties,
                                                                           Option<String> jdbcUrl,
-                                                                          Option<String> r2dbcUrl,
                                                                           Option<String> asyncUrl,
                                                                           Option<String> applicationName) {
         return databaseConnectorConfig(name,
@@ -228,7 +219,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                        poolConfig,
                                        properties,
                                        jdbcUrl,
-                                       r2dbcUrl,
                                        asyncUrl,
                                        applicationName,
                                        none());
@@ -246,11 +236,10 @@ public record DatabaseConnectorConfig(Option<String> name,
                                                                           PoolConfig poolConfig,
                                                                           Map<String, String> properties,
                                                                           Option<String> jdbcUrl,
-                                                                          Option<String> r2dbcUrl,
                                                                           Option<String> asyncUrl,
                                                                           Option<String> applicationName,
                                                                           Option<PoolScope> poolScope) {
-        return validateConfig(type, host, database, jdbcUrl, r2dbcUrl, asyncUrl).flatMap(_ -> ensureApplicationName(applicationName))
+        return validateConfig(type, host, database, jdbcUrl, asyncUrl).flatMap(_ -> ensureApplicationName(applicationName))
                              .map(_ -> new DatabaseConnectorConfig(name,
                                                                    type,
                                                                    host,
@@ -261,7 +250,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                                                    poolConfig,
                                                                    properties,
                                                                    jdbcUrl,
-                                                                   r2dbcUrl,
                                                                    asyncUrl,
                                                                    applicationName,
                                                                    poolScope));
@@ -349,20 +337,18 @@ public record DatabaseConnectorConfig(Option<String> name,
     }
 
     /// The transports a datasource can connect through, in the documented selection priority (highest first): the
-    /// factories' `priority()` is 20 for async, 10 for r2dbc, and the default 0 for JDBC.
+    /// factories' `priority()` is 20 for async and the default 0 for JDBC.
     public enum Transport {
         ASYNC,
-        R2DBC,
         JDBC
     }
 
     /// The URL values a connector may draw from, in the order it consults them.
-    private record Urls(Option<String> first, Option<String> second, Option<String> third) {}
+    private record Urls(Option<String> first, Option<String> second) {}
 
     private Option<String> urlOf(Transport transport) {
         return switch (transport) {
             case ASYNC -> asyncUrl;
-            case R2DBC -> r2dbcUrl;
             case JDBC -> jdbcUrl;
         };
     }
@@ -371,27 +357,25 @@ public record DatabaseConnectorConfig(Option<String> name,
     /// connects is the best one on that slice's classpath, so a datasource with several URL kinds must not hand a
     /// connector another transport's values (a JDBC pool given the async URL's credentials, a MySQL pool a PostgreSQL
     /// dialect). A URL that is present but cannot supply a value, or an absent own URL, falls through to the others
-    /// in the documented priority (async, r2dbc, jdbc), then to the discrete fields, so single-URL configurations
+    /// in the documented priority (async, jdbc), then to the discrete fields, so single-URL configurations
     /// behave as before.
     private Urls urlsFor(Transport own) {
-        var ordered = new java.util.ArrayList<>(java.util.List.of(Transport.ASYNC, Transport.R2DBC, Transport.JDBC));
+        var ordered = new java.util.ArrayList<>(java.util.List.of(Transport.ASYNC, Transport.JDBC));
 
         ordered.remove(own);
         ordered.addFirst(own);
 
-        return new Urls(urlOf(ordered.get(0)), urlOf(ordered.get(1)), urlOf(ordered.get(2)));
+        return new Urls(urlOf(ordered.get(0)), urlOf(ordered.get(1)));
     }
 
-    /// The transport the documented priority would pick for THIS configuration: async if `async_url` is set, else
-    /// r2dbc if `r2dbc_url` is set, else JDBC. Used only where a datasource-level value is wanted and no connector
+    /// The transport the documented priority would pick for THIS configuration: async if `async_url` is set, else JDBC.
+    /// Used only where a datasource-level value is wanted and no connector
     /// exists yet: the no-argument `effective*()` accessors and the provisioning log line in
     /// `DatasourceConnectionProvider`. A connector never uses it; it asks for its own transport.
     public Transport preferredTransport() {
         return asyncUrl.isPresent()
                ? Transport.ASYNC
-               : r2dbcUrl.isPresent()
-                 ? Transport.R2DBC
-                 : Transport.JDBC;
+               : Transport.JDBC;
     }
 
     public DatabaseType effectiveType() {
@@ -404,24 +388,22 @@ public record DatabaseConnectorConfig(Option<String> name,
     }
 
     private Option<DatabaseType> typeFromUrls(Transport own) {
-        var ordered = new java.util.ArrayList<>(java.util.List.of(Transport.ASYNC, Transport.R2DBC, Transport.JDBC));
+        var ordered = new java.util.ArrayList<>(java.util.List.of(Transport.ASYNC, Transport.JDBC));
 
         ordered.remove(own);
         ordered.addFirst(own);
 
-        return urlType(ordered.get(0)).orElse(() -> urlType(ordered.get(1)))
-                      .orElse(() -> urlType(ordered.get(2)));
+        return urlType(ordered.get(0)).orElse(() -> urlType(ordered.get(1)));
     }
 
     private Option<DatabaseType> urlType(Transport transport) {
         return urlOf(transport).flatMap(url -> switch (transport) {
             case ASYNC -> DatabaseType.fromAsyncUrl(url);
-            case R2DBC -> DatabaseType.fromR2dbcUrl(url);
             case JDBC -> DatabaseType.fromJdbcUrl(url);
         });
     }
 
-    // #769: a URL (async_url, jdbc_url, r2dbc_url) has the highest priority and replaces
+    // #769: a URL (async_url, jdbc_url) has the highest priority and replaces
     // host/port/database — resource-reference.md. The URL-derived value wins whenever one of the URL fields parses
     // to it; discrete fields are the fallback, not the override. Which URL is consulted first is the connector's own
     // (#784), see `urlsFor`.
@@ -460,12 +442,6 @@ public record DatabaseConnectorConfig(Option<String> name,
         return jdbcUrl.or(() -> effectiveType(Transport.JDBC).buildJdbcUrl(effectiveHost(Transport.JDBC),
                                                                            effectivePort(Transport.JDBC),
                                                                            effectiveDatabase(Transport.JDBC)));
-    }
-
-    public String effectiveR2dbcUrl() {
-        return r2dbcUrl.or(() -> effectiveType(Transport.R2DBC).buildR2dbcUrl(effectiveHost(Transport.R2DBC),
-                                                                              effectivePort(Transport.R2DBC),
-                                                                              effectiveDatabase(Transport.R2DBC)));
     }
 
     public String effectiveAsyncUrl() {
@@ -529,22 +505,19 @@ public record DatabaseConnectorConfig(Option<String> name,
                                                Option<String> host,
                                                Option<String> database,
                                                Option<String> jdbcUrl,
-                                               Option<String> r2dbcUrl,
                                                Option<String> asyncUrl) {
-        return hasAnyUrl(jdbcUrl, r2dbcUrl, asyncUrl)
-               ? validateUrlBased(jdbcUrl, r2dbcUrl, asyncUrl)
+        return hasAnyUrl(jdbcUrl, asyncUrl)
+               ? validateUrlBased(jdbcUrl, asyncUrl)
                : validateComponentBased(type, host, database);
     }
 
-    private static boolean hasAnyUrl(Option<String> jdbcUrl, Option<String> r2dbcUrl, Option<String> asyncUrl) {
-        return jdbcUrl.isPresent() || r2dbcUrl.isPresent() || asyncUrl.isPresent();
+    private static boolean hasAnyUrl(Option<String> jdbcUrl, Option<String> asyncUrl) {
+        return jdbcUrl.isPresent() || asyncUrl.isPresent();
     }
 
     private static Result<Unit> validateUrlBased(Option<String> jdbcUrl,
-                                                 Option<String> r2dbcUrl,
                                                  Option<String> asyncUrl) {
         var anyValid = jdbcUrl.filter(u -> !u.isBlank())
-                              .orElse(() -> r2dbcUrl.filter(u -> !u.isBlank()))
                               .orElse(() -> asyncUrl.filter(u -> !u.isBlank()));
 
         return anyValid.toResult(cause("At least one non-blank URL is required"))
@@ -579,10 +552,9 @@ public record DatabaseConnectorConfig(Option<String> name,
     }
 
     // The URL-derived values (host, port, database, credentials) are read in TRANSPORT-SELECTION priority
-    // order: async, then r2dbc, then jdbc. That is the order the connector factories are chosen in
-    // (`AsyncSqlConnectorFactory`/`AsyncJooqConnectorFactory` priority 20, `R2dbcSqlConnectorFactory`/
-    // `R2dbcJooqConnectorFactory` 10, the JDBC factories the default 0, and `resource-reference.md`'s "Transport
-    // is selected automatically by priority"), so the values handed to the connector are the ones its own URL
+    // order: async, then jdbc. That is the order the connector factories are chosen in
+    // (`AsyncSqlConnectorFactory`/`AsyncJooqConnectorFactory` priority 20, the JDBC factories the default 0, and
+    // `resource-reference.md`'s "Transport is selected automatically by priority"), so the values handed to the connector are the ones its own URL
     // encodes. They used to be read jdbc-first, the reverse (#784): a config setting `jdbc_url` to host A and
     // `async_url` to host B selected the async transport and then gave it host A. A URL that is present but cannot
     // supply the value falls through to the next kind in the same order. `DatabaseType.fromAnyUrl` follows it too.
@@ -590,8 +562,6 @@ public record DatabaseConnectorConfig(Option<String> name,
         return urls.first()
                    .flatMap(DatabaseConnectorConfig::parseHostFromUrl)
                    .orElse(() -> urls.second()
-                                     .flatMap(DatabaseConnectorConfig::parseHostFromUrl))
-                   .orElse(() -> urls.third()
                                      .flatMap(DatabaseConnectorConfig::parseHostFromUrl));
     }
 
@@ -602,9 +572,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                    .orElse(() -> urls.second()
                                      .map(DatabaseConnectorConfig::parsePortFromUrl)
                                      .filter(p -> p > 0))
-                   .orElse(() -> urls.third()
-                                     .map(DatabaseConnectorConfig::parsePortFromUrl)
-                                     .filter(p -> p > 0))
                    .or(0);
     }
 
@@ -612,8 +579,6 @@ public record DatabaseConnectorConfig(Option<String> name,
         return urls.first()
                    .flatMap(DatabaseConnectorConfig::parseDatabaseFromUrl)
                    .orElse(() -> urls.second()
-                                     .flatMap(DatabaseConnectorConfig::parseDatabaseFromUrl))
-                   .orElse(() -> urls.third()
                                      .flatMap(DatabaseConnectorConfig::parseDatabaseFromUrl));
     }
 
@@ -621,8 +586,6 @@ public record DatabaseConnectorConfig(Option<String> name,
         return urls.first()
                    .flatMap(DatabaseConnectorConfig::parseUsernameFromUrl)
                    .orElse(() -> urls.second()
-                                     .flatMap(DatabaseConnectorConfig::parseUsernameFromUrl))
-                   .orElse(() -> urls.third()
                                      .flatMap(DatabaseConnectorConfig::parseUsernameFromUrl));
     }
 
@@ -630,8 +593,6 @@ public record DatabaseConnectorConfig(Option<String> name,
         return urls.first()
                    .flatMap(DatabaseConnectorConfig::parsePasswordFromUrl)
                    .orElse(() -> urls.second()
-                                     .flatMap(DatabaseConnectorConfig::parsePasswordFromUrl))
-                   .orElse(() -> urls.third()
                                      .flatMap(DatabaseConnectorConfig::parsePasswordFromUrl));
     }
 
@@ -646,7 +607,6 @@ public record DatabaseConnectorConfig(Option<String> name,
         private PoolConfig poolConfig = PoolConfig.DEFAULT;
         private Map<String, String> properties = Map.of();
         private Option<String> jdbcUrl = none();
-        private Option<String> r2dbcUrl = none();
         private Option<String> asyncUrl = none();
         private Option<String> applicationName = none();
         private Option<PoolScope> poolScope = none();
@@ -713,12 +673,6 @@ public record DatabaseConnectorConfig(Option<String> name,
             return this;
         }
 
-        public Builder withR2dbcUrl(String value) {
-            this.r2dbcUrl = option(value);
-
-            return this;
-        }
-
         public Builder withAsyncUrl(String value) {
             this.asyncUrl = option(value);
 
@@ -748,7 +702,6 @@ public record DatabaseConnectorConfig(Option<String> name,
                                            poolConfig,
                                            properties,
                                            jdbcUrl,
-                                           r2dbcUrl,
                                            asyncUrl,
                                            applicationName,
                                            poolScope);

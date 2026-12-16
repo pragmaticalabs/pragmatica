@@ -58,7 +58,8 @@ public interface DatasourceConnectionProvider {
     private static Result<?> loadFromConfigService(String section, Class<?> configClass) {
         return ConfigService.instance()
                             .toResult(ResourceProvisioningError.ConfigServiceNotAvailable.INSTANCE)
-                            .flatMap(svc -> svc.config(section, configClass));
+                            .flatMap(svc -> RemovedDatasourceKeys.refuseRemovedKeys(svc, section, configClass)
+                                                                 .flatMap(_ -> svc.config(section, configClass)));
     }
 }
 
@@ -162,12 +163,11 @@ class DatasourceConnectionProviderInstance implements DatasourceConnectionProvid
         var result = configLoader.apply(configSection, DatabaseConnectorConfig.class)
                                  .map(DatabaseConnectorConfig.class::cast);
 
-        result.onSuccess(config -> log.info("Loaded config for '{}': type={}, jdbcUrl={}, asyncUrl={}, r2dbcUrl={}",
+        result.onSuccess(config -> log.info("Loaded config for '{}': type={}, jdbcUrl={}, asyncUrl={}",
                                             configSection,
                                             config.type(),
                                             presence(config.jdbcUrl()),
-                                            presence(config.asyncUrl()),
-                                            presence(config.r2dbcUrl())))
+                                            presence(config.asyncUrl())))
               .onFailure(cause -> log.error("Failed to load config for section '{}': {}",
                                             configSection,
                                             cause.message()));
@@ -200,11 +200,10 @@ class DatasourceConnectionProviderInstance implements DatasourceConnectionProvid
             }
         }
 
-        log.error("No factory supports config: type={}, jdbcUrl={}, asyncUrl={}, r2dbcUrl={}",
+        log.error("No factory supports config: type={}, jdbcUrl={}, asyncUrl={}",
                   config.type(),
                   config.jdbcUrl(),
-                  config.asyncUrl(),
-                  config.r2dbcUrl());
+                  config.asyncUrl());
 
         return NO_FACTORY.promise();
     }

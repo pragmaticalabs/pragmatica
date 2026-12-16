@@ -20,6 +20,7 @@ import org.pragmatica.aether.resource.json.JsonSectionConfig;
 import org.pragmatica.config.ConfigError;
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.MisplacedPoolScope;
+import org.pragmatica.aether.resource.db.RemovedDatasourceKeys;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
@@ -205,7 +206,8 @@ public final class SpiResourceProvider implements ResourceProvider {
     static Result<?> loadFromConfigService(String section, Class<?> configClass) {
         return ConfigService.instance()
                             .toResult(ResourceProvisioningError.ConfigServiceNotAvailable.INSTANCE)
-                            .flatMap(svc -> svc.config(section, configClass));
+                            .flatMap(svc -> RemovedDatasourceKeys.refuseRemovedKeys(svc, section, configClass)
+                                                                 .flatMap(_ -> svc.config(section, configClass)));
     }
 
     public static SpiResourceProvider spiResourceProvider(Fn2<Result<?>, String, Class<?>> configLoader) {
@@ -854,6 +856,7 @@ public final class SpiResourceProvider implements ResourceProvider {
                                                          Class<?> configClass) {
         return DatabaseConnectorConfig.class.equals(configClass)
                ? MisplacedPoolScope.refuseMisplacedPoolScope(composite, section)
+                                   .flatMap(_ -> RemovedDatasourceKeys.refuseRemovedKeys(composite, section))
                : Result.unitResult();
     }
 
