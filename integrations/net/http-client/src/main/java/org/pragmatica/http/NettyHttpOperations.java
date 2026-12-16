@@ -61,6 +61,7 @@ import io.netty.handler.codec.http3.DefaultHttp3HeadersFrame;
 import io.netty.handler.codec.http3.Http3;
 import io.netty.handler.codec.http3.Http3ClientConnectionHandler;
 import io.netty.handler.codec.http3.Http3DataFrame;
+import io.netty.handler.codec.http3.Http3ErrorCode;
 import io.netty.handler.codec.http3.Http3HeadersFrame;
 import io.netty.handler.codec.http3.Http3RequestStreamInboundHandler;
 import io.netty.handler.codec.quic.QuicChannel;
@@ -621,7 +622,17 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
 
         @Contract
         private void expireIdle(ChannelHandlerContext ctx) {
+            cancelResponse(ctx);
             failRequest(ctx, timeout("no HTTP/3 response frame received within the stream idle bound", idle.duration()));
+        }
+
+        /// Tells the server to stop sending (STOP_SENDING with H3_REQUEST_CANCELLED, RFC 9114 section 4.1.1): closing the
+        /// stream channel alone puts nothing on the wire while the peer's FIN has not been received, so the server would
+        /// keep the stream open and keep sending into it. Only the idle guard needs it: the other failure paths end on a
+        /// stream the peer already finished or broke.
+        @Contract
+        private static void cancelResponse(ChannelHandlerContext ctx) {
+            ((QuicStreamChannel) ctx.channel()).shutdownInput(Http3ErrorCode.H3_REQUEST_CANCELLED.code());
         }
 
         /// Settle with the failure and close the stream.

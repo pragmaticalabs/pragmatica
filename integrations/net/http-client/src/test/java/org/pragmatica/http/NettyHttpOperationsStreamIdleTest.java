@@ -31,12 +31,12 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
-import io.netty.channel.socket.ChannelOutputShutdownEvent;
 import io.netty.channel.socket.nio.NioDatagramChannel;
 import io.netty.handler.codec.http3.DefaultHttp3DataFrame;
 import io.netty.handler.codec.http3.DefaultHttp3Headers;
@@ -53,6 +53,7 @@ import io.netty.handler.codec.quic.QuicSslContextBuilder;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
@@ -85,6 +86,8 @@ class NettyHttpOperationsStreamIdleTest {
     private static final int SMALL_BODY = 32 * 1024;
     private static final int CHUNK = 16 * 1024;
     private static final long SLACK = 128 * 1024;
+    private static final long FIN_DELAY_MS = 500;
+    private static final long PROBE_DELAY_MS = IDLE_MS + 500;
     private static final String OK = "200";
 
     /// How the server ends its answer after the last DATA frame.
@@ -93,6 +96,12 @@ class NettyHttpOperationsStreamIdleTest {
         SILENT,
         /// `FIN` (shutdownOutput) after the last frame: a complete answer.
         FIN,
+        /// `FIN` [#FIN_DELAY_MS] after the last frame: a complete answer whose body sits buffered, the stream still open,
+        /// for long enough for a poller to see it.
+        LATE_FIN,
+        /// Silent like [#SILENT], but one tiny DATA frame is written past the idle bound: the write fails if the client
+        /// stopped the stream (STOP_SENDING), and a failed write is the only way a QUIC server learns of it.
+        PROBED,
         /// 300 ms after the last frame the whole QUIC connection is closed (connection lost mid-answer).
         CLOSE_CONNECTION
     }
@@ -143,15 +152,16 @@ class NettyHttpOperationsStreamIdleTest {
                                                .isLessThan(SLACK);
     }
 
-    /// (a) The stream is closed when the guard expires: the server sees the client's stream end within the bound.
+    /// (a) The stream is closed on the wire when the guard expires (STOP_SENDING): the server's write past the bound fails,
+    /// within the bound plus margin. Closing the stream channel alone sends nothing while the server's FIN is missing.
     @Test
     void noFin_closesTheStream() throws Exception {
-        startServer(new Script(OK, -1, SMALL_BODY, CHUNK, 0, Ending.SILENT));
+        startServer(new Script(OK, -1, SMALL_BODY, CHUNK, 0, Ending.PROBED));
         client = clientWithIdle();
         send();
         assertServed();
 
-        assertThat(streamEnded.await(IDLE_MS + MARGIN_MS, TimeUnit.MILLISECONDS)).as("the server saw the client's stream end within the idle bound; no FIN ever arrives")
+        assertThat(streamEnded.await(IDLE_MS + MARGIN_MS, TimeUnit.MILLISECONDS)).as("the server's write past the idle bound failed (the client stopped the stream); no FIN ever arrives")
                                                                                  .isTrue();
     }
 
@@ -227,7 +237,7 @@ class NettyHttpOperationsStreamIdleTest {
     /// body is extracted; the buffered body must still be released.
     @Test
     void failureInCompletion_releasesTheBufferedBody() throws Exception {
-        startServer(new Script("abc", -1, BODY, CHUNK, 0, Ending.FIN));
+        startServer(new Script("abc", -1, BODY, CHUNK, 0, Ending.LATE_FIN));
         client = defaultClient();
 
         var before = usedHeap();
@@ -364,18 +374,10 @@ class NettyHttpOperationsStreamIdleTest {
         }
     }
 
-    /// Ahead of the HTTP/3 handler: records that the peer ended the stream (an output shutdown from its STOP_SENDING, an
-    /// error from its RESET_STREAM, or the channel going inactive) and passes everything on.
+    /// Ahead of the HTTP/3 handler: records that the peer ended the stream (an error from its RESET_STREAM, or the channel
+    /// going inactive) and passes everything on. A STOP_SENDING is not seen here: Netty QUIC fires no event for it, it
+    /// fails the server's next write ([ScriptedStream#probeLater]).
     private final class Watcher extends ChannelInboundHandlerAdapter {
-        @Override
-        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
-            if (evt == ChannelOutputShutdownEvent.INSTANCE) {
-                streamEnded.countDown();
-            }
-
-            super.userEventTriggered(ctx, evt);
-        }
-
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
             streamEnded.countDown();
@@ -458,7 +460,29 @@ class NettyHttpOperationsStreamIdleTest {
             switch (script.ending()) {
                 case SILENT -> {}
                 case FIN -> ((QuicStreamChannel) ctx.channel()).shutdownOutput();
+                case LATE_FIN -> finLater(ctx.channel());
+                case PROBED -> probeLater(ctx.channel());
                 case CLOSE_CONNECTION -> closeConnectionLater(ctx.channel());
+            }
+        }
+
+        private void finLater(Channel stream) {
+            stream.eventLoop().schedule(() -> ((QuicStreamChannel) stream).shutdownOutput(), FIN_DELAY_MS, TimeUnit.MILLISECONDS);
+        }
+
+        private void probeLater(Channel stream) {
+            stream.eventLoop().schedule(() -> countDownIfFailed(stream.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(new byte[1])))),
+                                        PROBE_DELAY_MS,
+                                        TimeUnit.MILLISECONDS);
+        }
+
+        private void countDownIfFailed(ChannelFuture write) {
+            write.addListener(this::countDownOnFailure);
+        }
+
+        private void countDownOnFailure(Future<?> done) {
+            if (!done.isSuccess()) {
+                streamEnded.countDown();
             }
         }
 
