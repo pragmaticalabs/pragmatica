@@ -215,9 +215,10 @@ class EmberClusterStopBoundTest {
         assertThat(cluster.exitCodeOf("sb-1")).isEqualTo(Option.some(AetherNode.EXIT_IDENTITY_REFUSED));
     }
 
-    /// #3791: killNode resolves successfully only when the node has stopped. A forced kill whose stop outlasts its 1 s bound is
-    /// a node that may still be running, so the result FAILS naming the node and the bound. The bound inside `stopRemoved` is what lets
-    /// killNode return; it no longer swallows the expiry (the old test that pinned a success here is replaced by this one).
+    /// #3791: killNode resolves successfully only when the node has stopped. A kill whose stop outlasts the bound is a node that may
+    /// still be running, so the result FAILS naming the node and the bound. The bound inside `killNode` is what lets it return; it no
+    /// longer swallows the expiry (the old test that pinned a success here is replaced by these). Forced and graceful kills get the same
+    /// node timeout: a forced kill used to get one second, which a real node's stop does not meet.
     @Test
     @Timeout(40)
     void killNode_forced_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
@@ -225,13 +226,13 @@ class EmberClusterStopBoundTest {
 
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
 
-        var outcome = cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds());
+        var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
 
         assertThat(outcome.isFailure()).as("a stop that outlasted its bound is a node that may still run, got %s", outcome).isTrue();
-        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(1).seconds().toString()));
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
     }
 
-    /// The graceful kill bounds the stop at the node timeout; same invariant, the other bound.
+    /// The graceful kill: same invariant, same bound.
     @Test
     @Timeout(40)
     void killNode_graceful_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
@@ -243,6 +244,23 @@ class EmberClusterStopBoundTest {
 
         assertThat(outcome.isFailure()).as("a stop that outlasted its bound is a node that may still run, got %s", outcome).isTrue();
         outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
+    }
+
+    /// A stop that resolves after the old one-second forced bound but inside the node timeout is a stopped node: the kill succeeds.
+    @Test
+    @Timeout(40)
+    void killNode_forced_succeeds_whenTheStopResolvesAfterOneSecondInsideTheNodeTimeout() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var stop = Promise.<Unit> promise();
+
+        adopt(cluster, "sb-1", PORT, () -> stop);
+        var kill = cluster.killNode("sb-1", false);
+
+        Promise.<Unit> promise().await(TimeSpan.timeSpan(1500).millis());
+        assertThat(kill.isResolved()).as("the stop has not resolved, so neither has the kill").isFalse();
+        stop.succeed(unit());
+
+        assertThat(kill.await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
     }
 
     /// A stop that FAILS (the sequence could not complete) is a node that did not stop (#3565), so the kill fails too.
@@ -268,10 +286,10 @@ class EmberClusterStopBoundTest {
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
         cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED);
 
-        var outcome = cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds());
+        var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
 
         assertThat(outcome.isFailure()).as("the stop another path started is still in flight, got %s", outcome).isTrue();
-        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(1).seconds().toString()));
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
     }
 
     /// S2, the other half: the kill resolves when that other stop resolves inside the bound.
@@ -304,7 +322,7 @@ class EmberClusterStopBoundTest {
         Thread.ofVirtual().start(() -> cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED));
         assertThat(entered.await(5, TimeUnit.SECONDS)).as("the prologue started").isTrue();
 
-        var outcome = cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds());
+        var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
 
         release.countDown();
         assertThat(outcome.isFailure()).as("the stop is still running its prologue, got %s", outcome).isTrue();
