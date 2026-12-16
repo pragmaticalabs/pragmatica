@@ -38,7 +38,7 @@ import org.pragmatica.lang.Functions.Fn2;
 sealed interface BootstrapCleanup {
     record unused() implements BootstrapCleanup {}
 
-    /// Handle credential alias for the cloud API token (see `BootstrapPhaseProvision.CREDENTIAL_FIELD_KEYS`).
+    /// Handle credential alias for the cloud API token (see `BootstrapPhaseProvision.CREDENTIAL_FIELD_KEY`).
     String API_TOKEN_KEY = "api_token";
     /// Provider identity for Hetzner cloud (matches `SourceCleanupHandle.provider()` and `CreatedResource.provider()`).
     String HETZNER_PROVIDER = "hetzner";
