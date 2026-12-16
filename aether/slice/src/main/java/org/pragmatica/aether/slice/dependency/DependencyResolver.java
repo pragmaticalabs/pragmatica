@@ -223,7 +223,8 @@ public interface DependencyResolver {
                                                                                    registry,
                                                                                    sharedLibraryLoader,
                                                                                    loadingContext))
-                         .onSuccess(_ -> log.info("Resolved artifact {} with context", artifact.asString()))
+                         .onSuccess(_ -> log.info("Resolved artifact {} with context",
+                                                  artifact.asString()))
                          .onFailure(cause -> log.error("Failed to resolve artifact {}: {}",
                                                        artifact.asString(),
                                                        cause.message()));
@@ -340,7 +341,8 @@ public interface DependencyResolver {
                                                                  SliceLoadingContext loadingContext) {
         log.info("Creating and registering slice {} with context", artifact.asString());
 
-        return SliceFactory.createSlice(sliceClass, loadingContext).onFailure(_ -> loadingContext.releaseConfigWatches())
+        return SliceFactory.createSlice(sliceClass, loadingContext)
+                           .onFailure(_ -> loadingContext.releaseConfigWatches())
                            .flatMap(slice -> registerSlice(artifact, slice, registry))
                            .flatMap(slice -> resolvedSlice(artifact, slice, loadingContext));
     }
@@ -386,6 +388,7 @@ public interface DependencyResolver {
                                   return sharedResult;
                               });
     }
+
     private static Result<Artifact> toArtifact(ArtifactDependency dependency) {
         var versionStr = extractVersion(dependency.versionPattern()).withQualifier();
 

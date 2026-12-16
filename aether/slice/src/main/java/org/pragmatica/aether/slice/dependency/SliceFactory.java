@@ -35,8 +35,7 @@ import static org.pragmatica.lang.utils.Causes.cause;
 public interface SliceFactory {
     Logger log = LoggerFactory.getLogger(SliceFactory.class);
 
-    static Promise<Slice> createSlice(Class<?> sliceClass,
-                                      SliceCreationContext creationContext) {
+    static Promise<Slice> createSlice(Class<?> sliceClass, SliceCreationContext creationContext) {
         log.debug("Creating slice from class {}", sliceClass.getName());
         Result<Method> factoryMethodResult;
 
@@ -52,11 +51,12 @@ public interface SliceFactory {
                                                                               sliceClass.getName(),
                                                                               cause.message()))
                                                 .flatMap(method -> {
-                                                             log.debug("Verifying parameters for method {}", method.getName());
+                                                             log.debug("Verifying parameters for method {}",
+                                                                       method.getName());
 
                                                              return verifyParameters(method).onFailure(cause -> log.error("Failed to verify parameters for {}: {}",
-                                                                                                                                                     method.getName(),
-                                                                                                                                                     cause.message()));
+                                                                                                                          method.getName(),
+                                                                                                                          cause.message()));
                                                          });
 
         return verifiedResult.async()
@@ -132,8 +132,7 @@ public interface SliceFactory {
 
     // JBCT-RET-08: reflective static invoke — null receiver is the JDK Method.invoke contract
     @SuppressWarnings({"unchecked", "JBCT-RET-03", "JBCT-RET-08"})
-    private static Promise<Slice> invokeFactory(Method method,
-                                                SliceCreationContext creationContext) {
+    private static Promise<Slice> invokeFactory(Method method, SliceCreationContext creationContext) {
         log.debug("Invoking factory method {}", method.getName());
 
         return Promise.lift(Causes::fromThrowable,
