@@ -322,8 +322,8 @@ public interface SliceStore {
         /// A load can fail AFTER the slice was created, subscribed and registered (its codec cannot be bound, say): no
         /// entry is ever created, so no unload will ever come for it. Take back what THIS load did - unregister the
         /// slice, release its subscriptions and release the resources it provisioned, together; releasing a slice that
-        /// stays registered is wrong, and so is unregistering one it did not register (an earlier load, as a dependency,
-        /// owns that instance).
+        /// stays registered is wrong, and so is unregistering one it did not register (an unload of the same artifact still
+        /// in flight owns that instance).
         ///
         /// #2975: the resources are released through the same facade call a slice's generated `stop()` makes, under the
         /// slice's scope (`artifact.asString()`). Without it every failed load leaked what it had provisioned before the
