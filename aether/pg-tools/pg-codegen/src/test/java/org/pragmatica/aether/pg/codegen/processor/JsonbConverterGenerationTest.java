@@ -142,6 +142,28 @@ class JsonbConverterGenerationTest {
         assertThat(result.diagnostics()).contains("@Jsonb type 'test.Message'").contains("component upload").contains("component attachment");
     }
 
+    /// A generic record is not a document type: the codec generator refuses it, and the build fails naming the record
+    /// and the reason, as for any other type it cannot encode, instead of emitting a converter with a free type variable.
+    @Test
+    void genericRecord_failsTheBuild_namingTheRecordAndTheReason() throws Exception {
+        var source = """
+            package test;
+
+            import java.util.List;
+
+            import org.pragmatica.aether.pg.codegen.annotation.Jsonb;
+
+            @Jsonb
+            record Page<T>(List<T> items) { static <T> Page<T> page(List<T> items) { return new Page<>(items); } }
+            """;
+
+        var result = TestCompilationHelper.compileWithProcessor(source, "test/Page.java", tempDir);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.diagnostics()).contains("@Jsonb type 'test.Page'").contains("generic record");
+        assertThat(result.generatedSource("test.PageJsonbConverter")).as("no converter for a refused type").isNull();
+    }
+
     /// `profile @> :probe` is an operand the schema cannot pair with a column: it needs a marker, and the type carries it.
     @Test
     void markedType_isADocumentAsAParam_withoutAUseSiteMarker() throws Exception {
