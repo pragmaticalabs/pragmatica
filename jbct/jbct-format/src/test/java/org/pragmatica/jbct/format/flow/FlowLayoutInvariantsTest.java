@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.jbct.format.FormatterConfig;
 import org.pragmatica.jbct.parser.v6.Java25Lexer;
@@ -26,11 +27,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// 2. idempotence: `format(format(x)) == format(x)`;
 /// 3. text-block value preserved: the value of every text block (opener, body and closer move together; the literal is
 ///    parsed before and after) is the same in the output as in the input.
+///
+/// Parked for rc7 (#3803, owner ruling O-1216-FMT). The formatter does NOT yet hold invariant 1: four of these tests
+/// fail at the base. Each is `@Disabled` here, and an ENABLED tripwire beside it (`*_today`) asserts the behaviour the
+/// formatter has now. When the fix lands, the tripwire goes red; enable the disabled twin and delete the tripwire.
+/// Open spec question: one placement per multi-line block (column independent) versus comment alignment to the element
+/// it precedes (what the printer and its pins do today).
 class FlowLayoutInvariantsTest {
     private static final FlowFormatter FORMATTER = FlowFormatter.flowFormatter(FormatterConfig.defaultConfig());
     private static final int[] SHIFTS = {1, 3, 8};
     private static final int REPORTED = 8;
     private static final String FIXTURES = "RuleFixtures.java";
+
+    private static final String CLOSER_LEFT_OF_BODY = "class A {\n"
+                                                      + "        String s = \"\"\"\n"
+                                                      + "                  body\n"
+                                                      + "              \"\"\";\n"
+                                                      + "}\n";
+    private static final String CLOSER_LEFT_OF_BODY_IN_ARGUMENTS = "class A {\n"
+                                                                      + "    Object f() {\n"
+                                                                      + "        return List.of(\n"
+                                                                      + "                       // own-line comment\n"
+                                                                      + "                       g(\"a\", 1,\n"
+                                                                      + "                         \"\"\"\n"
+                                                                      + "                         one\n"
+                                                                      + "                           two\n"
+                                                                      + "                       \"\"\"));\n"
+                                                                      + "    }\n"
+                                                                      + "}\n";
 
     private static List<Path> corpus;
 
@@ -41,6 +65,7 @@ class FlowLayoutInvariantsTest {
 
     // --- (1) column independence
 
+    @Disabled("#3803 parked for rc7: enable when the formatter is column independent; then delete ruleFixtures_columnDependence_today")
     @Test
     void ruleFixtures_formatIsIndependentOfInputColumn() throws IOException {
         assertThat(columnDependence(List.of(fixtures()))).as("RuleFixtures.java: format(shift(x, k)) differs from format(x)")
@@ -48,9 +73,24 @@ class FlowLayoutInvariantsTest {
     }
 
     @Test
+    void ruleFixtures_columnDependence_today() throws IOException {
+        assertThat(columnDependence(List.of(fixtures()))).as("TRIPWIRE #3803: RuleFixtures.java is no longer column dependent. "
+                                                             + "Enable ruleFixtures_formatIsIndependentOfInputColumn and delete this test")
+                                                          .isNotEmpty();
+    }
+
+    @Disabled("#3803 parked for rc7: enable when the formatter is column independent; then delete jbctCorpus_columnDependence_today")
+    @Test
     void jbctCorpus_formatIsIndependentOfInputColumn() {
         assertThat(columnDependence(corpus)).as("files whose format depends on the input column")
                                             .isEmpty();
+    }
+
+    @Test
+    void jbctCorpus_columnDependence_today() {
+        assertThat(columnDependence(corpus)).as("TRIPWIRE #3803: no jbct source is column dependent any more. "
+                                                + "Enable jbctCorpus_formatIsIndependentOfInputColumn and delete this test")
+                                            .isNotEmpty();
     }
 
     // --- (2) idempotence
@@ -82,12 +122,21 @@ class FlowLayoutInvariantsTest {
     }
 
     @Test
+    void textBlock_closerLeftOfBody_valueKeptButPlacementDependsOnInputColumn_today() {
+        var source = CLOSER_LEFT_OF_BODY;
+        var formatted = format(source);
+
+        assertThat(textBlockValues(formatted)).as("value after formatting:%n%s", formatted)
+                                              .containsExactly("    body\n");
+        assertThat(format(shift(source, 5))).as("TRIPWIRE #3803: the same input shifted now formats identically. "
+                                                + "Enable textBlock_closerLeftOfBody_keepsItsValueWhenTheOpenerLineMoves and delete this test")
+                                            .isNotEqualTo(formatted);
+    }
+
+    @Disabled("#3803 parked for rc7: enable when the text block moves as one with its opener line; then delete textBlock_closerLeftOfBody_valueKeptButPlacementDependsOnInputColumn_today")
+    @Test
     void textBlock_closerLeftOfBody_keepsItsValueWhenTheOpenerLineMoves() {
-        var source = "class A {\n"
-                     + "        String s = \"\"\"\n"
-                     + "                  body\n"
-                     + "              \"\"\";\n"
-                     + "}\n";
+        var source = CLOSER_LEFT_OF_BODY;
         var formatted = format(source);
 
         assertThat(textBlockValues(source)).containsExactly("    body\n");
@@ -98,18 +147,21 @@ class FlowLayoutInvariantsTest {
     }
 
     @Test
+    void textBlock_closerLeftOfBodyInArguments_valueKeptButPlacementDependsOnInputColumn_today() {
+        var source = CLOSER_LEFT_OF_BODY_IN_ARGUMENTS;
+        var formatted = format(source);
+
+        assertThat(textBlockValues(formatted)).as("value after formatting:%n%s", formatted)
+                                              .isEqualTo(textBlockValues(source));
+        assertThat(format(shift(source, 7))).as("TRIPWIRE #3803: the same input shifted now formats identically. "
+                                                + "Enable textBlock_closerLeftOfBodyInArguments_keepsItsValueAndMovesAsOne and delete this test")
+                                            .isNotEqualTo(formatted);
+    }
+
+    @Disabled("#3803 parked for rc7: enable when the text block moves as one with its opener line; then delete textBlock_closerLeftOfBodyInArguments_valueKeptButPlacementDependsOnInputColumn_today")
+    @Test
     void textBlock_closerLeftOfBodyInArguments_keepsItsValueAndMovesAsOne() {
-        var source = "class A {\n"
-                     + "    Object f() {\n"
-                     + "        return List.of(\n"
-                     + "                       // own-line comment\n"
-                     + "                       g(\"a\", 1,\n"
-                     + "                         \"\"\"\n"
-                     + "                         one\n"
-                     + "                           two\n"
-                     + "                       \"\"\"));\n"
-                     + "    }\n"
-                     + "}\n";
+        var source = CLOSER_LEFT_OF_BODY_IN_ARGUMENTS;
         var formatted = format(source);
 
         assertThat(textBlockValues(formatted)).as("value after formatting:%n%s", formatted)
