@@ -33,6 +33,10 @@ class JarTagDerivationTest {
         fixtures.put("1.0.0-alpha.4", "v1.0.0-alpha.4");
         fixtures.put("1.0.0-rc5-candidate", "v1.0.0-rc5-candidate");
         fixtures.put("1.0.0-candidate", "v1.0.0-candidate");
+        fixtures.put("1.0.0-SNAPSHOT", "v1.0.0-SNAPSHOT");
+        fixtures.put("1.0.0-rc5-jdk25", "v1.0.0-rc5-jdk25");
+        fixtures.put("1.0.0+build.7", "v1.0.0+build.7");
+        fixtures.put("", "vunknown");
         return fixtures;
     }
 
@@ -47,6 +51,11 @@ class JarTagDerivationTest {
     void deriveJarTag_pinsReleaseRcAndCandidateCases() {
         FIXTURES.forEach((version, tag) -> assertThat(NodeUserDataRenderer.deriveJarTag(version)).as("version %s", version)
                                                                                                   .isEqualTo(tag));
+    }
+
+    @Test
+    void deriveJarTag_blankVersion_isTheUnknownTag() {
+        assertThat(NodeUserDataRenderer.deriveJarTag("   ")).as("whitespace-only version").isEqualTo("vunknown");
     }
 
     @Test

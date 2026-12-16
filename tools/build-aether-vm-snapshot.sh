@@ -250,7 +250,7 @@ fi
 # v<version>-candidate (a candidate, whose version string already ends in -candidate): never append a suffix.
 # JarTagDerivationTest runs this function and NodeUserDataRenderer.deriveJarTag over one fixture list.
 derive_jar_tag() {
-    printf 'v%s\n' "$1"
+    printf 'v%s\n' "${1:-unknown}"
 }
 
 resolve_jar_url() {
