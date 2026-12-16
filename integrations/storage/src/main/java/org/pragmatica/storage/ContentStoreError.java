@@ -87,6 +87,18 @@ public sealed interface ContentStoreError extends Cause {
         }
     }
 
+    /// A manifest names a chunk by `text`, which is not a block id: the manifest is corrupt (see [ReadFailure]).
+    record ChunkIdUnparseable(String text) implements ContentStoreError {
+        static ChunkIdUnparseable chunkIdUnparseable(String text) {
+            return new ChunkIdUnparseable(text);
+        }
+
+        @Override
+        public String message() {
+            return "Manifest names a chunk by '" + text + "', which is not a block id";
+        }
+    }
+
     record ObjectNotFound(String id) implements ContentStoreError {
         static ObjectNotFound objectNotFound(String id) {
             return new ObjectNotFound(id);

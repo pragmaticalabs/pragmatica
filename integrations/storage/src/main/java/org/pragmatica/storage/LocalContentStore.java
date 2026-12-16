@@ -4,12 +4,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.storage.ContentStoreError.General.CONTENT_NOT_FOUND;
@@ -23,6 +26,7 @@ import static org.pragmatica.storage.ContentStoreError.General.MANIFEST_PARSE_FA
 /// took; the entry and the name binding hold the credit of the ref that names them. The chunks' and the manifest's
 /// credits are released with the object, so two objects with identical content share blocks and each frees only its own.
 final class LocalContentStore implements ContentStore {
+    private static final Logger log = LoggerFactory.getLogger(LocalContentStore.class);
     private static final int MAX_PAGE = 1000;
 
     private final StorageInstance storage;
@@ -114,39 +118,80 @@ final class LocalContentStore implements ContentStore {
 
     // --- Delete ---
     /// Releases, never deletes: the object is removed from the catalog (its entry and name give back their own credits),
-    /// then the credits the object's chunks and manifest took at write time are released. An object can always be removed:
-    /// the catalog removal comes first and consults no record it cannot read, and the manifest is read only afterwards, to
-    /// find the chunk credits. A manifest that cannot be read releases its own credit only; the chunks it credited stay
-    /// credited, because nothing else records which they are. The catalog reports a removed object exactly once
-    /// ([Catalog#remove]), so two deletes of one object release its blocks once.
+    /// then the credits the object's chunks and manifest took at write time are released. Everything that can fail to be read
+    /// is read before anything changes: the manifest here, the entry and the name bindings in [Catalog#remove]. A read that
+    /// fails for any reason but corruption (see [ReadFailure]) fails the delete untouched, so the retry finds the object whole
+    /// and releases every credit once. Corruption is what delete removes rather than consults: an entry that is corrupt is
+    /// dropped and releases nothing (nothing else records which blocks it named), and a manifest that is corrupt releases its
+    /// own credit only, the chunks it credited staying credited; both are logged. The catalog reports a removed object
+    /// exactly once ([Catalog#remove]), so two deletes of one object release its blocks once.
     @Override
     public Promise<Unit> delete(ObjectId id) {
+        return creditsOf(id).flatMap(credits -> removeAndRelease(id, credits));
+    }
+
+    /// The blocks whose credits the object holds, read before the object is touched: its manifest and chunks, or its manifest
+    /// alone when the manifest is corrupt. None when there is nothing to read them from: no such object, or a corrupt entry
+    /// (the catalog drops it, and nothing records what it named).
+    private Promise<Option<List<BlockId>>> creditsOf(ObjectId id) {
+        return ReadFailure.whenCorrupt(catalog.manifestOf(id),
+                                       _ -> Promise.success(Option.<BlockId> none()))
+                          .flatMap(manifest -> manifest.fold(() -> Promise.success(Option.<List<BlockId>> none()),
+                                                             manifestId -> creditsOfManifest(id, manifestId)));
+    }
+
+    private Promise<Option<List<BlockId>>> creditsOfManifest(ObjectId id, BlockId manifestId) {
+        return ReadFailure.whenCorrupt(readManifest(manifestId).flatMap(manifest -> chunkIds(manifest).async())
+                                                   .map(chunks -> withManifest(manifestId, chunks)),
+                                       cause -> unreadableManifest(id, manifestId, cause))
+                          .map(Option::some);
+    }
+
+    private Promise<ContentManifest> readManifest(BlockId manifestId) {
+        return readBlock(manifestId).flatMap(bytes -> ContentManifest.fromBytes(bytes).async(MANIFEST_PARSE_FAILED));
+    }
+
+    private Promise<List<BlockId>> unreadableManifest(ObjectId id, BlockId manifestId, Cause cause) {
+        return Promise.success(List.of(manifestId)).withSuccess(_ -> log.warn("Namespace '{}': the manifest {} of object {} cannot be read ({}); deleting the object "
+                                                                             + "releases the manifest's own credit only. The credits of its chunks (their ids are "
+                                                                             + "known only to the manifest) stay held",
+                                                                              namespace.value(),
+                                                                              manifestId.hexString(),
+                                                                              id.asString(),
+                                                                              cause.message()));
+    }
+
+    /// The catalog's removal is the commit point; the credits are released only for the caller it reports the object to. Credits
+    /// that could not be read beforehand (a corrupt entry that read whole the second time) fall back to the manifest's own.
+    private Promise<Unit> removeAndRelease(ObjectId id, Option<List<BlockId>> credits) {
         return catalog.remove(id)
                       .flatMap(removed -> removed.fold(() -> Promise.success(unit()),
-                                                       info -> releaseObject(info.ref().manifest())));
+                                                       info -> releaseAll(credits.or(List.of(info.ref().manifest())))));
     }
 
-    private Promise<Unit> releaseObject(BlockId manifestId) {
-        return readBlock(manifestId).flatMap(bytes -> ContentManifest.fromBytes(bytes).async(MANIFEST_PARSE_FAILED))
-                        .fold(read -> read.fold(_ -> releaseAll(List.of(manifestId)),
-                                                manifest -> releaseAll(withManifest(manifestId, manifest))));
+    /// The credits of a manifest: its chunks and itself. A chunk id that is not a block id fails the manifest as corrupt
+    /// ([ContentStoreError.ChunkIdUnparseable]), never skipped: a skipped id would stay credited without a word. The first
+    /// such id is the cause, unchanged: [Result#allOf] would wrap it in a composite that [ReadFailure] does not recognise.
+    static Result<List<BlockId>> chunkIds(ContentManifest manifest) {
+        var parsed = manifest.chunkBlockIds().stream().map(LocalContentStore::chunkId).toList();
+
+        return parsed.stream()
+                     .filter(Result::isFailure)
+                     .findFirst()
+                     .map(failed -> failed.<List<BlockId>> map(_ -> List.of()))
+                     .orElseGet(() -> Result.allOf(parsed));
     }
 
-    private static List<BlockId> withManifest(BlockId manifestId, ContentManifest manifest) {
-        var ids = new ArrayList<>(chunkIds(manifest).fold(_ -> List.<BlockId> of(), chunks -> chunks));
+    private static Result<BlockId> chunkId(String text) {
+        return BlockId.fromHex(text).mapError(_ -> ContentStoreError.ChunkIdUnparseable.chunkIdUnparseable(text));
+    }
+
+    private static List<BlockId> withManifest(BlockId manifestId, List<BlockId> chunks) {
+        var ids = new ArrayList<>(chunks);
 
         ids.add(manifestId);
 
         return ids;
-    }
-
-    /// The block ids of a manifest's chunks. A chunk id that is not a block id is skipped: its credit stays held.
-    static Result<List<BlockId>> chunkIds(ContentManifest manifest) {
-        return Result.success(manifest.chunkBlockIds()
-                                      .stream()
-                                      .flatMap(hex -> BlockId.fromHex(hex).fold(_ -> Stream.<BlockId> empty(),
-                                                                                Stream::of))
-                                      .toList());
     }
 
     /// The releases are independent, so they are started together: no chain deeper than the object has blocks.

@@ -23,10 +23,11 @@ class ContentStoreUnparseableChunkIdTest {
 
         LocalContentStore.chunkIds(manifest)
                          .onSuccess(ids -> fail("a manifest naming a chunk id that is not hex must not yield chunk ids, got " + ids.size()))
-                         .onFailure(ContentStoreUnparseableChunkIdTest::assertNamesTheId);
+                         .onFailure(ContentStoreUnparseableChunkIdTest::assertCorruptAndNamesTheId);
     }
 
-    private static void assertNamesTheId(Cause cause) {
+    private static void assertCorruptAndNamesTheId(Cause cause) {
+        assertThat(ReadFailure.isCorrupt(cause)).as("corrupt, so delete takes the unreadable path").isTrue();
         assertThat(cause.message()).as("names the id").contains("not-hex");
     }
 }
