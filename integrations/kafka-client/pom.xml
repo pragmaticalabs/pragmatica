@@ -62,12 +62,12 @@
             <artifactId>testing</artifactId>
             <scope>test</scope>
         </dependency>
-        <!-- TEST scope only: MockAdminClient for the admin error-classification tests. -->
+        <!-- TEST scope only: MockAdminClient for the admin error-classification tests (in the test-fixtures jar since kafka-clients 4.4.0; the test jar held it up to 4.3). -->
         <dependency>
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
             <version>${kafka-clients.version}</version>
-            <classifier>test</classifier>
+            <classifier>test-fixtures</classifier>
             <scope>test</scope>
         </dependency>
         <!-- TEST scope only: the broker container for the real round-trip tests. -->
