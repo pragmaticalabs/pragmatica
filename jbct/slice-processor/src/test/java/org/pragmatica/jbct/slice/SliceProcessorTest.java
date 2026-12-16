@@ -62,11 +62,39 @@ class SliceProcessorTest {
             }
             """);
 
+    /// Stand-in for netty's ByteBuf: only the members the generated codec bodies call, so the generated source compiles
+    /// without netty on the processor's test classpath.
+    private static final JavaFileObject BYTE_BUF = JavaFileObjects.forSourceString(
+            "io.netty.buffer.ByteBuf",
+            """
+            package io.netty.buffer;
+
+            public abstract class ByteBuf {
+                public abstract ByteBuf writeByte(int value);
+                public abstract ByteBuf writeShort(int value);
+                public abstract ByteBuf writeChar(int value);
+                public abstract ByteBuf writeInt(int value);
+                public abstract ByteBuf writeLong(long value);
+                public abstract ByteBuf writeFloat(float value);
+                public abstract ByteBuf writeDouble(double value);
+                public abstract byte readByte();
+                public abstract short readShort();
+                public abstract char readChar();
+                public abstract int readInt();
+                public abstract long readLong();
+                public abstract float readFloat();
+                public abstract double readDouble();
+                public abstract byte getByte(int index);
+                public abstract int readerIndex();
+            }
+            """);
+
     private static final JavaFileObject SLICE_CODEC = JavaFileObjects.forSourceString(
             "org.pragmatica.serialization.SliceCodec",
             """
             package org.pragmatica.serialization;
 
+            import io.netty.buffer.ByteBuf;
             import java.util.List;
             import java.util.Set;
 
@@ -79,23 +107,39 @@ class SliceProcessorTest {
                     }
                     return 16384 + (int) Long.remainderUnsigned(hash, (1 << 21) - 16384);
                 }
-                static void writeCompact(Object buf, int value) {}
-                static int readCompact(Object buf) { return 0; }
+                // The body emitter's statements reference these; like everything here they exist so the GENERATED SOURCE
+                // COMPILES. Wire behaviour is pinned by the slice-processor-tests wire tests on the real SliceCodec.
+                int TAG_TRUE = 5;
+                int TAG_FALSE = 6;
+                int TAG_BYTE = 10;
+                int TAG_SHORT = 11;
+                int TAG_CHAR = 12;
+                int TAG_INT = 13;
+                int TAG_LONG = 14;
+                int TAG_FLOAT = 15;
+                int TAG_DOUBLE = 16;
+                int TAG_STRING = 17;
+                static void expectTag(ByteBuf buf, int expected, String subject) {}
+                static void expectCompactTag(ByteBuf buf, int expected, String subject) {}
+                static void writeString(ByteBuf buf, String value) {}
+                static String readString(ByteBuf buf) { return null; }
+                static void writeCompact(ByteBuf buf, int value) {}
+                static int readCompact(ByteBuf buf) { return 0; }
                 // #964: present so the GENERATED SOURCE COMPILES, and for no other purpose. This whole
                 // interface is a fake standing in for org.pragmatica.serialization.SliceCodec, so these
                 // bodies encode nothing and decode nothing. Never cite a test in this file as evidence
                 // about unknown-ordinal behaviour — that evidence is UnknownEnumOrdinalWireTest in
                 // integrations/cluster, which runs real bytes through the real generated codecs.
-                static <E extends Enum<E>> E readEnum(Object buf, E[] values, E unknown) { return unknown; }
-                static <E extends Enum<E>> E readEnumOrFail(Object buf, E[] values, Class<E> type) { return null; }
+                static <E extends Enum<E>> E readEnum(ByteBuf buf, E[] values, E unknown) { return unknown; }
+                static <E extends Enum<E>> E readEnumOrFail(ByteBuf buf, E[] values, Class<E> type) { return null; }
                 static SliceCodec sliceCodec(SliceCodec parent, List<TypeCodec<?>> codecs) { return parent; }
                 static SliceCodec sliceCodec(SliceCodec parent, List<TypeCodec<?>> codecs, Set<Class<?>> requiredTypes) { return parent; }
                 record TypeCodec<T>(Class<T> type, int tag, TypeWriter<T> writer, TypeReader<T> reader) {}
-                interface TypeWriter<T> { void writeBody(SliceCodec codec, Object buf, T value); }
-                interface TypeReader<T> { T readBody(SliceCodec codec, Object buf); }
-                default <T> void write(Object buf, T obj) {}
+                interface TypeWriter<T> { void writeBody(SliceCodec codec, ByteBuf buf, T value); }
+                interface TypeReader<T> { T readBody(SliceCodec codec, ByteBuf buf); }
+                default <T> void write(ByteBuf buf, T obj) {}
                 @SuppressWarnings("unchecked")
-                default <T> T read(Object buf) { return null; }
+                default <T> T read(ByteBuf buf) { return null; }
             }
             """);
 
@@ -325,7 +369,7 @@ class SliceProcessorTest {
     private List<JavaFileObject> commonSources() {
         return new ArrayList<>(List.of(
                 SLICE_ANNOTATION,
-                SLICE_CODEC, SLICE, SLICE_METHOD, METHOD_NAME, METHOD_HANDLE, INVOKER_FACADE,
+                BYTE_BUF, SLICE_CODEC, SLICE, SLICE_METHOD, METHOD_NAME, METHOD_HANDLE, INVOKER_FACADE,
                 METHOD_INTERCEPTOR, PROVISIONING_CONTEXT,
                 RESOURCE_PROVIDER_FACADE, CONFIG_FACADE, SLICE_CREATION_CONTEXT, RESOURCE_QUALIFIER,
                 CONFIGURATION_SECTION, KEY_ANNOTATION, PARTITION_KEY_ANNOTATION, UNIT
@@ -3101,69 +3145,13 @@ class SliceProcessorTest {
 
         // The record state type gets a component-wise codec even though no method mentions it.
         assertThat(factoryContent).contains("new SliceCodec.TypeCodec<test.state.OrderState>(test.state.OrderState.class");
-        assertThat(factoryContent).contains("codec.write(buf, val.status())");
-        assertThat(factoryContent).contains("return new test.state.OrderState(status, amount);");
-        // The enum state type gets the ordinal codec — bounds-checked (#964), never the raw
-        // values()[readCompact(buf)] index. AuditLevel declares no UNKNOWN sentinel, so it takes the
-        // STRICT form: the ordinal is still range-checked and the failure names the enum, rather than
-        // an AIOOBE from generated code that the transport boundary swallows.
+        // The enum state type gets an entry too. What its codec writes and reads (the bounds-checked ordinal, #964, in
+        // the sentinel or the strict form) is the shared body emitter's, pinned on real bytes by
+        // slice-processor-tests GeneratedBodyKindsWireTest, not by the text of this source.
         assertThat(factoryContent).contains("new SliceCodec.TypeCodec<test.state.AuditLevel>(test.state.AuditLevel.class");
-        assertThat(factoryContent).contains(
-            "SliceCodec.readEnumOrFail(buf, test.state.AuditLevel.values(), test.state.AuditLevel.class)");
-        assertThat(factoryContent).doesNotContain("test.state.AuditLevel.values()[SliceCodec.readCompact(buf)]");
         // The String key is served by FrameworkCodecs, so no entry and no checklist for it.
         assertThat(factoryContent).doesNotContain("java.lang.String.class");
         assertThat(factoryContent).doesNotContain("Set.of(");
-    }
-
-    /// #964, the OTHER arm of the slice-enum rule: an application enum that DOES declare `UNKNOWN` as
-    /// its last constant opts into the sentinel, and its unrecognised ordinals decode to it with the
-    /// rest of the message intact — the same contract framework `@Codec` enums get, without forcing
-    /// every application enum to carry a wire concern.
-    ///
-    /// Paired deliberately with the strict-form assertion above: the two fixtures differ ONLY in
-    /// whether the enum ends with `UNKNOWN`, so a generator that emitted one form unconditionally
-    /// would redden exactly one of them. Asserting only the form it produced would not distinguish
-    /// "the branch works" from "there is no branch".
-    @Test
-    void codec_generatesSentinelEnumRead_whenEnumDeclaresUnknownLast() throws Exception {
-        var auditLevel = JavaFileObjects.forSourceString("test.state.AuditLevel",
-                                                         """
-            package test.state;
-            public enum AuditLevel { OFF, FULL, UNKNOWN }
-            """);
-        var source = JavaFileObjects.forSourceString("test.EntitySlice",
-                                                     """
-            package test;
-            import org.pragmatica.aether.slice.annotation.Slice;
-            import org.pragmatica.lang.Promise;
-            import test.annotation.AuditEntity;
-            import test.infra.DurableEntity;
-            import test.state.AuditLevel;
-            @Slice
-            public interface EntitySlice {
-                Promise<String> create(String orderId);
-                static EntitySlice entitySlice(@AuditEntity DurableEntity<String, AuditLevel> audit) { return null; }
-            }
-            """);
-
-        var sources = commonSources();
-
-        sources.add(DURABLE_ENTITY);
-        sources.add(entityQualifier("AuditEntity", "entities.audit"));
-        sources.add(auditLevel);
-        sources.add(source);
-
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
-
-        assertCompilation(compilation).succeeded();
-
-        var factoryContent = compilation.generatedSourceFile("test.EntitySliceFactory")
-                                        .get().getCharContent(false).toString();
-
-        assertThat(factoryContent).contains(
-            "SliceCodec.readEnum(buf, test.state.AuditLevel.values(), test.state.AuditLevel.UNKNOWN)");
-        assertThat(factoryContent).doesNotContain("readEnumOrFail");
     }
 
     @Test
