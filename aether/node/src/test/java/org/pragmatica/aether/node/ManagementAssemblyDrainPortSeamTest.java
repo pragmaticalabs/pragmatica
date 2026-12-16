@@ -51,16 +51,58 @@ class ManagementAssemblyDrainPortSeamTest {
     /// #3303 (A3c): the assembly builds the management validator and the enabled flag from ONE call, so one read of the
     /// configured mode feeds both. A second mode read (a `managementSecurityEnabled()` call, or the mode itself) can
     /// disagree with the validator; deriving the flag from the app plane (`securityEnabled()`, `securityMode()`) breaks
-    /// the #962 inheritance rule. Mutants: a second read of the mode turns the `doesNotContain` red; a second call, or
-    /// none, turns `containsOnlyOnce` red.
+    /// the #962 inheritance rule. The app-plane reads are banned where the management server is BUILT (the
+    /// `ManagementAssembly.managementServer` method), not source-wide: other assembly code legitimately reads the app
+    /// plane's mode (the JWT signer source, #3800). Mutants: a second read of the mode turns the `doesNotContain` red; an
+    /// app-plane read inside the management builder turns the scoped check red; a second call, or none, turns
+    /// `containsOnlyOnce` red.
     @Test
     void managementServer_buildsTheValidatorAndTheFlagFromOneModeRead() {
         var code = NodeDepartureWiringTest.assemblyCode();
+        var builder = managementBuilder(code);
 
         assertThat(code).containsOnlyOnce("SecurityValidator.managementValidator(");
+        assertThat(builder).as("instrument check: the scoped text is the builder that calls the validator")
+                           .contains("SecurityValidator.managementValidator(");
         assertThat(code).doesNotContain("managementSecurityEnabled");
         assertThat(code).doesNotContain("managementSecurityMode");
-        assertThat(code).doesNotContain(".securityEnabled()");
-        assertThat(code).doesNotContain(".securityMode()");
+        assertThat(builder).doesNotContain(".securityEnabled()");
+        assertThat(builder).doesNotContain(".securityMode()");
+    }
+
+    /// The body of `ManagementAssembly.managementServer(ManagementServerInputs)` in the whitespace-stripped assembly text,
+    /// by brace matching that skips string literals (the log messages carry `{}`).
+    static String managementBuilder(String code) {
+        var marker = "staticManagementServermanagementServer(ManagementServerInputsin){";
+        var start = code.indexOf(marker);
+
+        assertThat(start).as("the management builder method must exist, or the scoped pin scans nothing").isGreaterThanOrEqualTo(0);
+        assertThat(code.indexOf(marker, start + 1)).as("the management builder must be unique").isEqualTo(-1);
+
+        var depth = 1;
+        var inString = false;
+        var i = start + marker.length();
+
+        while (i < code.length() && depth > 0) {
+            var c = code.charAt(i);
+
+            if (inString) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+            }
+            i++;
+        }
+        assertThat(depth).as("the management builder's braces must balance").isZero();
+
+        return code.substring(start, i);
     }
 }
