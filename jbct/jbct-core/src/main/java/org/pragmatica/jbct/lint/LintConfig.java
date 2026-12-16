@@ -140,8 +140,7 @@ public record LintConfig(Map<String, DiagnosticSeverity> ruleSeverities,
                                                                                 DiagnosticSeverity.WARNING),
     // A use-case shape carries @UseCase or @Slice
     // I/O references (#2528): WARNING by design.
-                                                                      Map.entry("JBCT-IO-01",
-                                                                                DiagnosticSeverity.WARNING),
+                                                                      Map.entry("JBCT-IO-01", DiagnosticSeverity.WARNING),
     // Business code does not reference an I/O package
     // Static imports
                                                                       Map.entry("JBCT-STATIC-01",

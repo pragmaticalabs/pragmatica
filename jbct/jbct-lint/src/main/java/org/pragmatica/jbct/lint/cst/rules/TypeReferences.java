@@ -49,8 +49,8 @@ public sealed interface TypeReferences permits TypeReferences.unused {
                                                                        declared));
         var qualifiers = Stream.concat(findAll(root, RuleKind.POSTFIX).stream(),
                                        findAll(root, RuleKind.STMT_EXPR).stream())
-                                .flatMap(call -> callHead(call).stream())
-                                .flatMap(head -> qualifierReferences(head, packageName, imports, declared));
+                               .flatMap(call -> callHead(call).stream())
+                               .flatMap(head -> qualifierReferences(head, packageName, imports, declared));
 
         return Stream.concat(typeNodes, qualifiers)
                      .sorted(Comparator.comparingInt(TypeReference::line).thenComparingInt(TypeReference::column))
