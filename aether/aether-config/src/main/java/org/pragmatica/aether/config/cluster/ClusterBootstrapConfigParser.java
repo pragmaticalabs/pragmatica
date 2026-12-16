@@ -250,8 +250,8 @@ public final class ClusterBootstrapConfigParser {
 
     private static Result<SourceName> parseSourceName(String name, String section) {
         return SourceName.sourceName(name).mapError(cause -> framing(cause,
-                                                                              text -> "Invalid source name in [" + section
-                                                                                      + "]: " + text));
+                                                                     text -> "Invalid source name in [" + section
+                                                                            + "]: " + text));
     }
 
     private static Result<SourceType> parseSourceType(TomlDocument doc, String section) {
@@ -310,11 +310,11 @@ public final class ClusterBootstrapConfigParser {
 
     private static Result<Option<TimeSpan>> resolveReplacementCeiling(String section, String raw) {
         return timeSpan(raw).mapError(cause -> framing(cause,
-                                                          text -> section
-                                                                  + "." + REPLACEMENT_CEILING_KEY
-                                                                  + ": " + text
-                                                                  + " (was '" + raw
-                                                                  + "')"))
+                                                       text -> section
+                                                              + "." + REPLACEMENT_CEILING_KEY
+                                                              + ": " + text
+                                                              + " (was '" + raw
+                                                              + "')"))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(ceiling -> requirePositiveCeiling(section, raw, ceiling))
                        .flatMap(ceiling -> requireCeilingAboveMinimum(section, raw, ceiling))
@@ -414,7 +414,8 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<TimeSpan> parseLeadTime(String path, String raw) {
-        return timeSpan(raw).mapError(cause -> framing(cause, text -> path + ": " + text + " (was '" + raw + "')"))
+        return timeSpan(raw).mapError(cause -> framing(cause,
+                                                       text -> path + ": " + text + " (was '" + raw + "')"))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(leadTime -> requirePositiveLeadTime(path, raw, leadTime));
     }
@@ -441,22 +442,22 @@ public final class ClusterBootstrapConfigParser {
         return doc.getString(section, COST_CLASS_KEY)
                   .fold(() -> success(CostClass.ONDEMAND),
                         raw -> CostClass.costClass(raw).mapError(cause -> framing(cause,
-                                                                                     text -> section
-                                                                                             + "." + COST_CLASS_KEY
-                                                                                             + ": " + text
-                                                                                             + " (was '" + raw
-                                                                                             + "')")));
+                                                                                  text -> section
+                                                                                         + "." + COST_CLASS_KEY
+                                                                                         + ": " + text
+                                                                                         + " (was '" + raw
+                                                                                         + "')")));
     }
 
     private static Result<SourceFallback> parseSourceFallback(TomlDocument doc, String section) {
         return doc.getString(section, FALLBACK_KEY)
                   .fold(() -> success(SourceFallback.ALLOW),
                         raw -> SourceFallback.sourceFallback(raw).mapError(cause -> framing(cause,
-                                                                                               text -> section
-                                                                                                       + "." + FALLBACK_KEY
-                                                                                                       + ": " + text
-                                                                                                       + " (was '" + raw
-                                                                                                       + "')")));
+                                                                                            text -> section
+                                                                                                   + "." + FALLBACK_KEY
+                                                                                                   + ": " + text
+                                                                                                   + " (was '" + raw
+                                                                                                   + "')")));
     }
 
     private static final String LEAD_TIME_KEY = "lead_time";
@@ -481,10 +482,10 @@ public final class ClusterBootstrapConfigParser {
         return CloudProviderName.cloudProviderName(raw)
                                 .map(Option::some)
                                 .mapError(cause -> framing(cause,
-                                                              text -> section
-                                                                      + ".provider: " + text
-                                                                      + " (was '" + raw
-                                                                      + "')"));
+                                                           text -> section
+                                                                  + ".provider: " + text
+                                                                  + " (was '" + raw
+                                                                  + "')"));
     }
 
     private static SourceProfile assembleSourceProfile(TomlDocument doc,

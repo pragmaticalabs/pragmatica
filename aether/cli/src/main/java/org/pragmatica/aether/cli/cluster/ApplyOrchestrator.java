@@ -196,7 +196,7 @@ public final class ApplyOrchestrator {
                                                                                                                                                                              .asLong(0))))
                          .map(Option::some)
                          .mapError(cause -> ApplyAborted.framing(cause,
-                                                                text -> "Refused: cannot determine the commit state, the cluster's stored config cannot be compared with this apply's: " + text
+                                                                 text -> "Refused: cannot determine the commit state, the cluster's stored config cannot be compared with this apply's: " + text
                                                                         + ". Nothing was changed."));
     }
 
@@ -211,7 +211,8 @@ public final class ApplyOrchestrator {
     }
 
     private static Cause unreadableState(ClusterName clusterName, Cause cause) {
-        return ApplyAborted.framing(cause, text -> "The apply state for cluster '" + clusterName + "' is unreadable: " + text);
+        return ApplyAborted.framing(cause,
+                                    text -> "The apply state for cluster '" + clusterName + "' is unreadable: " + text);
     }
 
     private static Result<DiffPlan> computeValidPlan(ClusterBootstrapConfig desired,
@@ -383,7 +384,8 @@ public final class ApplyOrchestrator {
         }
 
         public static ApplyAborted framing(Cause cause, Fn1<String, String> frame) {
-            return new ApplyAborted(frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+            return new ApplyAborted(frame.apply(cause.message()),
+                                    frame.apply(cause.clientMessage()));
         }
 
         @Override

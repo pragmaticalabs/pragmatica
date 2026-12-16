@@ -616,7 +616,9 @@ sealed interface WaveNodeProvisioning {
         }
 
         public static JoinInputsUnavailable framing(ClusterName clusterName, Cause cause, Fn1<String, String> frame) {
-            return new JoinInputsUnavailable(clusterName, frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+            return new JoinInputsUnavailable(clusterName,
+                                             frame.apply(cause.message()),
+                                             frame.apply(cause.clientMessage()));
         }
 
         @Override

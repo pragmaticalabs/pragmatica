@@ -129,7 +129,7 @@ sealed interface BootstrapPhaseProvision {
         return BootstrapError.ProvisionFailed.framing(ctx.state().clusterName().value(),
                                                       cause,
                                                       text -> "docker node " + id
-                                                              + " was not created: it could not be recorded in the bootstrap ledger first — " + text);
+                                                             + " was not created: it could not be recorded in the bootstrap ledger first — " + text);
     }
 
     /// A docker source needs the network its containers join (#2131): `docker run --network <name>` fails with "network not found" when nothing created

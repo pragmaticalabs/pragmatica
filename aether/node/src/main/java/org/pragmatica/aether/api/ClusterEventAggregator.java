@@ -2941,7 +2941,8 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     public void onConnectionFailed(NetworkServiceMessage.ConnectionFailed event) {
         emit(new ConnectionFailed(hlcClock.now(),
                                   Severity.WARNING,
-                                  "Connection to node " + event.nodeId().id() + " failed: " + event.cause().clientMessage(),
+                                  "Connection to node " + event.nodeId().id()
+                                 + " failed: " + event.cause().clientMessage(),
                                   Map.of("nodeId",
                                          event.nodeId().id(),
                                          "cause",

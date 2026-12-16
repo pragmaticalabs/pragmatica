@@ -109,7 +109,9 @@ public sealed interface EntityError extends Cause {
 
         @Override
         public String clientMessage() {
-            return "Durable entity timer " + token.value() + " for key '" + key + "' could not fire: " + cause.clientMessage();
+            return "Durable entity timer " + token.value()
+                 + " for key '" + key
+                 + "' could not fire: " + cause.clientMessage();
         }
     }
 
@@ -161,7 +163,8 @@ public sealed interface EntityError extends Cause {
 
         @Override
         public String clientMessage() {
-            return "Durable entity storage for key '" + key + "' is temporarily unavailable, retry: " + cause.clientMessage();
+            return "Durable entity storage for key '" + key
+                 + "' is temporarily unavailable, retry: " + cause.clientMessage();
         }
     }
 

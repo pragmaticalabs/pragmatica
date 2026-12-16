@@ -754,7 +754,9 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
             }
 
             public static ProvisionFailed framing(String sourceName, Cause cause, Fn1<String, String> frame) {
-                return new ProvisionFailed(sourceName, frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+                return new ProvisionFailed(sourceName,
+                                           frame.apply(cause.message()),
+                                           frame.apply(cause.clientMessage()));
             }
 
             @Override

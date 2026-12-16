@@ -114,9 +114,7 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             }
 
             private String describe(String reason) {
-                return "Failed to create " + resourceType
-                     + " from config '" + configSection
-                     + "': " + reason;
+                return "Failed to create " + resourceType + " from config '" + configSection + "': " + reason;
             }
 
             @Override

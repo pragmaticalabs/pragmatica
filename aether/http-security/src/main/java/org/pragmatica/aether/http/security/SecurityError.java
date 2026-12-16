@@ -69,7 +69,8 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
         }
 
         public static InvalidCredentials framing(Cause cause, Fn1<String, String> frame) {
-            return new InvalidCredentials(frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+            return new InvalidCredentials(frame.apply(cause.message()),
+                                          frame.apply(cause.clientMessage()));
         }
     }
 

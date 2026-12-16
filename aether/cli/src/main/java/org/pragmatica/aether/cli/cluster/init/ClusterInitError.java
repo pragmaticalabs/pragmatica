@@ -83,7 +83,8 @@ public sealed interface ClusterInitError extends Cause {
         }
 
         public static MergeError framing(Cause cause, Fn1<String, String> frame) {
-            return new MergeError(frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+            return new MergeError(frame.apply(cause.message()),
+                                  frame.apply(cause.clientMessage()));
         }
 
         @Override

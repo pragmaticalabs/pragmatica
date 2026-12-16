@@ -140,7 +140,8 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         /// The refusal whose detail is `frame` applied to the cause's text: its `message()` for the log, its
         /// `clientMessage()` for the client.
         public static ParseFailed framing(Cause cause, Fn1<String, String> frame) {
-            return new ParseFailed(frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+            return new ParseFailed(frame.apply(cause.message()),
+                                   frame.apply(cause.clientMessage()));
         }
 
         @Override
