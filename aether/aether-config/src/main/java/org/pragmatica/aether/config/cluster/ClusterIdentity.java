@@ -36,9 +36,14 @@ public record ClusterIdentity(ClusterName name, String version) {
         return ClusterName.clusterName(candidate).mapError(cause -> invalidName(candidate, cause));
     }
 
-    private static Cause invalidName(String candidate, Cause cause) {
-        return new InvalidName("Cluster name '" + candidate + "' is invalid. " + cause.message());
+    static Cause invalidName(String candidate, Cause cause) {
+        return new InvalidName(invalidText(candidate, cause.message()), invalidText(candidate, cause.clientMessage()));
     }
 
-    public record InvalidName(String message) implements Cause {}
+    private static String invalidText(String candidate, String reason) {
+        return "Cluster name '" + candidate + "' is invalid. " + reason;
+    }
+
+    /// `clientMessage` is the same sentence over the rejection's client text (#2108), never its `message()`.
+    public record InvalidName(String message, String clientMessage) implements Cause {}
 }
