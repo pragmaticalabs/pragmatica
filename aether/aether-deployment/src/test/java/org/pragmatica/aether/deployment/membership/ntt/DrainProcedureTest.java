@@ -331,6 +331,78 @@ class DrainProcedureTest {
         }
     }
 
+    /// M-A (membership.md section 7.2): a node pushes departure data only under a COMMANDED drain. A local halt (QUORUM_LOSS,
+    /// CORE_ABSENCE, DIRECTIVE_RETIRED, and every other non-COMMANDED reason) stops serving and exits with its copies intact: the push
+    /// is never invoked, and the drain still settles and exits through the quiesced fork, not the grace fork. The COMMANDED arm is the
+    /// positive control: a gate that suppressed every push would turn it red.
+    @Nested
+    class LocalHaltsPushNoData {
+        @Test
+        void quorumLoss_doesNotStartTheDeparturePush_andStillExits() {
+            assertNoPushAndExit(DrainReason.QUORUM_LOSS);
+        }
+
+        @Test
+        void coreAbsence_doesNotStartTheDeparturePush_andStillExits() {
+            assertNoPushAndExit(DrainReason.CORE_ABSENCE);
+        }
+
+        @Test
+        void directiveRetired_doesNotStartTheDeparturePush_andStillExits() {
+            assertNoPushAndExit(DrainReason.DIRECTIVE_RETIRED);
+        }
+
+        @Test
+        void everyNonCommandedReason_doesNotStartTheDeparturePush() {
+            for (var reason : DrainReason.values()) {
+                if (reason != DrainReason.COMMANDED) {
+                    assertNoPushAndExit(reason);
+                }
+            }
+        }
+
+        @Test
+        void commanded_startsTheDeparturePush_once() {
+            var pushStarts = new AtomicInteger(0);
+            var exits = new AtomicInteger(0);
+            var procedure = procedure(pushStarts, exits, new AtomicReference<>());
+
+            procedure.initiate(DrainReason.COMMANDED);
+            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            assertThat(pushStarts.get()).isEqualTo(1);
+        }
+
+        private static void assertNoPushAndExit(DrainReason reason) {
+            var pushStarts = new AtomicInteger(0);
+            var exits = new AtomicInteger(0);
+            var settled = new AtomicReference<DepartureOutcome>();
+            var procedure = procedure(pushStarts, exits, settled);
+
+            procedure.initiate(reason);
+            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exit for %s", reason).isEqualTo(1));
+            assertThat(pushStarts.get()).as("departure push starts for %s", reason).isZero();
+            assertThat(settled.get()).as("settled outcome for %s", reason).isEqualTo(DepartureOutcome.COMPLETED);
+            assertThat(procedure.departureOutcome()).as("recorded outcome for %s", reason).isEqualTo(Option.some(DepartureOutcome.COMPLETED));
+        }
+
+        private static DrainProcedure procedure(AtomicInteger pushStarts, AtomicInteger exits, AtomicReference<DepartureOutcome> settled) {
+            return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                 () -> {},
+                                                 reason -> {},
+                                                 _ -> countedCompletedPush(pushStarts),
+                                                 exits::incrementAndGet,
+                                                 timeSpan(10).seconds(),
+                                                 () -> HoldAnswer.NOT_HELD,
+                                                 settled::set);
+        }
+
+        private static Promise<DepartureOutcome> countedCompletedPush(AtomicInteger pushStarts) {
+            pushStarts.incrementAndGet();
+
+            return Promise.success(DepartureOutcome.COMPLETED);
+        }
+    }
+
     /// #2034 T18: the push gets an absolute window anchored at the drain start, reports its outcome before the exit runs, and sees
     /// the halt; the legacy `Supplier` push still drains and counts as completed.
     @Nested
