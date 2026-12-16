@@ -4,11 +4,8 @@
 package org.pragmatica.lang;
 
 import java.io.IOException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -21,6 +18,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.pragmatica.testlogging.SourceWalk;
 
 /// Source scanner behind [CauseClientTextGuardTest] (#2108). It finds every Cause type whose `message()` embeds another
 /// cause's text and reports the ones that neither implement `Cause.Wrapped` (directly or through a supertype) nor declare
@@ -54,7 +53,6 @@ final class CauseClientTextScanner {
     private static final Pattern PACKAGE = Pattern.compile("\\bpackage\\s+([\\w.\\s]+?)\\s*;");
     private static final Pattern IMPORT = Pattern.compile("\\bimport\\s+(?:static\\s+)?([\\w.\\s*]+?)\\s*;");
     private static final Pattern PERMITS = Pattern.compile("\\bpermits\\b.*", Pattern.DOTALL);
-    private static final Set<String> SKIPPED_DIRECTORIES = Set.of("target", ".git", ".m2-local", "node_modules");
     private static final String CAUSE = "Cause";
 
     private CauseClientTextScanner() {}
@@ -80,25 +78,14 @@ final class CauseClientTextScanner {
     static Map<String, String> readMainSources(Path root) throws IOException {
         var sources = new TreeMap<String, String>();
 
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                var name = dir.getFileName() == null ? "" : dir.getFileName().toString();
+        // #3703: the repository root spans modules, so the walk is SourceWalk's (it prunes target/ while a parallel build rewrites it).
+        for (var file : SourceWalk.files(root)) {
+            var relative = root.relativize(file).toString().replace('\\', '/');
 
-                return SKIPPED_DIRECTORIES.contains(name) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            if (relative.endsWith(".java") && relative.contains("src/main/java/")) {
+                sources.put(relative, Files.readString(file));
             }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                var relative = root.relativize(file).toString().replace('\\', '/');
-
-                if (relative.endsWith(".java") && relative.contains("src/main/java/")) {
-                    sources.put(relative, Files.readString(file));
-                }
-
-                return FileVisitResult.CONTINUE;
-            }
-        });
+        }
 
         return sources;
     }
