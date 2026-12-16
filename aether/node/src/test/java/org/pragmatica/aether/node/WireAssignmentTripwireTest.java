@@ -359,9 +359,9 @@ class WireAssignmentTripwireTest {
                      """);
     }
 
-    /// The baseline records the generation this binary runs (#3303 RA-2): a wire change that re-records the baseline
-    /// without bumping [JoinGenerationGuard#WIRE_GENERATION] leaves this line equal to the base's, which the CI check
-    /// `scripts/wire-generation-check.sh` refuses; a bump without a re-record reddens this test.
+    /// The baseline records the generation this binary runs (#3303 RA-2): the generation is pinned until GA (O-1216-WIRE), so
+    /// this line equals the base's, and the CI check `scripts/wire-generation-check.sh` refuses a PR that changes it or
+    /// [JoinGenerationGuard#WIRE_GENERATION]; a change to one without the other reddens this test.
     @Test
     void baseline_recordsThisBinarysWireGeneration() {
         assertEquals(List.of(generationLine()),
