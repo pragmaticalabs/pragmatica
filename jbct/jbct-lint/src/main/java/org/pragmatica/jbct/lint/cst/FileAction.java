@@ -75,7 +75,8 @@ record FileAction(ResolvedRoot root,
                                                        lint,
                                                        format,
                                                        0,
-                                                       ""))
+                                                       "",
+                                                       none()))
                      .or(() -> opened(file, lintBefore, formatBefore));
     }
 
@@ -122,7 +123,8 @@ record FileAction(ResolvedRoot root,
                                                                     lintBefore.or(readFailed(cause.message())),
                                                                     formatBefore.or(readFailed(cause.message())),
                                                                     0,
-                                                                    ""),
+                                                                    "",
+                                                                    none()),
                                                 source -> parsed(source, lintBefore, formatBefore));
     }
 
@@ -133,7 +135,8 @@ record FileAction(ResolvedRoot root,
                                                lintBefore.or(parseFailed(cause.message())),
                                                formatBefore.or(parseFailed(cause.message())),
                                                0,
-                                               LayerCoverage.packageOf(source.content())),
+                                               LayerCoverage.packageOf(source.content()),
+                                               none()),
                            tree -> acted(tree, source, lintBefore, formatBefore));
     }
 
@@ -142,13 +145,26 @@ record FileAction(ResolvedRoot root,
                              Option<LintOutcome> lintBefore,
                              Option<FormatOutcome> formatBefore) {
         var lint = lintBefore.or(() -> linted(linter.lintParsed(tree, source)));
+        var packageName = LayerCoverage.packageOf(source.content());
 
         return fileResult(source.path(),
                           root.path(),
                           lint,
                           formatBefore.or(() -> formatted(tree, source, lint)),
                           source.nonBlankLines(),
-                          LayerCoverage.packageOf(source.content()));
+                          packageName,
+                          factsOf(tree, source, packageName, lintBefore));
+    }
+
+    /// The facts the run rules read, taken from the one parsed tree; none when the lint was decided before the file was
+    /// opened (not asked, or skipped by the mode), since no run rule judges a file that was not linted.
+    private Option<FileFacts> factsOf(Cursor tree,
+                                      SourceFile source,
+                                      String packageName,
+                                      Option<LintOutcome> lintBefore) {
+        return lintBefore.isPresent()
+               ? none()
+               : some(FileFacts.fileFacts(tree, source.content(), source.path(), root.path(), packageName));
     }
 
     private FormatOutcome formatted(Cursor tree, SourceFile source, LintOutcome lint) {

@@ -135,6 +135,10 @@ public record LintConfig(Map<String, DiagnosticSeverity> ruleSeverities,
                                                                       Map.entry("JBCT-TREE-02",
                                                                                 DiagnosticSeverity.WARNING),
     // A main file is declared under [project] basePackage
+    // Anchors (#2528): WARNING by design.
+                                                                      Map.entry("JBCT-ANC-05",
+                                                                                DiagnosticSeverity.WARNING),
+    // A use-case shape carries @UseCase or @Slice
     // Static imports
                                                                       Map.entry("JBCT-STATIC-01",
                                                                                 DiagnosticSeverity.WARNING),
