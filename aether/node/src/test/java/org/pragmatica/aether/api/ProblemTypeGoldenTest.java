@@ -4,14 +4,35 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Modifier;
+import java.net.JarURLConnection;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.pragmatica.aether.config.cluster.ClusterConfigError;
 import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.http.upload.UploadIngestError;
 import org.pragmatica.aether.slice.RateGuardError;
+import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.ProblemDetail;
+import org.pragmatica.http.ProblemType;
 import org.pragmatica.http.routing.ParameterError;
 import org.pragmatica.http.routing.VersionSelectionError;
 import org.pragmatica.lang.Cause;
@@ -20,16 +41,18 @@ import org.pragmatica.lang.utils.Causes;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #2791 part 2 (RULING C-2791-1, condition 2): the GOLDEN table of derived problem `type` URNs for every Cause type
-/// the HTTP runtimes answer from a sealed `*Error` hierarchy, so a rename of the prefix (the GA rename) or of a type shows
-/// as a golden diff accepted on purpose.
+/// the HTTP runtimes answer, so a rename of the prefix (the GA rename) or of a type shows as a golden diff accepted on
+/// purpose.
 ///
-/// The derivation has landed: `derivedTypes_matchTheGoldenTable` pins every row (the about:blank tripwire is deleted). The
-/// expected URNs below follow the ruled shape `<prefix><root-sealed-name>.<leaf>` in kebab-case; the kebab rules and the
-/// enum-constant rule are GUESSES (see ProblemTypeNamingGoldenTest in http-types).
-///
-/// Coverage: this table is the seed, not the whole set. It holds the causes whose answers the runtimes build today;
-/// the fix lane completes it from the full list in the report (ClusterConfigError variants, UploadIngestError variants,
-/// InvocationAdmission.Error, deployment and slice errors that reach `ManagementStatus`).
+/// Two pins. `derivedTypes_matchTheGoldenTable` is the hand-written seed: instances through the one instance path
+/// (`ProblemDetail.fromCause`), the expected URNs written out in full. The enumeration tests are the whole set: the
+/// leaves of every sealed hierarchy listed in [#ROOTS] (found by reflection, recursively), plus every other concrete
+/// `HttpStatusAware` cause found on the classpath, compared with the checked-in `golden/problem-type-urns.txt`
+/// (`fully.qualified.Name=urn`, one line per leaf). A new, renamed or removed variant fails by name; a leaf's derived
+/// URN comes from `ProblemType.derivedFor`, never from logic repeated here. A cause that is not in a sealed `Cause`
+/// hierarchy is an `about:blank` row with its reason as a comment, never skipped: a derived URN there means its
+/// hierarchy's root is missing from [#ROOTS]. Regenerate the rows on purpose with `-Dgolden.regenerate=true` (writes
+/// `target/golden/problem-type-urns.txt`, no comments: carry the reasons over by hand).
 class ProblemTypeGoldenTest {
     private static final String P = "urn:pragmatica:problem:";
 
@@ -83,5 +106,226 @@ class ProblemTypeGoldenTest {
         for (var cause : untyped()) {
             assertThat(ProblemDetail.fromCause(cause, "/x", "req").type()).isEqualTo("about:blank");
         }
+    }
+
+    /// The sealed `Cause` roots the runtimes answer. Most implement `HttpStatusAware`; the second group answers its status
+    /// by its own accessor or a mapper, so the classpath scan below could never find it and it is listed on purpose.
+    /// A private root is named by its binary name for that reason too.
+    private static final List<String> ROOTS = List.of("org.pragmatica.aether.api.ManagementServerError",
+                                                      "org.pragmatica.aether.config.cluster.ClusterConfigError",
+                                                      "org.pragmatica.aether.deployment.schema.SchemaError",
+                                                      "org.pragmatica.aether.http.security.SecurityError",
+                                                      "org.pragmatica.aether.update.DeploymentError",
+                                                      "org.pragmatica.aether.update.AbTestDeploymentError",
+                                                      "org.pragmatica.aether.api.routes.SchemaRouteError",
+                                                      "org.pragmatica.aether.api.routes.ScaleRouteError",
+                                                      "org.pragmatica.aether.api.routes.CommunityRouteError",
+                                                      "org.pragmatica.aether.node.backup.BackupGenesis$DeclareGenesisError",
+                                                      "org.pragmatica.http.routing.MultipartError",
+                                                      "org.pragmatica.aether.http.forward.ForwardError",
+                                                      "org.pragmatica.aether.api.routes.ScheduledTaskRoutes$InjectError",
+                                                      "org.pragmatica.http.routing.ParameterError",
+                                                      "org.pragmatica.http.routing.VersionSelectionError",
+                                                      "org.pragmatica.aether.slice.RateGuardError",
+                                                      "org.pragmatica.aether.http.upload.UploadIngestError",
+                                                      "org.pragmatica.aether.management.route.ManagementRouteError",
+                                                      "org.pragmatica.aether.http.handler.security.RoleEnforcer$AuthorizationError");
+
+    /// Causes the runtimes answer that are neither `HttpStatusAware` nor in a sealed hierarchy: named so they are rows too.
+    private static final List<String> EXTRA_UNROOTED = List.of("org.pragmatica.aether.invoke.InvocationAdmission$Error");
+
+    private static final String GOLDEN = "/golden/problem-type-urns.txt";
+
+    /// Every leaf of every root's sealed hierarchy, every other concrete `HttpStatusAware` cause on the classpath, every
+    /// extra: binary name to class.
+    private static Map<String, Class<?>> enumerated() {
+        var all = new TreeMap<String, Class<?>>();
+
+        rootedLeaves().forEach(leaf -> all.put(leaf.getName(), leaf));
+        unrootedCauses().forEach(cause -> all.put(cause.getName(), cause));
+        return all;
+    }
+
+    private static List<Class<?>> rootedLeaves() {
+        return ROOTS.stream()
+                    .map(ProblemTypeGoldenTest::load)
+                    .flatMap(ProblemTypeGoldenTest::leaves)
+                    .toList();
+    }
+
+    /// A leaf is a class that is not sealed; an enum with constant bodies is implicitly sealed over those bodies and is a
+    /// leaf all the same.
+    private static Stream<Class<?>> leaves(Class<?> type) {
+        return type.isSealed() && !type.isEnum()
+               ? Arrays.stream(type.getPermittedSubclasses())
+                       .flatMap(ProblemTypeGoldenTest::leaves)
+               : Stream.of(type);
+    }
+
+    private static List<Class<?>> unrootedCauses() {
+        var rooted = rootedLeaves();
+
+        return Stream.concat(EXTRA_UNROOTED.stream()
+                                           .map(ProblemTypeGoldenTest::load),
+                             classpathHttpStatusAwareLeaves().stream())
+                     .filter(type -> !rooted.contains(type))
+                     .distinct()
+                     .toList();
+    }
+
+    private static Class<?> load(String binaryName) {
+        try {
+            return Class.forName(binaryName, false, ProblemTypeGoldenTest.class.getClassLoader());
+        } catch (ClassNotFoundException e) {
+            throw new AssertionError("ROOTS / EXTRA_UNROOTED names a class that does not exist (renamed or moved?): " + binaryName,
+                                     e);
+        }
+    }
+
+    /// Every concrete, named `HttpStatusAware` class under `org/pragmatica` on the classpath, test classes excluded.
+    /// A class that cannot link on this classpath (an optional dependency) cannot be answered by this runtime either.
+    private static List<Class<?>> classpathHttpStatusAwareLeaves() {
+        return classpathClassNames().stream()
+                                    .flatMap(ProblemTypeGoldenTest::loadLinkable)
+                                    .filter(HttpStatusAware.class::isAssignableFrom)
+                                    .filter(type -> !type.isInterface() && !type.isAnonymousClass())
+                                    .filter(type -> !Modifier.isAbstract(type.getModifiers()))
+                                    .toList();
+    }
+
+    private static Stream<Class<?>> loadLinkable(String binaryName) {
+        try {
+            return Stream.of(Class.forName(binaryName, false, ProblemTypeGoldenTest.class.getClassLoader()));
+        } catch (ClassNotFoundException | LinkageError e) {
+            return Stream.empty();
+        }
+    }
+
+    private static Collection<String> classpathClassNames() {
+        var names = new TreeSet<String>();
+
+        try {
+            var roots = ProblemTypeGoldenTest.class.getClassLoader()
+                                              .getResources("org/pragmatica");
+            while (roots.hasMoreElements()) {
+                names.addAll(classNamesUnder(roots.nextElement()));
+            }
+        } catch (IOException | URISyntaxException e) {
+            throw new AssertionError("cannot scan the classpath", e);
+        }
+        return names;
+    }
+
+    private static List<String> classNamesUnder(URL root) throws IOException, URISyntaxException {
+        return switch (root.getProtocol()) {
+            case "file" -> directoryClassNames(Path.of(root.toURI()));
+            case "jar" -> jarClassNames((JarURLConnection) root.openConnection());
+            default -> List.of();
+        };
+    }
+
+    // test-classes and test jars hold fixtures, not what the runtime answers
+    private static List<String> directoryClassNames(Path orgPragmatica) throws IOException {
+        var base = orgPragmatica.getParent()
+                                .getParent();
+
+        if (base.toString().contains("test-classes")) {
+            return List.of();
+        }
+        try (var files = Files.walk(orgPragmatica)) {
+            return files.map(base::relativize)
+                        .map(Path::toString)
+                        .filter(name -> name.endsWith(".class"))
+                        .map(ProblemTypeGoldenTest::binaryName)
+                        .toList();
+        }
+    }
+
+    private static List<String> jarClassNames(JarURLConnection connection) throws IOException, URISyntaxException {
+        if (connection.getJarFileURL().getPath().endsWith("-tests.jar")) {
+            return List.of();
+        }
+        try (var jar = new JarFile(Path.of(connection.getJarFileURL().toURI()).toFile())) {
+            return jar.stream()
+                      .map(JarEntry::getName)
+                      .filter(name -> name.startsWith("org/pragmatica/") && name.endsWith(".class"))
+                      .map(ProblemTypeGoldenTest::binaryName)
+                      .toList();
+        }
+    }
+
+    private static String binaryName(String classFilePath) {
+        return classFilePath.substring(0, classFilePath.length() - ".class".length())
+                            .replace('/', '.');
+    }
+
+    /// The checked-in rows: binary class name to URN; `#` lines and blank lines are comments.
+    private static Map<String, String> golden() {
+        try (InputStream in = ProblemTypeGoldenTest.class.getResourceAsStream(GOLDEN)) {
+            assertThat(in).as("the pinned table " + GOLDEN).isNotNull();
+            var rows = new TreeMap<String, String>();
+
+            new String(in.readAllBytes(), StandardCharsets.UTF_8).lines()
+                                                                 .filter(line -> !line.isBlank() && !line.startsWith("#"))
+                                                                 .forEach(line -> rows.put(line.substring(0, line.indexOf('=')),
+                                                                                           line.substring(line.indexOf('=') + 1)));
+            return rows;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static String derived(Class<?> type) {
+        return ProblemType.derivedFor(type.asSubclass(Cause.class));
+    }
+
+    /// (a) The enumerated leaf set equals the golden's key set: a new variant, a rename or a removal fails naming the class.
+    @Test
+    void enumeratedLeaves_areExactlyTheGoldenRows() {
+        var leaves = enumerated().keySet();
+        var rows = golden().keySet();
+        var unpinned = new TreeSet<>(leaves);
+        var stale = new TreeSet<>(rows);
+
+        unpinned.removeAll(rows);
+        stale.removeAll(leaves);
+        assertThat(unpinned).as("Cause variants with no row in " + GOLDEN + " (add `name=urn`, the URN is what ProblemType.derivedFor answers)")
+                            .isEmpty();
+        assertThat(stale).as("rows in " + GOLDEN + " naming a class that is gone or renamed")
+                         .isEmpty();
+    }
+
+    /// (b) Each leaf's derived URN equals its golden value.
+    @Test
+    void derivedUrns_matchTheGoldenRows() {
+        var rows = golden();
+
+        enumerated().forEach((name, type) -> assertThat(derived(type)).as(name)
+                                                                      .isEqualTo(rows.get(name)));
+    }
+
+    /// (c) Completeness of [#ROOTS]: a cause outside every listed root derives no URN. A URN here means the cause sits in a
+    /// sealed `Cause` hierarchy whose root is not listed, so only the leaves seen through the listed roots are pinned.
+    @Test
+    void unrootedCauses_deriveNoType() {
+        var unlisted = new TreeMap<String, String>();
+
+        unrootedCauses().stream()
+                        .filter(type -> !ProblemType.ABOUT_BLANK.equals(derived(type)))
+                        .forEach(type -> unlisted.put(type.getName(), derived(type)));
+        assertThat(unlisted).as("causes outside ROOTS that derive a URN: add their sealed root to ROOTS")
+                            .isEmpty();
+    }
+
+    /// Writes the rows the derivation answers today, for a deliberate update of the pinned file.
+    @Test
+    @EnabledIfSystemProperty(named = "golden.regenerate", matches = "true")
+    void regenerate() throws IOException {
+        var out = Path.of("target", "golden", "problem-type-urns.txt");
+        var rows = new TreeMap<String, String>();
+
+        enumerated().forEach((name, type) -> rows.put(name, derived(type)));
+        Files.createDirectories(out.getParent());
+        Files.write(out, rows.entrySet().stream().map(row -> row.getKey() + "=" + row.getValue()).toList());
     }
 }

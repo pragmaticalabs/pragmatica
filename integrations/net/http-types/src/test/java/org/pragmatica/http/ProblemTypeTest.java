@@ -34,6 +34,20 @@ class ProblemTypeTest {
                 return HttpStatus.CONFLICT;
             }
         }
+
+        enum Mode implements OrderError {
+            FAST;
+
+            @Override
+            public String message() {
+                return name();
+            }
+
+            @Override
+            public HttpStatus httpStatus() {
+                return HttpStatus.BAD_REQUEST;
+            }
+        }
     }
 
     /// the Cause-taking factory answers about:blank for a typed cause.
@@ -116,5 +130,44 @@ class ProblemTypeTest {
         assertThat(problem.type()).isEqualTo(NOT_FOUND_URN);
         assertThat(problem.status()).isEqualTo(404);
         assertThat(problem.detail().or("")).isEqualTo("text");
+    }
+
+    private static final String INVOICE_DERIVED_URN = "urn:pragmatica:problem:invoice-error.disputed";
+
+    sealed interface InvoiceError extends Cause {
+        record Disputed(String message, String problemType) implements InvoiceError, ProblemTypeAware {}
+    }
+
+    /// Precedence (#4031 review, item 4): a cause that is BOTH inside a sealed Cause chain (so derivable) AND declares an
+    /// absolute URI answers the declaration. The derivation is asserted for the same class first, so the test cannot pass
+    /// for want of anything to override.
+    @Test
+    void sealedChainCause_declaringAbsoluteUri_declarationWinsOverDerivedUrn() {
+        var cause = new InvoiceError.Disputed("m", "https://example.org/problems/disputed");
+
+        assertThat(ProblemType.derivedFor(InvoiceError.Disputed.class)).isEqualTo(INVOICE_DERIVED_URN);
+        assertThat(ProblemType.of(cause)).isEqualTo("https://example.org/problems/disputed");
+        assertThat(ProblemDetail.fromCause(cause, "/x", "req").type()).isEqualTo("https://example.org/problems/disputed");
+    }
+
+    /// The same derivable cause with a declaration that is not an absolute URI: the malformed override never reaches the
+    /// wire (see [ProblemTypeAware]) and does not hand the decision back to the derivation: the type is about:blank.
+    /// A declaration replaces the derivation as a whole, it is not a preference ahead of it.
+    @Test
+    void sealedChainCause_declaringMalformedUri_isAboutBlankNotDerived() {
+        assertThat(ProblemType.derivedFor(InvoiceError.Disputed.class)).isEqualTo(INVOICE_DERIVED_URN);
+        assertThat(ProblemType.of(new InvoiceError.Disputed("m", "relative/path"))).isEqualTo(BLANK);
+        assertThat(ProblemType.of(new InvoiceError.Disputed("m", " "))).isEqualTo(BLANK);
+        assertThat(ProblemType.of(new InvoiceError.Disputed("m", null))).isEqualTo(BLANK);
+    }
+
+    /// The class-based entry point agrees with the instance path for an undeclared cause, and an enum constant answers
+    /// its enum's name as the leaf.
+    @Test
+    void derivedFor_agreesWithTheInstancePath() {
+        assertThat(ProblemType.derivedFor(OrderError.NotFound.class)).isEqualTo(NOT_FOUND_URN);
+        assertThat(ProblemType.derivedFor(OrderError.NotFound.class)).isEqualTo(ProblemType.of(new OrderError.NotFound("m")));
+        assertThat(ProblemType.derivedFor(OrderError.Mode.class)).isEqualTo("urn:pragmatica:problem:order-error.mode");
+        assertThat(ProblemType.of(OrderError.Mode.FAST)).isEqualTo("urn:pragmatica:problem:order-error.mode");
     }
 }

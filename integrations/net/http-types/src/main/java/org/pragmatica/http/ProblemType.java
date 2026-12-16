@@ -68,21 +68,37 @@ public sealed interface ProblemType {
                      .isPresent();
     }
 
+    /// The derived URN of a cause class by the same rules [#of(Cause)] applies to an instance, without the instance-only
+    /// steps (a declared [ProblemTypeAware] type, the [HttpError] see-through): the URN `PREFIX + kebab(root) + "." +
+    /// kebab(leaf)` when the class has exactly one topmost sealed [Cause] root, else `about:blank`. An enum class, or one
+    /// of its constants' bodies, answers the enum's own name as the leaf. This is the entry point for an enumeration of
+    /// the causes' classes (the golden test), so nothing outside this type re-implements the root and kebab rules.
+    ///
+    /// @param type the cause class
+    /// @return the derived type URI, never blank
+    static String derivedFor(Class<? extends Cause> type) {
+        return derivedUrn(type).or(ABOUT_BLANK);
+    }
+
     private static String derived(Cause cause) {
-        return sealedRoot(cause.getClass()).map(root -> urn(root, cause))
-                         .or(() -> seenThrough(cause));
+        return derivedUrn(cause.getClass()).or(() -> seenThrough(cause));
     }
 
-    private static String urn(Class<?> root, Cause cause) {
-        return PREFIX + kebab(root.getSimpleName()) + "." + kebab(leafName(cause));
+    private static Option<String> derivedUrn(Class<? extends Cause> type) {
+        return sealedRoot(type).map(root -> PREFIX + kebab(root.getSimpleName()) + "." + kebab(leafName(type)));
     }
 
-    private static String leafName(Cause cause) {
-        return cause instanceof Enum<?> constant
-               ? constant.getDeclaringClass()
-                         .getSimpleName()
-               : cause.getClass()
-                      .getSimpleName();
+    private static String leafName(Class<?> type) {
+        return Enum.class.isAssignableFrom(type)
+               ? declaringEnum(type).getSimpleName()
+               : type.getSimpleName();
+    }
+
+    // An enum constant with a body is an anonymous subclass of its enum; the enum class itself is its own declaring class
+    private static Class<?> declaringEnum(Class<?> type) {
+        return type.isEnum()
+               ? type
+               : type.getSuperclass();
     }
 
     private static String seenThrough(Cause cause) {
