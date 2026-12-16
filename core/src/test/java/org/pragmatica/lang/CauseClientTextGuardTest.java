@@ -30,8 +30,7 @@ class CauseClientTextGuardTest {
     private static final String FROZEN_STREAMS = "FROZEN (#2108 plan): stream engine type; its message()/stored detail embeds a cause, fixed in the stream follow-up";
     private static final String FROZEN_RABIA = "FROZEN (#2108 plan): Rabia persistence type; its message() embeds a cause, fixed in the consensus follow-up";
     private static final String FROZEN_SWIM = "FROZEN (#2108 plan): SWIM membership type; its message() embeds a caught throwable, fixed in the membership follow-up";
-    private static final String NOT_A_CAUSE = "NOT A CAUSE EMBED: the text comes from a remote error-response body (a value), not from a Cause; the scan cannot see the receiver's type";
-    private static final String UNTRIAGED = "UNTRIAGED: the guard found it, the L79 facts did not list it; needs a ruling (fix with a held origin, fix with a design-out client text, or a fixed-text reason)";
+    private static final String PENDING_L79D = "PENDING-L79D: fixed on the aether/jbct/terra branch of #2108 (lane L79D); drop the entry when that branch is merged, the stale-entry test names it";
 
     /// Qualified type name to the reason it may embed a cause's text without a client text of its own.
     private static final Map<String, String> ALLOWED = allowed();
@@ -61,39 +60,75 @@ class CauseClientTextGuardTest {
                 "SwimError.TransportFailure",
                 "SwimError.ShutdownFailed",
                 "SwimError.SerializationFailure").forEach(name -> allowed.put(name, FROZEN_SWIM));
-        List.of("SqlError.ServerError", "AzureError.ApiError", "GcpError.ApiError", "HetznerError.ApiError")
-            .forEach(name -> allowed.put(name, NOT_A_CAUSE));
-        List.of("AnchorError.AnchorCorrupt",
-                "AppendLog.WalError.EpochWriteFailed",
-                "AppendLog.WalError.FailStopped",
+        List.of("DlqStreamSink.UndecodableDeadLetter",
+                "StorageFactory.StreamDiskTierUnavailable",
+                "StreamError.RepairPreserveFailed",
+                "StreamValidationFailure").forEach(name -> allowed.put(name, FROZEN_STREAMS));
+        List.of("ApplyOrchestrator.ApplyAborted",
                 "BackupPreflight.GitUnavailable",
                 "BuiltinRepository.RepositoryError.NotInStore",
+                "CloudCertificateProviderError.CertificateFetchFailed",
+                "CloudCertificateProviderError.CertificateIssueFailed",
+                "ClusterBootstrapOrchestrator.BootstrapError.BootstrapFailedWithOrphans",
                 "ClusterBootstrapOrchestrator.BootstrapError.DeploymentFailed",
+                "ClusterBootstrapOrchestrator.BootstrapError.ProvisionFailed",
+                "ClusterBootstrapOrchestrator.BootstrapError.VmSurfaceFailure",
+                "ClusterConfigError.ParseFailed",
+                "ClusterConfigError.ValidationFailed",
+                "ClusterIdentity.InvalidName",
                 "ClusterInitError.GeneratedConfigInvalid",
                 "ClusterInitError.IoFailure",
+                "ClusterInitError.MergeError",
                 "ClusterInitError.OutputUnreadable",
                 "ClusterRegistry.RegistryError.ReadError",
                 "ClusterRotateKeyCommand.RotateKeyError.FilePersistFailed",
                 "ClusterRotateKeyCommand.RotateKeyError.KeyListUnreadable",
                 "ClusterTargetMixin.ClusterTargetError.RegistryUnavailable",
                 "ConfigError.LayersInvalid",
-                "DlqStreamSink.UndecodableDeadLetter",
+                "ConfigError.ParseFailed",
+                "DeploymentError.ConsensusFailure",
                 "EmberAppNotPackaged",
+                "EntityError.StorageFailed",
+                "EntityError.StorageUnavailable",
+                "EntityError.TimerFireFailed",
+                "HetznerComputeProvider.FirewallLookupFailed",
                 "HttpClientError.DeserializationFailed",
                 "HttpClientError.SerializationFailed",
                 "JsonSettingsError.InvalidOption",
+                "LoadConfigError.ParseFailed",
+                "MigrationError.StepFailed",
                 "OwnRestoreWatchdog.Fence.OwnRestoreUnreadable",
                 "OwnRestoreWatchdog.Fence.StatePersistFailed",
+                "PlaceOrder.OrderError.StockReleaseFailed",
                 "PortError.CleanupFailed",
                 "PortError.StartFailed",
+                "RemoteCommandRunner.RemoteCommandError.CommandException",
                 "ReplacementConfigUnparseable",
+                "ResourceProvisioningError.ConfigLoadFailed",
+                "ResourceProvisioningError.CreationFailed",
+                "RollbackManager.RollbackError.RollbackFailed",
+                "RowDecodeError.RowDecode",
+                "SecurityError.InvalidCredentials",
                 "SheetError.FileReadFailed",
                 "SheetError.Malformed",
                 "SheetError.MalformedRow",
-                "StorageFactory.StreamDiskTierUnavailable",
-                "StreamError.RepairPreserveFailed",
-                "StreamValidationFailure",
-                "TerraLaunchError").forEach(name -> allowed.put(name, UNTRIAGED));
+                "SliceInvokerError.CompletionUnknown",
+                "SliceInvokerError.InvocationError",
+                "SliceInvokerError.NoInstanceAccepted",
+                "SliceLoadingFailure.Fatal.ClassLoadFailed",
+                "SliceLoadingFailure.Fatal.CodecBindFailed",
+                "SliceLoadingFailure.Fatal.ConfigurationFailed",
+                "SliceLoadingFailure.Fatal.ResourceCreationFailed",
+                "SliceLoadingFailure.Fatal.UnexpectedError",
+                "SliceLoadingFailure.Intermittent.NetworkError",
+                "SliceLoadingFailure.Intermittent.ResourceUnavailable",
+                "SliceLoadingFailure.Intermittent.Timeout",
+                "SliceLoadingFailure.Intermittent.UnrecognisedFailure",
+                "StorageFactory.ConfiguredDiskPathUnopenable",
+                "TerraLaunchError",
+                "TestKitError.SchemaApplicationFailed",
+                "WaveNodeProvisioning.JoinInputsUnavailable",
+                "WaveNodeProvisioning.PartiallyProvisioned").forEach(name -> allowed.put(name, PENDING_L79D));
 
         return allowed;
     }
@@ -314,6 +349,60 @@ class CauseClientTextGuardTest {
             """)).isEmpty();
     }
 
+    // ---- scanner controls: a value is not another cause's text
+
+    @Test
+    void scanner_passesAReceiverDeclaredAsAValueTypeByAnAccessorMethod_control() {
+        assertThat(flagged("""
+            record ServerResponse(String code, String message) {}
+            sealed interface ServerError extends Cause {
+                ServerResponse response();
+                default String message() { return "server said " + response().message(); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesAReceiverTakenFromAListOfAnImportedLibraryType_control() {
+        assertThat(flagged("""
+            import lib.diagnostic.Diagnostic;
+            record ParseError(java.util.List<Diagnostic> diagnostics) implements Cause {
+                public String message() {
+                    var first = diagnostics.getFirst();
+                    return "expected " + first.message();
+                }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesATypeReferenceToAValueRecordInAStoredMessage_control() {
+        assertThat(flagged("""
+            record Body(String code, String message) {}
+            record ApiError(String message) implements Cause {
+                static ApiError apiError(java.util.Optional<Body> body) { return new ApiError(body.map(Body::message).orElse("none")); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_stillFlagsACauseTypedReceiverAndAnUnresolvedOne_control() {
+        assertThat(flagged("""
+            record Held(Cause inner) implements Cause {
+                public String message() { return "x: " + inner.message(); }
+            }
+            record Inferred(java.util.List<Object> items) implements Cause {
+                public String message() { var first = items.getFirst(); return "x: " + first.message(); }
+            }
+            record Generic<C>(C inner) implements Cause {
+                public String message() { return "x: " + inner.message(); }
+            }
+            record ByReference(Cause inner) implements Cause {
+                public String message() { return java.util.Optional.of(inner).map(Cause::message).orElse(""); }
+            }
+            """)).containsExactly("ByReference", "Generic", "Held", "Inferred");
+    }
+
     // ---- the real scan
 
     @Test
@@ -356,7 +445,9 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void everyAllowlistEntry_statesItsReason() {
-        ALLOWED.forEach((name, reason) -> assertThat(reason).as(name).isNotBlank().hasSizeGreaterThan(40));
+    void everyAllowlistEntry_statesAReasonFromTheClosedSet() {
+        ALLOWED.forEach((name, reason) -> assertThat(reason).as(name)
+                                                            .hasSizeGreaterThan(40)
+                                                            .matches("^(FROZEN|NOT_A_CAUSE|PENDING-L79D)\\b.*"));
     }
 }

@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,6 +44,8 @@ final class CauseClientTextScanner {
     private static final Pattern CLIENT_MESSAGE_COMPONENT = Pattern.compile("\\bclientMessage\\b");
     private static final Pattern SELF_MESSAGE = Pattern.compile("\\b(?:this|super)\\s*\\.\\s*message\\s*\\(\\s*\\)");
     private static final Pattern STRING_COMPONENT = Pattern.compile("\\bString\\s+\\w+");
+    private static final Pattern RECEIVER_MESSAGE = Pattern.compile("([\\w$]+)\\s*(\\(\\s*\\))?\\s*\\.\\s*message\\s*\\(\\s*\\)");
+    private static final Pattern TYPE_REFERENCE_MESSAGE = Pattern.compile("((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*::\\s*message\\b");
     private static final Pattern EMBED_TEXT = Pattern.compile("\\.\\s*message\\s*\\(\\s*\\)|::\\s*message\\b");
     private static final Pattern EMBED = Pattern.compile("\\.\\s*message\\s*\\(\\s*\\)|::\\s*message\\b|\\bfromThrowable\\s*\\(");
     private static final Pattern NEW_SITE = Pattern.compile("\\bnew\\s+((?:[\\w$]+\\s*\\.\\s*)*[\\w$]+)\\s*(?:<[^>()]*>)?\\s*\\(");
@@ -64,6 +67,7 @@ final class CauseClientTextScanner {
                     boolean declaresClientMessage,
                     boolean storesMessage,
                     List<String> messageBodies,
+                    String components,
                     String ownText) {}
 
     /// One violation: a Cause type that embeds another cause's text and has no client text of its own.
@@ -115,7 +119,7 @@ final class CauseClientTextScanner {
             messageBodies += type.messageBodies().size();
 
             if (!index.isCompliant(type)) {
-                hits.addAll(aForm(type));
+                hits.addAll(aForm(type, index));
             }
         }
 
@@ -134,13 +138,75 @@ final class CauseClientTextScanner {
 
     // ---- A-form
 
-    private static List<Hit> aForm(TypeDecl type) {
+    private static List<Hit> aForm(TypeDecl type, Index index) {
+        var scope = type.components() + ";" + type.ownText();
+
         return type.messageBodies()
                    .stream()
                    .map(body -> SELF_MESSAGE.matcher(body).replaceAll(""))
+                   .map(body -> withoutValueEmbeds(body, scope, type.file(), index))
                    .filter(body -> EMBED.matcher(body).find())
                    .map(body -> new Hit(type.qualifiedName(), type.file(), "A", squeeze(body)))
                    .toList();
+    }
+
+    // ---- value receivers: `.message()` that is not a Cause's text
+
+    /// Drops the `.message()` calls and `Type::message` references whose static type is a value, not a Cause (a server
+    /// response record, a parser diagnostic): such text is data the type reports, not another cause's text it embeds. The
+    /// receiver's type is read from a declaration in `scope` (a component, parameter, field, local, or an accessor method
+    /// declared as `Type name()`), or from the element type of a `var` taken with `getFirst`/`getLast`/`get` from a
+    /// declared `List<T>`. A receiver whose type cannot be read this way stays an embed, so the scan never hides one by guessing.
+    private static String withoutValueEmbeds(String text, String scope, String file, Index index) {
+        var withoutCalls = RECEIVER_MESSAGE.matcher(text)
+                                           .replaceAll(match -> isValueReceiver(match.group(1), match.group(2) != null, scope, file, index)
+                                                                ? ""
+                                                                : Matcher.quoteReplacement(match.group()));
+
+        return TYPE_REFERENCE_MESSAGE.matcher(withoutCalls)
+                                     .replaceAll(match -> index.isValueType(lastSegment(typePath(match.group(1))), file)
+                                                          ? ""
+                                                          : Matcher.quoteReplacement(match.group()));
+    }
+
+    private static boolean isValueReceiver(String name, boolean call, String scope, String file, Index index) {
+        var types = declaredTypes(name, call, scope);
+
+        return !types.isEmpty() && types.stream().allMatch(type -> index.isValueType(type, file));
+    }
+
+    /// Simple names of the types `name` is declared with in `scope`; `var` stands for a declaration that could not be resolved.
+    private static Set<String> declaredTypes(String name, boolean call, String scope) {
+        var found = new TreeSet<String>();
+        var declaration = declarationPattern(name, call).matcher(scope);
+
+        while (declaration.find()) {
+            found.add(lastSegment(declaration.group(1).replaceAll("\\s+", "")));
+        }
+
+        var inferred = Pattern.compile("\\bvar\\s+" + Pattern.quote(name) + "\\s*=\\s*([\\w$]+)\\s*\\.\\s*(?:getFirst|getLast|get)\\s*\\(")
+                              .matcher(scope);
+
+        while (!call && inferred.find()) {
+            found.add(elementType(inferred.group(1), scope));
+        }
+
+        return found;
+    }
+
+    private static Pattern declarationPattern(String name, boolean call) {
+        return Pattern.compile("(?<![\\w$.])((?:[\\w$]+\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*(?:<([^<>;(){}]*(?:<[^<>]*>[^<>;(){}]*)*)>)?\\s+"
+                               + Pattern.quote(name)
+                               + "\\s*"
+                               + (call ? "\\(" : "(?=[,;=)])"));
+    }
+
+    private static String elementType(String source, String scope) {
+        var declaration = declarationPattern(source, false).matcher(scope);
+
+        return declaration.find() && declaration.group(2) != null
+               ? lastSegment(removeGenerics(splitTopLevel(declaration.group(2)).getFirst()).replaceAll("\\s+", ""))
+               : "var";
     }
 
     // ---- B-form
@@ -197,7 +263,7 @@ final class CauseClientTextScanner {
 
         var arguments = balancedParentheses(text, argsStart - 1);
 
-        if (EMBED_TEXT.matcher(arguments).find()) {
+        if (EMBED_TEXT.matcher(withoutValueEmbeds(arguments, text, file, index)).find()) {
             violating.forEach(type -> hits.add(new Hit(type.qualifiedName(), file, "B", squeeze(arguments))));
         }
     }
@@ -263,6 +329,17 @@ final class CauseClientTextScanner {
                    || fileImports.contains(pkg + ".*") && parent.isEmpty()
                    || fileImports.contains(pkg + "." + top + ".*")
                    || !parent.isEmpty() && fileImports.contains(pkg + "." + parent + ".*");
+        }
+
+        /// A simple type name that is certainly not a Cause: declared in the repository with no Cause among its supertypes, or
+        /// not declared there but imported by name (a library type; a repository Cause is always in the index).
+        boolean isValueType(String name, String file) {
+            var declared = narrow(byName.getOrDefault(name, List.of()), file);
+
+            return !name.equals(CAUSE)
+                   && (declared.isEmpty()
+                       ? imports.getOrDefault(file, List.of()).stream().anyMatch(imported -> imported.endsWith("." + name))
+                       : declared.stream().noneMatch(this::isCause));
         }
 
         boolean isCause(TypeDecl type) {
@@ -359,7 +436,15 @@ final class CauseClientTextScanner {
 
         var storesMessage = STRING_COMPONENT.matcher(header.components()).find();
 
-        return new TypeDecl(file, qualified, name, header.supertypes(), declaresClientMessage, storesMessage, messageBodies, own);
+        return new TypeDecl(file,
+                            qualified,
+                            name,
+                            header.supertypes(),
+                            declaresClientMessage,
+                            storesMessage,
+                            messageBodies,
+                            header.components(),
+                            own);
     }
 
     private static String ownText(String text, int start, int end) {
