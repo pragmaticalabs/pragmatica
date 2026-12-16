@@ -40,6 +40,19 @@ class LayerClassificationTest {
     private static final TableKey STRICT_FREE = STRICT.freeMap("cloud.credentials");
     private static final ConfigLayer STRICT_LAYER = strict().build();
 
+    private static final LayerBuilder LIMITS = ConfigLayer.builder("limits");
+    private static final ConfigLayer LIMITS_LAYER = limits().build();
+
+    private static LayerBuilder limits() {
+        var section = LIMITS.section("limits");
+
+        section.integer("zeta");
+        section.integer("beta");
+        section.removed("old", "gone");
+        section.belongsIn("moved", "other");
+        return LIMITS;
+    }
+
     private static LayerBuilder registerRemoved() {
         NODE.removedSection("worker", "worker nodes were folded into the node layer");
         return NODE;
@@ -138,6 +151,17 @@ class LayerClassificationTest {
             extra = 1
             """)).contains("[consensus] unknown key(s) extra")
                  .doesNotContain("cloud.credentials");
+    }
+
+    @Test
+    void unknownKey_namesTheSectionsValidKeys_sorted_withoutTheRemovedOnes() {
+        assertThat(refusal(LIMITS_LAYER, """
+            [limits]
+            bogus = 1
+            beta = 2
+            """)).contains("[limits] unknown key(s) bogus (valid keys: beta, zeta)")
+                 .doesNotContain("old")
+                 .doesNotContain("moved");
     }
 
     @Test
