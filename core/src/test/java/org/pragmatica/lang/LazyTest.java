@@ -402,7 +402,7 @@ class LazyTest {
 
             while (!allCleared(refs) && System.nanoTime() < deadline) {
                 System.gc();
-                Thread.sleep(50);
+                Thread.onSpinWait();
             }
         }
 
@@ -446,11 +446,12 @@ class LazyTest {
             return value;
         }
 
+        // Holds the lock-owning evaluator long enough for the other readers to pile up behind it, without a sleep.
         private static void pause() {
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            var end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(20);
+
+            while (System.nanoTime() < end) {
+                Thread.onSpinWait();
             }
         }
 
