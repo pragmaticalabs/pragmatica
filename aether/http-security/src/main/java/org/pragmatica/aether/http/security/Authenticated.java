@@ -9,7 +9,18 @@ import org.pragmatica.lang.Result;
 
 
 /// An authenticated request: the validated context and the ADMIN grant minted at the credential match, none otherwise.
-public record Authenticated(SecurityContext context, Option<AdminGrant> grant) {
+/// The grant is reachable only through [#liveGrant()], which refuses once the grant's request scope has ended (#3907,
+/// RULING C-3907-1): a route that holds an `Authenticated` past its request cannot read a grant around that check. The
+/// raw grant is package-private to this package, where grants are minted and carried.
+public final class Authenticated {
+    private final SecurityContext context;
+    private final Option<AdminGrant> grant;
+
+    private Authenticated(SecurityContext context, Option<AdminGrant> grant) {
+        this.context = context;
+        this.grant = grant;
+    }
+
     public static Authenticated authenticated(SecurityContext context, Option<AdminGrant> grant) {
         return new Authenticated(context, grant);
     }
@@ -19,8 +30,28 @@ public record Authenticated(SecurityContext context, Option<AdminGrant> grant) {
         return authenticated(context, Option.none());
     }
 
-    /// The grant, gated by liveness. Not yet enforcing (red-first stub).
+    public SecurityContext context() {
+        return context;
+    }
+
+    /// The same request, same grant, with another context: a carrier that narrows the context never reads the grant.
+    public Authenticated withContext(SecurityContext other) {
+        return authenticated(other, grant);
+    }
+
+    /// The grant, gated by liveness: none when no ADMIN credential matched, the grant while its request scope is bound
+    /// on this thread, and [SecurityError#DEAD_GRANT] once that scope has ended (or on another thread). The only way
+    /// to a grant from outside this package.
     public Result<Option<AdminGrant>> liveGrant() {
-        return Result.success(grant);
+        return grant.filter(held -> !held.live())
+                    .isPresent()
+               ? SecurityError.DEAD_GRANT.result()
+               : Result.success(grant);
+    }
+
+    /// The grant as minted, live or not. For the validators that mint it and the tests of that minting, in this
+    /// package; routes live in other packages and read [#liveGrant()].
+    Option<AdminGrant> mintedGrant() {
+        return grant;
     }
 }

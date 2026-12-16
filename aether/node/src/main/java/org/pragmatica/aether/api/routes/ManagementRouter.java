@@ -214,9 +214,20 @@ public final class ManagementRouter {
 
     private static Promise<?> invoke(Handler<?> handler, RequestContext routingCtx, Authenticated authenticated) {
         return switch (handler) {
-            case GrantedHandler<?> granted -> granted.handle(routingCtx, authenticated);
+            case GrantedHandler<?> granted -> handleGranted(granted, routingCtx, authenticated);
             default -> handler.handle(routingCtx);
         };
+    }
+
+    /// The one place a grant reaches route code: a dead grant is refused here with `SecurityError.DEAD_GRANT` before the
+    /// route body runs (#3907, RULING C-3907-1). The route reads the grant through [Authenticated#liveGrant()], which
+    /// refuses the same way if the route holds the `Authenticated` past this call.
+    private static <T> Promise<T> handleGranted(GrantedHandler<T> granted,
+                                                RequestContext routingCtx,
+                                                Authenticated authenticated) {
+        return authenticated.liveGrant()
+                            .fold(Cause::promise,
+                                  _ -> granted.handle(routingCtx, authenticated));
     }
 
     private void writeError(ResponseWriter response, org.pragmatica.lang.Cause cause, HttpRequest serverCtx) {
