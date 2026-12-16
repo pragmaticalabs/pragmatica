@@ -74,7 +74,9 @@ class AuthenticatedLiveGrantTest {
 
         assertThat(onThread.get().isSuccess()).as("control: the same call on the request thread is served").isTrue();
         assertThat(offThread.get()).as("the off-thread call ran").isNotNull();
-        assertThat(offThread.get().fold(cause -> cause == SecurityError.DEAD_GRANT, _ -> false)).as("off-thread is refused as DEAD_GRANT").isTrue();
+        var refusedAsDead = offThread.get().fold(cause -> cause == SecurityError.DEAD_GRANT, _ -> false);
+
+        assertThat(refusedAsDead).as("off-thread is refused as DEAD_GRANT").isTrue();
     }
 
     @Test
