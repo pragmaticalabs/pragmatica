@@ -916,7 +916,7 @@ public interface SystemTags {
         // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
         pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
         // Membership Wave 1 lane L1 (membership-impl-plan §2.2): the node record value and its parts. Inside the membership-w1
-        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3149 are spare, 3150.. are lane L2's keys.
+        // reservation 3130..3149 of wire-tag-ranges.txt; 3145..3149 are lane L2's keys.
         pin(table, 3130, "org.pragmatica.aether.slice.kvstore.BootToken");
         pin(table, 3131, "org.pragmatica.aether.slice.kvstore.CommunityId");
         pin(table, 3132, "org.pragmatica.aether.slice.kvstore.StorageId");
