@@ -1745,6 +1745,39 @@ class ClusterEventAggregatorTest {
         assertThat(events.getLast().details()).containsEntry("subject", "peer-2");
     }
 
+    /// #2108: the connection-failure event reaches the cluster event stream (and its clients) with the failure's client text, never
+    /// the `message()` that may carry what the cause hides.
+    @Test
+    void onConnectionFailed_summaryAndDetailsCarryTheCausesClientMessageNeverItsMessage() {
+        var h = Harness.create(Harness.defaultRetention(), OWNER);
+
+        h.aggregator().onConnectionFailed(new NetworkServiceMessage.ConnectionFailed(new NodeId("peer-1"), HidingCause.hidingCause()));
+
+        var event = h.events().getFirst();
+
+        assertThat(event).isInstanceOf(ClusterEvent.ConnectionFailed.class);
+        assertThat(event.summary()).contains("inner redacted").doesNotContain(HidingCause.MARKER);
+        assertThat(event.details().get("cause")).isEqualTo("inner redacted");
+    }
+
+    private record HidingCause() implements Cause {
+        static final String MARKER = "SECRET-MARKER";
+
+        static HidingCause hidingCause() {
+            return new HidingCause();
+        }
+
+        @Override
+        public String message() {
+            return "inner " + MARKER;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "inner redacted";
+        }
+    }
+
     private static OperatorWarning diverged(String subject) {
         return OperatorWarning.operatorWarning(OperatorWarningCode.STREAM_CONSUMER_STATE_DIVERGED, subject, "diverged " + subject);
     }

@@ -50,7 +50,7 @@ public sealed interface PubSubValidator {
         var diagnostics = new ArrayList<String>();
 
         declaredTopicConfigs(topologies).forEach(config -> validateTopicConfig(config).onFailure(cause -> diagnostics.add("'" + config
-                                                                                                                         + "': " + cause.message())));
+                                                                                                                         + "': " + cause.clientMessage())));
 
         return List.copyOf(diagnostics);
     }

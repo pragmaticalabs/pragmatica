@@ -480,7 +480,7 @@ public final class ClusterBootstrapConfigValidator {
     /// PF-28 (#2059): a cloud source must carry every credential key its provider's integration factory
     /// requires, so the operator learns the missing key at validate time, before any node is provisioned.
     private static void validateCloudCredentials(SourceProfile source, List<String> errors) {
-        CloudCredentialSchema.validate(source).onFailure(cause -> errors.add("PF-28: " + cause.message()));
+        CloudCredentialSchema.validate(source).onFailure(cause -> errors.add("PF-28: " + cause.clientMessage()));
     }
 
     private static void validateElectedLbHasNonSpot(String name, SourceProfile source, List<String> errors) {
@@ -563,7 +563,7 @@ public final class ClusterBootstrapConfigValidator {
     /// as the node would report them and the two cannot disagree.
     private static void checkSecurityModesAreSupported(String name, SourceProfile source, List<String> errors) {
         composedAppHttp(source).onPresent(doc -> ConfigLoader.refuseUnsupportedSecurityModes(doc).onFailure(cause -> errors.add("PF-24: Source '" + name
-                                                                                                                               + "': " + cause.message()
+                                                                                                                               + "': " + cause.clientMessage()
                                                                                                                                + " Every node would refuse to start on it;"
                                                                                                                                + " fix the node_config before provisioning.")));
     }
@@ -597,7 +597,7 @@ public final class ClusterBootstrapConfigValidator {
     }
 
     private static Option<String> nodeLoadFailure(TomlDocument composed) {
-        return ConfigLoader.checkNodeDocument(composed).fold(cause -> Option.some(cause.message()),
+        return ConfigLoader.checkNodeDocument(composed).fold(cause -> Option.some(cause.clientMessage()),
                                                              _ -> Option.<String> none());
     }
 
@@ -626,7 +626,7 @@ public final class ClusterBootstrapConfigValidator {
     private static Option<String> jwksProblem(TomlDocument doc) {
         return doc.getString("app-http", "jwks_url")
                   .fold(() -> Option.some("jwks_url is missing"),
-                        url -> JwksUrl.jwksUrl(url).fold(cause -> Option.some(cause.message()),
+                        url -> JwksUrl.jwksUrl(url).fold(cause -> Option.some(cause.clientMessage()),
                                                          _ -> Option.empty()));
     }
 
