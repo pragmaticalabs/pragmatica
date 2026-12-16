@@ -23,4 +23,3 @@ terra/launcher | `jbct.skip` inherited `true` (the terra tree does not override 
 terra/maven-plugin | `jbct.skip` inherited `true` (the terra tree does not override it). 2 main files; rc4 forced run: 1 file needs formatting, 0 lint errors. Not gated yet.
 terra/runtime | `jbct.skip` inherited `true` (the terra tree does not override it). 8 main files; rc4 forced run: 0 format issues, 0 lint errors (warnings only). Clean at rc4; gating is a one-line pom change, not done here (see terra/http).
 test-logging | `jbct.skip` inherited `true`. 1 examined main file (the other two are excluded in jbct.toml with reasons); rc4 forced run: 1 format issue, 3 lint errors. Not gated yet.
-testing | `jbct.skip` inherited `true`. 13 main files; rc4 forced run: 0 format issues, 1 lint error. Not gated yet; one lint error is the whole distance.

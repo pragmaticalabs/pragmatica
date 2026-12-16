@@ -228,7 +228,7 @@ Statuses in the table:
 | terra/runtime | terra-runtime | default | - | - | SKIPPED | `jbct.skip` inherited `true` (the terra tree does not override it). 8 main files; rc4 forced run: 0 format issues, 0 lint errors (warnings only). Clean at rc4; gating is a one-line pom change, not done here (see terra/http). |
 | test-logging | test-logging | default | - | - | SKIPPED | `jbct.skip` inherited `true`. 1 examined main file (the other two are excluded in jbct.toml with reasons); rc4 forced run: 1 format issue, 3 lint errors. Not gated yet. |
 | test-plan-witness | test-plan-witness | default | yes | - | GATED |  |
-| testing | testing | default | - | - | SKIPPED | `jbct.skip` inherited `true`. 13 main files; rc4 forced run: 0 format issues, 1 lint error. Not gated yet; one lint error is the whole distance. |
+| testing | testing | default | yes | no | GATED |  |
 | aether/e2e-tests | e2e-tests | with-e2e | - | - | NO-SOURCES |  |
 | aether/forge/forge-tests | forge-tests | with-e2e | - | yes | GATED |  |
 | aether/tests/blueprints/test-durable-topic | test-durable-topic | standalone | yes | - | GATED |  |
