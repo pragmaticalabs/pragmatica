@@ -75,7 +75,6 @@
         <!-- Test dependencies -->
         <junit.version>5.11.4</junit.version>
         <assertj.version>3.27.3</assertj.version>
-        <log4j2.version>2.24.3</log4j2.version>
 
         <!-- Plugin versions -->
         <maven-compiler-plugin.version>3.14.0</maven-compiler-plugin.version>

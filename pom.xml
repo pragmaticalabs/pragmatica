@@ -103,7 +103,7 @@
         <assertj-core.version>3.27.7</assertj-core.version>
         <mockito.version>5.21.0</mockito.version>
         <awaitility.version>4.3.0</awaitility.version>
-        <log4j2.version>2.24.3</log4j2.version>
+        <log4j2.version>2.26.1</log4j2.version>
         <picocli.version>4.7.7</picocli.version>
         <asm.version>9.9.1</asm.version>
         <micrometer.version>1.16.1</micrometer.version>
