@@ -35,7 +35,9 @@ class NodeLayerReaderTest {
     private static final Map<String, String> NOT_READ_BY_LOADER = Map.of("cluster|name",
                                                                          "written by BootstrapOverlayGenerator for tooling and diagnostics; no ConfigLoader read site",
                                                                          "cluster|genesis_voters",
-                                                                         "read through ConfigurationProvider at AetherNode.configuredGenesis (AetherNode:4426), not by ConfigLoader");
+                                                                         "read through ConfigurationProvider at AetherNode.configuredGenesis (AetherNode:4426), not by ConfigLoader",
+                                                                         "cloud.sources.*|provider",
+                                                                         "read by SourceCloudBindings.read from the node's ConfigurationProvider (SourceComputeRegistry:186) and from the TOML document (ClusterTopologyManagerRecord:2341), not by ConfigLoader");
 
     /// A and B as TOML literals; where the kind has no generic pair (TOKEN, RAW) or the loader validates values, the pair
     /// is named here, keyed by `scope|key`. TOKEN and RAW keys without an entry fall back to the model sample and a
