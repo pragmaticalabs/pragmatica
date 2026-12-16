@@ -14,7 +14,8 @@ import org.pragmatica.lang.utils.Causes;
 
 
 /// Adds PostgreSQL persistence support to an existing Aether slice project.
-/// Creates schema directory, migration template, persistence interface,
+/// Creates schema directory, migration template, persistence interface (I/O code, so in an `io` package: the slice's own when
+/// the project has one slice, the lowest common ancestor's when it has several, the base package's when it has none),
 /// and updates POM with the pg-codegen annotation-processor path and the pg-codegen `provided` dependency.
 public final class PersistenceAdder {
     /// The two places `pg-codegen` goes are different elements and are checked separately (#1998): the annotation-processor `<path>`
@@ -50,9 +51,7 @@ public final class PersistenceAdder {
 
     /// Create a PersistenceAdder with an optional package override.
     public static Result<PersistenceAdder> persistenceAdder(Path projectDir, String packageOverride) {
-        return ProjectConfig.projectConfig(projectDir).map(config -> buildPersistenceAdder(projectDir,
-                                                                                           packageOverride,
-                                                                                           config));
+        return ProjectConfig.projectConfig(projectDir).flatMap(config -> buildPersistenceAdder(projectDir, packageOverride, config));
     }
 
     /// Add persistence support to the project.
@@ -77,23 +76,23 @@ public final class PersistenceAdder {
                                                                                                                   + "]");
     }
 
-    private static PersistenceAdder buildPersistenceAdder(Path projectDir,
-                                                          String packageOverride,
-                                                          ProjectConfig config) {
-        var persistencePackage = resolvePersistencePackage(config, packageOverride);
-
-        return new PersistenceAdder(projectDir,
-                                    config.basePackage(),
-                                    config.groupId(),
-                                    config.artifactId(),
-                                    persistencePackage);
+    private static Result<PersistenceAdder> buildPersistenceAdder(Path projectDir,
+                                                                  String packageOverride,
+                                                                  ProjectConfig config) {
+        return resolvePersistencePackage(projectDir, config, packageOverride).map(persistencePackage -> new PersistenceAdder(projectDir,
+                                                                                                                             config.basePackage(),
+                                                                                                                             config.groupId(),
+                                                                                                                             config.artifactId(),
+                                                                                                                             persistencePackage));
     }
 
-    private static String resolvePersistencePackage(ProjectConfig config, String packageOverride) {
+    /// The override when given, else the `io` package of the project's slices (see [SlicePackages#ioPackage]).
+    private static Result<String> resolvePersistencePackage(Path projectDir, ProjectConfig config, String packageOverride) {
         return Option.option(packageOverride)
                      .filter(Verify.Is::notBlank)
-                     .map(config::resolvePackage)
-                     .or(() -> config.basePackage() + ".persistence");
+                     .fold(() -> SlicePackages.slicePackages(projectDir)
+                                              .map(slices -> SlicePackages.ioPackage(config.basePackage(), slices)),
+                           spec -> Result.success(config.resolvePackage(spec)));
     }
 
     private Result<Unit> createDirectories() {
@@ -268,6 +267,7 @@ public final class PersistenceAdder {
         /// Promise<UserRow> insert(CreateUserRequest request);
         /// ```
         ///
+        /// This file is I/O code: it lives in an `io` package. Reach it from a step nested in your use case.
         /// Inject into your slice factory:
         ///
         /// ```

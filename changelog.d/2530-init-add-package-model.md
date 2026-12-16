@@ -1,0 +1,5 @@
+### Changed (2026-12-16 — #2530: jbct init / jbct add generate the package-model layout, step P10)
+- **`jbct add-persistence` writes the sample persistence interface into an `io` package** (#2530), not `<basePackage>.persistence`: `<slicePackage>.io` when the project has one slice, `io` under the lowest common ancestor of the slice packages when it has several, `<basePackage>.io` when it has none. `--package` still overrides.
+- **`jbct add-event` defaults to `<basePackage>.shared`**, not `<basePackage>.shared.resource`: the `shared` role package of the model, without a technical sub-package.
+- **The generated slice (`jbct init`, `jbct add-slice`) carries `@UseCase` as well as `@Slice`.** `@UseCase` is `org.pragmatica.lang.UseCase` (core, SOURCE retention): the generated pom must resolve a core release that has it.
+- **Migration:** a project generated earlier keeps its `persistence` / `shared.resource` packages; move them by hand (they are renamed by the structure rules once those are errors).

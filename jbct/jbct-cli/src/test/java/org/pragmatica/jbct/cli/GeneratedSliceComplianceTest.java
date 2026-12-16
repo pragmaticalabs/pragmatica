@@ -1,7 +1,9 @@
 package org.pragmatica.jbct.cli;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -104,6 +106,34 @@ class GeneratedSliceComplianceTest {
         var names = generateScaffoldWithEveryAdd().stream().map(path -> path.getFileName().toString()).toList();
 
         assertThat(names).contains("Analytics.java", "OrderCreatedPublisher.java", "OrderCreatedSubscription.java", "SamplePersistence.java");
+    }
+
+    /// #2530: what the generators write is a model-conforming business layout. No retired layer segment names a package, the
+    /// slices are use cases (`@UseCase` beside `@Slice`), and the persistence sample is I/O code in an `io` package: with two
+    /// slices, at their lowest common ancestor.
+    @Test
+    void addedSources_followThePackageModel_businessNamesUseCaseAnchorsAndIoPackage() throws Exception {
+        var main = mainJavaSources(generateScaffoldWithEveryAdd());
+        var retired = Set.of("usecase", "domain", "adapter", "config", "persistence", "resource");
+
+        for (var file : main) {
+            var segments = tempDir.resolve("hello/src/main/java").relativize(file.getParent());
+
+            for (var segment : segments) {
+                assertThat(retired).as("package segment of %s", file.getFileName()).doesNotContain(segment.toString());
+            }
+        }
+
+        assertThat(path(main, "SamplePersistence.java").getParent()).isEqualTo(tempDir.resolve("hello/src/main/java/org/example/hello/io"));
+        assertThat(path(main, "OrderCreatedPublisher.java").getParent()).isEqualTo(tempDir.resolve("hello/src/main/java/org/example/hello/shared"));
+
+        for (var slice : List.of("HelloWorld.java", "Analytics.java")) {
+            assertThat(Files.readString(path(main, slice))).as("%s is a use case and a slice", slice).contains("@UseCase\n@Slice\n");
+        }
+    }
+
+    private static Path path(List<Path> files, String name) {
+        return files.stream().filter(file -> file.getFileName().toString().equals(name)).findFirst().orElseThrow();
     }
 
     private List<Path> generateScaffoldWithEveryAdd() {

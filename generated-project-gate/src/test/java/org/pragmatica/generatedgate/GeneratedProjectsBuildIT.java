@@ -24,6 +24,7 @@ import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.jbct.cli.JbctCommand;
+import org.pragmatica.jbct.lint.cst.CstLinter;
 
 import picocli.CommandLine;
 
@@ -41,6 +42,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///   - `jbct init` (slice), `jbct init --no-slice`, `jbct init --with-persistence`;
 ///   - `jbct add-slice`, `jbct add-event`, `jbct add-persistence`, each on a fresh `init`;
 ///   - all three adds on one project.
+/// #2530: a generated project is a model-conforming business project, so every build also pins the package-model structure rules
+/// to `error` in the generated `jbct.toml` (`failOnWarning` would also redden on code-level warnings, so the pins are per rule). A
+/// control adds a sideways import to a generated two-slice project and must be refused by `JBCT-TREE-01`.
 /// Not covered: AI-tool installation (`jbct init` without `--no-ai` downloads from GitHub and writes no build input).
 ///
 /// A gate that cannot see is worse than none (every defect it exists for is a project that did not build), so a green variant
@@ -53,6 +57,18 @@ class GeneratedProjectsBuildIT {
     private static final String REPOSITORY = require("gate.repo.local");
     private static final int PARALLEL_BUILDS = Integer.getInteger("gate.parallel", 4);
     private static final long BUILD_TIMEOUT_MINUTES = 20;
+
+    /// The package-model structure rules a generated project must pass at `error` (design plan section 3, P10). This is the full
+    /// list; the build pins those of it that the registry of the build under test has (an unregistered pin fails the config load),
+    /// so the rules that land after this one (IO-01..IO-04, ANC-01..ANC-05) join the pins without an edit here, and
+    /// [#pinnedStructureRules_atLeastTheRulesRegisteredWhenThePinsWereWritten] fails if a registered one ever drops out.
+    private static final List<String> STRUCTURE_RULES = List.of("JBCT-TREE-01", "JBCT-TREE-02",
+                                                                 "JBCT-IO-01", "JBCT-IO-02", "JBCT-IO-03", "JBCT-IO-04",
+                                                                 "JBCT-ANC-01", "JBCT-ANC-02", "JBCT-ANC-03", "JBCT-ANC-04", "JBCT-ANC-05",
+                                                                 "JBCT-ARCH-03");
+
+    /// Registered at the head this pin list was written; the pin list may only grow.
+    private static final List<String> PINNED_WHEN_WRITTEN = List.of("JBCT-TREE-01", "JBCT-TREE-02", "JBCT-ARCH-03");
 
     /// One step of a variant: the `jbct` arguments, given the project directory.
     private record Step(String label, Function<Path, List<String>> arguments) {}
@@ -134,6 +150,72 @@ class GeneratedProjectsBuildIT {
         assertThat(GateLog.problems(text, 1)).as("a build whose jbct goals were skipped is refused").isNotEmpty();
     }
 
+    /// #2530 positive control: the pins can see. A sideways import (one slice's package importing its sibling's) added to a generated
+    /// two-slice project must fail the project's own lint at `JBCT-TREE-01`; the same project without the import is the green
+    /// `init-add-slice` variant, so the red comes from the import.
+    @Test
+    void controlSidewaysImport_isRefusedByThePinnedStructureRule(@TempDir Path tempDir) throws Exception {
+        var dir = tempDir.resolve("control-sideways");
+
+        for (var step : List.of(init(false, false), new Step("add-slice", d -> List.of("add-slice", "-d", d.toString(), "Analytics")))) {
+            assertThat(new CommandLine(new JbctCommand()).execute(step.arguments().apply(dir).toArray(String[]::new))).as(step.label()).isZero();
+        }
+
+        pinStructureRules(dir);
+        addSidewaysImport(dir);
+
+        var log = dir.resolve("build.log");
+        var exit = build(dir, log);
+        var text = Files.readString(log);
+
+        assertThat(exit).as("a sideways import between the two slices fails the generated project's build; errors:%n%s", errors(text)).isNotZero();
+        assertThat(text).as("and it is the package-model rule that refuses it").contains("JBCT-TREE-01");
+    }
+
+    @Test
+    void pinnedStructureRules_atLeastTheRulesRegisteredWhenThePinsWereWritten() {
+        assertThat(pinnedStructureRules()).containsAll(PINNED_WHEN_WRITTEN);
+    }
+
+    private static List<String> pinnedStructureRules() {
+        var registered = CstLinter.defaultRuleIds();
+
+        return STRUCTURE_RULES.stream().filter(registered::contains).toList();
+    }
+
+    /// Appends the `error` pins to the generated `jbct.toml`: under its `[lint.rules]` header when it has one, else in a new table.
+    private static void pinStructureRules(Path dir) throws IOException {
+        var toml = dir.resolve("jbct.toml");
+        var content = Files.readString(toml);
+        var pins = new StringBuilder();
+
+        pinnedStructureRules().forEach(rule -> pins.append(rule).append(" = \"error\"\n"));
+
+        var header = "[lint.rules]\n";
+        var at = content.indexOf(header);
+
+        Files.writeString(toml, at < 0
+                                ? content + "\n" + header + pins
+                                : content.substring(0, at + header.length()) + pins + content.substring(at + header.length()));
+    }
+
+    private static void addSidewaysImport(Path dir) throws IOException {
+        var sources = dir.resolve("src/main/java");
+        var hello = sources.resolve(find(sources, "HelloWorld.java")).getParent();
+        var analytics = hello.getParent().resolve("analytics");
+        var helloPackage = sources.relativize(hello).toString().replace('/', '.');
+        var analyticsPackage = sources.relativize(analytics).toString().replace('/', '.');
+
+        Files.writeString(analytics.resolve("Sideways.java"),
+                          "package " + analyticsPackage + ";\n\nimport " + helloPackage + ".HelloWorld;\n\n\ninterface Sideways {\n    HelloWorld hello();\n}\n");
+    }
+
+    private static Path find(Path sources, String fileName) throws IOException {
+        try (var files = Files.walk(sources)) {
+            return sources.relativize(files.filter(path -> path.getFileName().toString().equals(fileName)).findFirst().orElseThrow());
+        }
+    }
+
     private static List<String> generatedFileNames(Path projectDir) throws IOException {
         try (var files = Files.walk(projectDir.resolve("src"))) {
             return files.filter(Files::isRegularFile).map(path -> path.getFileName().toString()).toList();
@@ -165,6 +247,8 @@ class GeneratedProjectsBuildIT {
                     return new Outcome(variant.name(), step.label(), -1, log, millisSince(started));
                 }
             }
+
+            pinStructureRules(dir);
 
             return new Outcome(variant.name(), null, build(dir, log), log, millisSince(started));
         } catch (IOException | InterruptedException e) {
