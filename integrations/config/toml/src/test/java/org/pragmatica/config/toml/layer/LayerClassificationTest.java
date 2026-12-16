@@ -103,7 +103,7 @@ class LayerClassificationTest {
             big = 5000000000
             ratio = 1.5
             secure = true
-            any-weird.key = "x"
+            "any.weird.key" = "x"
             """);
 
         assertThat(ok(doc.freeMap(CREDENTIALS))).containsEntry("access_key", "AKIA")
@@ -111,6 +111,7 @@ class LayerClassificationTest {
                                                 .containsEntry("big", "5000000000")
                                                 .containsEntry("ratio", "1.5")
                                                 .containsEntry("secure", "true")
+                                                .containsEntry("any.weird.key", "x")
                                                 .hasSize(6);
     }
 
