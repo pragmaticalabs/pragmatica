@@ -83,7 +83,7 @@ class ConsumerRewoundEventTest {
     @Test
     void provenLossAboveTheResumeBound_isNamedExactly_whileTheConsumerReReadsFromTheBound() throws InterruptedException {
         runtime = runtime(owner((from, epoch) -> {
-            if (epoch.equals(Epoch.ZERO) && from == 0L) {
+            if (NewGroupFirstRead.isServed(from, epoch)) {
                 return Promise.success(new StreamPartitionManager.EpochRead(List.of(event(0, "old-0"), event(1, "old-1")), E1));
             }
 
@@ -129,7 +129,7 @@ class ConsumerRewoundEventTest {
         var diverged = new java.util.concurrent.atomic.AtomicBoolean();
 
         runtime = runtime(owner((from, epoch) -> {
-            if (epoch.equals(Epoch.ZERO) && from == 0L) {
+            if (NewGroupFirstRead.isServed(from, epoch)) {
                 return Promise.success(new StreamPartitionManager.EpochRead(List.of(event(0, "old-0"), event(1, "old-1")), E1));
             }
 
@@ -154,7 +154,7 @@ class ConsumerRewoundEventTest {
     /// the new record at offset 1.
     private void run(StreamError.EpochDiverged divergence) throws InterruptedException {
         runtime = runtime(owner((from, epoch) -> {
-            if (epoch.equals(Epoch.ZERO) && from == 0L) {
+            if (NewGroupFirstRead.isServed(from, epoch)) {
                 return Promise.success(new StreamPartitionManager.EpochRead(List.of(event(0, "old-0"), event(1, "old-1")), E1));
             }
 

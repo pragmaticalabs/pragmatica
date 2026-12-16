@@ -83,7 +83,7 @@ class ClusterSyncMetricsScopeTest {
                                                         1,
                                                         0,
                                                         Set.of(),
-                                                        Set.of(),
+                                                        Map.of(),
                                                         Map.of(),
                                                         Set.of(),
                                                         false,

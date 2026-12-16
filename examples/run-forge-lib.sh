@@ -88,7 +88,7 @@ forge_exec() {
     echo "Forge: $FORGE_PATH ($FORGE_SOURCE)"
     if [ "$FORGE_KIND" = jar ]; then
         IFS=$' \t\n' read -rd '' -a FORGE_JVM_OPTS_ARR <<< "${FORGE_JVM_OPTS:-}" || true
-        exec java "${FORGE_JVM_OPTS_ARR[@]}" -jar "$FORGE_PATH" "$@"
+        exec java -XX:+UseCompactObjectHeaders "${FORGE_JVM_OPTS_ARR[@]}" -jar "$FORGE_PATH" "$@"
     fi
     export AETHER_JAVA_OPTS="${AETHER_JAVA_OPTS:+$AETHER_JAVA_OPTS }${FORGE_JVM_OPTS:-}"
     exec "$FORGE_PATH" "$@"

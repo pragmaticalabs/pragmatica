@@ -1030,6 +1030,9 @@ class ClusterCursorStoreTest {
     /// assertion below checks the committed offset only, so #2590 P2's `Covered` outcome vocabulary is not asserted here.
     @Nested
     class TodaysCursorExposures {
+        /// The owner epoch both commits were admitted under (a consumer's reads come back stamped with it, as `ConsumerState#storedOwnerEpoch`
+        /// then checkpoints it); the scoped advance-only arm compares offsets only inside one `(rewind epoch, owner epoch)` scope.
+        private static final Epoch OWNER_EPOCH = Epoch.epoch(1L, 2L, 7L);
         private KVStore<AetherKey, AetherValue> kv;
 
         @BeforeEach
@@ -1051,8 +1054,8 @@ class ClusterCursorStoreTest {
         /// advance-only arm refuses it and the higher cursor stands.
         @Test
         void apply_lateStaleCheckpointSameEpochs_isRefused() {
-            apply(ClusterCursorStore.checkpointCommand(CHECKPOINT_KEY, 200L, SELF_TOKEN, RewindEpoch.NONE));
-            apply(ClusterCursorStore.checkpointCommand(CHECKPOINT_KEY, 100L, SELF_TOKEN, RewindEpoch.NONE));
+            apply(ClusterCursorStore.checkpointCommand(CHECKPOINT_KEY, 200L, SELF_TOKEN, RewindEpoch.NONE, OWNER_EPOCH));
+            apply(ClusterCursorStore.checkpointCommand(CHECKPOINT_KEY, 100L, SELF_TOKEN, RewindEpoch.NONE, OWNER_EPOCH));
 
             assertThat(committedOffset()).describedAs("a committed cursor never regresses").isEqualTo(Option.some(200L));
         }

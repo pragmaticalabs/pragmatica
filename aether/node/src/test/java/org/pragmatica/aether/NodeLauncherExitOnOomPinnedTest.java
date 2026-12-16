@@ -38,6 +38,9 @@ import static org.assertj.core.api.Assertions.fail;
 /// run at once, with exit code 3, as in production.
 class NodeLauncherExitOnOomPinnedTest {
     private static final String FLAG = "-XX:+ExitOnOutOfMemoryError";
+    /// JEP 519: every launcher carries it on the java token right after FLAG, ahead of any operator option, so an operator's
+    /// -XX:-UseCompactObjectHeaders (HotSpot takes the last occurrence) still turns it off.
+    private static final String COH = "-XX:+UseCompactObjectHeaders";
     private static final String NODE_DOCKERFILE = "aether/docker/aether-node/Dockerfile";
     private static final String BUILD_AND_PUSH = "build-and-push.sh";
     private static final String INSTALL_SH = "aether/install.sh";
@@ -63,7 +66,7 @@ class NodeLauncherExitOnOomPinnedTest {
             assertThat(launcherLine(dockerfile, "$JAVA_OPTS")).as("#966: %s ENTRYPOINT must put %s on the java token, BEFORE $JAVA_OPTS",
                                                                   NODE_DOCKERFILE,
                                                                   FLAG)
-                      .startsWith("java " + FLAG + " $JAVA_OPTS");
+                      .startsWith("java " + FLAG + " " + COH + " $JAVA_OPTS");
         }
 
         /// The remote-build path writes its own `Dockerfile.local`.
@@ -74,7 +77,7 @@ class NodeLauncherExitOnOomPinnedTest {
             assertThat(line).as("#966: %s ENTRYPOINT must put %s on the java token, BEFORE ${JAVA_OPTS}",
                                 BUILD_AND_PUSH,
                                 FLAG)
-                      .contains("exec java " + FLAG + " \\${JAVA_OPTS:-");
+                      .contains("exec java " + FLAG + " " + COH + " \\${JAVA_OPTS:-");
         }
 
         @Test
@@ -92,7 +95,7 @@ class NodeLauncherExitOnOomPinnedTest {
             var line = launcherLine(read(AETHER_NODE_SH), "-jar \"$JAR_FILE\"");
 
             assertThat(line).as("#966: %s must exec java with %s on the java token", AETHER_NODE_SH, FLAG)
-                      .startsWith("exec java " + FLAG + " -jar");
+                      .startsWith("exec java " + FLAG + " " + COH + " -jar");
         }
 
         @Test
@@ -100,7 +103,7 @@ class NodeLauncherExitOnOomPinnedTest {
             var line = launcherLine(read(DEMO_CLUSTER_SH), "-jar \"$NODE_JAR\"");
 
             assertThat(line).as("#966: %s must launch each node with %s on the java token", DEMO_CLUSTER_SH, FLAG)
-                      .startsWith("java " + FLAG + " -jar");
+                      .startsWith("java " + FLAG + " " + COH + " -jar");
         }
 
         /// `create_launcher` is shared by the node, CLI and forge distributions, so the flag lives in
@@ -109,7 +112,7 @@ class NodeLauncherExitOnOomPinnedTest {
         void buildDistSh_nodeAndForgeComponentOptions_carryTheFlag() {
             var script = read(BUILD_DIST_SH);
             var nodeJar = script.indexOf("\"$AETHER_DIR/node/target/aether-node.jar\"");
-            var nodeOpts = script.indexOf("\"" + FLAG + " -XX:+UseZGC -Xmx512m\"");
+            var nodeOpts = script.indexOf("\"" + FLAG + " " + COH + " -XX:+UseZGC -Xmx512m\"");
             var cliBuild = script.indexOf("\"aether-cli\"");
 
             assertThat(nodeJar).as("control: %s builds the node component", BUILD_DIST_SH).isNotNegative();
@@ -117,7 +120,7 @@ class NodeLauncherExitOnOomPinnedTest {
                       .isGreaterThan(nodeJar)
                       .isLessThan(cliBuild);
             var forgeJar = script.indexOf("\"$AETHER_DIR/forge/forge-core/target/aether-forge.jar\"");
-            var forgeOpts = script.indexOf("\"" + FLAG + " -XX:+UseZGC -Xmx1g\"");
+            var forgeOpts = script.indexOf("\"" + FLAG + " " + COH + " -XX:+UseZGC -Xmx1g\"");
 
             assertThat(forgeJar).as("control: %s builds the forge component", BUILD_DIST_SH).isNotNegative();
             assertThat(forgeOpts).as("D1 6.1: %s forge component java_opts must start with %s", BUILD_DIST_SH, FLAG)
@@ -139,7 +142,7 @@ class NodeLauncherExitOnOomPinnedTest {
             var line = launcherLine(read(path), "-jar /app/aether-forge.jar");
 
             assertThat(line).as("D1 6.1: %s ENTRYPOINT must put %s on the java token, BEFORE $JAVA_OPTS", path, FLAG)
-                      .contains("java " + FLAG + " $JAVA_OPTS -jar");
+                      .contains("java " + FLAG + " " + COH + " $JAVA_OPTS -jar");
         }
 
         /// The cloud test harness launches a real node on a real VM; it is a launcher like the others.
@@ -148,7 +151,7 @@ class NodeLauncherExitOnOomPinnedTest {
             var line = launcherLine(read(CLOUD_NODE_JAVA), "nohup java ");
 
             assertThat(line).as("#966: %s startNode must put %s on the java token", CLOUD_NODE_JAVA, FLAG)
-                      .contains("nohup java " + FLAG + " -Xmx");
+                      .contains("nohup java " + FLAG + " " + COH + " -Xmx");
         }
 
         private void assertShellNodeWrapper(String script) {
@@ -160,9 +163,9 @@ class NodeLauncherExitOnOomPinnedTest {
                                    + "BEFORE ${AETHER_JAVA_OPTS}",
                                     script,
                                     FLAG)
-                      .startsWith("exec java " + FLAG + " ");
+                      .startsWith("exec java " + FLAG + " " + COH + " ");
             assertThat(forgeLine).as("D1 6.1: forge wrapper in %s must exec java with %s on the java token", script, FLAG)
-                      .startsWith("exec java " + FLAG + " ");
+                      .startsWith("exec java " + FLAG + " " + COH + " ");
         }
     }
 

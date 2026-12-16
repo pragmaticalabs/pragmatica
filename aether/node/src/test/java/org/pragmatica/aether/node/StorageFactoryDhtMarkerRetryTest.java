@@ -377,6 +377,16 @@ class StorageFactoryDhtMarkerRetryTest {
         setup.degrade().bind(sink);
         client.seedMarker(check.dhtKeyPrefix(), "key-1");
 
+        // Baseline: whatever the build host's environment raised while the setup was built has been handed off once a later
+        // warning has (the hand-off is FIFO). It is not the refusal's, so it is never part of the expectation.
+        var baselineBarrier = org.pragmatica.storage.DegradeReporter.degradeReporter("baseline");
+
+        baselineBarrier.bind(sink);
+        baselineBarrier.degraded(OperatorWarningCode.STORAGE_MEMORY_TIER_CLAMPED, "baseline");
+        awaitRaisedFor(raised, "baseline");
+
+        var baseline = raised.size();
+
         StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
                       .await(SETTLE_BOUND)
                       .onSuccess(_ -> fail("a marker present with no keyring must stay fatal"));
@@ -384,11 +394,10 @@ class StorageFactoryDhtMarkerRetryTest {
 
         barrier.bind(sink);
         barrier.degraded(OperatorWarningCode.STORAGE_MEMORY_TIER_CLAMPED, "barrier");
-        awaitRaisedOf(raised, OperatorWarningCode.STORAGE_MEMORY_TIER_CLAMPED);
+        awaitRaisedFor(raised, "barrier");
 
-        // The guard-inactive condition is a fact of the build environment (state directory on the data volume's filesystem), not of the refusal.
-        assertThat(raised.stream().filter(warning -> warning.code() != OperatorWarningCode.STORAGE_VOLUME_GUARD_INACTIVE).toList())
-                .as("a refusal ends the boot; it opens no degrade condition (the hand-off is FIFO: the barrier is the only warning)")
+        assertThat(raised.subList(baseline, raised.size()))
+                .as("a refusal ends the boot; it opens no degrade condition (the hand-off is FIFO: the barrier is the only warning after the baseline)")
                 .extracting(OperatorWarning::subject)
                 .containsExactly("barrier");
         assertThat(setup.degrade().isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).isFalse();
@@ -405,6 +414,13 @@ class StorageFactoryDhtMarkerRetryTest {
             Thread.sleep(10);
         }
         assertThat(raisedOf(raised, code)).as("%s handed to the sink within 5 s", code).isGreaterThanOrEqualTo(1);
+    }
+
+    private static void awaitRaisedFor(List<OperatorWarning> raised, String subject) {
+        org.pragmatica.testing.PollUntil.pollUntil(() -> raised.stream().anyMatch(warning -> warning.subject().equals(subject)),
+                                                   met -> met,
+                                                   java.time.Duration.ofSeconds(5))
+                                        .assertMet("a warning for " + subject + " handed to the sink");
     }
 
     /// In-memory `DHTClient` whose marker-key gets can be scripted to hang, to fail fast without quorum, or

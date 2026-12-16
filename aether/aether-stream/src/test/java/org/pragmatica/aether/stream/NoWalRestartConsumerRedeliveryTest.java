@@ -124,7 +124,8 @@ class NoWalRestartConsumerRedeliveryTest {
         publish("new", 2);
         keepWaking(() -> delivered.size() >= 4);
 
-        assertThat(delivered.subList(2, delivered.size())).as("the records at the re-assigned offsets are delivered, not skipped")
+        var deliveredSnapshot = List.copyOf(delivered);
+        assertThat(deliveredSnapshot.subList(2, deliveredSnapshot.size())).as("the records at the re-assigned offsets are delivered, not skipped")
                                                            .startsWith("3:new-0", "4:new-1");
     }
 

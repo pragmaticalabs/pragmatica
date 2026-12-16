@@ -170,6 +170,10 @@ class DurableProjectionRebuildTest {
     private static final Topic<AppEvent> TOPIC = Topic.topic(TOPIC_NAME, AppEvent.class);
     private static final String MODEL_KEY = "model";
     private static final int PARTITION = 0;
+    /// The owner epoch every checkpoint here carries. This harness binds no ownership records (`StreamPartitionManager#ownershipRecords`
+    /// stays unbound), so each read the consumer is admitted under is answered with ZERO and the production commit stamps that ZERO
+    /// (`ConsumerState#storedOwnerEpoch`); a lineage-bearing epoch here would be one production never produces in this wiring.
+    private static final Epoch NO_OWNER_RECORD_EPOCH = Epoch.ZERO;
     private static final StreamCursorCheckpointKey CHECKPOINT_KEY = StreamCursorCheckpointKey.streamCursorCheckpointKey(TOPIC_STREAM,
                                                                                                                      PARTITION,
                                                                                                                      GROUP);
@@ -502,7 +506,7 @@ class DurableProjectionRebuildTest {
         assertThat(replayStatus().isLive()).as("the cursor is still inside the captured range").isFalse();
         // Only an ACCEPTED put is the group's committed cursor: the deposed assignee's late checkpoint, under its old token,
         // is refused by the applier, emits no notification, and so cannot carry the store past the head.
-        applyNow(ClusterCursorStore.checkpointCommand(GROUP, TOPIC_STREAM, PARTITION, 6L, oldToken, rewound));
+        applyNow(checkpoint(6L, oldToken, rewound));
         assertThat(committedCursor()).as("control: the deposed assignee's put was refused").isEqualTo(Option.some(3L));
         assertThat(nextOffset()).as("a refused put does not move the store").isEqualTo(Option.some(3L));
         applyNow(checkpoint(6L, rewound));
@@ -1213,7 +1217,15 @@ class DurableProjectionRebuildTest {
 
     /// A checkpoint under this node's committed assignment token at `epoch`.
     private KVCommand<AetherKey> checkpoint(long offset, RewindEpoch epoch) {
-        return ClusterCursorStore.checkpointCommand(GROUP, TOPIC_STREAM, PARTITION, offset, selfToken(), epoch);
+        return checkpoint(offset, selfToken(), epoch);
+    }
+
+    private static KVCommand<AetherKey> checkpoint(long offset, AssignmentToken token, RewindEpoch epoch) {
+        return ClusterCursorStore.checkpointCommand(StreamCursorCheckpointKey.streamCursorCheckpointKey(TOPIC_STREAM, PARTITION, GROUP),
+                                                    offset,
+                                                    token,
+                                                    epoch,
+                                                    NO_OWNER_RECORD_EPOCH);
     }
 
     private void applyNow(KVCommand<AetherKey> command) {

@@ -67,7 +67,7 @@ start_node() {
 
     log_info "Starting $node_id on ports $cluster_port (cluster) / $mgmt_port (mgmt)..."
 
-    java -XX:+ExitOnOutOfMemoryError -jar "$NODE_JAR" \
+    java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -jar "$NODE_JAR" \
         --node-id="$node_id" \
         --port="$cluster_port" \
         --management-port="$mgmt_port" \
@@ -148,7 +148,7 @@ cluster_status() {
 
     echo ""
     log_info "Detailed status from node-1:"
-    java -jar "$CLI_JAR" --connect localhost:8081 status 2>/dev/null || log_warn "Could not connect to node-1"
+    java -XX:+UseCompactObjectHeaders -jar "$CLI_JAR" --connect localhost:8081 status 2>/dev/null || log_warn "Could not connect to node-1"
 }
 
 deploy_demo() {
@@ -161,13 +161,13 @@ deploy_demo() {
     fi
 
     log_info "Deploying ecommerce blueprint..."
-    java -jar "$CLI_JAR" --connect localhost:8081 blueprint apply "$BLUEPRINT"
+    java -XX:+UseCompactObjectHeaders -jar "$CLI_JAR" --connect localhost:8081 blueprint apply "$BLUEPRINT"
 
     log_info "Waiting for deployment..."
     sleep 10
 
     log_info "Deployed slices:"
-    java -jar "$CLI_JAR" --connect localhost:8081 slices
+    java -XX:+UseCompactObjectHeaders -jar "$CLI_JAR" --connect localhost:8081 slices
 }
 
 show_logs() {

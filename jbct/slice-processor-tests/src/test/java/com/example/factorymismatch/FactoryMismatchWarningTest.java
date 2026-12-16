@@ -75,8 +75,7 @@ class FactoryMismatchWarningTest {
             fileManager.setLocationFromPaths(StandardLocation.SOURCE_OUTPUT, List.of(generatedDir));
             fileManager.setLocationFromPaths(StandardLocation.CLASS_PATH, testClasspath());
 
-            var options = List.of("--release", Integer.toString(Runtime.version().feature()),
-                                  "--enable-preview");
+            var options = List.of("--release", Integer.toString(Runtime.version().feature()));
             var task = compiler.getTask(null,
                                         fileManager,
                                         collector,

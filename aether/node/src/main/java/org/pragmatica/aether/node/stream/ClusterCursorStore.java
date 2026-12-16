@@ -250,13 +250,6 @@ public record ClusterCursorStore(ConsumerCursorStore local,
     public static KVCommand<AetherKey> checkpointCommand(StreamCursorCheckpointKey key,
                                                          long offset,
                                                          AssignmentToken token,
-                                                         RewindEpoch rewindEpoch) {
-        return checkpointCommand(key, offset, token, rewindEpoch, Epoch.ZERO);
-    }
-
-    public static KVCommand<AetherKey> checkpointCommand(StreamCursorCheckpointKey key,
-                                                         long offset,
-                                                         AssignmentToken token,
                                                          RewindEpoch rewindEpoch,
                                                          Epoch ownerEpoch) {
         return new KVCommand.Put<AetherKey, AetherValue>(key,
@@ -264,15 +257,6 @@ public record ClusterCursorStore(ConsumerCursorStore local,
                                                                                                                  token,
                                                                                                                  rewindEpoch,
                                                                                                                  ownerEpoch));
-    }
-
-    public static KVCommand<AetherKey> checkpointCommand(String consumerGroup,
-                                                         String streamName,
-                                                         int partition,
-                                                         long offset,
-                                                         AssignmentToken token,
-                                                         RewindEpoch rewindEpoch) {
-        return checkpointCommand(checkpointKey(consumerGroup, streamName, partition), offset, token, rewindEpoch);
     }
 
     private Promise<Unit> barrierIfForwarding(StreamCursorCheckpointKey key) {

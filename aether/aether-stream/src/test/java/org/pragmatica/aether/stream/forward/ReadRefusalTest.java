@@ -60,6 +60,7 @@ class ReadRefusalTest {
                                                        StreamError.General.BUFFER_CLOSED,
                                                        new StreamError.CursorExpired(11L, 29L),
                                                        new StreamError.CursorExpired(11L, 29L, StreamError.CursorExpired.Reason.LOST),
+                                                       new StreamError.CursorExpired(11L, 29L).withOwnerEpoch(PRESENTED),
                                                        new StreamError.OwnerNotActivated("orders", 4),
                                                        new StreamError.ReplicaNotVerified("orders", 5, 17L),
                                                        new StreamError.StaleEpochRead("orders", 6, PRESENTED, CURRENT),
@@ -180,6 +181,17 @@ class ReadRefusalTest {
 
                 assertThat(received.refusal().unwrap().toCause(received.errorMessage())).as("%s", reason).isEqualTo(cause);
             }
+        }
+
+        /// r2b: the owner epoch the refused read was admitted under rides the cursor refusal's first epoch slot and decodes back
+        /// to it; the old-format refusal (that slot at ZERO) is pinned in `ResetForwardLineageTest`.
+        @Test
+        void theAdmittedOwnerEpoch_travelsInTheFirstEpochSlot() {
+            var carried = new StreamError.CursorExpired(11L, 29L).withOwnerEpoch(PRESENTED);
+            var refusal = ReadRefusal.readRefusal(carried).unwrap();
+
+            assertThat(refusal.epochFirst()).isEqualTo(PRESENTED);
+            assertThat(((StreamError.CursorExpired) refusal.toCause("")).ownerEpoch()).isEqualTo(PRESENTED);
         }
 
         @Test
@@ -376,7 +388,7 @@ class ReadRefusalTest {
             var decoded = decoded(Kind.CURSOR_EXPIRED, false, RemovalCause.RING_FROZEN.ordinal());
 
             assertThat(decoded.flag()).isFalse();
-            assertThat(decoded.toCause("text")).isEqualTo(new StreamError.CursorExpired(101L, 202L, Reason.LOST, RemovalCause.RING_FROZEN));
+            assertThat(decoded.toCause("text")).isEqualTo(new StreamError.CursorExpired(101L, 202L, Reason.LOST, RemovalCause.RING_FROZEN).withOwnerEpoch(PRESENTED));
         }
 
         /// A newer node's code decodes to `UNKNOWN` and rebuilds a `CursorExpired` naming `UNKNOWN`, its reason from the flag.
@@ -389,7 +401,7 @@ class ReadRefusalTest {
 
                     assertThat(decoded.cause()).as("code %d", code).isEqualTo(RemovalCause.UNKNOWN);
                     assertThat(decoded.toCause("text")).as("code %d %s", code, reason)
-                                                       .isEqualTo(new StreamError.CursorExpired(101L, 202L, reason, RemovalCause.UNKNOWN));
+                                                       .isEqualTo(new StreamError.CursorExpired(101L, 202L, reason, RemovalCause.UNKNOWN).withOwnerEpoch(PRESENTED));
                 }
             }
         }
@@ -586,7 +598,7 @@ class ReadRefusalTest {
                                                                                          202L,
                                                                                          Reason.EXPIRED,
                                                                                          RemovalCause.AGE,
-                                                                                         EnumSet.of(RemovalCause.AGE, RemovalCause.UNKNOWN)));
+                                                                                         EnumSet.of(RemovalCause.AGE, RemovalCause.UNKNOWN)).withOwnerEpoch(PRESENTED));
             assertThat(decoded(Kind.STREAM_NOT_FOUND, false, RemovalCause.AGE.ordinal(), -1).causes()).isZero();
         }
 

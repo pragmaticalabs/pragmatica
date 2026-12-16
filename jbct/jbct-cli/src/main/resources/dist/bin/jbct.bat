@@ -20,4 +20,4 @@ rem Set default JVM options if not already set
 if not defined JBCT_OPTS set JBCT_OPTS=
 
 rem Run JBCT
-java %JBCT_OPTS% -jar "%JBCT_JAR%" %*
+java -XX:+UseCompactObjectHeaders %JBCT_OPTS% -jar "%JBCT_JAR%" %*

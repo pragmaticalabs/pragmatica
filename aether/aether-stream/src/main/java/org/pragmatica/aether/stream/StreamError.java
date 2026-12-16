@@ -132,11 +132,20 @@ public sealed interface StreamError extends Cause {
     /// The shim forms name no cause and pass [RemovalCause#UNRECORDED]: `(requested, tail, reason)` and `(requested,
     /// tail)` = ([Reason#EXPIRED], `UNRECORDED`), with the empty set. On the forward the reason rides `ReadRefusal`'s `flag`
     /// slot (`false` = [Reason#EXPIRED]), the cause its own `cause` slot and the set its `causes` mask.
+    ///
+    /// `ownerEpoch` is the owner epoch the refused read was ADMITTED under: the lineage the consumer's new position (the
+    /// earliest retained offset it is moved to) belongs to, produced together with that position by the one owner answer
+    /// that moves it, as a delivered read's epoch is. It is attached at one site, after admission, by
+    /// `StreamPartitionManager` (every producer of this error below it leaves it [Epoch#ZERO]), and it rides `ReadRefusal`'s
+    /// `epochFirst` slot. [Epoch#ZERO] means "no lineage": the answering node held no ownership record, so no epoch start was
+    /// judged, and a consumer reads it as an unknown lineage (it may re-read, it never skips). Pre-GA there is no mixed-version
+    /// support for the slot: a refusal from a node that predates it decodes as ZERO, and nothing more is claimed for it.
     record CursorExpired(long requestedOffset,
                          long tailOffset,
                          Reason reason,
                          RemovalCause cause,
-                         Set<RemovalCause> causes) implements StreamError {
+                         Set<RemovalCause> causes,
+                         Epoch ownerEpoch) implements StreamError {
         public enum Reason {
             EXPIRED,
             LOST
@@ -158,6 +167,16 @@ public sealed interface StreamError extends Cause {
             causes = Set.copyOf(causes);
         }
 
+        /// The form that carries no lineage ([Epoch#ZERO]): every producer of the refusal builds it, the one attachment site
+        /// adds the epoch ([#withOwnerEpoch]).
+        public CursorExpired(long requestedOffset,
+                             long tailOffset,
+                             Reason reason,
+                             RemovalCause cause,
+                             Set<RemovalCause> causes) {
+            this(requestedOffset, tailOffset, reason, cause, causes, Epoch.ZERO);
+        }
+
         public CursorExpired(long requestedOffset, long tailOffset, Reason reason, RemovalCause cause) {
             this(requestedOffset, tailOffset, reason, cause, causesNamedBy(cause));
         }
@@ -172,6 +191,11 @@ public sealed interface StreamError extends Cause {
 
         public CursorExpired(long requestedOffset, long tailOffset) {
             this(requestedOffset, tailOffset, Reason.EXPIRED, RemovalCause.UNRECORDED);
+        }
+
+        /// This refusal as answered under `epoch`, the owner epoch the read was admitted under.
+        public CursorExpired withOwnerEpoch(Epoch epoch) {
+            return new CursorExpired(requestedOffset, tailOffset, reason, cause, causes, epoch);
         }
 
         /// The set a shim form derives from the one cause it names: `{cause}`, and the empty set for

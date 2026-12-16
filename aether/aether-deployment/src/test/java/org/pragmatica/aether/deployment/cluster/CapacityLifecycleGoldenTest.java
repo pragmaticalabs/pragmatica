@@ -198,6 +198,12 @@ class CapacityLifecycleGoldenTest {
         assertThat(rows.size()).as("row count").isGreaterThan(300);
     }
 
+    /// A slice of a concurrently appended list is cut from one snapshot: a live subList view throws on the next append.
+    private static <T> List<T> sliceFrom(List<T> live, int from) {
+        var snapshot = List.copyOf(live);
+        return snapshot.subList(from, snapshot.size());
+    }
+
     private String render() {
         return "# CapacityControlledLifecycle golden transition table (O3-0); node x unless stated; R=reservation, L=ledger, A=admission marker, P=node placement\n"
                + "# id | leader | start | step | result | x (phase before->after) | ledger delta | deleted | written | warnings | provider calls\n"
@@ -1145,7 +1151,7 @@ class CapacityLifecycleGoldenTest {
                                  "del=" + deleted(before, after),
                                  "wrote=" + written(before, after),
                                  "warn=" + flushed,
-                                 "calls=" + calls.subList(callsFrom, calls.size())));
+                                 "calls=" + sliceFrom(calls, callsFrom)));
         }
 
         private String flush(int warningsFrom) {
@@ -1160,7 +1166,7 @@ class CapacityLifecycleGoldenTest {
             }
             var mine = new ArrayList<String>();
 
-            for (var warning : warnings.subList(warningsFrom, warnings.size())) {
+            for (var warning : sliceFrom(warnings, warningsFrom)) {
                 if (!warning.contains("@flush-marker")) {
                     mine.add(warning);
                 }

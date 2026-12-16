@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.deployment.cluster.DrainReason;
@@ -16,6 +17,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.drain.TokenCompare;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
@@ -190,7 +192,7 @@ class HoldAnswerSeamTest {
                                                           exits::incrementAndGet,
                                                           timeSpan(200).millis(),
                                                           () -> counted(asked, HoldAnswer.HELD),
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
@@ -211,7 +213,7 @@ class HoldAnswerSeamTest {
                                                           exits::incrementAndGet,
                                                           timeSpan(30).seconds(),
                                                           () -> counted(asked, HoldAnswer.NOT_HELD),
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().during(SETTLE)
@@ -234,7 +236,7 @@ class HoldAnswerSeamTest {
                                                           window -> push,
                                                           () -> {},
                                                           () -> HoldAnswer.HELD,
-                                                          settled::incrementAndGet);
+                                                          _ -> settled.incrementAndGet());
 
             procedure.initiate(TEST_REASON);
             await().during(SETTLE)
@@ -242,6 +244,42 @@ class HoldAnswerSeamTest {
                  .untilAsserted(() -> assertThat(settled.get()).as("no emit while the push is pending").isZero());
             push.succeed(DepartureOutcome.COMPLETED);
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(settled.get()).isEqualTo(1));
+        }
+
+        /// #3980 D2: the emitter receives how the push ended, and a failed or thrown push is AT_RISK, never COMPLETED; the exit is unchanged.
+        /// Mutation: pass `COMPLETED` (or nothing) to the emitter; revert `result.or(...)` or `kickoffFailed` to `COMPLETED`.
+        @Test
+        void pushSettledEmitter_receivesTheOutcome_andAFailedOrThrownPushIsAtRisk_whileTheDrainStillExits() {
+            assertThat(emittedFor(window -> Promise.success(DepartureOutcome.COMPLETED))).as("clean push")
+                                                                                       .isEqualTo(DepartureOutcome.COMPLETED);
+            assertThat(emittedFor(window -> Promise.success(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK))).as("push reports at risk")
+                                                                                                         .isEqualTo(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK);
+            assertThat(emittedFor(window -> Causes.cause("push failed").<DepartureOutcome>promise())).as("failed push")
+                                                                                                    .isEqualTo(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK);
+            assertThat(emittedFor(Gate::throwingPush)).as("thrown push")
+                                                                    .isEqualTo(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK);
+        }
+
+        private static Promise<DepartureOutcome> throwingPush(DrainWindow window) {
+            throw new IllegalStateException("push threw");
+        }
+
+        /// The outcome the emitter saw for `push`, after the drain exited (the quiesced exit is not gated on the outcome).
+        private static DepartureOutcome emittedFor(Function<DrainWindow, Promise<DepartureOutcome>> push) {
+            var emitted = new AtomicReference<DepartureOutcome>();
+            var exits = new AtomicInteger();
+            var procedure = DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                          () -> {},
+                                                          reason -> {},
+                                                          push,
+                                                          exits::incrementAndGet,
+                                                          () -> HoldAnswer.NOT_HELD,
+                                                          emitted::set);
+
+            procedure.initiate(TEST_REASON);
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+
+            return emitted.get();
         }
 
         private static void assertWaits(DrainProcedure procedure, AtomicInteger exits, AtomicInteger asked) {
@@ -269,7 +307,7 @@ class HoldAnswerSeamTest {
                                                  exits::incrementAndGet,
                                                  grace,
                                                  answer,
-                                                 () -> {});
+                                                 _ -> {});
         }
     }
 
@@ -287,7 +325,7 @@ class HoldAnswerSeamTest {
                                                           window -> Promise.success(DepartureOutcome.COMPLETED),
                                                           exits::incrementAndGet,
                                                           () -> Gate.counted(asked, HoldAnswer.HELD),
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(asked.get()).isEqualTo(1));
@@ -305,7 +343,7 @@ class HoldAnswerSeamTest {
                                                           window -> settledAt(remainingNanos, window),
                                                           () -> {},
                                                           () -> HoldAnswer.NOT_HELD,
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(remainingNanos.get()).isNotNull());

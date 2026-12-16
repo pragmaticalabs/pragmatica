@@ -261,7 +261,7 @@ if echo "$TARGETS" | grep -q "node"; then
         "aether-node" \
         "$AETHER_DIR/node/target/aether-node.jar" \
         "aether-node" \
-        "-XX:+ExitOnOutOfMemoryError -XX:+UseZGC -Xmx512m" \
+        "-XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -XX:+UseZGC -Xmx512m" \
         "Ports
 -----
     8090/udp    Cluster communication (QUIC)
@@ -274,7 +274,7 @@ if echo "$TARGETS" | grep -q "cli"; then
         "aether-cli" \
         "$AETHER_DIR/cli/target/aether.jar" \
         "aether" \
-        "-XX:+UseZGC -Xmx256m" \
+        "-XX:+UseCompactObjectHeaders -XX:+UseZGC -Xmx256m" \
         "The Aether CLI manages clusters, deployments, and configuration."
 fi
 
@@ -283,7 +283,7 @@ if echo "$TARGETS" | grep -q "forge"; then
         "aether-forge" \
         "$AETHER_DIR/forge/forge-core/target/aether-forge.jar" \
         "aether-forge" \
-        "-XX:+ExitOnOutOfMemoryError -XX:+UseZGC -Xmx1g" \
+        "-XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -XX:+UseZGC -Xmx1g" \
         "Forge is the Aether cluster simulator: a REST API for load and chaos control.
 
 Default port: 8888

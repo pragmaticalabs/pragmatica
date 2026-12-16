@@ -58,6 +58,18 @@ class DockerGeneratorTest {
         assertThat(statusScript).contains("curl -sk https://localhost:$port/health/ready");
     }
 
+    /// JEP 519: the compose file's JAVA_OPTS default starts with the flag, so an operator's later
+    /// `-XX:-UseCompactObjectHeaders` in the same variable turns it off (HotSpot takes the last occurrence).
+    @Test
+    void generate_composeJavaOpts_startWithCompactObjectHeaders(@TempDir Path outputDir) {
+        var compose = generateCompose(outputDir, false);
+
+        assertThat(compose).as("control: the compose file sets JAVA_OPTS").contains("- JAVA_OPTS=");
+        assertThat(compose.lines().filter(line -> line.contains("- JAVA_OPTS=")).toList())
+            .isNotEmpty()
+            .allSatisfy(line -> assertThat(line.strip()).startsWith("- JAVA_OPTS=-XX:+UseCompactObjectHeaders -Xmx"));
+    }
+
     private static String generateCompose(Path outputDir, boolean tls) {
         generate(outputDir, tls);
 

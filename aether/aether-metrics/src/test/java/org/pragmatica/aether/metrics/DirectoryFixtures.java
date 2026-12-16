@@ -81,7 +81,7 @@ final class DirectoryFixtures {
                                    rabiaTerm,
                                    0L,
                                    Set.of(),
-                                   Set.of(),
+                                   Map.of(),
                                    Map.of(),
                                    Set.of(),
                                    true,

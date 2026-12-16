@@ -63,7 +63,7 @@ class ConsumerEpochRewindTest {
             public Promise<StreamPartitionManager.EpochRead> readFrom(String stream, int partition, long from, int max, Epoch consumerEpoch) {
                 reads.add("from=" + from + ",epoch=" + consumerEpoch.localCounter());
 
-                if (consumerEpoch.equals(Epoch.ZERO) && from == 0L) {
+                if (NewGroupFirstRead.isServed(from, consumerEpoch)) {
                     return Promise.success(new StreamPartitionManager.EpochRead(List.of(event(0, "old-0"), event(1, "old-1")), E1));
                 }
 

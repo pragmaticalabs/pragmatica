@@ -131,8 +131,10 @@
         <!-- Default true to avoid reactor cycle; override with -Djbct.skip=false -pl !jbct -->
         <jbct.skip>true</jbct.skip>
 
-        <!-- Virtual thread carrier pool: min 8 to prevent deadlocks on low-vCPU CI runners -->
-        <vthread.argLine>-Djdk.virtualThreadScheduler.parallelism=8</vthread.argLine>
+        <!-- Fork JVM baseline: compact object headers (JEP 519, a product flag on JDK 25, no unlock) plus the virtual thread
+             carrier pool, min 8 to prevent deadlocks on low-vCPU CI runners. Every surefire/failsafe argLine reads this property.
+             The flag comes first, so a later -XX:-UseCompactObjectHeaders in an argLine still turns it off. -->
+        <vthread.argLine>-XX:+UseCompactObjectHeaders -Djdk.virtualThreadScheduler.parallelism=8</vthread.argLine>
     </properties>
 
     <dependencyManagement>
@@ -1177,6 +1179,7 @@
                                     <skip>${maven.test.skip}</skip>
                                     <target>
                                         <java classname="org.pragmatica.portbind.PortBindScan" classpathref="maven.test.classpath" fork="true" failonerror="true">
+                                            <jvmarg value="-XX:+UseCompactObjectHeaders"/>
                                             <arg value="${project.artifactId}"/>
                                             <arg value="${project.build.testOutputDirectory}"/>
                                             <arg value="${port.bind.gate.mode}"/>

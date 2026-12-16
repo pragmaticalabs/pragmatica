@@ -24,7 +24,7 @@ class TerraProcessorTest {
     }
 
     private Compilation compile(String name, String source, String... additionalOptions) {
-        var options = new java.util.ArrayList<>(java.util.List.of("--enable-preview", "--release", "25",
+        var options = new java.util.ArrayList<>(java.util.List.of("--release", "25",
             "-Aslice.target=terra", "-Aslice.groupId=test", "-Aslice.artifactId=app", "-Aslice.version=1"));
         options.addAll(java.util.List.of(additionalOptions));
         return javac().withProcessors(new SliceProcessor()).withOptions(options)

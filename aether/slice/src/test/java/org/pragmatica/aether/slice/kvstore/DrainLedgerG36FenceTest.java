@@ -13,6 +13,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Budget;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.SettleOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -110,7 +111,7 @@ class DrainLedgerG36FenceTest {
     }
 
     private static DrainLedger settled(DrainLedger from, NodeId target, long token) {
-        return produce(Option.option(from), Input.Settled.settled(target, token));
+        return produce(Option.option(from), Input.Settled.settled(target, token, SettleOutcome.ALL_ACKED));
     }
 
     //----- commits through the real KVStore (a leader transaction is the only path the arm sees)
@@ -410,7 +411,7 @@ class DrainLedgerG36FenceTest {
                                                          Budget.budget(Set.of(A, B, NODE), Set.of(A, B, NODE)),
                                                          Floor.none(),
                                                          0L),
-                                     Input.Settled.settled(A, TOKEN_A),
+                                     Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED),
                                      Input.Attested.attested(A, AcceptId.acceptId(UUID.randomUUID()), TOKEN_A),
                                      Input.End.end(A,
                                                    EndKind.CLEARED,

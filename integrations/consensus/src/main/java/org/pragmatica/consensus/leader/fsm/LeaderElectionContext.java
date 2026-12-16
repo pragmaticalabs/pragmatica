@@ -155,6 +155,9 @@ final class LeaderElectionContext {
     /// The handle of the node's own lifetime, for the sources no state owns (the view re-assertion).
     private final EpisodeHandle nodeLifetime = new EpisodeHandle(Option.none());
     private final AtomicReference<Option<NodeId>> currentLeader = new AtomicReference<>(Option.none());
+    /// Counts the changes of the stored leader, bumped in the same step that stores it ([#setCurrentLeader]), so it moves synchronously with
+    /// [#isLeader], never later on the react executor (#3980 D1 round 3b, E3). A holder of one leadership reads one value; a lose-and-regain reads another.
+    private final AtomicLong leadershipGeneration = new AtomicLong(0);
     private final AtomicReference<Option<NodeId>> lastAdoptedLeader = new AtomicReference<>(Option.none());
 
     private final AtomicReference<Option<NodeId>> lastNotifiedLeader = new AtomicReference<>(Option.none());
@@ -726,8 +729,16 @@ final class LeaderElectionContext {
 
     @Contract
     public void setCurrentLeader(Option<NodeId> leader) {
-        currentLeader.set(leader);
+        if (!currentLeader.getAndSet(leader).equals(leader)) {
+            leadershipGeneration.incrementAndGet();
+        }
+
         leader.onPresent(node -> lastAdoptedLeader.set(Option.some(node)));
+    }
+
+    /// The number of changes of the stored leader so far: unchanged while the same leader is held, different after any loss and regain of it.
+    public long leadershipGeneration() {
+        return leadershipGeneration.get();
     }
 
     /// Retained across quorum loss solely to validate an equal-sequence committed replay.
