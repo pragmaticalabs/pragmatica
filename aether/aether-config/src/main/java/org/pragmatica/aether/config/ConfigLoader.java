@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
@@ -19,7 +20,10 @@ import org.pragmatica.aether.environment.CloudConfig;
 import org.pragmatica.aether.environment.ClusterIdentityEnv;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
+import org.pragmatica.config.toml.layer.ConfigLayer;
+import org.pragmatica.config.toml.layer.LayerDocument;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -56,7 +60,15 @@ public final class ConfigLoader {
 
     /// [#loadFromString] against a supplied environment (the test seam for env-fed values such as the HS256 secret).
     static Result<AetherConfig> loadFromString(String content, Fn1<String, String> env) {
-        return TomlParser.parse(content).flatMap(doc -> loadNode(doc, Map.of(), env));
+        return loadFromString(content, env, ConfigLoader::logResourceBound);
+    }
+
+    /// [#loadFromString] with the resource-bound sections the node layer admitted handed to `resourceBoundSink`
+    /// (the test seam of the boot log line).
+    static Result<AetherConfig> loadFromString(String content,
+                                               Fn1<String, String> env,
+                                               Consumer<List<String>> resourceBoundSink) {
+        return TomlParser.parse(content).flatMap(doc -> loadNode(doc, Map.of(), env, resourceBoundSink));
     }
 
     public static Result<AetherConfig> loadWithOverrides(Path path, Map<String, String> overrides) {
@@ -68,7 +80,14 @@ public final class ConfigLoader {
     private static Result<AetherConfig> loadNode(TomlDocument doc,
                                                  Map<String, String> overrides,
                                                  Fn1<String, String> env) {
-        return loadDocument(doc, overrides, env, FileOps::exists).flatMap(ConfigLoader::requireJwtSecret);
+        return loadNode(doc, overrides, env, ConfigLoader::logResourceBound);
+    }
+
+    private static Result<AetherConfig> loadNode(TomlDocument doc,
+                                                 Map<String, String> overrides,
+                                                 Fn1<String, String> env,
+                                                 Consumer<List<String>> resourceBoundSink) {
+        return loadDocument(doc, overrides, env, FileOps::exists, resourceBoundSink).flatMap(ConfigLoader::requireJwtSecret);
     }
 
     private static Result<AetherConfig> requireJwtSecret(AetherConfig config) {
@@ -84,7 +103,8 @@ public final class ConfigLoader {
     }
 
     /// THE node load path, shared by every entry point and by cluster bootstrap's pre-flight ([#checkNodeDocument]):
-    /// parse the document into a config, then run the configuration and storage-encryption validators. One function, so
+    /// open the document through the node layer ([NodeLayer], #3922: an unregistered, removed or misplaced key refuses
+    /// before any reader runs), parse it into a config, then run the configuration and storage-encryption validators. One function, so
     /// pre-flight and boot cannot drift apart; only the environment and the filesystem differ.
     ///
     /// ASSUMPTION (guarded by `ConfigLoaderPreflightTest#preflightVerdict_doesNotDependOnTheValuesTheEnvironmentSupplies`): the
@@ -94,10 +114,28 @@ public final class ConfigLoader {
     private static Result<AetherConfig> loadDocument(TomlDocument doc,
                                                      Map<String, String> overrides,
                                                      Fn1<String, String> env,
-                                                     Predicate<Path> fileExists) {
-        return fromDocumentWithOverrides(doc, overrides, env).flatMap(config -> ConfigValidator.validate(config,
-                                                                                                         fileExists))
-                                        .flatMap(StorageEncryptionConfigValidator::validate);
+                                                     Predicate<Path> fileExists,
+                                                     Consumer<List<String>> resourceBoundSink) {
+        return openNodeLayer(doc, resourceBoundSink).flatMap(_ -> fromDocumentWithOverrides(doc, overrides, env))
+                            .flatMap(config -> ConfigValidator.validate(config, fileExists))
+                            .flatMap(StorageEncryptionConfigValidator::validate);
+    }
+
+    /// The node layer's verdict on the document: every offender at once as one invalid-configuration refusal. The
+    /// resource-bound sections the layer admitted go to `resourceBoundSink`, only when the document opened.
+    private static Result<LayerDocument> openNodeLayer(TomlDocument doc, Consumer<List<String>> resourceBoundSink) {
+        return ConfigLayer.open(NodeLayer.layer(),
+                                doc)
+                          .onSuccess(opened -> resourceBoundSink.accept(opened.resourceBoundSections()))
+                          .mapError(cause -> ConfigError.invalidConfig(cause.message()));
+    }
+
+    /// One INFO line at boot naming the sections the node does not own and so did not check (a resource's own config).
+    @Contract
+    private static void logResourceBound(List<String> sections) {
+        if (!sections.isEmpty()) {
+            log.info("Config sections admitted as resource-bound, not checked by the node layer: {}", sections);
+        }
     }
 
     public static AetherConfig aetherConfig(Environment env) {
@@ -1718,7 +1756,11 @@ public final class ConfigLoader {
     }
 
     static Result<Unit> checkNodeDocument(TomlDocument doc, Fn1<String, String> env, Predicate<Path> fileExists) {
-        return loadDocument(doc, Map.of(), env, fileExists).mapToUnit();
+        return loadDocument(doc,
+                            Map.of(),
+                            env,
+                            fileExists,
+                            _ -> {}).mapToUnit();
     }
 
     public static boolean toBooleanValue(String s) {
