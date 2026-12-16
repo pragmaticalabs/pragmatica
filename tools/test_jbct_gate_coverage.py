@@ -116,6 +116,23 @@ class FileFilters(unittest.TestCase):
         self.assertEqual("NO-SOURCES", tree.rows()["skipped"]["status"], "3 main files, all excluded")
 
 
+class ExcludeAudit(unittest.TestCase):
+    def test_hits_name_the_modules_and_a_dead_pattern_has_none(self):
+        tree = fixture()
+        (tree.root / "jbct.toml").write_text('[files]\nexcludes = ["**/gated/**", "**/nothing/**"]\n')
+        hits = gate.exclude_hits(tree.root / "pom.xml")
+        self.assertEqual(["gated"], hits["**/gated/**"])
+        self.assertEqual([], hits["**/nothing/**"])
+
+    def test_check_docs_fails_on_a_dead_pattern_and_on_a_files_table_outside_the_root(self):
+        tree = fixture()
+        (tree.root / "jbct.toml").write_text('[files]\nexcludes = ["**/nothing/**"]\n')
+        (tree.root / "gated" / "jbct.toml").write_text('[files]\nexcludes = ["**/C0.java"]\n')
+        problems = gate.doc_violations(tree.root / "pom.xml", tree.root / "doc.md", tree.root / "reasons.txt")
+        self.assertTrue(any("matches no file" in problem for problem in problems), problems)
+        self.assertTrue(any("outside the root jbct.toml" in problem for problem in problems), problems)
+
+
 class Documentation(unittest.TestCase):
     def setUp(self):
         self.tree = fixture()

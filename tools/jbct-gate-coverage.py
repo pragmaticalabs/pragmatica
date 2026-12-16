@@ -212,6 +212,26 @@ def exclusions(path):
     return found
 
 
+def exclude_hits(root_pom):
+    """{exclude glob: [module paths holding a file it drops]} for the root jbct.toml `[files]` excludes, in file order."""
+    config = files_config()
+    hits = {pattern: set() for pattern, _ in config[0]}
+    for module in reactor(root_pom).values():
+        for source_root in ("src/main/java", "src/test/java"):
+            for file in module.all_java_files(source_root):
+                dropping = excluding_pattern(file, config)
+                if dropping is not None:
+                    hits[dropping].add(module.path())
+    return {pattern: sorted(paths) for pattern, paths in hits.items()}
+
+
+def render_excludes(root_pom):
+    lines = ["| jbct.toml `[files]` exclude | Module(s) it drops files from |", "|---|---|"]
+    for pattern, paths in exclude_hits(root_pom).items():
+        lines.append(f"| `{pattern}` | {', '.join(paths) if paths else '(no file: delete the pattern)'} |")
+    return "\n".join(lines)
+
+
 def render_table(root_pom, reasons):
     lines = ["| Module | Artifact | Step | Main sources examined | Test sources examined | Status | Why not (when not GATED) |",
              "|---|---|---|---|---|---|---|"]
@@ -221,7 +241,7 @@ def render_table(root_pom, reasons):
             if row["status"] in ("GATED", "VACUOUS") and row["tests"] > 0 else "-"
         why = reasons.get(row["path"], "") if row["status"] in NEEDS_REASON else ""
         lines.append(f"| {row['path']} | {row['artifact']} | {row['step']} | {main} | {tests} | {row['status']} | {why} |")
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n\n" + render_excludes(root_pom)
 
 
 BEGIN = "<!-- BEGIN GENERATED: python3 tools/jbct-gate-coverage.py table -->"
@@ -236,6 +256,13 @@ def doc_violations(root_pom, doc_path, reasons_path):
         problems.append(f"{path}: not examined by the gate and no reason in {reasons_path.name} (no module is excluded because nobody noticed)")
     for path in sorted(set(reasons) - needing):
         problems.append(f"{path}: has a reason in {reasons_path.name} but the poms now gate it or it no longer exists: delete the entry")
+    for pattern, paths in exclude_hits(root_pom).items():
+        if not paths:
+            problems.append(f"jbct.toml [files] exclude `{pattern}` matches no file: a dead pattern hides nothing and misleads the reader; delete it")
+    for toml in sorted(ROOT.rglob("jbct.toml")):
+        if toml != ROOT / "jbct.toml" and not set(toml.relative_to(ROOT).parts) & IGNORED_DIRS \
+                and "files" in tomllib.loads(toml.read_text()):
+            problems.append(f"{toml.relative_to(ROOT)}: a `[files]` table outside the root jbct.toml; this tool models only the root's (merge semantics unmodelled)")
     doc = doc_path.read_text() if doc_path.is_file() else ""
     if BEGIN not in doc or END not in doc:
         problems.append(f"{doc_path}: generated block markers missing")
