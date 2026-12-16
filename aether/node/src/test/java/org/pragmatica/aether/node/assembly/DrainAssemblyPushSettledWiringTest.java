@@ -39,8 +39,8 @@ import static org.mockito.Mockito.when;
 
 /// #3413 P6 (G20): the node reports `SETTLED` exactly when `DrainProcedure`'s departure push settles. The test drives the
 /// production wiring, `DrainAssembly.drainInfrastructure`, through a real drain and reads the real holder: a `DrainProcedure`
-/// built with a `() -> {}` push-settled emitter, or one not pointing at the holder, leaves the holder at DRAINING.
-/// Mutation: pass `() -> {}` instead of `nodeReportedStateHolder::onPushSettled` at the hold-aware factory call in `DrainAssembly`.
+/// built with a `_ -> {}` push-settled emitter, or one not pointing at the holder, leaves the holder at DRAINING.
+/// Mutation: pass `_ -> {}` instead of `_ -> nodeReportedStateHolder.onPushSettled()` at the hold-aware factory call in `DrainAssembly`.
 class DrainAssemblyPushSettledWiringTest {
     private static final NodeId SELF = new NodeId("node-1");
 

@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.SettleOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
@@ -147,7 +148,7 @@ class DrainRefusalFactsRedsTest {
         var dead = produce(Option.some(produce(Option.none(), acceptAt(2L))),
                            Input.Gone.gone(A, 2L));
         var life3 = produce(Option.some(dead), acceptAt(3L));
-        var completed = produce(Option.some(life3), Input.Settled.settled(A, TOKEN));
+        var completed = produce(Option.some(life3), Input.Settled.settled(A, TOKEN, SettleOutcome.ALL_ACKED));
 
         assertThat(answerOf(Option.some(completed),
                             acceptAt(2L))).as("ACCEPT of dead life 2 after life 3's COMPLETED end")

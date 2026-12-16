@@ -194,6 +194,9 @@ public sealed interface DrainAssembly {
         // drain edge for scheduled tasks is THIS emitter, not a MembershipDecision — `NodeDraining` has
         // no producer since the membership-v2 finale removed the per-node lifecycle projection.
         var scheduledTaskDrainHookRef = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
+        // #3980 D2: the push-settled emitter receives the DepartureOutcome; the holder latch deliberately ignores it. Every reader of the
+        // node-reported `SETTLED` matches it as draining (`NodeReportedState#isDraining`: drain ack, eviction, readiness, CLI display) and none
+        // gates on "halted safely", so a wire value for at-risk would have no reader. Whoever feeds the ledger (E1) must carry the outcome.
         var drainProcedure = DrainProcedure.drainProcedure(inFlightTrackerForDrain,
                                                            () -> {},
                                                            drainInitiatedEmitter(scheduledTaskDrainHookRef,
@@ -203,7 +206,7 @@ public sealed interface DrainAssembly {
                                                            jvmExit,
                                                            () -> HoldAnswerSource.notHeld().holdAnswer(DrainEpisode.drainEpisode(config.self(),
                                                                                                                                  0)),
-                                                           nodeReportedStateHolder::onPushSettled);
+                                                           _ -> nodeReportedStateHolder.onPushSettled());
         var communityDrain = CommunityDrainCoordinator.communityDrainCoordinator(config.self(),
                                                                                  () -> kvStore.getTyped(LeaderKey.INSTANCE,
                                                                                                         LeaderValue.class)

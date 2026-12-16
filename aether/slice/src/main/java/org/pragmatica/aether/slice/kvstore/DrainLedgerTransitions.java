@@ -192,6 +192,22 @@ public interface DrainLedgerTransitions {
         }
     }
 
+    /// How the settled target's departure push ended, as the ledger needs it. Mirrors `DepartureOutcome` (aether-deployment, which this
+    /// module cannot see): whoever feeds E1 maps `COMPLETED` to [#ALL_ACKED] and `COMPLETED_WITH_DATA_AT_RISK` to [#DATA_AT_RISK].
+    enum SettleOutcome {
+        /// No sole-copy page was left unacknowledged: the end is `COMPLETED`.
+        ALL_ACKED,
+        /// Not every sole-copy page was acknowledged (or the push failed): the end is `COMPLETED_WITH_DATA_AT_RISK`.
+        DATA_AT_RISK;
+        /// The end cause this outcome is recorded as. No default: a new outcome must be classified to compile.
+        public EndCause cause() {
+            return switch (this) {
+                case ALL_ACKED -> EndCause.COMPLETED;
+                case DATA_AT_RISK -> EndCause.COMPLETED_WITH_DATA_AT_RISK;
+            };
+        }
+    }
+
     /// The inputs of [#apply] (r5 section 2.1).
     sealed interface Input {
         NodeId target();
@@ -218,10 +234,11 @@ public interface DrainLedgerTransitions {
             }
         }
 
-        /// E1: the target's own pong reports SETTLED.
-        record Settled(NodeId target, long incarnation) implements Input {
-            public static Settled settled(NodeId target, long incarnation) {
-                return new Settled(target, incarnation);
+        /// E1: the target's own pong reports SETTLED. `outcome` is required, so a producer cannot settle without saying whether every
+        /// sole-copy page was acked (#3980 D2): [SettleOutcome#DATA_AT_RISK] is recorded as an end `plannedGone` does not read.
+        record Settled(NodeId target, long incarnation, SettleOutcome outcome) implements Input {
+            public static Settled settled(NodeId target, long incarnation, SettleOutcome outcome) {
+                return new Settled(target, incarnation, outcome);
             }
         }
 
@@ -459,8 +476,9 @@ public interface DrainLedgerTransitions {
                                     List.of());
     }
 
-    private static Transition completed(DrainLedger ledger, OpenDrain entry) {
-        return dequeue(ledger, endOf(entry, EndCause.COMPLETED, entry.started()));
+    private static Transition completed(DrainLedger ledger, OpenDrain entry, SettleOutcome outcome) {
+        return dequeue(ledger,
+                       endOf(entry, outcome.cause(), entry.started()));
     }
 
     private static Transition attested(DrainLedger ledger, OpenDrain entry) {
@@ -475,9 +493,11 @@ public interface DrainLedgerTransitions {
         return TokenCompare.compare(entry.processToken(), incarnation) != TokenCompare.KNOWN_DIFFERENT;
     }
 
-    /// E1: at any position, `COMPLETED` marked with whether the entry was started; a KNOWN_DIFFERENT incarnation is another process's report.
+    /// E1: at any position, `COMPLETED` (or `COMPLETED_WITH_DATA_AT_RISK` for an at-risk outcome) marked with whether the entry was started;
+    /// a KNOWN_DIFFERENT incarnation is another process's report.
     private static Transition settle(DrainLedger ledger, Input.Settled settled) {
-        return settleable(ledger, settled).fold(DrainLedgerTransitions::stay, entry -> completed(ledger, entry));
+        return settleable(ledger, settled).fold(DrainLedgerTransitions::stay,
+                                                entry -> completed(ledger, entry, settled.outcome()));
     }
 
     private static Option<OpenDrain> settleable(DrainLedger ledger, Input.Settled settled) {

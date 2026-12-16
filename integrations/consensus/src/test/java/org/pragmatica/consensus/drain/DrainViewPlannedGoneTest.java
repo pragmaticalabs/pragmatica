@@ -51,6 +51,15 @@ class DrainViewPlannedGoneTest {
         }
     }
 
+    /// #3980 D2: an end recorded as COMPLETED_WITH_DATA_AT_RISK is not a clean planned departure, whatever its token or `authorized`.
+    /// Mutation: `DrainEnd.plannedGoneFor` accepts the at-risk cause.
+    @Test
+    void plannedGone_dataAtRiskEnd_doesNotHold_forEitherAuthorizedFlag_orAnUnknownToken() {
+        assertThat(withEnds(end(A, 7, EndCause.COMPLETED_WITH_DATA_AT_RISK, true)).plannedGone(A, 7)).isFalse();
+        assertThat(withEnds(end(A, 7, EndCause.COMPLETED_WITH_DATA_AT_RISK, false)).plannedGone(A, 7)).isFalse();
+        assertThat(withEnds(end(A, 0, EndCause.COMPLETED_WITH_DATA_AT_RISK, true)).plannedGone(A, 8)).isFalse();
+    }
+
     @Test
     void plannedGone_anotherNodesEnd_doesNotHold() {
         assertThat(withEnds(end(B, 7, EndCause.COMPLETED, true)).plannedGone(A, 7)).isFalse();
