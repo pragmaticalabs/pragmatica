@@ -32,7 +32,7 @@ import org.pragmatica.lang.Option;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// B21 (deployment state machine spec 1.6.1, R-1.6.6): the readers outside the two FSMs are bound by `DeploymentWiring.registerReaders` and its
-/// row source by `sliceRows`, per engine. Each arm is red if the readers stay on the `NodeArtifactKey` rows under FSM2.
+/// row source by `sliceRows`. Each test is red if the readers stay on the `NodeArtifactKey` rows.
 class DeploymentWiringReadersTest {
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final NodeId PEER = Fsm2Harness.PEER;
@@ -67,25 +67,6 @@ class DeploymentWiringReadersTest {
             harness.put(key, row(SliceObservedState.ACTIVE, 2L, 5L));
 
             assertThat(state.gone).as("a row with a differing known token is stale: gone").containsExactly(key);
-        }
-    }
-
-    @Test
-    void legacy_registersNoObservedRoutes_andKeepsTheNodeArtifactRows() {
-        try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false)) {
-            var state = new Recorder();
-            var traffic = new Recorder();
-
-            wireReaders(harness, state, traffic);
-            harness.put(SliceObservedKey.sliceObservedKey(PEER, ORDERS), row(SliceObservedState.ACTIVE, 0L));
-            harness.put(NodeArtifactKey.nodeArtifactKey(PEER, ORDERS), NodeArtifactValue.nodeArtifactValue(SliceState.ACTIVE));
-            var rows = new ArrayList<SliceState>();
-
-            harness.wiring.sliceRows().forEachRow(harness.store, (_, _, sliceState) -> rows.add(sliceState));
-
-            assertThat(state.shown).as("no observed route under LEGACY").isEmpty();
-            assertThat(traffic.shown).isEmpty();
-            assertThat(rows).as("LEGACY source reads the NodeArtifactKey row only").containsExactly(SliceState.ACTIVE);
         }
     }
 

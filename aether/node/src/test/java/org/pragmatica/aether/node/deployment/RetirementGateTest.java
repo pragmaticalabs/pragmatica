@@ -17,8 +17,7 @@ import org.pragmatica.lang.Promise;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// W-28 (b), (c), MT-14q, MT-14r (phase-3 design 8.3 B18, B19; 12 item 4b): the CTM's confirmed reap and the operator `--force` clear retire
-/// the node's directive and departure record under FSM2 only. Red when: either gate hands LEGACY the retirement (LEGACY deletes the directive
-/// at `NodeRemoved`, so a second delete would race it), withholds it from FSM2, or records a different binding than it applies.
+/// the node's directive and departure record. Red when either gate withholds the retirement or records a different binding than it applies.
 class RetirementGateTest {
     private static final TerminationRetirement RETIREMENT = _ -> Promise.unitPromise();
 
@@ -35,15 +34,6 @@ class RetirementGateTest {
         assertThat(source).as("no hand-built retirement").doesNotContain("TerminationRetirement.directiveAndRecord(");
         assertThat(source.replaceAll("\\s+", "")).as("with the node's stop signal")
                                                .contains("TerminationRetirement.production(kvStore,clusterCommandApplier,periodicTasks::isCancelled,operatorWarningSink)");
-    }
-
-    @Test
-    void underLegacy_neitherAuthorityRetires_andBothAreRecordedOff() {
-        try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false)) {
-            assertThat(harness.wiring.reaperRetirement(RETIREMENT)).isSameAs(TerminationRetirement.NONE);
-            assertThat(harness.wiring.forceClearRetirement(RETIREMENT)).isSameAs(TerminationRetirement.NONE);
-            assertThat(harness.wiring.recorded()).contains("B18.CtmReaperDirectiveDelete -> off", "B19.ForceClearDirectiveDelete -> off");
-        }
     }
 
     @Test
