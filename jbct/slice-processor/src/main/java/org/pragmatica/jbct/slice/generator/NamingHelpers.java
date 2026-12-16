@@ -6,6 +6,7 @@ package org.pragmatica.jbct.slice.generator;
 import javax.annotation.processing.ProcessingEnvironment;
 import java.util.Locale;
 
+
 /// String and naming helpers shared by the slice factory generators.
 final class NamingHelpers {
     private NamingHelpers() {}
