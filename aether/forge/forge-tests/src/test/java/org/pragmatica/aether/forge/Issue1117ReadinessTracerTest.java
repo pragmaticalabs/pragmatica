@@ -93,7 +93,6 @@ class Issue1117ReadinessTracerTest {
     private static final Duration SAMPLE_INTERVAL = Duration.ofMillis(200);
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final boolean INJECT = Boolean.parseBoolean(System.getProperty("t1117.inject", "true"));
-
     private static final String EXPECTED_WARNS = "/fsm2/expected-warns-t1117.txt";
     private static final String CONSUMER_SLICE = TestArtifacts.STREAM_CONSUMER_SLICE;
     private static final String BLUEPRINT_ID = "forge.test:t1117-tracer:1.0.0";
@@ -130,7 +129,6 @@ class Issue1117ReadinessTracerTest {
     void tearDown() {
         ActivationWriteFault.disarm();
         sensors.close();
-
         if (cluster != null) {
             var leaderPort = cluster.getLeaderManagementPort().or(cluster.status().nodes().getFirst().mgmtPort());
 
@@ -150,10 +148,7 @@ class Issue1117ReadinessTracerTest {
             ActivationWriteFault.disarm();
         }
 
-        System.out.printf("T1117 inject=%s target=%s (HRW owner of %s[0])%n",
-                          INJECT,
-                          target.id(),
-                          TARGET_STREAM);
+        System.out.printf("T1117 inject=%s target=%s (HRW owner of %s[0])%n", INJECT, target.id(), TARGET_STREAM);
         deployBlueprint();
         var samples = sample(artifact);
         var succeededAt = samples.stream().filter(Sample::succeeded).findFirst().map(Sample::atMs);

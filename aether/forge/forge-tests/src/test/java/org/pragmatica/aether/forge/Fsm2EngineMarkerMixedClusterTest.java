@@ -162,8 +162,7 @@ class Fsm2EngineMarkerMixedClusterTest {
 
         @Override
         public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
-            return EnvironmentError.capacityUnavailable("",
-                                                        new RuntimeException("provisioning blocked by the test")).promise();
+            return EnvironmentError.capacityUnavailable("", new RuntimeException("provisioning blocked by the test")).promise();
         }
 
         @Override

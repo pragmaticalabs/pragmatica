@@ -3741,7 +3741,6 @@ public interface AetherNode extends ManageableNode {
                                                                                                                storageSetups,
                                                                                                                nodeDraining),
                                                                             nodeReportedStateHolder);
-
         // Phase-3 design 4.2, 5.2, 8.3: the FSM2 engine, from this node's real collaborators. A worker gets the node half (F3, P3-D).
         deploymentWiring.attach(Fsm2System.fsm2System(new Fsm2System.Collaborators(config,
                                                                                    new AetherValue.ProcessIncarnation(bootIncarnation,
@@ -5114,8 +5113,7 @@ public interface AetherNode extends ManageableNode {
         // worker's REMOVED edge never reaches MembershipDecision either, so without this route
         // handleNodeRemoval is unreachable for a dead worker and its allocation-pool slot and KV
         // footprint (SliceNodeKey/NodeArtifactKey/NodeRoutesKey) linger forever.
-        entries.add(MessageRouter.Entry.route(WorkerLeaveDecision.class,
-                                              deploymentWiring.workerLeave()));
+        entries.add(MessageRouter.Entry.route(WorkerLeaveDecision.class, deploymentWiring.workerLeave()));
         entries.add(MessageRouter.Entry.route(WorkerLeaveDecision.class,
                                               decision -> {
                                                   var node = decision.nodeId();

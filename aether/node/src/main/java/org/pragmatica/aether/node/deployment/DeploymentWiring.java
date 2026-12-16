@@ -502,7 +502,7 @@ public final class DeploymentWiring {
         return recorded("B19.ForceClearDirectiveDelete", "on", retirement);
     }
 
-    /// B20: the engine marker guard's own triggers: the three keys it reads, and the leader edge. 
+    /// B20: the engine marker guard's own triggers: the three keys it reads, and the leader edge.
     public List<MessageRouter.Entry<?>> guardEntries() {
         bindings.put("B20.EngineMarkerGuard", "guard");
 

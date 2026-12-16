@@ -29,7 +29,7 @@ public sealed interface EngineSelector {
     Fn1<Cause, String> UNKNOWN_ENGINE = Causes.forOneValue("-D" + PROPERTY + "=%s names no deployment engine; use fsm2");
 
     Cause LEGACY_REMOVED = Causes.cause("-D" + PROPERTY
-                                        + "=legacy is refused: the legacy deployment engine was removed (#2768); remove the property or use fsm2");
+                                       + "=legacy is refused: the legacy deployment engine was removed (#2768); remove the property or use fsm2");
 
     /// The engine the property selects: absent or blank -> FSM2; `fsm2` in any case; `legacy` fails naming its removal; anything else fails.
     static Result<DeploymentEngine> engine(Option<String> raw) {

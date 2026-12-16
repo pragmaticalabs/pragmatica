@@ -35,7 +35,9 @@ record EquivalenceKv(Map<AetherKey, AetherValue> entries) {
 
     private static void acceptObserved(Map.Entry<AetherKey, AetherValue> entry, Consumer<Instance> sink) {
         if (entry.getKey() instanceof AetherKey.SliceObservedKey key && entry.getValue() instanceof AetherValue.SliceObservedValue value) {
-            sink.accept(new Instance(key.nodeId(), key.artifact().base(), value.state().name()));
+            sink.accept(new Instance(key.nodeId(),
+                                     key.artifact().base(),
+                                     value.state().name()));
         }
     }
 

@@ -309,7 +309,6 @@ public final class EmberCluster {
     /// The engine the global selector names ([EngineSelector], `-Daether.deployment.engine`): read once per cluster. FSM2 is the only engine
     /// every node is constructed with; `legacy` (removed, #2768) or a value that names no engine refuses [#start] instead of running FSM2.
     private final Result<DeploymentEngine> selectedEngine = EngineSelector.fromSystemProperty();
-
     /// Per-node `[streaming]` overrides (#2923), keyed by node id; a node without an entry uses [#streamingConfig].
     private final Map<String, StreamingConfig> nodeStreamingConfigs = new ConcurrentHashMap<>();
 
