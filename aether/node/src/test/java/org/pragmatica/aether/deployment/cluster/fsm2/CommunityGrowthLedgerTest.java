@@ -9,11 +9,8 @@ import java.util.Map;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.config.CommunitySizing;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
 import org.pragmatica.aether.deployment.cluster.CommunityGrowthPolicy;
-import org.pragmatica.aether.deployment.cluster.CommunityPolicyView;
-import org.pragmatica.aether.deployment.cluster.fsm.CommunityAdmissionLedger;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
@@ -149,18 +146,17 @@ class CommunityGrowthLedgerTest {
     }
 
     /// NT-150: the growth refusal is reported as LEGACY reports it (`refuseGrowth`): the same catalogue code, the source as the subject.
-    /// The legacy policy over the same candidates refuses, so the test is not vacuous.
+    /// The growth policy over the same candidates refuses, so the test is not vacuous.
     @Test
     void growthBlocked_isRaisedForTheSource_likeLegacy() {
         var w = eastAtTheBound();
-        var legacy = CommunityPolicyView.communityPolicyView(w.h.store, CommunitySizing.communitySizing(100, 3))
-                                        .current();
+        var policy = CommunityPolicies.committed(config(GROWTH_ONE_COMMUNITY, 1L)).unwrap();
 
         assertThat(CommunityGrowthPolicy.pick("east",
                                               List.of(CommunityGrowthPolicy.Candidate.candidate("east-w-0",
                                                                                                 CommunityState.ACTIVE,
                                                                                                 CommunityPolicy.CEILING)),
-                                              legacy)).isEqualTo(CommunityGrowthPolicy.Decision.Refusal.BOUNDS_REACHED);
+                                              policy)).isEqualTo(CommunityGrowthPolicy.Decision.Refusal.BOUNDS_REACHED);
 
         w.h.deliver(join(w, W1, 21L));
 
@@ -275,10 +271,10 @@ class CommunityGrowthLedgerTest {
         w.h.settleHeld(submit, w.h.refused(submit));
     }
 
-    /// The FSM2 bound is LEGACY's.
+    /// The FSM2 bound is the rc5 ledger's `MAX_ATTEMPTS` (3); the legacy ledger is gone, so the value is pinned literally.
     @Test
-    void theAssignmentBound_isLegacysMaxAttempts() {
-        assertThat(Directory.MAX_ASSIGNMENT_ATTEMPTS).isEqualTo(CommunityAdmissionLedger.MAX_ATTEMPTS);
+    void theAssignmentBound_isThree() {
+        assertThat(Directory.MAX_ASSIGNMENT_ATTEMPTS).isEqualTo(3);
     }
 
     /// R-CF.17 parity (CTO ruling on #2831). LEGACY decides a refused assignment afresh up to `MAX_ATTEMPTS` times in a row, then raises
