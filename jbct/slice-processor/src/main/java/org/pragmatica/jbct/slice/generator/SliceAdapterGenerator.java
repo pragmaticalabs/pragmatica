@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.slice.generator.source.ImportTracker;
+import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
@@ -129,7 +130,9 @@ final class SliceAdapterGenerator {
                    + "\");");
         out.println("            }");
         // Generate codec() override
-        codecs.generateCodecOverride(out, model, proxyMethodsCache, importTracker);
+        // TRANSITIONAL (#3931): the writer wraps this method's `out` and tracker until this file is converted; depth 3 is
+        // the 12-space indent of the lines around it.
+        codecs.generateCodecOverride(SourceWriter.sourceWriter(out, importTracker, 3), model, proxyMethodsCache);
         if (jsonSettings) {
             out.println();
             out.println("            @Override");

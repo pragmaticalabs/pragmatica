@@ -58,6 +58,8 @@ class TypeRefApiTest {
         assertThat(list.isSameAs("java.util.List")).isFalse();
         assertThat(list.isParameterizationOf(TypeRef.of("java.util.List"))).isTrue();
         assertThat(list.isParameterizationOf(TypeRef.of("java.util.Set"))).isFalse();
+        assertThat(list.startsWith("java.util.")).isTrue();
+        assertThat(list.startsWith("java.lang.")).isFalse();
     }
 
     @Test
@@ -73,10 +75,5 @@ class TypeRefApiTest {
     void equalityFollowsTheName() {
         assertThat(TypeRef.of("a.B")).isEqualTo(TypeRef.of("a.B")).hasSameHashCodeAs(TypeRef.of("a.B"));
         assertThat(TypeRef.of("a.B")).isNotEqualTo(TypeRef.of("a.C"));
-    }
-
-    @Test
-    void transitionalBridgeAnswersTheGivenName() {
-        assertThat(TransitionalTypeText.qualifiedName(TypeRef.of("java.util.List<a.B>"))).isEqualTo("java.util.List<a.B>");
     }
 }

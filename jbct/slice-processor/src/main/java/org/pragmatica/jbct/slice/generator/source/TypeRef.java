@@ -38,6 +38,12 @@ public final class TypeRef {
         return name.equals(qualifiedName);
     }
 
+    /// True when this type's name starts with `prefix`, a package prefix such as `java.util.`. Site:
+    /// `CodecOverrideGenerator#isFrameworkOrJdkType`, which skips the types `FrameworkCodecs` already registers.
+    public boolean startsWith(String prefix) {
+        return name.startsWith(prefix);
+    }
+
     /// True when this is `raw<...>`, a parameterization of the generic type `raw`.
     public boolean isParameterizationOf(TypeRef raw) {
         return name.startsWith(raw.name + "<");

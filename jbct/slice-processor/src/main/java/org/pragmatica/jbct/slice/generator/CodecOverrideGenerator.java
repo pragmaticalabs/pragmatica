@@ -18,17 +18,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
-import org.pragmatica.jbct.slice.generator.source.ImportTracker;
-import org.pragmatica.jbct.slice.generator.source.TransitionalTypeText;
+import org.pragmatica.jbct.slice.generator.source.Code;
+import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.FieldKind;
 
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
 import static org.pragmatica.jbct.slice.generator.FactoryClassGenerator.hasWireRequestRecord;
 import static org.pragmatica.jbct.slice.generator.FactoryClassGenerator.wireRequestRecordName;
@@ -38,7 +36,20 @@ import static org.pragmatica.jbct.slice.generator.FactoryClassGenerator.wireRequ
 /// responses, publisher and stream payloads, dependency proxy payloads, resource type arguments) and registers a
 /// codec entry for each.
 final class CodecOverrideGenerator {
-    private static final String CODEC_BODY_INDENT = "                            ";
+    private static final List<String> FRAMEWORK_OR_JDK_PREFIXES = List.of("java.lang.",
+                                                                          "java.util.",
+                                                                          "org.pragmatica.lang.");
+
+    private static final List<String> FRAMEWORK_OR_JDK_NAMES = List.of("void",
+                                                                       "int",
+                                                                       "long",
+                                                                       "boolean",
+                                                                       "double",
+                                                                       "float",
+                                                                       "byte",
+                                                                       "short",
+                                                                       "char",
+                                                                       "byte[]");
 
     private final ProcessingEnvironment processingEnv;
     private final Elements elements;
@@ -50,44 +61,52 @@ final class CodecOverrideGenerator {
         this.types = context.types();
     }
 
-    /// Holds info needed to generate a TypeCodec entry for a single serializable type. `tagName` is the name its wire
-    /// tag derives from: the type's own name, except for a dependency proxy's payload record, which takes the tag of the
-    /// record the callee decodes it as.
-    private record CodecTypeEntry(String qualifiedName,
-                                  String simpleName,
+    /// Holds info needed to generate a TypeCodec entry for a single serializable type. `tagSource` is the type whose name
+    /// its wire tag derives from: the type itself, except for a dependency proxy's payload record, which takes the tag
+    /// of the record the callee decodes it as. `importsType` is whether the generated file has always carried an import
+    /// for the type although the entry writes it fully qualified (the factory-generated records never were imported).
+    private record CodecTypeEntry(TypeRef type,
                                   CodecTypeKind kind,
                                   List<ComponentInfo> components,
                                   boolean hasUnknownSentinel,
-                                  String tagName) {
-        List<BinaryBodyEmitter.Field> fields() {
+                                  TypeRef tagSource,
+                                  boolean importsType) {
+        List<BinaryBodyEmitter.Field> fields(SourceWriter writer) {
             return components.stream()
-                             .map(ComponentInfo::toField)
+                             .map(component -> component.toField(writer))
                              .toList();
         }
 
-        static CodecTypeEntry record(String qualifiedName, String simpleName, List<ComponentInfo> components) {
-            return new CodecTypeEntry(qualifiedName, simpleName, CodecTypeKind.RECORD, components, false, qualifiedName);
+        /// Register the types the file imports for this entry, in the order the collectors have always met them.
+        void registerTypes(SourceWriter writer) {
+            if (importsType) {
+                writer.register(type);
+            }
+
+            components.forEach(component -> writer.register(component.type()));
         }
 
-        /// A record encoded under another record's tag (#2157 A6-1): the bytes it writes are read as that record.
-        static CodecTypeEntry recordTaggedAs(String qualifiedName,
-                                             String simpleName,
-                                             List<ComponentInfo> components,
-                                             String tagName) {
-            return new CodecTypeEntry(qualifiedName, simpleName, CodecTypeKind.RECORD, components, false, tagName);
+        static CodecTypeEntry record(TypeRef type, List<ComponentInfo> components) {
+            return new CodecTypeEntry(type, CodecTypeKind.RECORD, components, false, type, true);
         }
 
-        static CodecTypeEntry enumType(String qualifiedName, String simpleName, boolean hasUnknownSentinel) {
-            return new CodecTypeEntry(qualifiedName,
-                                      simpleName,
-                                      CodecTypeKind.ENUM,
-                                      List.of(),
-                                      hasUnknownSentinel,
-                                      qualifiedName);
+        /// A record this factory generates (a multi-parameter request): named in the output by its qualified name only.
+        static CodecTypeEntry generatedRecord(TypeRef type, List<ComponentInfo> components) {
+            return new CodecTypeEntry(type, CodecTypeKind.RECORD, components, false, type, false);
         }
 
-        static CodecTypeEntry opaque(String qualifiedName, String simpleName) {
-            return new CodecTypeEntry(qualifiedName, simpleName, CodecTypeKind.OPAQUE, List.of(), false, qualifiedName);
+        /// A generated record encoded under another record's tag (#2157 A6-1): the bytes it writes are read as that
+        /// record.
+        static CodecTypeEntry generatedRecordTaggedAs(TypeRef type, List<ComponentInfo> components, TypeRef tagSource) {
+            return new CodecTypeEntry(type, CodecTypeKind.RECORD, components, false, tagSource, false);
+        }
+
+        static CodecTypeEntry enumType(TypeRef type, boolean hasUnknownSentinel) {
+            return new CodecTypeEntry(type, CodecTypeKind.ENUM, List.of(), hasUnknownSentinel, type, true);
+        }
+
+        static CodecTypeEntry opaque(TypeRef type) {
+            return new CodecTypeEntry(type, CodecTypeKind.OPAQUE, List.of(), false, type, true);
         }
     }
 
@@ -97,52 +116,65 @@ final class CodecOverrideGenerator {
         OPAQUE
     }
 
-    /// A record component of a codec entry: its name, the source type a dispatched value is cast to, and how the shared
-    /// body emitter writes and reads it. `kind` follows from the qualified type, before the import tracker shortens it.
-    private record ComponentInfo(String name, String typeName, FieldKind kind) {
-        BinaryBodyEmitter.Field toField() {
-            return new BinaryBodyEmitter.Field(name, kind, null, typeName);
+    /// A record component of a codec entry: its name and source type. How the shared body emitter writes and reads it
+    /// follows from the qualified type, see [#toField].
+    private record ComponentInfo(String name, TypeRef type) {
+        static ComponentInfo componentInfo(String name, TypeRef type) {
+            return new ComponentInfo(name, type);
         }
-    }
 
-    private ComponentInfo componentInfo(String name, String qualifiedTypeName, ImportTracker importTracker) {
-        return new ComponentInfo(name, importTracker.use(qualifiedTypeName), FieldKind.ofTypeName(qualifiedTypeName));
+        /// The `BinaryBodyEmitter` boundary: that emitter takes type names as text, so this is the one place the
+        /// component's type becomes text, rendered through the writer. The kind follows from the qualified name (before
+        /// the tracker shortens it); the cast type is the name as the writer imports it.
+        BinaryBodyEmitter.Field toField(SourceWriter writer) {
+            var kind = FieldKind.ofTypeName(writer.render(Code.of("$Q", type)));
+
+            return new BinaryBodyEmitter.Field(name,
+                                               kind,
+                                               null,
+                                               writer.render(Code.of("$T", type)));
+        }
     }
 
     /// Generate the codec() override for the adapter record.
     /// Returns a SliceCodec composed from TypeCodec entries for all user-defined types this slice transmits.
-    void generateCodecOverride(PrintWriter out,
+    void generateCodecOverride(SourceWriter writer,
                                SliceModel model,
-                               Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                               ImportTracker importTracker) {
-        var plan = collectCodecPlan(model, proxyMethodsCache, importTracker);
+                               Map<String, List<ProxyMethodInfo>> proxyMethodsCache) {
+        var plan = collectCodecPlan(model, proxyMethodsCache);
         var codecEntries = plan.entries();
 
-        reportTagCollisions(model, codecEntries);
-        out.println();
-        out.println("            @Override");
-        out.println("            public SliceCodec codec(SliceCodec parent) {");
+        reportTagCollisions(model, writer, codecEntries);
+        codecEntries.forEach(entry -> entry.registerTypes(writer));
+        writer.blank();
+        writer.line("@Override");
+        writer.line("public SliceCodec codec(SliceCodec parent) {");
+        writer.indent();
         if (plan.isEmpty()) {
-            out.println("                return parent;");
-            out.println("            }");
+            writer.line("return parent;");
+            writer.outdent();
+            writer.line("}");
 
             return;
         }
 
-        out.println("                return SliceCodec.sliceCodec(parent, List.of(");
+        writer.line("return SliceCodec.sliceCodec(parent, List.of(");
+        writer.indent();
         for (int i = 0; i < codecEntries.size(); i++) {
             var comma = (i < codecEntries.size() - 1)
                         ? ","
                         : "";
 
-            generateTypeCodecEntry(out, codecEntries.get(i), comma);
+            generateTypeCodecEntry(writer, codecEntries.get(i), comma);
         }
 
-        out.println(plan.requiredTypes().isEmpty()
-                    ? "                ));"
-                    : "                ),");
-        generateRequiredTypesArgument(out, plan.requiredTypes(), importTracker);
-        out.println("            }");
+        writer.outdent();
+        writer.line(plan.requiredTypes().isEmpty()
+                    ? "));"
+                    : "),");
+        generateRequiredTypesArgument(writer, plan.requiredTypes());
+        writer.outdent();
+        writer.line("}");
     }
 
     /// Fail the build when two types in this slice's registry derive the same wire tag.
@@ -157,20 +189,23 @@ final class CodecOverrideGenerator {
     ///
     /// The remedy is a rename: the tag is derived from the fully-qualified name, and `@Codec(tag = ...)`
     /// is not read by this generator.
-    private void reportTagCollisions(SliceModel model, List<CodecTypeEntry> codecEntries) {
-        var byTag = new LinkedHashMap<Integer, String>();
+    private void reportTagCollisions(SliceModel model, SourceWriter writer, List<CodecTypeEntry> codecEntries) {
+        var byTag = new LinkedHashMap<Integer, TypeRef>();
 
         for (var entry : codecEntries) {
-            var name = entry.tagName();
-            var existing = byTag.putIfAbsent(CodecTagSpace.hashedTag(name), name);
+            var name = entry.tagSource();
+            var tag = CodecTagSpace.hashedTag(qualifiedText(writer, name));
+            var existing = byTag.putIfAbsent(tag, name);
 
             if (existing != null && !existing.equals(name)) {
                 processingEnv.getMessager()
                              .printMessage(Diagnostic.Kind.ERROR,
                                            "Codec tag collision in slice %s: %s and %s both derive tag %d. Wire tags come from the fully-qualified type name, so rename one of them.".formatted(model.simpleName(),
-                                                                                                                                                                                                existing,
-                                                                                                                                                                                                name,
-                                                                                                                                                                                                CodecTagSpace.hashedTag(name)));
+                                                                                                                                                                                                qualifiedText(writer,
+                                                                                                                                                                                                              existing),
+                                                                                                                                                                                                qualifiedText(writer,
+                                                                                                                                                                                                              name),
+                                                                                                                                                                                                tag));
             }
         }
     }
@@ -180,69 +215,83 @@ final class CodecOverrideGenerator {
     /// These are types the slice must be able to serialize but whose codecs cannot be generated
     /// here — the node has to supply them (`@CodecFor`). Listing them makes their absence fail at
     /// slice load, naming the type, instead of at the first write with `No codec registered`.
-    private void generateRequiredTypesArgument(PrintWriter out,
-                                               List<String> requiredTypes,
-                                               ImportTracker importTracker) {
+    private void generateRequiredTypesArgument(SourceWriter writer, List<TypeRef> requiredTypes) {
         if (requiredTypes.isEmpty()) {
             return;
         }
 
-        var classLiterals = requiredTypes.stream().map(name -> name + ".class").collect(Collectors.joining(", "));
+        var classLiterals = Code.join(requiredTypes.stream().map(type -> Code.of("$Q.class", type)).toList(),
+                                      ", ");
 
-        out.println("                    " + importTracker.use("java.util.Set") + ".of(" + classLiterals + "));");
+        writer.indent();
+        writer.line("$T.of($C));", TypeRef.of("java.util.Set"), classLiterals);
+        writer.outdent();
     }
 
     /// Emit one `TypeCodec` entry. The lambdas are only the frame around the body statements, which come from
     /// [BinaryBodyEmitter]: this factory has no writer or reader of its own (#3920), so a frame is read exactly as the
     /// codec processor's standalone codecs read it, and a field tag that disagrees with the declared type is refused
     /// with `TagMismatchException`.
-    private void generateTypeCodecEntry(PrintWriter out, CodecTypeEntry entry, String comma) {
+    private void generateTypeCodecEntry(SourceWriter writer, CodecTypeEntry entry, String comma) {
         // Fully-qualify type references: the codec() body lives inside the slice adapter record, which
         // implements the host slice interface. The host's nested Request/Response are inherited member
         // types that shadow single-type imports (JLS 6.5.5.2), so a simple name for an injected slice's
         // Request/Response would silently resolve to the host's types. FQN is always valid and avoids this.
-        var name = entry.qualifiedName();
+        var type = entry.type();
 
-        out.println("                    new SliceCodec.TypeCodec<" + name + ">(" + name + ".class,");
-        out.println("                        SliceCodec.deterministicTag(\"" + escapeJavaString(entry.tagName())
-                   + "\"),");
-        out.println("                        (codec, buf, val) -> {");
-        writeBodyStatements(out, entry);
-        out.println("                        },");
-        out.println("                        (codec, buf) -> {");
-        readBodyStatements(out, entry);
-        out.println("                        })" + comma);
+        writer.line("new SliceCodec.TypeCodec<$Q>($Q.class,", type, type);
+        writer.indent();
+        writer.line("SliceCodec.deterministicTag($S),", qualifiedText(writer, entry.tagSource()));
+        writer.line("(codec, buf, val) -> {");
+        writeBodyStatements(writer, entry);
+        writer.line("},");
+        writer.line("(codec, buf) -> {");
+        readBodyStatements(writer, entry);
+        writer.line("})$L", comma);
+        writer.outdent();
     }
 
-    private void writeBodyStatements(PrintWriter out, CodecTypeEntry entry) {
+    /// `type` as the qualified text it is written with, never imported: the wire tag derives from it and the diagnostics
+    /// name it. Rendered through the writer, the one path from a type to text.
+    private static String qualifiedText(SourceWriter writer, TypeRef type) {
+        return writer.render(Code.of("$Q", type));
+    }
+
+    private void writeBodyStatements(SourceWriter writer, CodecTypeEntry entry) {
+        // The shared emitter keeps its PrintWriter and plain indent (ruling C-3931-1); the body sits one level inside
+        // the lambda frame.
+        writer.withPrintWriter(1, (out, indent) -> emitWriteBody(writer, out, indent, entry));
+    }
+
+    private void emitWriteBody(SourceWriter writer, PrintWriter out, String indent, CodecTypeEntry entry) {
         switch (entry.kind()) {
-            case RECORD -> BinaryBodyEmitter.writeRecordBody(out, CODEC_BODY_INDENT, "val", entry.fields());
-            case ENUM -> BinaryBodyEmitter.writeEnumBody(out, CODEC_BODY_INDENT, "val");
-            case OPAQUE -> BinaryBodyEmitter.writeDispatchedBody(out, CODEC_BODY_INDENT, "val");
+            case RECORD -> BinaryBodyEmitter.writeRecordBody(out, indent, "val", entry.fields(writer));
+            case ENUM -> BinaryBodyEmitter.writeEnumBody(out, indent, "val");
+            case OPAQUE -> BinaryBodyEmitter.writeDispatchedBody(out, indent, "val");
         }
     }
 
-    private void readBodyStatements(PrintWriter out, CodecTypeEntry entry) {
+    private void readBodyStatements(SourceWriter writer, CodecTypeEntry entry) {
+        writer.withPrintWriter(1, (out, indent) -> emitReadBody(writer, out, indent, entry));
+    }
+
+    private void emitReadBody(SourceWriter writer, PrintWriter out, String indent, CodecTypeEntry entry) {
         // #964: never the raw values()[readCompact(buf)] index. An ordinal past this node's values() array threw
         // AIOOBE, both transport boundaries caught it, and the message was dropped silently and permanently. Which
         // form is emitted depends on whether the application enum can represent a value it does not know, see
         // declaresUnknownSentinel; the emitter takes that as `hasUnknownSentinel`.
+        var typeName = qualifiedText(writer, entry.type());
+
         switch (entry.kind()) {
-            case RECORD -> BinaryBodyEmitter.readRecordBody(out,
-                                                            CODEC_BODY_INDENT,
-                                                            entry.qualifiedName(),
-                                                            entry.fields());
-            case ENUM -> BinaryBodyEmitter.readEnumBody(out,
-                                                        CODEC_BODY_INDENT,
-                                                        entry.qualifiedName(),
-                                                        entry.hasUnknownSentinel());
-            case OPAQUE -> BinaryBodyEmitter.readDispatchedBody(out, CODEC_BODY_INDENT, entry.qualifiedName());
+            case RECORD -> BinaryBodyEmitter.readRecordBody(out, indent, typeName, entry.fields(writer));
+            case ENUM -> BinaryBodyEmitter.readEnumBody(out, indent, typeName, entry.hasUnknownSentinel());
+            case OPAQUE -> BinaryBodyEmitter.readDispatchedBody(out, indent, typeName);
         }
     }
 
     /// The two products of a codec sweep: the entries whose codecs this factory generates, and the
     /// checklist of types it cannot generate but the slice still needs registered somewhere.
-    private record CodecPlan(List<CodecTypeEntry> entries, List<String> requiredTypes) {
+    private record CodecPlan(List<CodecTypeEntry> entries, List<TypeRef> requiredTypes) {
         boolean isEmpty() {
             return entries.isEmpty() && requiredTypes.isEmpty();
         }
@@ -252,23 +301,21 @@ final class CodecOverrideGenerator {
     /// Includes method parameter types, response types, multi-param request records, publisher message
     /// types, and the type arguments of resource-qualified factory parameters.
     /// Filters out JDK and Pragmatica framework types.
-    private CodecPlan collectCodecPlan(SliceModel model,
-                                       Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                       ImportTracker importTracker) {
-        var seen = new LinkedHashSet<String>();
+    private CodecPlan collectCodecPlan(SliceModel model, Map<String, List<ProxyMethodInfo>> proxyMethodsCache) {
+        var seen = new LinkedHashSet<TypeRef>();
         var entries = new ArrayList<CodecTypeEntry>();
-        var requiredTypes = new ArrayList<String>();
+        var requiredTypes = new ArrayList<TypeRef>();
 
         for (var method : model.methods()) {
-            collectParameterCodecEntries(method, model, importTracker, seen, entries);
-            collectResponseCodecEntry(method, importTracker, seen, entries);
+            collectParameterCodecEntries(method, model, seen, entries);
+            collectResponseCodecEntry(method, seen, entries);
         }
 
-        collectPublisherMessageCodecEntries(model, importTracker, seen, entries);
-        collectStreamEventCodecEntries(model, importTracker, seen, entries);
-        collectDependencyProxyCodecEntries(model, proxyMethodsCache, importTracker, seen, entries);
+        collectPublisherMessageCodecEntries(model, seen, entries);
+        collectStreamEventCodecEntries(model, seen, entries);
+        collectDependencyProxyCodecEntries(model, proxyMethodsCache, seen, entries);
         // Last: a type already reachable from a method signature keeps the entry that walk produced.
-        collectResourceTypeArgumentCodecEntries(model, importTracker, seen, entries, requiredTypes);
+        collectResourceTypeArgumentCodecEntries(model, seen, entries, requiredTypes);
 
         return new CodecPlan(entries, requiredTypes);
     }
@@ -285,43 +332,40 @@ final class CodecOverrideGenerator {
     /// Subsumes the `Publisher<T>` / `StreamPublisher<T>` / `StreamAccess<T>` sweeps above; the
     /// shared `seen` set makes the overlap idempotent.
     private void collectResourceTypeArgumentCodecEntries(SliceModel model,
-                                                         ImportTracker importTracker,
-                                                         Set<String> seen,
+                                                         Set<TypeRef> seen,
                                                          List<CodecTypeEntry> entries,
-                                                         List<String> requiredTypes) {
+                                                         List<TypeRef> requiredTypes) {
         for (var dep : model.dependencies()) {
             if (dep.isResource() && !dep.isConfigurationSection()) {
-                collectTypeArguments(dep.interfaceType(), importTracker, seen, entries, requiredTypes);
+                collectTypeArguments(dep.interfaceType(), seen, entries, requiredTypes);
             }
         }
     }
 
     private void collectTypeArguments(TypeMirror resourceType,
-                                      ImportTracker importTracker,
-                                      Set<String> seen,
+                                      Set<TypeRef> seen,
                                       List<CodecTypeEntry> entries,
-                                      List<String> requiredTypes) {
+                                      List<TypeRef> requiredTypes) {
         if (! (resourceType instanceof DeclaredType dt)) {
             return;
         }
 
         for (var typeArgument : dt.getTypeArguments()) {
-            addResourceTypeArgumentEntry(typeArgument, importTracker, seen, entries, requiredTypes);
+            addResourceTypeArgumentEntry(typeArgument, seen, entries, requiredTypes);
         }
     }
 
     private void addResourceTypeArgumentEntry(TypeMirror typeArgument,
-                                              ImportTracker importTracker,
-                                              Set<String> seen,
+                                              Set<TypeRef> seen,
                                               List<CodecTypeEntry> entries,
-                                              List<String> requiredTypes) {
+                                              List<TypeRef> requiredTypes) {
         // Type variables and wildcards name no class, so there is nothing to register and nothing to
         // check for at startup either.
         if (! (typeArgument instanceof DeclaredType dt) || !(dt.asElement() instanceof TypeElement te)) {
             return;
         }
 
-        var qualifiedName = getQualifiedTypeName(typeArgument);
+        var qualifiedName = qualifiedTypeOf(typeArgument);
         // FrameworkCodecs already registers String, the boxed primitives, List/Set/Map and the
         // org.pragmatica.lang carriers, so those need neither generation nor a checklist entry.
         if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
@@ -335,7 +379,7 @@ final class CodecOverrideGenerator {
         // no new wire concept is needed.
         if (!te.getPermittedSubclasses().isEmpty()) {
             for (var permitted : te.getPermittedSubclasses()) {
-                addResourceTypeArgumentEntry(permitted, importTracker, seen, entries, requiredTypes);
+                addResourceTypeArgumentEntry(permitted, seen, entries, requiredTypes);
             }
 
             return;
@@ -347,13 +391,12 @@ final class CodecOverrideGenerator {
             return;
         }
 
-        entries.add(buildCodecEntryFromElement(te, qualifiedName, importTracker.use(qualifiedName), importTracker));
+        entries.add(buildCodecEntryFromElement(te, qualifiedName));
     }
 
     private void collectParameterCodecEntries(MethodModel method,
                                               SliceModel model,
-                                              ImportTracker importTracker,
-                                              Set<String> seen,
+                                              Set<TypeRef> seen,
                                               List<CodecTypeEntry> entries) {
         if (method.hasNoParams()) {
             return;
@@ -361,97 +404,86 @@ final class CodecOverrideGenerator {
 
         if (method.hasSingleParam()) {
             addCodecEntry(method.parameters().getFirst().type(),
-                          importTracker,
                           seen,
                           entries);
         } else {
             // Multi-param: the generated request record — we know its components from the method parameters
             var requestRecordName = capitalize(method.name()) + "Request";
-            var fqn = model.packageName() + "." + model.simpleName() + "Factory." + requestRecordName;
+            var fqn = TypeRef.of(model.packageName() + "." + model.simpleName() + "Factory." + requestRecordName);
 
             if (seen.add(fqn)) {
                 var components = method.parameters()
                                        .stream()
-                                       .map(p -> componentInfo(p.name(),
-                                                               getQualifiedTypeName(p.type()),
-                                                               importTracker))
+                                       .map(p -> ComponentInfo.componentInfo(p.name(),
+                                                                             qualifiedTypeOf(p.type())))
                                        .toList();
 
-                entries.add(CodecTypeEntry.record(fqn, requestRecordName, components));
+                entries.add(CodecTypeEntry.generatedRecord(fqn, components));
             }
             // Also include individual user-defined parameter types
             for (var param : method.parameters()) {
-                addCodecEntry(param.type(), importTracker, seen, entries);
+                addCodecEntry(param.type(), seen, entries);
             }
         }
 
         if (hasWireRequestRecord(method)) {
             var wireRecordName = wireRequestRecordName(method);
-            var wireFqn = model.packageName() + "." + model.simpleName() + "Factory." + wireRecordName;
+            var wireFqn = TypeRef.of(model.packageName() + "." + model.simpleName() + "Factory." + wireRecordName);
 
             if (seen.add(wireFqn)) {
                 var components = method.wireParameters()
                                        .stream()
-                                       .map(p -> componentInfo(p.name(),
-                                                               getQualifiedTypeName(p.type()),
-                                                               importTracker))
+                                       .map(p -> ComponentInfo.componentInfo(p.name(),
+                                                                             qualifiedTypeOf(p.type())))
                                        .toList();
 
-                entries.add(CodecTypeEntry.record(wireFqn, wireRecordName, components));
+                entries.add(CodecTypeEntry.generatedRecord(wireFqn, components));
             }
         }
     }
 
-    private void collectResponseCodecEntry(MethodModel method,
-                                           ImportTracker importTracker,
-                                           Set<String> seen,
-                                           List<CodecTypeEntry> entries) {
-        addCodecEntry(method.responseType(), importTracker, seen, entries);
+    private void collectResponseCodecEntry(MethodModel method, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
+        addCodecEntry(method.responseType(), seen, entries);
     }
 
     private void collectPublisherMessageCodecEntries(SliceModel model,
-                                                     ImportTracker importTracker,
-                                                     Set<String> seen,
+                                                     Set<TypeRef> seen,
                                                      List<CodecTypeEntry> entries) {
         for (var dep : model.dependencies()) {
             if (dep.isPublisher()) {
-                dep.publisherMessageType()
-                   .onPresent(msgType -> addCodecEntryByName(msgType, importTracker, seen, entries));
+                dep.publisherMessageType().onPresent(msgType -> addCodecEntryByName(TypeRef.of(msgType), seen, entries));
             }
         }
     }
 
-    private void collectStreamEventCodecEntries(SliceModel model,
-                                                ImportTracker importTracker,
-                                                Set<String> seen,
-                                                List<CodecTypeEntry> entries) {
+    private void collectStreamEventCodecEntries(SliceModel model, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
         // From StreamPublisher<T> and StreamAccess<T> dependencies
         for (var dep : model.dependencies()) {
             if (dep.isStreamResource()) {
-                dep.streamEventType()
-                   .onPresent(eventType -> addCodecEntryByName(eventType, importTracker, seen, entries));
+                dep.streamEventType().onPresent(eventType -> addCodecEntryByName(TypeRef.of(eventType), seen, entries));
             }
         }
         // From stream subscription methods
         for (var method : model.streamSubscriptionMethods()) {
             method.streamConsumerEventType()
-                  .onPresent(eventType -> addCodecEntryByName(eventType, importTracker, seen, entries));
+                  .onPresent(eventType -> addCodecEntryByName(TypeRef.of(eventType),
+                                                              seen,
+                                                              entries));
         }
     }
 
     private void collectDependencyProxyCodecEntries(SliceModel model,
                                                     Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                                    ImportTracker importTracker,
-                                                    Set<String> seen,
+                                                    Set<TypeRef> seen,
                                                     List<CodecTypeEntry> entries) {
         for (var methodList : proxyMethodsCache.values()) {
             for (var method : methodList) {
-                addCodecEntryByName(qualifiedName(method.responseType()), importTracker, seen, entries);
+                addCodecEntryByName(method.responseType(), seen, entries);
                 for (var param : method.params()) {
-                    addCodecEntryByName(qualifiedName(param.type()), importTracker, seen, entries);
+                    addCodecEntryByName(param.type(), seen, entries);
                 }
 
-                addProxyPayloadRecordCodecEntry(model, method, importTracker, seen, entries);
+                addProxyPayloadRecordCodecEntry(model, method, seen, entries);
             }
         }
     }
@@ -461,10 +493,9 @@ final class CodecOverrideGenerator {
     /// with `No codec registered` before it is sent.
     private void addProxyPayloadRecordCodecEntry(SliceModel model,
                                                  ProxyMethodInfo method,
-                                                 ImportTracker importTracker,
-                                                 Set<String> seen,
+                                                 Set<TypeRef> seen,
                                                  List<CodecTypeEntry> entries) {
-        var fqn = model.packageName() + "." + model.simpleName() + "Factory." + method.requestRecordName();
+        var fqn = TypeRef.of(model.packageName() + "." + model.simpleName() + "Factory." + method.requestRecordName());
 
         if (!method.hasPayloadRecord() || !seen.add(fqn)) {
             return;
@@ -472,60 +503,45 @@ final class CodecOverrideGenerator {
 
         var components = method.wireParams()
                                .stream()
-                               .map(p -> componentInfo(p.name(),
-                                                       qualifiedName(p.type()),
-                                                       importTracker))
+                               .map(p -> ComponentInfo.componentInfo(p.name(),
+                                                                     p.type()))
                                .toList();
 
-        entries.add(CodecTypeEntry.recordTaggedAs(fqn,
-                                                  method.requestRecordName(),
-                                                  components,
-                                                  method.receiverRecordName()));
+        entries.add(CodecTypeEntry.generatedRecordTaggedAs(fqn,
+                                                           components,
+                                                           TypeRef.of(method.receiverRecordName())));
     }
 
     /// Add a codec entry from a TypeMirror — can inspect the actual TypeElement for record/enum info.
-    private void addCodecEntry(TypeMirror type,
-                               ImportTracker importTracker,
-                               Set<String> seen,
-                               List<CodecTypeEntry> entries) {
-        var qualifiedName = getQualifiedTypeName(type);
+    private void addCodecEntry(TypeMirror type, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
+        var qualifiedName = qualifiedTypeOf(type);
 
         if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
             return;
         }
-
-        var simpleName = importTracker.use(qualifiedName);
 
         if (type instanceof DeclaredType dt) {
             var element = dt.asElement();
 
             if (element instanceof TypeElement te) {
-                entries.add(buildCodecEntryFromElement(te, qualifiedName, simpleName, importTracker));
+                entries.add(buildCodecEntryFromElement(te, qualifiedName));
 
                 return;
             }
         }
 
-        entries.add(CodecTypeEntry.opaque(qualifiedName, simpleName));
+        entries.add(CodecTypeEntry.opaque(qualifiedName));
     }
 
     /// Add a codec entry from a qualified name string — looks up the TypeElement via elements utility.
-    private void addCodecEntryByName(String qualifiedName,
-                                     ImportTracker importTracker,
-                                     Set<String> seen,
-                                     List<CodecTypeEntry> entries) {
+    private void addCodecEntryByName(TypeRef qualifiedName, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
         if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
             return;
         }
 
-        var simpleName = importTracker.use(qualifiedName);
-        var te = elements.getTypeElement(qualifiedName);
-
-        if (te != null) {
-            entries.add(buildCodecEntryFromElement(te, qualifiedName, simpleName, importTracker));
-        } else {
-            entries.add(CodecTypeEntry.opaque(qualifiedName, simpleName));
-        }
+        entries.add(qualifiedName.declaration(elements)
+                                 .fold(() -> CodecTypeEntry.opaque(qualifiedName),
+                                       te -> buildCodecEntryFromElement(te, qualifiedName)));
     }
 
     /// Whether an application enum can represent a value this node does not know (#964).
@@ -565,43 +581,33 @@ final class CodecOverrideGenerator {
         return false;
     }
 
-    private CodecTypeEntry buildCodecEntryFromElement(TypeElement te,
-                                                      String qualifiedName,
-                                                      String simpleName,
-                                                      ImportTracker importTracker) {
+    private CodecTypeEntry buildCodecEntryFromElement(TypeElement te, TypeRef qualifiedName) {
         if (te.getKind() == ElementKind.ENUM) {
-            return CodecTypeEntry.enumType(qualifiedName, simpleName, declaresUnknownSentinel(te));
+            return CodecTypeEntry.enumType(qualifiedName, declaresUnknownSentinel(te));
         }
 
         if (te.getKind() == ElementKind.RECORD) {
             var components = te.getRecordComponents()
                                .stream()
-                               .map(rc -> componentInfo(rc.getSimpleName().toString(),
-                                                        getQualifiedTypeName(rc.asType()),
-                                                        importTracker))
+                               .map(rc -> ComponentInfo.componentInfo(rc.getSimpleName().toString(),
+                                                                      qualifiedTypeOf(rc.asType())))
                                .toList();
 
-            return CodecTypeEntry.record(qualifiedName, simpleName, components);
+            return CodecTypeEntry.record(qualifiedName, components);
         }
 
-        return CodecTypeEntry.opaque(qualifiedName, simpleName);
+        return CodecTypeEntry.opaque(qualifiedName);
     }
 
-    /// TRANSITIONAL (#3931): this emitter keys its codec plan on qualified-name text, see [TransitionalTypeText].
-    private static String qualifiedName(TypeRef type) {
-        return TransitionalTypeText.qualifiedName(type);
-    }
-
-    private String getQualifiedTypeName(TypeMirror type) {
+    private TypeRef qualifiedTypeOf(TypeMirror type) {
         if (type instanceof DeclaredType dt) {
-            return dt.asElement()
-                     .toString();
+            return TypeRef.of(dt.asElement().toString());
         }
 
-        return type.toString();
+        return TypeRef.of(type);
     }
 
-    private boolean isFrameworkOrJdkType(String typeName) {
-        return typeName.startsWith("java.lang.") || typeName.startsWith("java.util.") || typeName.startsWith("org.pragmatica.lang.") || typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float") || typeName.equals("byte") || typeName.equals("short") || typeName.equals("char") || typeName.equals("byte[]");
+    private boolean isFrameworkOrJdkType(TypeRef type) {
+        return FRAMEWORK_OR_JDK_PREFIXES.stream().anyMatch(type::startsWith) || FRAMEWORK_OR_JDK_NAMES.stream().anyMatch(type::isSameAs);
     }
 }
