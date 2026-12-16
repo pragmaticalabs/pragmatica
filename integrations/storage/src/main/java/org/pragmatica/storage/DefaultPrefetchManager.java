@@ -8,15 +8,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.CoreError;
+import org.pragmatica.lang.io.TimeSpan;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Unit.unit;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// Bookkeeping is bounded (#1325). An observation counter lives while it keeps being touched: one idle
@@ -34,13 +38,22 @@ import static org.pragmatica.lang.Unit.unit;
 /// cluster-shared tier is true for every block ever written, so that pair never fetched anything.) At most
 /// [PrefetchConfig#maxInFlight] prefetches run at once (an operator key, `prefetch_max_in_flight`); a hint that finds none free is dropped and counted, not queued --
 /// hints go stale in seconds, and a queue would only delay the ones that are still worth acting on.
+///
+/// Whoever takes a slot guarantees its release: a prefetch holds its slot for at most [#SLOT_BOUND] (30 s, the default
+/// [PrefetchConfig] cooldown: by then the block may be hinted again, so a slot held longer buys nothing and a warm that
+/// never resolves would otherwise starve every later hint). On expiry the slot is freed and the expiry counted
+/// ([PrefetchStats#expired]); the warm itself cannot be cancelled and may run on, unobserved. The expiry resolves the warm's own
+/// promise, so a late resolve of the same warm is ignored and the slot is never given back twice.
 final class DefaultPrefetchManager implements PrefetchManager {
     private static final Logger log = LoggerFactory.getLogger(DefaultPrefetchManager.class);
     private static final long RECLAIM_INTERVAL_MS = 1_000L;
+    /// The production slot bound; see the class doc for why 30 s.
+    static final TimeSpan SLOT_BOUND = timeSpan(30).seconds();
 
     private final StorageInstance storage;
     private final PrefetchConfig config;
     private final LongSupplier clockMillis;
+    private final TimeSpan slotBound;
     private final ConcurrentHashMap<String, Observation> observations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> cooldowns = new ConcurrentHashMap<>();
     private final AtomicLong lastReclaimMillis = new AtomicLong();
@@ -50,6 +63,9 @@ final class DefaultPrefetchManager implements PrefetchManager {
     private final AtomicLong hintsReceived = new AtomicLong();
     private final AtomicLong started = new AtomicLong();
     private final AtomicLong warmed = new AtomicLong();
+    private final AtomicLong failed = new AtomicLong();
+    private final AtomicLong notCopied = new AtomicLong();
+    private final AtomicLong expired = new AtomicLong();
     private final AtomicLong droppedCooldown = new AtomicLong();
     private final AtomicLong droppedInFlight = new AtomicLong();
     private final AtomicLong droppedUntracked = new AtomicLong();
@@ -62,9 +78,18 @@ final class DefaultPrefetchManager implements PrefetchManager {
 
     /// Test seam: the clock the observation window and cooldown are measured on.
     DefaultPrefetchManager(StorageInstance storage, PrefetchConfig config, LongSupplier clockMillis) {
+        this(storage, config, clockMillis, SLOT_BOUND);
+    }
+
+    /// Test seam: also the bound a prefetch may hold its slot for, so a test of the expiry need not wait [#SLOT_BOUND].
+    DefaultPrefetchManager(StorageInstance storage,
+                           PrefetchConfig config,
+                           LongSupplier clockMillis,
+                           TimeSpan slotBound) {
         this.storage = storage;
         this.config = config;
         this.clockMillis = clockMillis;
+        this.slotBound = slotBound;
     }
 
     private static final class Observation {
@@ -170,7 +195,10 @@ final class DefaultPrefetchManager implements PrefetchManager {
                                            droppedCooldown.get(),
                                            droppedInFlight.get(),
                                            droppedUntracked.get(),
-                                           droppedDormant.get());
+                                           droppedDormant.get(),
+                                           failed.get(),
+                                           notCopied.get(),
+                                           expired.get());
     }
 
     @Override
@@ -237,7 +265,7 @@ final class DefaultPrefetchManager implements PrefetchManager {
         BlockId.fromHex(hint.blockIdHex()).onSuccess(id -> startIfSlotFree(id, hint.blockIdHex()));
     }
 
-    /// The slot is taken before the attempt and given back when it ends, whatever way it ends.
+    /// The slot is taken before the attempt and given back when it ends, whatever way it ends, or when the slot bound passes.
     private void startIfSlotFree(BlockId id, String blockIdHex) {
         if (inFlight.incrementAndGet() > config.maxInFlight()) {
             inFlight.decrementAndGet();
@@ -249,24 +277,34 @@ final class DefaultPrefetchManager implements PrefetchManager {
         cooldowns.put(blockIdHex, clockMillis.getAsLong());
         started.incrementAndGet();
         log.debug("Prefetching block {} into the local cache tiers", id);
-        storage.warm(id).withResult(result -> finishPrefetch(result, id));
+        storage.warm(id).timeout(slotBound).withResult(result -> finishPrefetch(result, id));
     }
 
-    /// FER: a failed prefetch is absorbed (logged at debug) because it costs only a later read of the block from the
-    /// shared tier; the slot is already given back and the cooldown stays, so a dead hint is not retried every round.
+    /// FER: a failed prefetch is absorbed (logged at debug, counted as failed) because it costs only a later read of the block
+    /// from the shared tier; the slot is already given back and the cooldown stays, so a dead hint is not retried every round.
+    /// The slot is given back first, so a counter that has moved never lags the slot.
     private void finishPrefetch(Result<Boolean> result, BlockId id) {
         inFlight.decrementAndGet();
-        result.onSuccess(copied -> countWarmed(copied, id))
-              .onFailure(cause -> log.debug("Prefetch failed for block {}: {}",
-                                            id,
-                                            cause.message()));
+        result.onSuccess(copied -> countWarmed(copied, id)).onFailure(cause -> countFailed(cause, id));
     }
 
     private void countWarmed(boolean copied, BlockId id) {
         if (copied) {
             warmed.incrementAndGet();
             log.debug("Prefetch complete for block {}", id);
+        } else {
+            notCopied.incrementAndGet();
+            log.debug("Prefetch copied nothing for block {}", id);
         }
+    }
+
+    private void countFailed(Cause cause, BlockId id) {
+        failed.incrementAndGet();
+        if (cause instanceof CoreError.Timeout) {
+            expired.incrementAndGet();
+        }
+
+        log.debug("Prefetch failed for block {}: {}", id, cause.message());
     }
 
     // --- Test observation ---
