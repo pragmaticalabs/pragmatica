@@ -24,6 +24,13 @@
             <artifactId>terra-management</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- #3800 lane A skeleton: the JwtSigner resource factory; red-first tests start an application against it. Lane B moves it to compile scope. -->
+        <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>resource-jwt</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
