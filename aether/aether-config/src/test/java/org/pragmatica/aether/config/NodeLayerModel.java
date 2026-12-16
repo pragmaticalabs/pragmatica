@@ -21,11 +21,15 @@ import java.util.stream.Stream;
 ///  - `{a,b}` in `scope` or `keys` expands to one row per alternative.
 ///  - `status`: LIVE, REMOVED, BELONGS_IN or FREE_MAP.
 ///  - `kind`: the type a LIVE key is read as, else NONE.
-///  - `detail`: REMOVED, the refusal note; BELONGS_IN, the owning layer; LIVE TOKEN, a valid TOML literal.
+///  - `detail`: REMOVED, the refusal note; BELONGS_IN, the owning layer; LIVE TOKEN or RAW, a valid TOML literal.
 ///
-/// MARKED GUESSES (not typable from the enumeration; the table test or S1b must settle them): the `[backup]` rows,
-/// the `[storage.*]` instance keys (only the four seen in existing tests), the `target_rf` removal note, and the
-/// absence of any BELONGS_IN rows and of dead `[timeouts.*]` rows.
+/// MARKED GUESSES (the table test or S1b must settle them): the `[backup]` kinds (the keys are read through their text
+/// form with an environment override), the `getParsed` keys typed TOKEN with a sample (`anchor_retention`,
+/// `max_block_bytes`, `prefetch_max_in_flight`), the `target_rf` removal note, the REMOVED note of the dead
+/// `[timeouts.*]` keys and of the shared-tier secret keys, and the BELONGS_IN detail text.
+///
+/// Precedence: a key row beats the whole-section row of the same scope (`[worker] zone` belongs in the environment
+/// variable; any other `[worker]` key is refused as part of the removed section).
 final class NodeLayerModel {
     /// The instance name substituted for `*`.
     static final String INSTANCE = "main";
@@ -79,8 +83,8 @@ final class NodeLayerModel {
                 case STRING_LIST -> "[\"a\"]";
                 case TIME_SPAN -> "\"30s\"";
                 case DATA_SIZE -> "\"64MB\"";
-                case TOKEN -> detail.isEmpty() ? "\"x\"" : detail;
-                case STRING, RAW, NONE -> "\"x\"";
+                case TOKEN, RAW -> detail.isEmpty() ? "\"x\"" : detail;
+                case STRING, NONE -> "\"x\"";
             };
         }
 
@@ -137,36 +141,45 @@ final class NodeLayerModel {
         alerts.webhook|retry_count|LIVE|INT|
         alerts.webhook|timeout|LIVE|TIME_SPAN|
         alerts.events|enabled|LIVE|BOOL|
-        # GUESS: [backup] keys come from the S1a2 note, not from a read site in the enumeration.
-        backup|{enabled,restore}|LIVE|BOOL|
+        app-http.upload|{max_size_ceiling,min_body_rate,max_in_flight_size}|LIVE|DATA_SIZE|
+        app-http.upload|{max_concurrent,max_concurrent_per_principal}|LIVE|INT|
+        app-http.upload|{idle_timeout,unclaimed_ttl}|LIVE|TIME_SPAN|
+        app-http.upload|streaming_ingest|LIVE|BOOL|
+        # GUESS: [backup] kinds. ConfigLoader.backupKey reads every key through getString (text form, environment override).
+        backup|enabled|LIVE|RAW|true
+        backup|restore|LIVE|TOKEN|"auto"
         backup|{path,remote}|LIVE|STRING|
-        # --- live, [timeouts.*] (the dead ones among them are not identifiable from raw.tsv; all listed live) ---
-        timeouts.invocation|{timeout,invoker_timeout,retry_base_delay}|LIVE|TIME_SPAN|
+        # --- live, [timeouts.*]: the keys some main consumer reads ---
+        timeouts.invocation|{timeout,invoker_timeout}|LIVE|TIME_SPAN|
         timeouts.invocation|max_retries|LIVE|INT|
         timeouts.forwarding|{retry_delay,app_timeout,management_timeout,request_budget,management_request_budget}|LIVE|TIME_SPAN|
         timeouts.forwarding|max_retries|LIVE|INT|
         timeouts.deployment|{loading,activating,deactivating,unloading,activation_chain,transition_retry_delay}|LIVE|TIME_SPAN|
         timeouts.deployment|{reconciliation_interval,apply_deadline,apply_schema_pause_max}|LIVE|TIME_SPAN|
         timeouts.deployment|max_lifecycle_retries|LIVE|INT|
-        timeouts.rolling_update|{kv_operation,terminal_retention,cleanup_grace_period}|LIVE|TIME_SPAN|
         timeouts.cluster|{hello,reconciliation_interval,ping_interval,channel_protection}|LIVE|TIME_SPAN|
         timeouts.cluster|{core_absence,community_absence,offline_buffer_cap}|LIVE|TIME_SPAN|
-        timeouts.consensus|{sync_retry_interval,cleanup_interval,proposal_timeout,phase_stall_check,git_persistence}|LIVE|TIME_SPAN|
         timeouts.election|{base_delay,per_rank_delay,retry_delay}|LIVE|TIME_SPAN|
         timeouts.swim|{period,probe_timeout,suspect_timeout}|LIVE|TIME_SPAN|
-        timeouts.observability|{metrics_sliding_window,event_loop_probe,sampler_recalculation,invocation_cleanup}|LIVE|TIME_SPAN|
-        timeouts.observability|{trace_store_capacity,alert_history_size}|LIVE|INT|
+        timeouts.observability|{metrics_sliding_window,event_loop_probe,invocation_cleanup}|LIVE|TIME_SPAN|
         timeouts.dht|{operation,anti_entropy_interval}|LIVE|TIME_SPAN|
-        timeouts.worker|{heartbeat_interval,heartbeat_timeout,metrics_aggregation}|LIVE|TIME_SPAN|
-        timeouts.security|{websocket_auth,dns_query,cert_renewal_retry}|LIVE|TIME_SPAN|
-        timeouts.repository|{http_timeout,locate_timeout}|LIVE|TIME_SPAN|
-        timeouts.scaling|{evaluation_interval,warmup_period,slice_cooldown,community_cooldown}|LIVE|TIME_SPAN|
         timeouts.scaling|{auto_heal_startup_cooldown,auto_heal_provisioning_timeout,auto_heal_swim_hints_ttl}|LIVE|TIME_SPAN|
         timeouts.storage_maintenance|interval|LIVE|TIME_SPAN|
         # --- live, open-pattern sections (instance name = *) ---
-        # GUESS: only the four [storage.*] instance keys seen in existing tests; S1a2 counted 14 instance + 9 shared.
-        storage.*|{wal_path,disk_path,snapshot_path}|LIVE|STRING|
-        storage.*|encrypted|LIVE|BOOL|
+        # [storage.<instance>]: ConfigLoader.storageFromSection (14 keys).
+        storage.*|{disk_path,snapshot_path,wal_path,snapshot_max_interval}|LIVE|STRING|
+        storage.*|{memory_max_bytes,disk_max_bytes}|LIVE|LONG|
+        storage.*|{snapshot_mutation_threshold,snapshot_retention_count}|LIVE|INT|
+        storage.*|{encrypted,promotion,prefetch}|LIVE|BOOL|
+        storage.*|{prefetch_max_in_flight,max_block_bytes}|LIVE|TOKEN|1
+        storage.*|anchor_retention|LIVE|TOKEN|2
+        # [storage.<instance>.shared]: SharedTierConfig (9 keys; any key other than `kind` needs kind = "s3").
+        storage.*.shared|kind|LIVE|TOKEN|"dht"
+        storage.*.shared|{endpoint,region,bucket,prefix}|LIVE|STRING|
+        storage.*.shared|path_style|LIVE|BOOL|
+        storage.*.shared|credentials|LIVE|TOKEN|"env"
+        storage.*.shared|max_inflight|LIVE|INT|
+        storage.*.shared|request_timeout|LIVE|TIME_SPAN|
         app-http.api-keys.*|name|LIVE|STRING|
         app-http.api-keys.*|authorization_role|LIVE|STRING|
         app-http.api-keys.*|roles|LIVE|STRING_LIST|
@@ -178,6 +191,21 @@ final class NodeLayerModel {
         dht.replication|target_rf|REMOVED|NONE|replication factor is derived from the cluster size
         worker||REMOVED|NONE|worker nodes were folded into the node layer
         worker.swim||REMOVED|NONE|worker membership uses the cluster SWIM settings
+        # The 24 [timeouts.*] keys that ConfigLoader parses and no main code reads (re-verified S1a4).
+        timeouts.invocation|retry_base_delay|REMOVED|NONE|no node component reads it
+        timeouts.rolling_update|{kv_operation,terminal_retention,cleanup_grace_period}|REMOVED|NONE|no node component reads it
+        timeouts.consensus|{sync_retry_interval,cleanup_interval,proposal_timeout,phase_stall_check,git_persistence}|REMOVED|NONE|no node component reads it
+        timeouts.observability|{sampler_recalculation,trace_store_capacity,alert_history_size}|REMOVED|NONE|no node component reads it
+        timeouts.worker|{heartbeat_interval,heartbeat_timeout,metrics_aggregation}|REMOVED|NONE|no node component reads it
+        timeouts.security|{websocket_auth,dns_query,cert_renewal_retry}|REMOVED|NONE|no node component reads it
+        timeouts.repository|{http_timeout,locate_timeout}|REMOVED|NONE|no node component reads it
+        timeouts.scaling|{evaluation_interval,warmup_period,slice_cooldown,community_cooldown}|REMOVED|NONE|no node component reads it
+        # GUESS: note text. SharedTierConfig.SECRET_KEYS: secrets never live in the TOML.
+        storage.*.shared|{access_key,access_key_id,aws_access_key_id,secret,secret_key,secret_access_key,aws_secret_access_key,session_token,aws_session_token,password,token}|REMOVED|NONE|secrets never live in the TOML; use credentials = env, file:<path> or instance
+        # --- belongs in another place (facts-tl66-a batch 6; [timeouts.worker] twins are dead, so heartbeat_* and metrics_aggregation carry no key row) ---
+        worker|cluster_port|BELONGS_IN|NONE|[cluster.ports] cluster
+        worker|zone|BELONGS_IN|NONE|the AETHER_ZONE environment variable
+        worker.swim|{period,probe_timeout,suspect_timeout}|BELONGS_IN|NONE|[timeouts.swim]
         """;
 
     private static final List<Entry> ENTRIES = parse(TEXT);
