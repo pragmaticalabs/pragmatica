@@ -127,8 +127,8 @@ class JsonbConverterJooqRoundTripTest {
 
         assertThat(raw("SELECT pb ->> 'name' FROM conv_docs WHERE id = 1")).isEqualTo("Іван 😀");
         assertThat(raw("SELECT pj ->> 'name' FROM conv_docs WHERE id = 1")).isEqualTo("Bob");
-        assertThat(raw("SELECT pj::text FROM conv_docs WHERE id = 1")).as("the codec's fixed defaults, an absent Option omitted")
-                                                                    .isEqualTo("{\"name\":\"Bob\",\"addresses\":[],\"home\":{\"city\":\"Odesa\",\"zip\":\"65000\"}}");
+        assertThat(raw("SELECT pj::text FROM conv_docs WHERE id = 1")).as("the codec's fixed defaults: an absent Option is null, NullInclusion.INCLUDE")
+                                                                    .isEqualTo("{\"name\":\"Bob\",\"nick\":null,\"addresses\":[],\"home\":{\"city\":\"Odesa\",\"zip\":\"65000\"}}");
         assertThat(raw("SELECT lv::text FROM conv_docs WHERE id = 1")).as("an enum is a JSON string").isEqualTo("\"HIGH\"");
     }
 
