@@ -121,6 +121,22 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
     /// serving the route wide open.
     SecurityError UNENFORCEABLE_POLICY = new MissingCredentials("Route policy requires a credential type this node's security_mode does not serve");
 
+    /// #3907 (RULING C-3907-1): an ADMIN grant used after the request scope that minted it ended. The credential was not
+    /// wrong, the holder outlived the request: a server-side fault, 500, never a challenge.
+    SecurityError DEAD_GRANT = new GrantExpired("The ADMIN grant was used after its request scope ended");
+
+    record GrantExpired(String message) implements SecurityError {
+        @Override
+        public Option<String> challengeError() {
+            return Option.none();
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.INTERNAL_SERVER_ERROR;
+        }
+    }
+
     record InsufficientRole(String message) implements SecurityError {
         @Override
         public Option<String> challengeError() {

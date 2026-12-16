@@ -5,6 +5,7 @@ package org.pragmatica.aether.http.security;
 
 import org.pragmatica.aether.http.handler.security.SecurityContext;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 
 /// An authenticated request: the validated context and the ADMIN grant minted at the credential match, none otherwise.
@@ -16,5 +17,10 @@ public record Authenticated(SecurityContext context, Option<AdminGrant> grant) {
     /// No grant: the outcome of every path that matched no ADMIN credential.
     public static Authenticated authenticated(SecurityContext context) {
         return authenticated(context, Option.none());
+    }
+
+    /// The grant, gated by liveness. Not yet enforcing (red-first stub).
+    public Result<Option<AdminGrant>> liveGrant() {
+        return Result.success(grant);
     }
 }
