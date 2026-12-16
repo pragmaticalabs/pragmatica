@@ -80,11 +80,15 @@ sealed interface LayerValidation {
     }
 
     private static Stream<String> unknownNames(String prefix, Stream<String> names) {
+        return unknownNames(prefix, names, "");
+    }
+
+    private static Stream<String> unknownNames(String prefix, Stream<String> names, String suffix) {
         var sorted = names.sorted().toList();
 
         return sorted.isEmpty()
                ? Stream.empty()
-               : Stream.of(prefix + String.join(", ", sorted));
+               : Stream.of(prefix + String.join(", ", sorted) + suffix);
     }
 
     private static Stream<String> findingsOfRows(String arrayName, List<Map<String, Object>> rows, Entry rule) {
@@ -127,7 +131,30 @@ sealed interface LayerValidation {
 
     private static Stream<String> unknownKeys(String label, Map<?, ?> values, Map<String, Entry> keys) {
         return unknownNames(label + " unknown key(s) ",
-                            values.keySet().stream().map(String::valueOf).filter(key -> !keys.containsKey(key)));
+                            values.keySet().stream().map(String::valueOf).filter(key -> !keys.containsKey(key)),
+                            validKeysNote(keys));
+    }
+
+    /// The help a misspelled key needs: the keys the table does accept, sorted. Removed and moved keys are not
+    /// listed, they are not valid. A table with no valid key at all says nothing.
+    private static String validKeysNote(Map<String, Entry> keys) {
+        var valid = keys.entrySet()
+                        .stream()
+                        .filter(entry -> isValid(entry.getValue()))
+                        .map(Map.Entry::getKey)
+                        .sorted()
+                        .toList();
+
+        return valid.isEmpty()
+               ? ""
+               : " (valid keys: " + String.join(", ", valid) + ")";
+    }
+
+    private static boolean isValid(Entry rule) {
+        return switch (rule) {
+            case Entry.Live _, Entry.LiveTable _, Entry.FreeMap _ -> true;
+            case Entry.Removed _, Entry.RemovedExcept _, Entry.BelongsIn _ -> false;
+        };
     }
 
     private static Stream<String> keyRules(String label, Map<?, ?> values, Map<String, Entry> keys) {

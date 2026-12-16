@@ -171,14 +171,13 @@ public final class ConfigLoader {
 
             mergeCliOverrides(overrides, builder);
 
-            return refuseUnknownUploadKeys(doc).flatMap(_ -> refuseNonPositiveStreamingMemory(doc))
-                                          .flatMap(_ -> refuseUnsupportedSecurityModes(doc))
-                                          .flatMap(_ -> parseReadLinearization(doc))
-                                          .map(mode -> applyReadLinearization(builder.build(),
-                                                                              mode))
-                                          .flatMap(config -> refuseUnknownStorageSubSections(doc).flatMap(_ -> refuseBlankStoragePaths(doc))
-                                                                                            .flatMap(_ -> attachSharedTiers(doc,
-                                                                                                                            config)));
+            return refuseNonPositiveStreamingMemory(doc).flatMap(_ -> refuseUnsupportedSecurityModes(doc))
+                                                   .flatMap(_ -> parseReadLinearization(doc))
+                                                   .map(mode -> applyReadLinearization(builder.build(),
+                                                                                       mode))
+                                                   .flatMap(config -> refuseUnknownStorageSubSections(doc).flatMap(_ -> refuseBlankStoragePaths(doc))
+                                                                                                     .flatMap(_ -> attachSharedTiers(doc,
+                                                                                                                                     config)));
         } catch (IllegalArgumentException e) {
             return ConfigError.invalidConfig(e.getMessage()).result();
         }
@@ -556,7 +555,7 @@ public final class ConfigLoader {
     }
 
     /// `[app-http.upload]`: the node-wide bounds on routes that receive an upload body. Values are checked by
-    /// [ConfigValidator]; an unknown key is refused by [#refuseUnknownUploadKeys].
+    /// [ConfigValidator]; an unknown key is refused by the node layer ([NodeLayer]).
     private static UploadConfig parseUploadConfig(TomlDocument doc) {
         var section = "app-http.upload";
         var defaults = UploadConfig.DEFAULT;
@@ -572,26 +571,6 @@ public final class ConfigLoader {
                                          parseDataSize(doc, section, "max_in_flight_size", defaults.maxInFlightBytes()),
                                          doc.getBoolean(section, "streaming_ingest").or(defaults.streamingIngest()),
                                          parseTimeSpan(doc, section, "unclaimed_ttl", defaults.unclaimedTtl()));
-    }
-
-    private static final Set<String> UPLOAD_KEYS = Set.of("max_size_ceiling",
-                                                          "max_concurrent",
-                                                          "max_concurrent_per_principal",
-                                                          "idle_timeout",
-                                                          "min_body_rate",
-                                                          "max_in_flight_size",
-                                                          "streaming_ingest",
-                                                          "unclaimed_ttl");
-
-    /// A mistyped `[app-http.upload]` key (`max_concurent = 8`) would leave the cap at its default with nothing to say
-    /// so, so it is refused, naming the keys that exist.
-    private static Result<Unit> refuseUnknownUploadKeys(TomlDocument doc) {
-        var unknown = doc.keys("app-http.upload").stream().filter(key -> !UPLOAD_KEYS.contains(key)).sorted().toList();
-
-        return unknown.isEmpty()
-               ? Result.unitResult()
-               : ConfigError.invalidConfig("[app-http.upload] unknown key(s) " + String.join(", ", unknown)
-                                          + "; valid keys: " + String.join(", ", new java.util.TreeSet<>(UPLOAD_KEYS))).result();
     }
 
     /// `[management] security_mode` (#962): optional, `none` or `api-key`. Absent, the Management API inherits
