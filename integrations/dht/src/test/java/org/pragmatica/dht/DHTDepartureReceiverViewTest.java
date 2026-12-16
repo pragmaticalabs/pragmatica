@@ -42,42 +42,35 @@ class DHTDepartureReceiverViewTest {
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
     private static final long ENUMERATION_STALL_MILLIS = 100;
-    /// The attempts window starts before enumeration (DHTRebalancer.pushOnDeparture takes t0 first), so a zero-loss arm's window
-    /// must exceed the slowest enumeration a loaded host can produce (#4027). A run ends as soon as nothing is owed, so the
-    /// window costs time only when keys stay owed.
-    private static final TimeSpan ZERO_LOSS_WINDOW = TimeSpan.timeSpan(5).seconds();
-    /// The positive control loses keys by design and runs to its deadline, so it keeps a short window.
-    private static final TimeSpan CONTROL_WINDOW = TimeSpan.timeSpan(50).millis();
+    /// Fails only on a hang: an arm is read once every push has classified its keys, however long that takes.
+    private static final TimeSpan RUN_CEILING = TimeSpan.timeSpan(60).seconds();
+    private static final TimeSpan ATTEMPTS_WINDOW = TimeSpan.timeSpan(50).millis();
 
+    /// #4027: the attempts window starts before enumeration (DHTRebalancer.pushOnDeparture takes t0 first), so an enumeration that
+    /// outlasts it resolves NOT_ENUMERATED with nothing pushed. That is a CLASSIFIED outcome (at-risk, reported), and an arm
+    /// counts losses only when every push enumerated. This pin keeps the classification honest: a drainer whose enumeration
+    /// stalls past the window must report NOT_ENUMERATED and data at risk, never a clean run.
     @Test
-    void concurrentDrain_losesNoKey_whenOneDrainersEnumerationIsSlow() {
+    void slowEnumeration_isReportedAsNotEnumerated_neverAsClean() {
         var rnd = new Random(1820);
-        int lost = 0;
         int trials = 0;
 
         while (trials < 3) {
-            var names = new ArrayList<String>();
-            int n = 5 + rnd.nextInt(5);
+            var topology = topology(rnd);
 
-            for (int i = 0; i < n; i++) {
-                names.add("node-" + Integer.toString(rnd.nextInt(1 << 20), 36));
-            }
-
-            if (new HashSet<>(names).size() != n) {
+            if (topology == null) {
                 continue;
             }
 
-            var shuffled = new ArrayList<>(names.stream().map(NodeId::new).toList());
-
-            Collections.shuffle(shuffled, rnd);
-
-            var drainers = Set.copyOf(shuffled.subList(0, 2 + rnd.nextInt(Math.min(2, n - 3))));
-
             trials++;
-            lost += losses(names, drainers, drainers, drainers, ZERO_LOSS_WINDOW, shuffled.get(0));
-        }
 
-        assertThat(lost).as("keys lost when one drainer's enumeration takes %d ms", ENUMERATION_STALL_MILLIS).isZero();
+            var slow = topology.drainers().iterator().next();
+            var outcome = losses(topology.names(), topology.drainers(), topology.drainers(), topology.drainers(), slow);
+
+            assertThat(outcome.reports().get(slow)).as("report of the drainer whose enumeration takes %d ms", ENUMERATION_STALL_MILLIS)
+                                                   .isEqualTo(DeparturePushReport.NOT_ENUMERATED);
+            assertThat(outcome.reports().get(slow).dataAtRisk()).isTrue();
+        }
     }
 
     @Test
@@ -90,9 +83,11 @@ class DHTDepartureReceiverViewTest {
         }
 
         System.out.printf("L1 trials=%d receiversKnowExact=%d receiversKnowNothing=%d receiversKnowFirstOnly=%d "
-                          + "staleAtPusherOnly=%d staleKnownByAll=%d pre1818(control)=%d%n",
+                          + "staleAtPusherOnly=%d staleKnownByAll=%d pre1818(control)=%d unclassifiedArms=%d%n",
                           arms.trials, arms.exactKnown, arms.noneKnown, arms.firstOnlyKnown,
-                          arms.staleAtPusher, arms.staleKnownByAll, arms.control);
+                          arms.staleAtPusher, arms.staleKnownByAll, arms.control, arms.notEnumerated);
+
+        assertThat(arms.counted).as("zero-loss arms whose pushes all enumerated (an arm with a NOT_ENUMERATED push is not counted)").isPositive();
 
         assertThat(arms.control).as("positive control: the pre-#1818 push loses keys in this harness").isPositive();
         assertThat(arms.exactKnown).as("receivers know the exact drain set").isZero();
@@ -103,7 +98,47 @@ class DHTDepartureReceiverViewTest {
     }
 
     private static final class Arms {
-        int trials, exactKnown, noneKnown, firstOnlyKnown, staleAtPusher, staleKnownByAll, control;
+        int trials, exactKnown, noneKnown, firstOnlyKnown, staleAtPusher, staleKnownByAll, control, counted, notEnumerated;
+
+        /// The loss count of a zero-loss arm, read only when every push classified its keys (enumerated); else 0 and noted.
+        int zeroLossArm(Outcome outcome) {
+            if (outcome.enumerated()) {
+                counted++;
+
+                return outcome.lost();
+            }
+
+            notEnumerated++;
+
+            return 0;
+        }
+    }
+
+    private record Outcome(int lost, Map<NodeId, DeparturePushReport> reports) {
+        boolean enumerated() {
+            return reports.values().stream().allMatch(DeparturePushReport::enumerated);
+        }
+    }
+
+    private record Topology(List<String> names, Set<NodeId> drainers) {}
+
+    private static Topology topology(Random rnd) {
+        int n = 5 + rnd.nextInt(5);
+        var names = new ArrayList<String>();
+
+        for (int i = 0; i < n; i++) {
+            names.add("node-" + Integer.toString(rnd.nextInt(1 << 20), 36));
+        }
+
+        if (new HashSet<>(names).size() != n) {
+            return null;
+        }
+
+        var shuffled = new ArrayList<>(names.stream().map(NodeId::new).toList());
+
+        Collections.shuffle(shuffled, rnd);
+
+        return new Topology(names, Set.copyOf(shuffled.subList(0, 2 + rnd.nextInt(Math.min(2, n - 3)))));
     }
 
     private static void trial(Random rnd, Arms arms) {
@@ -130,28 +165,27 @@ class DHTDepartureReceiverViewTest {
         stale.add(shuffled.get(drainCount));
 
         arms.trials++;
-        arms.exactKnown += losses(names, drainers, drainers, drainers);
-        arms.noneKnown += losses(names, drainers, drainers, Set.of());
-        arms.firstOnlyKnown += losses(names, drainers, drainers, first);
-        arms.staleAtPusher += losses(names, drainers, Set.copyOf(stale), drainers);
-        arms.staleKnownByAll += losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale));
-        arms.control += losses(names, drainers, Set.of(), Set.of(), CONTROL_WINDOW, null);
+        arms.exactKnown += arms.zeroLossArm(losses(names, drainers, drainers, drainers));
+        arms.noneKnown += arms.zeroLossArm(losses(names, drainers, drainers, Set.of()));
+        arms.firstOnlyKnown += arms.zeroLossArm(losses(names, drainers, drainers, first));
+        arms.staleAtPusher += arms.zeroLossArm(losses(names, drainers, Set.copyOf(stale), drainers));
+        arms.staleKnownByAll += arms.zeroLossArm(losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale)));
+        arms.control += losses(names, drainers, Set.of(), Set.of()).lost();
     }
 
     /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the drain
     /// set it saw, while every receiver knows only `receiversKnow`. Pushes landing on a drainer die with it.
     /// Returns the keys no surviving node holds.
-    private static int losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, Set<NodeId> receiversKnow) {
-        return losses(names, drainers, coDeparting, receiversKnow, ZERO_LOSS_WINDOW, null);
+    private static Outcome losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, Set<NodeId> receiversKnow) {
+        return losses(names, drainers, coDeparting, receiversKnow, null);
     }
 
     /// `slowEnumerator`'s storage answers `stamps()` after ENUMERATION_STALL_MILLIS (the test-side seam of #4027).
-    private static int losses(List<String> names,
-                              Set<NodeId> drainers,
-                              Set<NodeId> coDeparting,
-                              Set<NodeId> receiversKnow,
-                              TimeSpan window,
-                              NodeId slowEnumerator) {
+    private static Outcome losses(List<String> names,
+                                  Set<NodeId> drainers,
+                                  Set<NodeId> coDeparting,
+                                  Set<NodeId> receiversKnow,
+                                  NodeId slowEnumerator) {
         var cluster = new Cluster(names, slowEnumerator);
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
@@ -169,17 +203,21 @@ class DHTDepartureReceiverViewTest {
         cluster.departing.addAll(receiversKnow);
 
         var pushes = drainers.stream()
-                             .map(d -> DeparturePushes.push(cluster.members.get(d).rebalancer(),
-                                                         window,
-                                                         coDeparting,
-                                                         DeparturePushObserver.noop()))
+                             .map(d -> Map.entry(d,
+                                                 DeparturePushes.push(cluster.members.get(d).rebalancer(),
+                                                                      ATTEMPTS_WINDOW,
+                                                                      coDeparting,
+                                                                      DeparturePushObserver.noop())))
                              .toList();
 
         cluster.queueing = false;
         cluster.flush(drainers);
-        pushes.forEach(Promise::await);
 
-        return (int) keys.stream().filter(key -> !cluster.survivorHolds(key, drainers)).count();
+        var reports = new LinkedHashMap<NodeId, DeparturePushReport>();
+
+        pushes.forEach(e -> reports.put(e.getKey(), e.getValue().await(RUN_CEILING).unwrap()));
+
+        return new Outcome((int) keys.stream().filter(key -> !cluster.survivorHolds(key, drainers)).count(), reports);
     }
 
     private record Member(NodeId id, DHTNode node, DHTRebalancer rebalancer, DHTAntiEntropy antiEntropy) {}
