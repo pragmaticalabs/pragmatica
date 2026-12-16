@@ -584,7 +584,6 @@ public class PackageSlicesMojo extends AbstractMojo {
         var knownPackages = packagesOf(available);
 
         knownPackages.addAll(packagesOf(accounted));
-
         var inScope = projectScope(available);
         var problems = new ArrayList<String>();
 
@@ -605,12 +604,15 @@ public class PackageSlicesMojo extends AbstractMojo {
         }
 
         unresolved.forEach((name, referrer) -> problems.add(name + " (referenced by " + referrer + ")"));
-
         if (!problems.isEmpty()) {
-            failBuild("Slice " + manifest.sliceName() + " is not closed under bytecode reference (#767): "
-                      + problems.size() + " class(es) the bundle needs are in neither the bundle nor any classpath jar: "
-                      + String.join("; ", problems.stream().limit(20).toList())
-                      + (problems.size() > 20 ? "; ..." : ""));
+            failBuild("Slice " + manifest.sliceName()
+                     + " is not closed under bytecode reference (#767): " + problems.size()
+                     + " class(es) the bundle needs are in neither the bundle nor any classpath jar: " + String.join("; ",
+                                                                                                                     problems.stream()
+                                                                                                                             .limit(20)
+                                                                                                                             .toList()) + (problems.size() > 20
+                                                                                                                                           ? "; ..."
+                                                                                                                                           : ""));
         }
     }
 
@@ -647,13 +649,17 @@ public class PackageSlicesMojo extends AbstractMojo {
     }
 
     private static Set<String> packagesOf(Set<String> classNames) {
-        return classNames.stream().map(PackageSlicesMojo::packageOf).collect(Collectors.toCollection(HashSet::new));
+        return classNames.stream()
+                         .map(PackageSlicesMojo::packageOf)
+                         .collect(Collectors.toCollection(HashSet::new));
     }
 
     private static String packageOf(String internalName) {
         var slash = internalName.lastIndexOf('/');
 
-        return slash < 0 ? "" : internalName.substring(0, slash);
+        return slash < 0
+               ? ""
+               : internalName.substring(0, slash);
     }
 
     /// Internal names of every class in a readable jar of the resolved classpath. A jar that cannot be
@@ -700,7 +706,8 @@ public class PackageSlicesMojo extends AbstractMojo {
                          .collect(Collectors.toSet());
         } catch (IOException e) {
             // An unreadable output directory must not read as "nothing to bundle" (#767): the closure would find nothing, silently.
-            throw new MojoExecutionException("Could not scan compiled output: " + classesPath + " - " + e.getMessage(), e);
+            throw new MojoExecutionException("Could not scan compiled output: " + classesPath + " - " + e.getMessage(),
+                                             e);
         }
     }
 
@@ -782,7 +789,8 @@ public class PackageSlicesMojo extends AbstractMojo {
             var file = artifact.getFile();
 
             if (file == null || !file.exists()) {
-                throw new MojoExecutionException("Dependency " + artifact.getId() + " has no file to bundle; the bundle would not be closed (#767)");
+                throw new MojoExecutionException("Dependency " + artifact.getId()
+                                                + " has no file to bundle; the bundle would not be closed (#767)");
             }
 
             if (!file.getName().endsWith(".jar")) {
@@ -819,7 +827,8 @@ public class PackageSlicesMojo extends AbstractMojo {
                 }
             } catch (IOException e) {
                 // A half-bundled library is a non-closed bundle that builds green (#767).
-                throw new MojoExecutionException("Could not bundle library: " + file.getName() + " - " + e.getMessage(), e);
+                throw new MojoExecutionException("Could not bundle library: " + file.getName() + " - " + e.getMessage(),
+                                                 e);
             }
         }
     }
