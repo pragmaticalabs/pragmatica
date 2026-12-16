@@ -58,8 +58,8 @@ public interface DatasourceConnectionProvider {
     private static Result<?> loadFromConfigService(String section, Class<?> configClass) {
         return ConfigService.instance()
                             .toResult(ResourceProvisioningError.ConfigServiceNotAvailable.INSTANCE)
-                            .flatMap(svc -> RemovedDatasourceKeys.refuseRemovedKeys(svc, section, configClass)
-                                                                 .flatMap(_ -> svc.config(section, configClass)));
+                            .flatMap(svc -> RemovedDatasourceKeys.refuseRemovedKeys(svc, section, configClass).flatMap(_ -> svc.config(section,
+                                                                                                                                       configClass)));
     }
 }
 

@@ -87,18 +87,7 @@ public record DatabaseConnectorConfig(Option<String> name,
                                    Map<String, String> properties,
                                    Option<String> jdbcUrl,
                                    Option<String> asyncUrl) {
-        this(name,
-             type,
-             host,
-             port,
-             database,
-             username,
-             password,
-             poolConfig,
-             properties,
-             jdbcUrl,
-             asyncUrl,
-             none());
+        this(name, type, host, port, database, username, password, poolConfig, properties, jdbcUrl, asyncUrl, none());
     }
 
     public String effectiveName() {
@@ -515,10 +504,8 @@ public record DatabaseConnectorConfig(Option<String> name,
         return jdbcUrl.isPresent() || asyncUrl.isPresent();
     }
 
-    private static Result<Unit> validateUrlBased(Option<String> jdbcUrl,
-                                                 Option<String> asyncUrl) {
-        var anyValid = jdbcUrl.filter(u -> !u.isBlank())
-                              .orElse(() -> asyncUrl.filter(u -> !u.isBlank()));
+    private static Result<Unit> validateUrlBased(Option<String> jdbcUrl, Option<String> asyncUrl) {
+        var anyValid = jdbcUrl.filter(u -> !u.isBlank()).orElse(() -> asyncUrl.filter(u -> !u.isBlank()));
 
         return anyValid.toResult(cause("At least one non-blank URL is required"))
                        .map(_ -> Unit.unit());

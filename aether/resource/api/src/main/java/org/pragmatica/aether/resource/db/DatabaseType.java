@@ -84,8 +84,7 @@ public enum DatabaseType {
         return option(asyncUrl).filter(url -> url.contains("://"))
                      .flatMap(DatabaseType::matchByScheme);
     }
-    public static Option<DatabaseType> fromAnyUrl(Option<String> jdbcUrl,
-                                                  Option<String> asyncUrl) {
+    public static Option<DatabaseType> fromAnyUrl(Option<String> jdbcUrl, Option<String> asyncUrl) {
         // Transport-selection priority (async, jdbc), the same order as the URL-derived values (#784).
         return asyncUrl.flatMap(DatabaseType::fromAsyncUrl)
                        .orElse(() -> jdbcUrl.flatMap(DatabaseType::fromJdbcUrl));

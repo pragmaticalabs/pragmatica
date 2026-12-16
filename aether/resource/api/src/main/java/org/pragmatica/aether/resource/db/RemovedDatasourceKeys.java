@@ -31,23 +31,20 @@ public final class RemovedDatasourceKeys {
     private RemovedDatasourceKeys() {}
 
     public static Result<Unit> refuseRemovedKeys(ConfigurationProvider provider, String section) {
-        return refuseR2dbcUrl(provider.staticKeys()
-                                      .contains(section + "." + R2DBC_URL),
+        return refuseR2dbcUrl(provider.staticKeys().contains(section + "." + R2DBC_URL),
                               section);
     }
 
     public static Result<Unit> refuseRemovedKeys(ConfigService service, String section, Class<?> configClass) {
         return DatabaseConnectorConfig.class.equals(configClass)
-               ? refuseR2dbcUrl(service.getString(section + "." + R2DBC_URL)
-                                       .isPresent(),
+               ? refuseR2dbcUrl(service.getString(section + "." + R2DBC_URL).isPresent(),
                                 section)
                : success(Unit.unit());
     }
 
     private static Result<Unit> refuseR2dbcUrl(boolean present, String section) {
         return present
-               ? ResourceProvisioningError.removedConfigKey(section, R2DBC_URL, REPLACEMENT)
-                                          .result()
+               ? ResourceProvisioningError.removedConfigKey(section, R2DBC_URL, REPLACEMENT).result()
                : success(Unit.unit());
     }
 }
