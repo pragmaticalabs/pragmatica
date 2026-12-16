@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -66,12 +67,18 @@ import io.netty.handler.codec.quic.QuicChannel;
 import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.ScheduledFuture;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.http.HttpClientError.ConnectionFailed.connectionFailed;
+import static org.pragmatica.http.HttpClientError.InvalidResponse.invalidResponse;
+import static org.pragmatica.http.HttpClientError.Timeout.timeout;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Unit.unit;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// Netty-based HTTP client supporting HTTP/1.1 (TCP) and HTTP/3 (QUIC).
@@ -83,24 +90,29 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     private static final int MAX_CONTENT_LENGTH = 10 * 1024 * 1024;
     private static final int DEFAULT_HTTP_PORT = 80;
     private static final int DEFAULT_HTTPS_PORT = 443;
+    /// Parity with the server's default `readTimeout`.
+    private static final TimeSpan DEFAULT_STREAM_IDLE_TIMEOUT = timeSpan(60).seconds();
 
     private final EventLoopGroup eventLoopGroup;
     private final Option<QuicSslContext> quicSslContext;
     private final boolean ownsEventLoop;
+    private final TimeSpan streamIdleTimeout;
 
     private NettyHttpOperations(EventLoopGroup eventLoopGroup,
                                 Option<QuicSslContext> quicSslContext,
-                                boolean ownsEventLoop) {
+                                boolean ownsEventLoop,
+                                TimeSpan streamIdleTimeout) {
         this.eventLoopGroup = eventLoopGroup;
         this.quicSslContext = quicSslContext;
         this.ownsEventLoop = ownsEventLoop;
+        this.streamIdleTimeout = streamIdleTimeout;
     }
 
     /// Creates NettyHttpOperations for HTTP/1.1 only (TCP) with its own event loop.
     ///
     /// @return NettyHttpOperations instance
     public static NettyHttpOperations nettyHttpOperations() {
-        return new NettyHttpOperations(defaultEventLoop(), none(), true);
+        return new NettyHttpOperations(defaultEventLoop(), none(), true, DEFAULT_STREAM_IDLE_TIMEOUT);
     }
 
     /// Creates NettyHttpOperations with HTTP/3 QUIC support.
@@ -109,7 +121,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     ///
     /// @return NettyHttpOperations instance with HTTP/3 capability
     public static NettyHttpOperations nettyHttpOperations(QuicSslContext quicSslContext) {
-        return new NettyHttpOperations(defaultEventLoop(), option(quicSslContext), true);
+        return new NettyHttpOperations(defaultEventLoop(), option(quicSslContext), true, DEFAULT_STREAM_IDLE_TIMEOUT);
     }
 
     /// Creates NettyHttpOperations with a shared event loop (HTTP/1.1 only).
@@ -118,7 +130,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     ///
     /// @return NettyHttpOperations instance using the shared event loop
     public static NettyHttpOperations nettyHttpOperations(EventLoopGroup eventLoop) {
-        return new NettyHttpOperations(eventLoop, none(), false);
+        return new NettyHttpOperations(eventLoop, none(), false, DEFAULT_STREAM_IDLE_TIMEOUT);
     }
 
     /// Creates NettyHttpOperations with HTTP/3 QUIC support and shared event loop.
@@ -128,13 +140,18 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     ///
     /// @return NettyHttpOperations instance with HTTP/3 and shared event loop
     public static NettyHttpOperations nettyHttpOperations(QuicSslContext quicSslContext, EventLoopGroup eventLoop) {
-        return new NettyHttpOperations(eventLoop, option(quicSslContext), false);
+        return nettyHttpOperations(quicSslContext, eventLoop, DEFAULT_STREAM_IDLE_TIMEOUT);
     }
 
     /// Creates NettyHttpOperations with HTTP/3 QUIC support, a shared event loop and a per-stream idle timeout (#2022).
     ///
-    /// STUB (lane A of #2022): the idle timeout is accepted and NOT enforced yet; lane B implements the guard in
-    /// `Http3ResponseHandler`. The red tests in `NettyHttpOperationsStreamIdleTest` compile against this signature.
+    /// The bound is an IDLE guard, not a total deadline: it is re-armed on every received frame (headers or DATA) of
+    /// the response stream. When it expires the request fails with [HttpClientError.Timeout], the stream is closed and
+    /// the buffered body is released. A response that is slow but keeps sending frames is never timed out. The other
+    /// factories use 60 s, the server's default `readTimeout`. A zero or negative value disables the guard.
+    ///
+    /// Note the QUIC connection has its own, fixed 5 s idle timeout: a bound above 5 s is reached only while the peer
+    /// keeps the connection alive.
     ///
     /// @param quicSslContext QUIC SSL context for HTTP/3 connections
     /// @param eventLoop Shared event loop group
@@ -144,7 +161,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     public static NettyHttpOperations nettyHttpOperations(QuicSslContext quicSslContext,
                                                           EventLoopGroup eventLoop,
                                                           TimeSpan streamIdleTimeout) {
-        return nettyHttpOperations(quicSslContext, eventLoop);
+        return new NettyHttpOperations(eventLoop, option(quicSslContext), false, streamIdleTimeout);
     }
 
     @Override
@@ -257,12 +274,12 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty future callback chain
-    private static <T> void handleQuicBind(io.netty.util.concurrent.Future<? super Void> future,
-                                           HttpRequest request,
-                                           BodyHandler<T> handler,
-                                           String host,
-                                           int port,
-                                           Promise<HttpResult<T>> promise) {
+    private <T> void handleQuicBind(io.netty.util.concurrent.Future<? super Void> future,
+                                    HttpRequest request,
+                                    BodyHandler<T> handler,
+                                    String host,
+                                    int port,
+                                    Promise<HttpResult<T>> promise) {
         if (!future.isSuccess()) {
             promise.fail(HttpClientError.fromException(future.cause()));
 
@@ -275,12 +292,12 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty QUIC channel bootstrap
-    private static <T> void connectQuicChannel(Channel datagramChannel,
-                                               HttpRequest request,
-                                               BodyHandler<T> handler,
-                                               String host,
-                                               int port,
-                                               Promise<HttpResult<T>> promise) {
+    private <T> void connectQuicChannel(Channel datagramChannel,
+                                        HttpRequest request,
+                                        BodyHandler<T> handler,
+                                        String host,
+                                        int port,
+                                        Promise<HttpResult<T>> promise) {
         QuicChannel.newBootstrap(datagramChannel)
                    .handler(new Http3ClientConnectionHandler())
                    .remoteAddress(new InetSocketAddress(host, port))
@@ -289,10 +306,10 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     }
 
     @SuppressWarnings({"JBCT-PAT-01", "unchecked"})  // Netty future callback
-    private static <T> void handleQuicConnect(io.netty.util.concurrent.Future<?> future,
-                                              HttpRequest request,
-                                              BodyHandler<T> handler,
-                                              Promise<HttpResult<T>> promise) {
+    private <T> void handleQuicConnect(io.netty.util.concurrent.Future<?> future,
+                                       HttpRequest request,
+                                       BodyHandler<T> handler,
+                                       Promise<HttpResult<T>> promise) {
         if (!future.isSuccess()) {
             promise.fail(HttpClientError.fromException(future.cause()));
 
@@ -305,19 +322,17 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty HTTP/3 stream creation
-    private static <T> void openHttp3Stream(QuicChannel quicChannel,
-                                            HttpRequest request,
-                                            BodyHandler<T> handler,
-                                            Promise<HttpResult<T>> promise) {
-        Http3.newRequestStream(quicChannel, new Http3ResponseHandler<>(promise, handler)).addListener(future -> handleStreamCreated(future,
-                                                                                                                                    request));
+    private <T> void openHttp3Stream(QuicChannel quicChannel,
+                                     HttpRequest request,
+                                     BodyHandler<T> handler,
+                                     Promise<HttpResult<T>> promise) {
+        Http3.newRequestStream(quicChannel, new Http3ResponseHandler<>(promise, handler, streamIdleTimeout)).addListener(future -> handleStreamCreated(future, request));
     }
 
     @SuppressWarnings({"JBCT-PAT-01", "unchecked"})  // Netty future callback
-    private static <T> void handleStreamCreated(io.netty.util.concurrent.Future<?> future, HttpRequest request) {
+    private static void handleStreamCreated(io.netty.util.concurrent.Future<?> future, HttpRequest request) {
         if (!future.isSuccess()) {
             log.error("Failed to create HTTP/3 request stream", future.cause());
-
             return;
         }
 
@@ -494,32 +509,68 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     }
 
     /// HTTP/3 response handler accumulating headers and data frames.
+    ///
+    /// The response stream is bounded by an idle guard (#2022): the time between received frames, re-armed on every
+    /// frame (headers or DATA), not a total deadline. Every way the request ends goes through one of two settle points,
+    /// both idempotent: [#completeResponse] (success) and [#settleWithFailure] (idle expiry, transport error, failure
+    /// while completing, a stream that ended without headers, loss of the stream or connection). Both stop the guard;
+    /// the failure path releases the buffered body, the success path releases it when extracting it. Whatever settles
+    /// first wins, nothing completes the promise twice, and frames arriving after that are dropped.
     private static class Http3ResponseHandler<T> extends Http3RequestStreamInboundHandler {
         private final Promise<HttpResult<T>> promise;
         private final BodyHandler<T> handler;
+        private final TimeSpan idle;
         private Http3HeadersFrame headersFrame;
         private ByteBuf bodyData;
+        private Option<ScheduledFuture<?>> idleTimer = none();
+        private boolean settled;
 
-        Http3ResponseHandler(Promise<HttpResult<T>> promise, BodyHandler<T> handler) {
+        Http3ResponseHandler(Promise<HttpResult<T>> promise, BodyHandler<T> handler, TimeSpan idle) {
             this.promise = promise;
             this.handler = handler;
+            this.idle = idle;
+        }
+
+        @Override
+        public void handlerAdded(ChannelHandlerContext ctx) {
+            armIdle(ctx);
+        }
+
+        @Override
+        public void handlerRemoved(ChannelHandlerContext ctx) {
+            settleWithFailure(connectionFailed("HTTP/3 response stream was removed before the response completed"));
+        }
+
+        @Override
+        public void channelInactive(ChannelHandlerContext ctx) {
+            settleWithFailure(connectionFailed("HTTP/3 response stream closed before the response completed"));
+            ctx.fireChannelInactive();
         }
 
         @Override
         protected void channelRead(ChannelHandlerContext ctx, Http3HeadersFrame frame) {
+            if (settled) {
+                return;
+            }
+
+            armIdle(ctx);
             headersFrame = frame;
         }
 
         @Override
         protected void channelRead(ChannelHandlerContext ctx, Http3DataFrame dataFrame) {
-            appendData(dataFrame.content());
+            if (!settled) {
+                armIdle(ctx);
+                appendData(dataFrame.content());
+            }
+
             ReferenceCountUtil.release(dataFrame);
         }
 
         @Override
         protected void channelInputClosed(ChannelHandlerContext ctx) {
             if (headersFrame == null) {
-                promise.fail(HttpClientError.InvalidResponse.invalidResponse("No headers received"));
+                failRequest(ctx, invalidResponse("No headers received"));
 
                 return;
             }
@@ -529,17 +580,63 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
 
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-            promise.fail(HttpClientError.fromException(cause));
+            failRequest(ctx, HttpClientError.fromException(cause));
+        }
+
+        /// (Re)arms the idle guard: nothing was received for the idle bound. A zero or negative bound disables it.
+        @Contract
+        private void armIdle(ChannelHandlerContext ctx) {
+            stopIdle();
+            idleTimer = idle.nanos() > 0
+                        ? some(ctx.executor().schedule(() -> expireIdle(ctx), idle.nanos(), TimeUnit.NANOSECONDS))
+                        : none();
+        }
+
+        @Contract
+        private void stopIdle() {
+            idleTimer.onPresent(timer -> timer.cancel(false));
+            idleTimer = none();
+        }
+
+        @Contract
+        private void expireIdle(ChannelHandlerContext ctx) {
+            failRequest(ctx, timeout("no HTTP/3 response frame received within the stream idle bound", idle.duration()));
+        }
+
+        /// Settle with the failure and close the stream.
+        @Contract
+        private void failRequest(ChannelHandlerContext ctx, Cause cause) {
+            settleWithFailure(cause);
             ctx.close();
         }
 
+        /// The one failure settle point: idempotent, stops the guard, releases the buffered body, fails the request.
+        @Contract
+        private void settleWithFailure(Cause cause) {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+            stopIdle();
+            releaseBody();
+            promise.fail(cause);
+        }
+
+        @Contract
         private void completeResponse(ChannelHandlerContext ctx) {
+            if (settled) {
+                return;
+            }
+
             var h3Headers = headersFrame.headers();
             var statusCode = parseStatusCode(h3Headers);
             var headers = buildHttpHeaders(extractHttp3Headers(h3Headers));
             var bytes = extractBody();
             var body = convertResponseBody(bytes, handler, statusCode, headers);
 
+            settled = true;
+            stopIdle();
             promise.succeed(new HttpResult<>(statusCode, headers, body));
             ctx.close();
         }
@@ -573,16 +670,26 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
         }
 
         private byte[] extractBody() {
-            if (bodyData == null || !bodyData.isReadable()) {
-                return new byte[0];
-            }
+            var bytes = option(bodyData).map(Http3ResponseHandler::readAll).or(new byte[0]);
 
-            var bytes = new byte[bodyData.readableBytes()];
-
-            bodyData.readBytes(bytes);
-            bodyData.release();
+            releaseBody();
 
             return bytes;
+        }
+
+        private static byte[] readAll(ByteBuf buffer) {
+            var bytes = new byte[buffer.readableBytes()];
+
+            buffer.readBytes(bytes);
+
+            return bytes;
+        }
+
+        /// The one release point of the buffered body, idempotent.
+        @Contract
+        private void releaseBody() {
+            option(bodyData).onPresent(ByteBuf::release);
+            bodyData = null;
         }
     }
 
