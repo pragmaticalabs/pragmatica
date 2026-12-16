@@ -49,7 +49,7 @@ public record LintConfig(Map<String, DiagnosticSeverity> ruleSeverities,
     // since the #489 burn-down (2026-07-19).
                                                                       Map.entry("JBCT-RET-06", DiagnosticSeverity.ERROR),
     // Value objects
-                                                                      Map.entry("JBCT-VO-01", DiagnosticSeverity.WARNING),
+                                                                      Map.entry("JBCT-VO-01", DiagnosticSeverity.ERROR),
     // Missing Result factory
                                                                       Map.entry("JBCT-VO-02", DiagnosticSeverity.ERROR),
     // Constructor bypass
