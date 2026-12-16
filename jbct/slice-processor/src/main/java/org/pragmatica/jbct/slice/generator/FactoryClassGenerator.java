@@ -14,12 +14,14 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.slice.BuildInfo;
 import org.pragmatica.jbct.slice.generator.source.Code;
 import org.pragmatica.jbct.slice.generator.source.ImportTracker;
 import org.pragmatica.jbct.slice.generator.source.SourceWriter;
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
@@ -29,7 +31,6 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
-import static org.pragmatica.jbct.slice.generator.NamingHelpers.escapeJavaString;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.lowercaseFirst;
 import static org.pragmatica.jbct.slice.generator.NamingHelpers.capitalize;
 import static org.pragmatica.jbct.slice.generator.SliceAdapterGenerator.effectiveParamType;
@@ -56,6 +57,11 @@ public class FactoryClassGenerator {
     private boolean terraTarget() {
         return context.terraTarget();
     }
+
+    /// Continuation lines of the wrapper record header: components after the first align under the first, and
+    /// `implements` sits under the record name. Both are literal text, as a [Code] keeps its continuation lines verbatim.
+    private static final String COMPONENT_CONTINUATION = ",\n                                  ";
+    private static final String IMPLEMENTS_CONTINUATION = "\n               implements ";
 
     private final Filer filer;
     private final DependencyVersionResolver versionResolver;
@@ -137,93 +143,93 @@ public class FactoryClassGenerator {
                 proxyMethodsCache.put(dep.interfaceQualifiedName(), proxies.collectProxyMethods(dep));
             }
         }
-        // Phase 1: Generate body into buffer, collecting imports
+        // Phase 1: Generate body into buffer, collecting imports. The one writer of the body is created here.
         var bodyBuffer = new StringWriter();
         var bodyOut = new PrintWriter(bodyBuffer);
+        var writer = SourceWriter.sourceWriter(bodyOut, importTracker, 0);
         // Register standard imports
-        importTracker.use("org.pragmatica.lang.Promise");
-        importTracker.use("org.pragmatica.lang.Unit");
+        registerImports(writer, "org.pragmatica.lang.Promise", "org.pragmatica.lang.Unit");
         if (terraTarget()) {
-            importTracker.use("org.pragmatica.terra.TerraContext");
+            registerImports(writer, "org.pragmatica.terra.TerraContext");
         } else {
-            importTracker.use("org.pragmatica.aether.slice.MethodHandle");
-            importTracker.use("org.pragmatica.aether.slice.MethodName");
-            importTracker.use("org.pragmatica.aether.slice.Slice");
-            importTracker.use("org.pragmatica.aether.slice.SliceCreationContext");
-            importTracker.use("org.pragmatica.aether.slice.SliceMethod");
-            importTracker.use("org.pragmatica.lang.type.TypeToken");
-            importTracker.use("org.pragmatica.aether.slice.ResourceProviderFacade");
-            importTracker.use("org.pragmatica.serialization.SliceCodec");
+            registerImports(writer,
+                            "org.pragmatica.aether.slice.MethodHandle",
+                            "org.pragmatica.aether.slice.MethodName",
+                            "org.pragmatica.aether.slice.Slice",
+                            "org.pragmatica.aether.slice.SliceCreationContext",
+                            "org.pragmatica.aether.slice.SliceMethod",
+                            "org.pragmatica.lang.type.TypeToken",
+                            "org.pragmatica.aether.slice.ResourceProviderFacade",
+                            "org.pragmatica.serialization.SliceCodec");
         }
 
         if (model.hasMethodInterceptors() || model.dependencies()
                                                   .stream()
                                                   .anyMatch(dep -> dep.isPublisher() || dep.isStreamResource())) {
-            importTracker.use("org.pragmatica.lang.type.TypeToken");
-            importTracker.use("org.pragmatica.aether.slice.ProvisioningContext");
-            importTracker.use("org.pragmatica.lang.Functions.Fn1");
+            registerImports(writer,
+                            "org.pragmatica.lang.type.TypeToken",
+                            "org.pragmatica.aether.slice.ProvisioningContext",
+                            "org.pragmatica.lang.Functions.Fn1");
         }
 
         if (!publisherBindings.isEmpty()) {
-            importTracker.use("org.pragmatica.aether.slice.topic.TypedPublisher");
+            registerImports(writer, "org.pragmatica.aether.slice.topic.TypedPublisher");
         }
 
         if (hasMultiParamMethods(model)) {
-            importTracker.use("org.pragmatica.lang.Functions.Fn1");
+            registerImports(writer, "org.pragmatica.lang.Functions.Fn1");
         }
 
-        importTracker.use("java.util.List");
+        registerImports(writer, "java.util.List");
         if (jsonSettings) {
-            importTracker.use("org.pragmatica.aether.slice.JsonCodecSettings");
-            importTracker.use("org.pragmatica.aether.slice.ConfigFacade");
+            registerImports(writer,
+                            "org.pragmatica.aether.slice.JsonCodecSettings",
+                            "org.pragmatica.aether.slice.ConfigFacade");
         }
 
         if (allDeps.stream().anyMatch(DependencyModel::isConfigurationSection) || model.hasConfigUpdateSubscriptions()) {
-            importTracker.use("org.pragmatica.aether.slice.ConfigFacade");
-            importTracker.use("org.pragmatica.lang.Result");
+            registerImports(writer, "org.pragmatica.aether.slice.ConfigFacade", "org.pragmatica.lang.Result");
         }
 
         if (model.hasConfigUpdateSubscriptions()) {
-            importTracker.use("org.slf4j.Logger");
-            importTracker.use("org.slf4j.LoggerFactory");
+            registerImports(writer, "org.slf4j.Logger", "org.slf4j.LoggerFactory");
         }
         // Register dependency imports
         for (var dep : allDeps) {
             if (!dep.interfacePackage().equals(basePackage)) {
-                importTracker.use(dep.importName());
+                registerImports(writer, dep.importName());
             }
         }
         // Class declaration
-        bodyOut.println("/**");
-        bodyOut.println(" * Factory for " + sliceName + " slice.");
-        bodyOut.println(" * Generated by slice-processor " + BuildInfo.VERSION
-                       + " from @Slice " + model.qualifiedName()
-                       + " - do not edit manually.");
-        bodyOut.println(" * A compile error in this file originates from the shape of that slice; fix the slice, not this file.");
-        bodyOut.println(" */");
-        bodyOut.println("public final class " + factoryName + " {");
-        bodyOut.println("    private " + factoryName + "() {}");
-        bodyOut.println();
+        writer.line("/**");
+        writer.line(" * Factory for $L slice.", sliceName);
+        writer.line(" * Generated by slice-processor $L from @Slice $L - do not edit manually.",
+                    BuildInfo.VERSION,
+                    model.qualifiedName());
+        writer.line(" * A compile error in this file originates from the shape of that slice; fix the slice, not this file.");
+        writer.line(" */");
+        writer.line("public final class $L {", factoryName);
+        writer.indent();
+        writer.line("private $L() {}", factoryName);
+        writer.blank();
         // Request records for multi-param methods (public inner records of factory class)
-        generateRequestRecords(bodyOut, model, importTracker);
-        generateProxyRequestRecords(bodyOut, proxyMethodsCache, importTracker);
+        generateRequestRecords(writer, model);
+        generateProxyRequestRecords(writer, proxyMethodsCache);
         // create() method
-        generateCreateMethod(bodyOut, model, allDeps, proxyMethodsCache, importTracker, publisherBindings);
-        bodyOut.println();
+        generateCreateMethod(writer, model, allDeps, proxyMethodsCache, publisherBindings);
+        writer.blank();
         // createSlice() method
         if (!terraTarget()) {
-            adapter.generateCreateSliceMethod(classBodyWriter(bodyOut, importTracker),
-                                              model,
-                                              proxyMethodsCache,
-                                              jsonSettings);
+            adapter.generateCreateSliceMethod(writer, model, proxyMethodsCache, jsonSettings);
         }
         // notifyConfigUpdate() method (only if config update methods or JSON codec settings exist)
         if (model.hasConfigUpdateSubscriptions() || jsonSettings) {
-            bodyOut.println();
-            configUpdates.generateNotifyConfigUpdateMethod(classBodyWriter(bodyOut, importTracker), model, jsonSettings);
+            writer.blank();
+            configUpdates.generateNotifyConfigUpdateMethod(writer, model, jsonSettings);
         }
 
-        bodyOut.println("}");
+        writer.outdent();
+        writer.line("}");
         bodyOut.flush();
         // Phase 2: Assemble output — package, imports, body
         out.println("package " + basePackage + ";");
@@ -236,15 +242,11 @@ public class FactoryClassGenerator {
         out.print(bodyBuffer);
     }
 
-    /// TRANSITIONAL adapter (#3931): the shared `PrintWriter` and tracker seen as a [SourceWriter] positioned inside the
-    /// factory class body, for emitters already converted while their callers still hold a `PrintWriter`.
-    private static SourceWriter classBodyWriter(PrintWriter out, ImportTracker importTracker) {
-        return SourceWriter.sourceWriter(out, importTracker, 1);
-    }
-
-    /// TRANSITIONAL adapter (#3931): as [#classBodyWriter], positioned inside the factory's `create` method body.
-    private static SourceWriter createBodyWriter(PrintWriter out, ImportTracker importTracker) {
-        return SourceWriter.sourceWriter(out, importTracker, 2);
+    /// Registers each of `qualifiedNames` with the writer's tracker, in order, without writing anything.
+    private static void registerImports(SourceWriter writer, String... qualifiedNames) {
+        for (var qualifiedName : qualifiedNames) {
+            writer.register(TypeRef.of(qualifiedName));
+        }
     }
 
     private boolean hasMultiParamMethods(SliceModel model) {
@@ -253,16 +255,16 @@ public class FactoryClassGenerator {
                     .anyMatch(MethodModel::hasMultipleParams);
     }
 
-    private void generateRequestRecords(PrintWriter out, SliceModel model, ImportTracker importTracker) {
+    private void generateRequestRecords(SourceWriter writer, SliceModel model) {
         for (var method : model.methods()) {
             if (method.hasMultipleParams()) {
-                generateRequestRecord(out, method, importTracker);
-                out.println();
+                generateRequestRecord(writer, method);
+                writer.blank();
             }
 
             if (hasWireRequestRecord(method)) {
-                generateWireRequestRecord(out, method, importTracker);
-                out.println();
+                generateWireRequestRecord(writer, method);
+                writer.blank();
             }
         }
     }
@@ -278,24 +280,16 @@ public class FactoryClassGenerator {
         return capitalize(method.name()) + "WireRequest";
     }
 
-    private void generateWireRequestRecord(PrintWriter out, MethodModel method, ImportTracker importTracker) {
-        var components = method.wireParameters()
-                               .stream()
-                               .map(p -> importTracker.use(p.type().toString()) + " " + p.name())
-                               .collect(Collectors.joining(", "));
-
-        out.println("    public record " + wireRequestRecordName(method) + "(" + components + ") {}");
+    private void generateWireRequestRecord(SourceWriter writer, MethodModel method) {
+        writer.line("public record $L($C) {}", wireRequestRecordName(method), parameterList(method.wireParameters()));
     }
 
     /// The records a dependency proxy encodes a multi-parameter payload as. They are factory-level, not local to the
     /// proxy, because the slice's codec must name them: each is registered under the tag of the record the callee's
     /// factory decodes that payload as ([ProxyMethodInfo#receiverRecordName]), with the same components in the same
     /// order, so the bytes the caller writes are the bytes the callee reads (#2157 A6-1).
-    private void generateProxyRequestRecords(PrintWriter out,
-                                             Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                             ImportTracker importTracker) {
-        var writer = classBodyWriter(out, importTracker);
-
+    private void generateProxyRequestRecords(SourceWriter writer,
+                                             Map<String, List<ProxyMethodInfo>> proxyMethodsCache) {
         for (var methods : proxyMethodsCache.values()) {
             for (var method : methods) {
                 if (method.hasPayloadRecord()) {
@@ -313,21 +307,22 @@ public class FactoryClassGenerator {
         }
     }
 
-    private void generateRequestRecord(PrintWriter out, MethodModel method, ImportTracker importTracker) {
-        var recordName = capitalize(method.name()) + "Request";
-        var components = method.parameters()
-                               .stream()
-                               .map(p -> importTracker.use(p.type().toString()) + " " + p.name())
-                               .collect(Collectors.joining(", "));
-
-        out.println("    public record " + recordName + "(" + components + ") {}");
+    private void generateRequestRecord(SourceWriter writer, MethodModel method) {
+        writer.line("public record $L($C) {}", capitalize(method.name()) + "Request", parameterList(method.parameters()));
     }
 
-    private void generateCreateMethod(PrintWriter out,
+    /// `Type name, Type name, ...` for `parameters`, each type through the tracker in order.
+    private static Code parameterList(List<MethodParameterInfo> parameters) {
+        return Code.join(parameters.stream().map(p -> Code.of("$T $L",
+                                                              TypeRef.of(p.type()),
+                                                              p.name())).toList(),
+                         ", ");
+    }
+
+    private void generateCreateMethod(SourceWriter writer,
                                       SliceModel model,
                                       List<DependencyModel> allDeps,
                                       Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                      ImportTracker importTracker,
                                       Map<String, ResolvedTopicConstant> publisherBindings) {
         var sliceName = model.simpleName();
         var methodName = lowercaseFirst(sliceName);
@@ -336,55 +331,49 @@ public class FactoryClassGenerator {
         var sliceDeps = allDeps.stream().filter(DependencyModel::isSliceDependency).toList();
         var plainDeps = allDeps.stream().filter(DependencyModel::isPlainInterface).toList();
 
-        out.println("    public static Promise<" + sliceName
-                   + "> " + methodName
-                   + "(" + (terraTarget()
-                            ? "TerraContext"
-                            : "SliceCreationContext")
-                   + " ctx) {");
+        writer.line("public static Promise<$L> $L($L ctx) {",
+                    sliceName,
+                    methodName,
+                    terraTarget()
+                    ? "TerraContext"
+                    : "SliceCreationContext");
+        writer.indent();
         // Generate local proxy records ONLY for slice dependencies
         for (var dep : terraTarget()
                        ? List.<DependencyModel> of()
                        : sliceDeps) {
-            proxies.generateLocalProxyRecord(createBodyWriter(out, importTracker), dep, proxyMethodsCache);
-            out.println();
+            proxies.generateLocalProxyRecord(writer, dep, proxyMethodsCache);
+            writer.blank();
         }
         // Generate wrapper record if method interceptors are present
         if (model.hasMethodInterceptors()) {
-            generateWrapperRecord(out, model, importTracker);
-            out.println();
+            generateWrapperRecord(writer, model);
+            writer.blank();
         }
         // Build the creation chain
-        generateCreationChain(out,
-                              model,
-                              resourceDeps,
-                              sliceDeps,
-                              plainDeps,
-                              proxyMethodsCache,
-                              importTracker,
-                              publisherBindings);
-        out.println("    }");
+        generateCreationChain(writer, model, resourceDeps, sliceDeps, plainDeps, proxyMethodsCache, publisherBindings);
+        writer.outdent();
+        writer.line("}");
     }
 
-    private void generateWrapperRecord(PrintWriter out, SliceModel model, ImportTracker importTracker) {
+    private void generateWrapperRecord(SourceWriter writer, SliceModel model) {
         var sliceName = model.simpleName();
         var wrapperName = sliceName + "Wrapper";
-        // Generate record components - one Fn1 per method
-        var components = new ArrayList<String>();
-        // TRANSITIONAL (#3931): the components are joined as text for the unconverted record header below.
-        var writer = SourceWriter.sourceWriter(out, importTracker, 0);
+        // One Fn1 component per method
+        var components = model.methods()
+                              .stream()
+                              .map(method -> Code.of("Fn1<Promise<$T>, $C> $L",
+                                                     TypeRef.of(method.responseType()),
+                                                     effectiveParamType(method),
+                                                     method.name() + "Fn"))
+                              .toList();
 
-        for (var method : model.methods()) {
-            var responseType = importTracker.use(method.responseType().toString());
-            var paramType = writer.render(effectiveParamType(method));
-
-            components.add("Fn1<Promise<" + responseType + ">, " + paramType + "> " + method.name() + "Fn");
-        }
-
-        out.println("        record " + wrapperName
-                   + "(" + String.join(",\n                                  ", components)
-                   + ")");
-        out.println("               implements " + sliceName + " {");
+        writer.line("record $L($C)$L$L {",
+                    wrapperName,
+                    Code.join(components, COMPONENT_CONTINUATION),
+                    IMPLEMENTS_CONTINUATION,
+                    sliceName);
+        writer.indent();
         // Generate method implementations
         //
         // These branch on the PAYLOAD view, and a context-carrying subscriber (#386 D5) never
@@ -394,61 +383,60 @@ public class FactoryClassGenerator {
         // above is typed on the payload alone, so the only way to make it compile is to drop the
         // context on the floor, which is precisely the lie D5 exists to prevent.
         for (var method : model.methods()) {
-            var responseType = importTracker.use(method.responseType().toString());
-
-            out.println();
-            out.println("            @Override");
-            if (method.hasNoParams()) {
-                out.println("            public Promise<" + responseType + "> " + method.name() + "() {");
-                out.println("                return " + method.name() + "Fn.apply(Unit.unit());");
-            } else if (method.hasSingleParam()) {
-                var paramType = importTracker.use(method.parameters().getFirst().type().toString());
-
-                out.println("            public Promise<" + responseType
-                           + "> " + method.name()
-                           + "(" + paramType
-                           + " " + method.parameters().getFirst().name()
-                           + ") {");
-                out.println("                return " + method.name()
-                           + "Fn.apply(" + method.parameters().getFirst().name()
-                           + ");");
-            } else {
-                var paramList = method.parameters()
-                                      .stream()
-                                      .map(p -> importTracker.use(p.type().toString()) + " " + p.name())
-                                      .collect(Collectors.joining(", "));
-                var requestRecordName = capitalize(method.name()) + "Request";
-                var argList = method.parameters()
-                                    .stream()
-                                    .map(MethodParameterInfo::name)
-                                    .collect(Collectors.joining(", "));
-
-                out.println("            public Promise<" + responseType
-                           + "> " + method.name()
-                           + "(" + paramList
-                           + ") {");
-                out.println("                return " + method.name()
-                           + "Fn.apply(new " + requestRecordName
-                           + "(" + argList
-                           + "));");
-            }
-
-            out.println("            }");
+            writer.blank();
+            writer.line("@Override");
+            writer.line(wrapperSignature(method));
+            writer.indent();
+            writer.line(wrapperDelegation(method));
+            writer.outdent();
+            writer.line("}");
         }
 
-        out.println("        }");
+        writer.outdent();
+        writer.line("}");
     }
 
-    private void generateCreationChain(PrintWriter out,
+    private static Code wrapperSignature(MethodModel method) {
+        var responseType = TypeRef.of(method.responseType());
+
+        return method.hasNoParams()
+               ? Code.of("public Promise<$T> $L() {", responseType, method.name())
+               : method.hasSingleParam()
+                 ? Code.of("public Promise<$T> $L($T $L) {",
+                           responseType,
+                           method.name(),
+                           TypeRef.of(method.parameters().getFirst().type()),
+                           method.parameters().getFirst().name())
+                 : Code.of("public Promise<$T> $L($C) {",
+                           responseType,
+                           method.name(),
+                           parameterList(method.parameters()));
+    }
+
+    private static Code wrapperDelegation(MethodModel method) {
+        var component = method.name() + "Fn";
+
+        return method.hasNoParams()
+               ? Code.of("return $L.apply(Unit.unit());",
+                         component)
+               : method.hasSingleParam()
+                 ? Code.of("return $L.apply($L);",
+                           component,
+                           method.parameters().getFirst().name())
+                 : Code.of("return $L.apply(new $L($L));",
+                           component,
+                           capitalize(method.name()) + "Request",
+                           method.parameters().stream().map(MethodParameterInfo::name).collect(Collectors.joining(", ")));
+    }
+
+    private void generateCreationChain(SourceWriter writer,
                                        SliceModel model,
                                        List<DependencyModel> resourceDeps,
                                        List<DependencyModel> sliceDeps,
                                        List<DependencyModel> plainDeps,
                                        Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                       ImportTracker importTracker,
                                        Map<String, ResolvedTopicConstant> publisherBindings) {
         var sliceName = model.simpleName();
-        var writer = classBodyWriter(out, importTracker);
         var entries = new ArrayList<AllEntry>();
         // Resource deps
         for (var resource : resourceDeps) {
@@ -467,7 +455,8 @@ public class FactoryClassGenerator {
         for (var dep : sliceDeps) {
             if (terraTarget()) {
                 entries.add(new AllEntry(dep.parameterName(),
-                                         "ctx.slice(" + importTracker.use(dep.interfaceQualifiedName()) + ".class)"));
+                                         writer.render(Code.of("ctx.slice($T.class)",
+                                                               TypeRef.of(dep.interfaceQualifiedName())))));
                 continue;
             }
 
@@ -490,16 +479,16 @@ public class FactoryClassGenerator {
                 plainInterfaceParams.put(dep.parameterName(), params);
                 for (var param : params) {
                     entries.add(new AllEntry(param.varName(),
-                                             "ctx.resources().provide(" + importTracker.use(param.qualifiedResourceTypeName())
-                                            + ".class, \"" + escapeJavaString(param.qualifier().configSection())
-                                            + "\")"));
+                                             writer.render(Code.of("ctx.resources().provide($T.class, $S)",
+                                                                   TypeRef.of(param.qualifiedResourceTypeName()),
+                                                                   param.qualifier().configSection()))));
                 }
             }
         }
 
         if (entries.isEmpty()) {
             // No async deps — plain deps are constructed synchronously
-            generateSyncOnlyBody(out, model, sliceName, plainDeps, plainInterfaceParams, importTracker);
+            generateSyncOnlyBody(writer, model, sliceName, plainDeps, plainInterfaceParams);
 
             return;
         }
@@ -512,58 +501,70 @@ public class FactoryClassGenerator {
 
         if (entries.size() <= BatchedAll.MAX_FLAT_ARITY) {
             // Flat Promise.all(...) — unchanged for slices within the core arity-15 ceiling.
-            out.println("        return Promise.all(");
+            writer.line("return Promise.all(");
+            writer.indent();
             for (int i = 0; i < entries.size(); i++) {
                 var entry = entries.get(i);
                 var comma = (i < entries.size() - 1)
                             ? ","
                             : "";
 
-                out.println("            " + entry.promiseExpression() + comma);
+                writer.line("$L$L", entry.promiseExpression(), comma);
             }
 
-            out.println("        )");
-            out.println("        ." + chainMethod + "((" + String.join(", ", varNames) + ") -> {");
-            generateCreationBody(out,
+            writer.outdent();
+            writer.line(")");
+            writer.line(".$L(($L) -> {",
+                        chainMethod,
+                        String.join(", ", varNames));
+            writer.indent();
+            generateCreationBody(writer,
                                  model,
                                  sliceDeps,
                                  plainDeps,
                                  plainInterfaceParams,
                                  proxyMethodsCache,
-                                 interceptorEntries,
-                                 importTracker);
-            out.println("        });");
+                                 interceptorEntries);
+            writer.outdent();
+            writer.line("});");
         } else {
             // More than 15 asynchronously provisioned dependencies: batch them into <=15-wide Tuple
             // parts (materialized with .id()) that all launch before the outer join, then cascade
             // Tuple.map to rebind every value for the factory. This lifts the former hard limit while
             // preserving Promise.all's concurrency and collect-all-failures semantics.
             var partExprs = entries.stream().map(AllEntry::promiseExpression).toList();
-            var openParens = BatchedAll.openBatchedPromiseBody(out, partExprs, varNames, chainMethod);
-
-            generateCreationBody(out,
+            var openParens = new AtomicInteger();
+            // TRANSITIONAL (#3931): BatchedAll writes text lines at absolute indentation (it takes and answers
+            // expression text, like AllEntry), so it keeps a PrintWriter until the next lane converts it.
+            writer.withPrintWriter(0,
+                                   (out, indentation) -> openParens.set(BatchedAll.openBatchedPromiseBody(out,
+                                                                                                          partExprs,
+                                                                                                          varNames,
+                                                                                                          chainMethod)));
+            writer.indent();
+            generateCreationBody(writer,
                                  model,
                                  sliceDeps,
                                  plainDeps,
                                  plainInterfaceParams,
                                  proxyMethodsCache,
-                                 interceptorEntries,
-                                 importTracker);
-            BatchedAll.closeBatchedPromiseBody(out, openParens);
+                                 interceptorEntries);
+            writer.outdent();
+            writer.withPrintWriter(0,
+                                   (out, indentation) -> BatchedAll.closeBatchedPromiseBody(out, openParens.get()));
         }
     }
 
     /// Emits the creation-chain body — proxy-record instantiation, plain-interface construction and
     /// the factory call/wrap — that runs inside the innermost `Promise.all(...).<chain>((...) -> {`
     /// lambda. Shared by the flat and the batched (&gt;15 dependency) assembly shapes.
-    private void generateCreationBody(PrintWriter out,
+    private void generateCreationBody(SourceWriter writer,
                                       SliceModel model,
                                       List<DependencyModel> sliceDeps,
                                       List<DependencyModel> plainDeps,
                                       Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams,
                                       Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
-                                      List<InterceptorEntry> interceptorEntries,
-                                      ImportTracker importTracker) {
+                                      List<InterceptorEntry> interceptorEntries) {
         var sliceName = model.simpleName();
         var isNonDirect = model.factoryReturnKind() != SliceModel.FactoryReturnKind.DIRECT;
         // Terra injects the fully intercepted dependency once; Aether builds invocation proxies.
@@ -573,69 +574,60 @@ public class FactoryClassGenerator {
             var methods = proxyMethodsCache.get(dep.interfaceQualifiedName());
             var handleArgs = methods.stream().map(m -> dep.parameterName() + "_" + m.name()).toList();
 
-            out.println("            var " + dep.parameterName()
-                       + " = new " + dep.localRecordName()
-                       + "(" + String.join(", ", handleArgs)
-                       + ");");
+            writer.line("var $L = new $L($L);",
+                        dep.parameterName(),
+                        dep.localRecordName(),
+                        String.join(", ", handleArgs));
         }
         // Construct plain interface deps
         for (var dep : plainDeps) {
-            var factoryMethodName = lowercaseFirst(dep.interfaceSimpleName());
-            var params = plainInterfaceParams.getOrDefault(dep.parameterName(), List.of());
-            var argList = params.stream().map(PlainInterfaceFactoryParam::varName).collect(Collectors.joining(", "));
-            var stepCall = dep.sourceUsableName() + "." + factoryMethodName + "(" + argList + ")";
-
-            out.println("            var " + dep.parameterName()
-                       + " = " + (terraTarget()
-                                  ? "ctx.retainStep(\"" + dep.parameterName() + "\", " + stepCall + ")"
-                                  : stepCall)
-                       + ";");
+            generatePlainDependency(writer, dep, plainInterfaceParams);
         }
         // Call factory and wrap
         var factoryArgs = model.dependencies().stream().map(DependencyModel::parameterName).toList();
         var factoryCall = sliceName + "." + model.factoryMethodName() + "(" + String.join(", ", factoryArgs) + ")";
 
         if (isNonDirect) {
-            // TRANSITIONAL (#3931): the interceptor emitter writes through a writer over the shared `out`, 3 levels in.
-            generateNonDirectAsyncFactoryCall(SourceWriter.sourceWriter(out, importTracker, 3),
-                                              model,
-                                              factoryCall,
-                                              interceptorEntries);
+            generateNonDirectAsyncFactoryCall(writer, model, factoryCall, interceptorEntries);
         } else if (model.hasMethodInterceptors()) {
-            out.println("            var impl = " + factoryCall + ";");
-            out.println();
-            // TRANSITIONAL (#3931): as above, 3 levels in.
-            generateInterceptorWrapping(SourceWriter.sourceWriter(out, importTracker, 3), model, interceptorEntries);
+            writer.line("var impl = $L;", factoryCall);
+            writer.blank();
+            generateInterceptorWrapping(writer, model, interceptorEntries);
         } else {
-            out.println("            return " + factoryCall + ";");
+            writer.line("return $L;", factoryCall);
         }
     }
 
+    /// One plain-interface dependency, constructed by its factory method from the resources provisioned for it.
+    private void generatePlainDependency(SourceWriter writer,
+                                         DependencyModel dep,
+                                         Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams) {
+        var factoryMethodName = lowercaseFirst(dep.interfaceSimpleName());
+        var params = plainInterfaceParams.getOrDefault(dep.parameterName(), List.of());
+        var argList = params.stream().map(PlainInterfaceFactoryParam::varName).collect(Collectors.joining(", "));
+        var stepCall = dep.sourceUsableName() + "." + factoryMethodName + "(" + argList + ")";
+
+        writer.line("var $L = $C;",
+                    dep.parameterName(),
+                    terraTarget()
+                    ? Code.of("ctx.retainStep($S, $L)", dep.parameterName(), stepCall)
+                    : Code.literal(stepCall));
+    }
+
     /// Generates body when there are no async entries (only plain/no deps).
-    private void generateSyncOnlyBody(PrintWriter out,
+    private void generateSyncOnlyBody(SourceWriter writer,
                                       SliceModel model,
                                       String sliceName,
                                       List<DependencyModel> plainDeps,
-                                      Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams,
-                                      ImportTracker importTracker) {
+                                      Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams) {
         if (model.hasMethodInterceptors()) {
-            // TRANSITIONAL (#3931): as above, 2 levels in.
-            generateNoDepInterceptorBody(SourceWriter.sourceWriter(out, importTracker, 2), model, sliceName);
+            generateNoDepInterceptorBody(writer, model, sliceName);
 
             return;
         }
         // Construct plain interface deps synchronously
         for (var dep : plainDeps) {
-            var factoryMethodName = lowercaseFirst(dep.interfaceSimpleName());
-            var params = plainInterfaceParams.getOrDefault(dep.parameterName(), List.of());
-            var argList = params.stream().map(PlainInterfaceFactoryParam::varName).collect(Collectors.joining(", "));
-            var stepCall = dep.sourceUsableName() + "." + factoryMethodName + "(" + argList + ")";
-
-            out.println("        var " + dep.parameterName()
-                       + " = " + (terraTarget()
-                                  ? "ctx.retainStep(\"" + dep.parameterName() + "\", " + stepCall + ")"
-                                  : stepCall)
-                       + ";");
+            generatePlainDependency(writer, dep, plainInterfaceParams);
         }
 
         var factoryArgs = buildFactoryArgs(model, plainDeps);
@@ -643,12 +635,13 @@ public class FactoryClassGenerator {
 
         switch (model.factoryReturnKind()) {
             case DIRECT -> {
-                out.println("        var instance = " + factoryCall + ";");
-                out.println("        return Promise.success(instance);");
+                writer.line("var instance = $L;", factoryCall);
+                writer.line("return Promise.success(instance);");
             }
-            case RESULT -> out.println("        return " + factoryCall + ".async();");
-            case OPTION -> out.println("        return " + factoryCall + ".toResult().async();");
-            case PROMISE -> out.println("        return " + factoryCall + ";");
+            case RESULT -> writer.line("return $L.async();", factoryCall);
+            case OPTION -> writer.line("return $L.toResult().async();",
+                                       factoryCall);
+            case PROMISE -> writer.line("return $L;", factoryCall);
         }
     }
 

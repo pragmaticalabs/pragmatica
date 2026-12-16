@@ -91,6 +91,9 @@ public final class SourceWriter {
     /// it and has no [SourceWriter]. `body` receives the writer's own [PrintWriter] and the indentation of the
     /// current depth plus `extraLevels`, so what it writes lands in order with the surrounding lines. It writes no
     /// type names through a [TypeRef]; it must not be used for anything else.
+    ///
+    /// TRANSITIONAL (#3931): `FactoryClassGenerator` also uses it for `BatchedAll`, which writes expression text at
+    /// absolute indentation and keeps its [PrintWriter] until a later lane converts it.
     @Contract
     public void withPrintWriter(int extraLevels, BiConsumer<PrintWriter, String> body) {
         body.accept(out, LEVEL.repeat(depth + extraLevels));
