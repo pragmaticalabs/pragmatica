@@ -58,7 +58,7 @@ Statuses in the table:
 | aether/aether-stream | aether-stream | default | yes | no | GATED |  |
 | aether/cli | cli | default | yes | no | GATED |  |
 | aether/db-migrations | db-migrations | default | yes | no | GATED |  |
-| aether/dead-surface-gate | dead-surface-gate | default | - | no | VACUOUS | Test-only (27 test files, no main): a scanner of other modules' code, it owns no production code. Its parent sets `jbct.skip=false`, so the goal runs and logs `examined NOTHING`; a green result says nothing about it. rc4 forced run with `includeTests`: see the facts file of #880. |
+| aether/dead-surface-gate | dead-surface-gate | default | - | no | VACUOUS | Test-only (27 test files, no main): a scanner of other modules' code, it owns no production code. Its parent sets `jbct.skip=false`, so the goal runs and logs `examined NOTHING`; a green result says nothing about it. rc4 includeTests run (2026-12-16, plugin rc4 rules, not the head's): 27 files examined, 25 need formatting, 60 lint errors, 77 warnings; red. |
 | aether/e2e-tests/echo-slice | echo-slice | default | yes | - | GATED |  |
 | aether/e2e-tests/echo-slice-v2 | echo-slice-v2 | default | yes | - | GATED |  |
 | aether/e2e-tests/versioned-slice | versioned-slice | default | yes | - | GATED |  |
@@ -108,7 +108,7 @@ Statuses in the table:
 | aether/slice-annotations | slice-annotations | default | yes | - | GATED |  |
 | aether/slice-api | slice-api | default | yes | no | GATED |  |
 | aether/slice-testkit | slice-testkit | default | yes | no | GATED |  |
-| cli-docs-gate | cli-docs-gate | default | - | - | SKIPPED | Test-only (4 test files, no main): diffs the live CLI specs against the Markdown. `jbct.skip` is inherited `true` from the root pom, so the goal prints `Skipping JBCT check`. Not gated because `includeTests` is not flipped globally (#880). |
+| cli-docs-gate | cli-docs-gate | default | - | - | SKIPPED | Test-only (4 test files, no main): diffs the live CLI specs against the Markdown. `jbct.skip` is inherited `true` from the root pom, so the goal prints `Skipping JBCT check`. Not gated because `includeTests` is not flipped globally (#880). rc4 includeTests run (2026-12-16, plugin rc4 rules, not the head's): 4 files examined, 4 need formatting, 9 lint errors, 58 warnings; red. |
 | core | core | default | yes | no | GATED |  |
 | examples | examples | default | - | - | NO-SOURCES |  |
 | examples/banking | banking | default | - | - | NO-SOURCES |  |
@@ -135,7 +135,7 @@ Statuses in the table:
 | examples/pragmatica-lite | examples-pragmatica-lite | default | - | - | SKIPPED | `jbct.skip` inherited `true` from the root pom. 9 main files; rc4 forced run: 31 lint errors in this module. Not gated until those are fixed. |
 | examples/pricing-engine | pricing-engine | default | yes | - | GATED |  |
 | examples/step-composition | step-composition | default | yes | - | GATED |  |
-| generated-project-gate | generated-project-gate | default | - | - | SKIPPED | Test-only (3 test files, no main); `jbct.skip` inherited `true`. The module itself runs each generated project's own format-check and lint (#1998), which is the gate that matters for what it produces. Not gated because `includeTests` is not flipped globally. |
+| generated-project-gate | generated-project-gate | default | - | - | SKIPPED | Test-only (3 test files, no main); `jbct.skip` inherited `true`. The module itself runs each generated project's own format-check and lint (#1998), which is the gate that matters for what it produces. Not gated because `includeTests` is not flipped globally. rc4 includeTests run (2026-12-16, plugin rc4 rules, not the head's): 3 files examined, 3 need formatting, 6 lint errors, 18 warnings; red. |
 | integrations | integrations | default | - | - | NO-SOURCES |  |
 | integrations/cloud | cloud | default | - | - | NO-SOURCES |  |
 | integrations/cloud/aws | aws | default | yes | no | GATED |  |
@@ -176,7 +176,7 @@ Statuses in the table:
 | integrations/serialization/codec-processor | serialization-codec-processor | default | yes | no | GATED |  |
 | integrations/serialization/json | serialization-json | default | yes | no | GATED |  |
 | integrations/serialization/json-codegen | serialization-json-codegen | default | yes | - | GATED |  |
-| integrations/serialization/json-tests | serialization-json-tests | default | - | no | VACUOUS | Test-only (26 test files, no main) inside the gated integrations tree: the goal runs and logs `examined NOTHING`, so a green result says nothing about it. Left out because `includeTests` is not flipped globally (#880). |
+| integrations/serialization/json-tests | serialization-json-tests | default | - | no | VACUOUS | Test-only (26 test files, no main) inside the gated integrations tree: the goal runs and logs `examined NOTHING`, so a green result says nothing about it. Left out because `includeTests` is not flipped globally (#880). rc4 includeTests run (2026-12-16, plugin rc4 rules, not the head's): 26 files examined, 21 need formatting, 32 lint errors, 270 warnings; red. |
 | integrations/statemachine | statemachine | default | yes | no | GATED |  |
 | integrations/storage | storage | default | yes | no | GATED |  |
 | integrations/swim | swim | default | yes | no | GATED |  |
@@ -217,7 +217,7 @@ Statuses in the table:
 | terra/example-apps/pg-showcase | terra-pg-showcase | default | - | - | NO-SOURCES |  |
 | terra/example-apps/pricing-engine | terra-pricing-engine | default | - | - | NO-SOURCES |  |
 | terra/example-apps/step-composition | terra-step-composition | default | - | - | NO-SOURCES |  |
-| terra/example-apps/tests | terra-example-app-tests | default | - | - | SKIPPED | Test-only (1 test file, no main); `jbct.skip` inherited `true`. Its tests need the terra zip that only `package` builds. Not gated because `includeTests` is not flipped globally. |
+| terra/example-apps/tests | terra-example-app-tests | default | - | - | SKIPPED | Test-only (1 test file, no main); `jbct.skip` inherited `true`. Its tests need the terra zip that only `package` builds. Not gated because `includeTests` is not flipped globally. rc4 includeTests run (2026-12-16, plugin rc4 rules, not the head's): 1 file examined (DatabaseApplicationsIT.java), 1 needs formatting, 23 lint errors, 32 warnings; red. |
 | terra/example-apps/url-shortener | terra-url-shortener | default | - | - | NO-SOURCES |  |
 | terra/example-apps/url-shortener-v2 | terra-url-shortener-v2 | default | - | - | NO-SOURCES |  |
 | terra/examples | terra-examples | default | - | - | SKIPPED | `jbct.skip` inherited `true` from the root pom (the terra tree does not override it). 6 main files; rc4 forced run: 1 file needs formatting, 0 lint errors. Not gated yet. |
