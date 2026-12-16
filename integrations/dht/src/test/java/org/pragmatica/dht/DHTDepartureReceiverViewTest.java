@@ -215,7 +215,7 @@ class DHTDepartureReceiverViewTest {
 
         var reports = new LinkedHashMap<NodeId, DeparturePushReport>();
 
-        pushes.forEach(e -> reports.put(e.getKey(), e.getValue().await(RUN_CEILING).unwrap()));
+        pushes.forEach(e -> reports.put(e.getKey(), e.getValue().await(RUN_CEILING).fold(cause -> {throw new AssertionError("push did not resolve: " + cause.message());}, report -> report)));
 
         return new Outcome((int) keys.stream().filter(key -> !cluster.survivorHolds(key, drainers)).count(), reports);
     }
