@@ -79,7 +79,7 @@ sealed interface TreeRoot permits TreeRoot.unused {
                                            List<String> packages,
                                            String suggestion,
                                            Path toml) {
-        return tree.role(tree.root())
+        return tree.rootRole()
                    .isPresent()
                ? some(ConfigError.BasePackageHasRole.basePackageHasRole(sourceRoot, tree.root(), suggestion, toml))
                : uncovered(sourceRoot, tree, packages, suggestion, toml);

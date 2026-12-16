@@ -20,12 +20,15 @@ import static org.pragmatica.lang.Option.some;
 ///
 ///   - [#anc(String, String)] — `anc(q, p)`: `q` equals `p` or is a package ancestor of it.
 ///   - [#own(String)] — `q` is the root or below it, and no exclude glob matches it.
-///   - [#role(String)] — over the segments of an owned package after its first, any `io` makes it an I/O package,
-///     else any `shared` makes it a shared package, else none; `io` wins over `shared`.
+///   - [#role(String)] — over the segments of an owned package at or below the root (from the root's last segment, or
+///     after the first when the root is one segment), any `io` makes it an I/O package, else any `shared` makes it a
+///     shared package, else none; `io` wins over `shared`. A role name above the root (`org.acme.io.app`) gives no role.
+///   - [#rootRole()] — the role the root's own segments after its first would give: a root with one is refused by
+///     the run, as the role of every package of the tree would be read from above it.
 ///   - [#allowed(String, String)] — an import from package `p` of package `q` is allowed when `q` is not owned, or
 ///     one of the two is an ancestor of the other, or `q` has a role and the package before its first role segment
-///     is an ancestor of `p` (or `p` itself); the first role segment is the first `io` or `shared` segment, whichever
-///     role wins. Anything else is a sideways import.
+///     is an ancestor of `p` (or `p` itself); the first role segment is the first `io` or `shared` segment at or below
+///     the root, whichever role wins. Anything else is a sideways import.
 ///   - [#target(String)] — the package a written reference points at: the reference cut at its first segment that
 ///     starts with an upper-case letter, so a nested type is never read as a package.
 public record PackageTree(String root, List<Pattern> excludes) {
@@ -90,8 +93,24 @@ public record PackageTree(String root, List<Pattern> excludes) {
     /// The role of a package of the tree, none for a plain package and for a package outside the root.
     public Option<Role> role(String candidate) {
         return anc(root, candidate)
-               ? roleOf(afterFirst(segmentsOf(candidate)))
+               ? roleOf(fromRoleStart(segmentsOf(candidate)))
                : none();
+    }
+
+    /// The role the segments of the root after its first would give, as the role of a package of the root read from the
+    /// first segment on; none for a root without a role segment there.
+    public Option<Role> rootRole() {
+        return roleOf(afterFirst(segmentsOf(root)));
+    }
+
+    private List<String> fromRoleStart(List<String> segments) {
+        return segments.subList(roleStart(), segments.size());
+    }
+
+    /// Where role segments are read from: the root's last segment, the second segment for a one-segment root; a package
+    /// never has its first segment read as a role.
+    private int roleStart() {
+        return Math.max(segmentsOf(root).size() - 1, 1);
     }
 
     /// An import from package `importer` of package `target` is not sideways.
@@ -115,11 +134,12 @@ public record PackageTree(String root, List<Pattern> excludes) {
         return Option.from(Stream.of(Role.values()).filter(role -> segments.contains(role.segment())).findFirst());
     }
 
-    /// The package made of the segments before the first role segment of either kind (`io` or `shared`), whichever
-    /// role the package ended up with; the first segment is never a role segment.
-    private static String prefixBeforeFirstRoleSegment(String candidate) {
+    /// The package made of the segments before the first role segment of either kind (`io` or `shared`) read from
+    /// [#roleStart()], whichever role the package ended up with.
+    private String prefixBeforeFirstRoleSegment(String candidate) {
         var segments = segmentsOf(candidate);
-        var index = afterFirst(segments).stream().takeWhile(segment -> !isRoleSegment(segment)).count() + 1;
+        var start = roleStart();
+        var index = fromRoleStart(segments).stream().takeWhile(segment -> !isRoleSegment(segment)).count() + start;
 
         return String.join(SEPARATOR, segments.subList(0, (int) index));
     }

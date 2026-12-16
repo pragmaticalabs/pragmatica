@@ -150,6 +150,23 @@ class PackageTreeTest {
         }
 
         @Test
+        void role_isNone_whenTheRoleSegmentLiesAboveTheRoot() {
+            assertThat(tree("org.acme.io.app").role("org.acme.io.app.orders")).isEqualTo(Option.none());
+            assertThat(tree("org.acme.shared.app").role("org.acme.shared.app.orders")).isEqualTo(Option.none());
+        }
+
+        @Test
+        void role_isFound_belowARootWhoseOwnSegmentsCarryARoleName() {
+            assertThat(tree("org.acme.io.app").role("org.acme.io.app.io.files")).isEqualTo(Option.some(Role.IO));
+            assertThat(tree("org.acme.io.app").role("org.acme.io.app.orders.shared")).isEqualTo(Option.some(Role.SHARED));
+        }
+
+        @Test
+        void allowed_isFalse_forASiblingImport_whenTheRoleSegmentLiesAboveTheRoot() {
+            assertThat(tree("org.acme.io.app").allowed("org.acme.io.app.billing", "org.acme.io.app.orders")).isFalse();
+        }
+
+        @Test
         void role_ignoresExcludeGlobs() {
             assertThat(tree("com.shop", "com.shop.**").role("com.shop.shared")).isEqualTo(Option.some(Role.SHARED));
         }
