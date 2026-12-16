@@ -15,7 +15,6 @@ import java.util.function.Supplier;
 
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.cluster.DrainSink;
@@ -498,15 +497,10 @@ public sealed interface DrainAssembly {
     }
 
     /// #688: one DRAINING report feeds both halves of a drain — the membership FSM's acknowledgement
-    /// (#1054) and the leader-side eviction loop. The CDM's `MembershipDecision.NodeDraining` arm is
-    /// never emitted (membership-v2 finale), so this listener is the ONLY production entry to
-    /// `startDrainEviction`. Package-private so the composition is pinned without booting a node.
-    static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm,
-                                                ClusterDeploymentManager clusterDeploymentManager) {
-        return drainReportListener(membershipFsm, clusterDeploymentManager::onNodeDraining);
-    }
-
-    /// The same composition with the eviction half given as a target, which the deployment wiring binds per engine (B12).
+    /// (#1054) and the leader-side eviction loop, given as a target which the deployment wiring binds (B12).
+    /// The `MembershipDecision.NodeDraining` arm is never emitted (membership-v2 finale), so this listener
+    /// is the ONLY production entry to `startDrainEviction`. Package-private so the composition is pinned
+    /// without booting a node.
     static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm, Consumer<NodeId> eviction) {
         return drainingNode -> {
             membershipFsm.onDrainAcknowledged(drainingNode);
