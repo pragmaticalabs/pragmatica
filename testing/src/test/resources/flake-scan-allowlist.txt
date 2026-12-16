@@ -906,9 +906,6 @@ aether/resource/db-async/src/test/java/org/pragmatica/aether/resource/db/async/P
 aether/resource/db-jdbc/src/test/java/org/pragmatica/aether/resource/db/jdbc/JdbcSqlConnectorPinnedTest.java|SLEEP|19607f237565
 aether/resource/db-jdbc/src/test/java/org/pragmatica/aether/resource/db/jdbc/JdbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
 aether/resource/db-jdbc/src/test/java/org/pragmatica/aether/resource/db/jdbc/JdbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
-aether/resource/db-r2dbc/src/test/java/org/pragmatica/aether/resource/db/r2dbc/R2dbcSqlConnectorPinnedTest.java|SLEEP|19607f237565
-aether/resource/db-r2dbc/src/test/java/org/pragmatica/aether/resource/db/r2dbc/R2dbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
-aether/resource/db-r2dbc/src/test/java/org/pragmatica/aether/resource/db/r2dbc/R2dbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
 aether/resource/durable-entity-pg/src/test/java/org/pragmatica/aether/resource/entity/pg/PgEntityStoreFailuresTest.java|SLEEP|c8bc6f0af5bf
 aether/resource/durable-entity/src/test/java/org/pragmatica/aether/resource/entity/PerKeySerialExecutorTest.java|SLEEP|9695949ba336
 aether/resource/durable-entity/src/test/java/org/pragmatica/aether/resource/entity/PerKeySerialExecutorTest.java|SLEEP|d3441db0c905
