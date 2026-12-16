@@ -28,7 +28,6 @@ public enum NodePhase {
     FREED,
     /// Wire sentinel required of every `@Codec` enum; not a phase a record holds.
     UNKNOWN;
-
     /// Whether a node in this phase holds a live process life: the phases in which its boot token fences writes.
     public boolean holdsLife() {
         return this == ADMITTED || this == ACTIVE || this == DRAINING;

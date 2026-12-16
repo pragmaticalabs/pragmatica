@@ -892,7 +892,7 @@ public sealed interface AetherValue {
                            Option<NodeId> replacedBy,
                            long phaseEnteredAtMs,
                            int reapAttempts,
-                           Option<Long> freedAtMs) implements AetherValue {
+                           Option<Long> freedAtMs) implements AetherValue, HolderFenced {
         /// The holder token of a row that holds no process life. A boot token is rendered as a decimal number, so no
         /// token can equal this text.
         public static final String NO_HOLDER = "none";
@@ -923,6 +923,24 @@ public sealed interface AetherValue {
                                        phaseEnteredAtMs,
                                        reapAttempts,
                                        freedAtMs);
+        }
+
+        @Override
+        public long fenceVersion() {
+            return recordEpoch;
+        }
+
+        @Override
+        public String fenceHolder() {
+            return phase.holdsLife()
+                   ? bootToken.map(BootToken::asHolderToken)
+                              .or(NO_HOLDER)
+                   : NO_HOLDER;
+        }
+
+        @Override
+        public boolean fenceReleases() {
+            return false;
         }
     }
 

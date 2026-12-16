@@ -12,7 +12,9 @@ import org.pragmatica.serialization.Codec;
 /// folds that key into the record.
 @Codec
 public record NodePlacement(String sourceName, Option<String> observedZone, String providerInstanceId) {
-    public static NodePlacement nodePlacement(String sourceName, Option<String> observedZone, String providerInstanceId) {
+    public static NodePlacement nodePlacement(String sourceName,
+                                              Option<String> observedZone,
+                                              String providerInstanceId) {
         return new NodePlacement(sourceName, observedZone, providerInstanceId);
     }
 }

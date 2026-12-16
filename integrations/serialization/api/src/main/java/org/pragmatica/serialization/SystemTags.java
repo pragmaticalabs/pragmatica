@@ -915,6 +915,23 @@ public interface SystemTags {
         pin(table, 3121, "org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue");
         // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
         pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
+        // Membership Wave 1 lane L1 (membership-impl-plan §2.2): the node record value and its parts. Inside the membership-w1
+        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3149 are spare, 3150.. are lane L2's keys.
+        pin(table, 3130, "org.pragmatica.aether.slice.kvstore.BootToken");
+        pin(table, 3131, "org.pragmatica.aether.slice.kvstore.CommunityId");
+        pin(table, 3132, "org.pragmatica.aether.slice.kvstore.StorageId");
+        pin(table, 3133, "org.pragmatica.aether.slice.kvstore.NodePlacement");
+        pin(table, 3134, "org.pragmatica.aether.slice.kvstore.NodeRecordRole");
+        pin(table, 3135, "org.pragmatica.aether.slice.kvstore.NodePhase");
+        pin(table, 3136, "org.pragmatica.aether.slice.kvstore.DrainCause");
+        pin(table, 3137, "org.pragmatica.aether.slice.kvstore.RingId.Global");
+        pin(table, 3138, "org.pragmatica.aether.slice.kvstore.RingId.Community");
+        pin(table, 3139, "org.pragmatica.aether.slice.kvstore.DrainSpec");
+        pin(table, 3140, "org.pragmatica.aether.slice.kvstore.DrainOutcome.NoneNeverJoined");
+        pin(table, 3141, "org.pragmatica.aether.slice.kvstore.DrainOutcome.NoneUnplannedFailure");
+        pin(table, 3142, "org.pragmatica.aether.slice.kvstore.DrainOutcome.SafeHalt");
+        pin(table, 3143, "org.pragmatica.aether.slice.kvstore.DrainOutcome.AtRisk");
+        pin(table, 3144, "org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 
