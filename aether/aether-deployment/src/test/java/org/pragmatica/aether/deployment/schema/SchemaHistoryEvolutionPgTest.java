@@ -406,7 +406,6 @@ class SchemaHistoryEvolutionPgTest {
                                                PoolConfig.DEFAULT,
                                                Map.of(),
                                                none(),
-                                               none(),
                                                none());
         }
 

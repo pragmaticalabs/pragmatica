@@ -357,7 +357,6 @@ class AetherSchemaManagerResumeTest {
                                                       PoolConfig.DEFAULT,
                                                       Map.of(),
                                                       none(),
-                                                      none(),
                                                       none());
         }
 

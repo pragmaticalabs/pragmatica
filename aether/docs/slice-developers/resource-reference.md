@@ -348,7 +348,7 @@ Transport is selected automatically by priority:
 1. If `async_url` is present, **postgres-async** transport is used (native Netty, highest priority)
 2. Otherwise, **JDBC** transport (default)
 
-The supported set is postgres-async and JDBC, each with plain SQL and jOOQ. R2DBC and JPA are not shipped (#3927).
+The supported set is postgres-async and JDBC, each with plain SQL and jOOQ. R2DBC and JPA are not shipped (#3927). The `r2dbc_url` key was removed with the R2DBC transport: a datasource section that still sets it is refused at load (`RemovedConfigKey`), so delete it and use `async_url` or `jdbc_url`.
 
 ### Configuration
 
@@ -362,7 +362,6 @@ The supported set is postgres-async and JDBC, each with plain SQL and jOOQ. R2DB
 | `username` | `String` (optional) | none | Connection username |
 | `password` | `String` (optional) | none | Connection password |
 | `jdbc_url` | `String` (optional) | none | Override JDBC URL (replaces host/port/database) |
-| `r2dbc_url` | `String` (optional) | none | Unused: no R2DBC transport ships (#3927); no connector reads it |
 | `async_url` | `String` (optional) | none | Override async URL — selects postgres-async transport (highest priority) |
 | `application_name` | `String` (optional) | `aether-<node id>` (else `aether-<datasource name>`) | PostgreSQL `application_name` of every session the postgres-async transport opens, visible in `pg_stat_activity`. Non-blank, at most 63 UTF-8 bytes, no NUL; an invalid value refuses the configuration at load. Characters outside printable ASCII (`0x20`-`0x7E`: control characters, non-ASCII letters, emoji) are sent as `?` (one per code point), because PostgreSQL would otherwise rewrite them to `\xNN` in `pg_stat_activity`; a derived default longer than 63 characters is cut. Honoured by the postgres-async transport only (#2948) |
 | `pool_scope` | `"node"` or `"slice"` (optional) | `"node"` | Who shares this datasource's pool (#2973). `"node"`: slices on one node whose datasource section resolves to the same connection settings share one pool per connector type (see "Shared pools" below). `"slice"`: this slice keeps a private pool. Case-insensitive; any other value fails the slice load and never falls back to a default. Belongs in the datasource section, not in `pool_config`; overlays can set it per slice |
