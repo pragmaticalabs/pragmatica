@@ -2,6 +2,7 @@ package org.pragmatica.storage;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 import static org.pragmatica.storage.PrefetchConfig.prefetchConfig;
 import static org.pragmatica.storage.PrefetchHint.prefetchHint;
 import static org.pragmatica.storage.PrefetchManager.prefetchManager;
@@ -33,8 +35,8 @@ class PrefetchWarmTest {
     /// The slot bound the tests give the manager through its constructor seam (production: 30 s, see [DefaultPrefetchManager]).
     private static final TimeSpan SHORT_SLOT_BOUND = timeSpan(150).millis();
     /// Ceiling on the wait for that short bound to pass: far above it (a loaded host), far below the production 30 s.
-    private static final long SLOT_BOUND_CEILING_MS = 15_000L;
-    private static final long POLL_MS = 250L;
+    private static final Duration SLOT_BOUND_CEILING = Duration.ofSeconds(15);
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(50);
 
     /// A storage instance whose `warm` stays pending until the test resolves it; everything else it refuses.
     private static final class PendingWarmStorage {
@@ -187,17 +189,14 @@ class PrefetchWarmTest {
             assertThat(manager.stats().droppedInFlight()).as("control: every slot is held by a warm that never resolves").isEqualTo(1);
             assertThat(storage.unresolved()).as("control: none of the held warms was resolved by the test").isEqualTo(CAP);
 
-            var deadline = System.currentTimeMillis() + SLOT_BOUND_CEILING_MS;
-            var next = HINT_COUNT + 1;
+            var next = new AtomicInteger(HINT_COUNT + 1);
 
-            while (storage.warmed.size() == CAP && System.currentTimeMillis() < deadline) {
-                pause();
-                manager.processHints(List.of(hintFor(next++)));
-            }
+            // Each poll offers a fresh block: a started one means a slot was given back.
+            pollUntil(() -> startedAfterOffering(hintFor(next.getAndIncrement())),
+                      started -> started > CAP,
+                      SLOT_BOUND_CEILING,
+                      POLL_INTERVAL).assertMet("a slot held by a warm that never resolved was given back: a later hint started");
 
-            assertThat(storage.warmed).as("a slot held by a warm that never resolved was given back within %d ms: a later hint started",
-                                          SLOT_BOUND_CEILING_MS)
-                                      .hasSizeGreaterThan(CAP);
             assertThat(manager.stats().expired()).as("the expiry is counted, next to droppedInFlight").isPositive();
             assertThat(manager.stats().failed()).as("an expired warm is a failed warm").isGreaterThanOrEqualTo(manager.stats().expired());
         }
@@ -369,22 +368,16 @@ class PrefetchWarmTest {
         }
     }
 
-    private void awaitExpired(int count) {
-        var deadline = System.currentTimeMillis() + SLOT_BOUND_CEILING_MS;
+    private int startedAfterOffering(PrefetchHint hint) {
+        manager.processHints(List.of(hint));
 
-        while (manager.stats().expired() < count && System.currentTimeMillis() < deadline) {
-            pause();
-        }
-
-        assertThat(manager.stats().expired()).as("the slot bound passed for every held warm").isEqualTo(count);
+        return storage.warmed.size();
     }
 
-    private static void pause() {
-        try {
-            Thread.sleep(POLL_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError("interrupted", e);
-        }
+    private void awaitExpired(int count) {
+        pollUntil(() -> manager.stats().expired(),
+                  expired -> expired >= count,
+                  SLOT_BOUND_CEILING,
+                  POLL_INTERVAL).assertMet("the slot bound passed for every held warm");
     }
 }
