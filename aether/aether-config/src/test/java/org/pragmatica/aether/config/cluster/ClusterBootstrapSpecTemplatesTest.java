@@ -28,7 +28,9 @@ class ClusterBootstrapSpecTemplatesTest {
         for (var example : awsTemplateExamples()) {
             var parsed = ClusterBootstrapConfigParser.parse(example);
 
-            assertThat(parsed.isSuccess()).as("spec example parses: %s", parsed.fold(cause -> cause.message(), config -> "ok")).isTrue();
+            var detail = parsed.fold(cause -> cause.message(), config -> "ok");
+
+            assertThat(parsed.isSuccess()).as("spec example parses: " + detail).isTrue();
             parsed.flatMap(ClusterBootstrapConfigValidator::validate)
                   .onFailure(cause -> assertThat(cause.message()).as("spec example validates its aws credentials")
                                                                  .doesNotContain("PF-28")
