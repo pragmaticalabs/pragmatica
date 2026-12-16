@@ -61,7 +61,7 @@ import static org.pragmatica.lang.utils.Causes.cause;
 /// [ProblemDetail] carrying the response status and the request path as `instance`, over the real Netty transport. The
 /// rows are the router's (route miss, validation, Cause failure with and without [HttpStatusAware], unexpected
 /// exception, auth refusal) and Terra's own (a dispatch that fails outside the router, an admission refusal while
-/// draining). The `type` member is part 2 and stays `about:blank`.
+/// draining). The `type` member is derived from the cause (#2791 part 2); an untyped cause and a cause-less answer stay `about:blank`.
 class TerraProblemJsonTest {
     private static final String SECRET = "disk-secret-do-not-leak";
     private static final Cause UNEXPECTED = Causes.fromThrowable(new IllegalStateException(SECRET));
@@ -154,7 +154,7 @@ class TerraProblemJsonTest {
         assertThat(problem(response).detail().or("")).isEqualTo(HttpError.clientMessage(Causes.cause(SECRET)));
     }
 
-    /// #2791 part 2, RED at base: a typed cause out of a Terra route answers a derived URN `type`.
+    /// #2791 part 2: a typed cause out of a Terra route answers a derived URN `type`.
     @Test void typedCauseFailure_answersTheDerivedUrnType() throws Exception {
         var response = get("/order");
 
@@ -188,7 +188,7 @@ class TerraProblemJsonTest {
     @Test void authRefusal_is401ProblemJson_andKeepsTheChallenge() throws Exception {
         var response = get("/private");
 
-        assertProblem(response, 401, "/private");
+        assertProblem(response, 401, "/private", "urn:pragmatica:problem:security-error.missing-credentials");
         assertThat(response.headers().firstValue("WWW-Authenticate")).isPresent();
     }
 
@@ -246,12 +246,16 @@ class TerraProblemJsonTest {
     }
 
     private static void assertProblem(HttpResponse<String> response, int status, String path) {
+        assertProblem(response, status, path, "about:blank");
+    }
+
+    private static void assertProblem(HttpResponse<String> response, int status, String path, String type) {
         assertThat(response.statusCode()).isEqualTo(status);
         assertThat(response.headers().firstValue("Content-Type").orElse("<none>")).startsWith("application/problem+json");
         var problem = problem(response);
 
         assertThat(problem.status()).isEqualTo(status);
-        assertThat(problem.type()).as("part 2 owns `type`; part 1 leaves it as it is").isEqualTo("about:blank");
+        assertThat(problem.type()).isEqualTo(type);
         assertThat(problem.instance().or("")).isEqualTo(path);
     }
 

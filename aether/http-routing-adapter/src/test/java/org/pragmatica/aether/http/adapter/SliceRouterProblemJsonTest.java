@@ -35,7 +35,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #2791 part 1: every error a [SliceRouter] answers is `application/problem+json` whose body parses as a
 /// [ProblemDetail] carrying the response status, the request path as `instance` and no cause text beyond
-/// [HttpError#clientMessage]. The `type` member is part 2 and stays `about:blank`. A successful answer keeps the route's
+/// [HttpError#clientMessage]. The `type` member is derived from the cause (#2791 part 2); a cause with no sealed
+/// declaration, and every answer with no cause, stay `about:blank`. A successful answer keeps the route's
 /// own content type (the guard against a fix that is too broad).
 class SliceRouterProblemJsonTest {
     private static final String SECRET = "disk-secret-do-not-leak";
@@ -102,7 +103,7 @@ class SliceRouterProblemJsonTest {
         }
     }
 
-    /// #2791 part 2, RED at base: a typed cause (a sealed `*Error` hierarchy implementing [HttpStatusAware]) answers a
+    /// #2791 part 2: a typed cause (a sealed `*Error` hierarchy implementing [HttpStatusAware]) answers a
     /// derived URN `type`, and the answer to ANY cause is built by the one derivation, not a hand-written type.
     @Test
     void typedCauseFailure_answersTheDerivedUrnType() {
@@ -112,7 +113,7 @@ class SliceRouterProblemJsonTest {
         assertThat(problem(response).type()).isEqualTo("urn:pragmatica:problem:order-error.not-found");
     }
 
-    /// #2791 part 2, RED at base: the derivation is not limited to [HttpStatusAware] causes: a [ParameterError] is
+    /// #2791 part 2: the derivation is not limited to [HttpStatusAware] causes: a [ParameterError] is
     /// answered 400 by the router's own boundary mapping and is a sealed typed cause all the same.
     @Test
     void parameterErrorFailure_answersTheDerivedUrnType() {
@@ -170,12 +171,13 @@ class SliceRouterProblemJsonTest {
 
     @Test
     void headerMode_missingVersionHeader_is400ProblemJson() {
-        assertProblem(sendVersioned(true, Map.of()), 400, "/api/catalog/items");
+        assertProblem(sendVersioned(true, Map.of()), 400, "/api/catalog/items", "urn:pragmatica:problem:version-selection-error.missing-version-header");
     }
 
     @Test
     void headerMode_unknownVersion_is404ProblemJson() {
-        assertProblem(sendVersioned(false, Map.of(VERSION_HEADER.toLowerCase(Locale.ROOT), List.of("9"))), 404, "/api/catalog/items");
+        assertProblem(sendVersioned(false, Map.of(VERSION_HEADER.toLowerCase(Locale.ROOT), List.of("9"))), 404, "/api/catalog/items",
+                      "urn:pragmatica:problem:version-selection-error.unknown-version");
     }
 
     @Test
@@ -187,12 +189,16 @@ class SliceRouterProblemJsonTest {
     }
 
     private static void assertProblem(HttpResponseData response, int status, String path) {
+        assertProblem(response, status, path, "about:blank");
+    }
+
+    private static void assertProblem(HttpResponseData response, int status, String path, String type) {
         assertThat(response.statusCode()).isEqualTo(status);
         assertThat(contentType(response)).startsWith("application/problem+json");
         var problem = problem(response);
 
         assertThat(problem.status()).isEqualTo(status);
-        assertThat(problem.type()).as("part 2 owns `type`; part 1 leaves it as it is").isEqualTo("about:blank");
+        assertThat(problem.type()).isEqualTo(type);
         assertThat(problem.instance().or("")).isEqualTo(path);
     }
 

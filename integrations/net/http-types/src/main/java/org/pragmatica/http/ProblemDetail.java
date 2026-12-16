@@ -28,7 +28,11 @@ import org.pragmatica.serialization.json.Json;
 /// Serialized as `application/problem+json`. All five standard members are supported.
 /// Extension member `requestId` is mandatory for request tracing per Aether conventions.
 ///
-/// @param type      URI reference identifying the problem type (default: "about:blank")
+/// `type` is set only through the cause-taking factories, which derive it from the cause by [ProblemType] (#2791); there
+/// is no factory taking a type string. The canonical constructor stays public because a record's constructor is as
+/// visible as the record, and the wire decoder (and a round-trip test) must build any received value.
+///
+/// @param type      URI reference identifying the problem type: derived from the cause by [ProblemType], else "about:blank"
 /// @param title     Short human-readable summary of the problem type
 /// @param status    HTTP status code
 /// @param detail    Human-readable explanation specific to this occurrence (Section 3.1.4)
@@ -41,16 +45,14 @@ public record ProblemDetail(String type,
                             Option<String> detail,
                             Option<String> instance,
                             String requestId) {
-    private static final String DEFAULT_TYPE = "about:blank";
-
-    /// Create a ProblemDetail from an HttpError.
+    /// Create a ProblemDetail from an HttpError. The type is derived from the error's origin ([ProblemType#of(Cause)]).
     ///
     /// @param error     The HTTP error
     /// @param instance  Request path/URI
     /// @param requestId Request identifier
     /// @return ProblemDetail instance
     public static ProblemDetail fromHttpError(HttpError error, String instance, String requestId) {
-        return new ProblemDetail(DEFAULT_TYPE,
+        return new ProblemDetail(ProblemType.of(error),
                                  error.status().message(),
                                  error.status().code(),
                                  Option.option(extractDetail(error)),
@@ -58,35 +60,32 @@ public record ProblemDetail(String type,
                                  requestId);
     }
 
-    /// Create a ProblemDetail from a generic Cause (defaults to 500 Internal Server Error).
+    /// Create a ProblemDetail from a generic Cause (defaults to 500 Internal Server Error). The type is derived from
+    /// the cause ([ProblemType#of(Cause)]).
     ///
     /// @param cause     The error cause
     /// @param instance  Request path/URI
     /// @param requestId Request identifier
     /// @return ProblemDetail instance
     public static ProblemDetail fromCause(Cause cause, String instance, String requestId) {
-        return new ProblemDetail(DEFAULT_TYPE,
-                                 HttpStatus.INTERNAL_SERVER_ERROR.message(),
-                                 HttpStatus.INTERNAL_SERVER_ERROR.code(),
-                                 Option.option(HttpError.clientMessage(cause)),
-                                 Option.option(instance),
-                                 requestId);
+        return problemDetail(cause, HttpStatus.INTERNAL_SERVER_ERROR, HttpError.clientMessage(cause), instance, requestId);
     }
 
-    /// Create a ProblemDetail with custom type URI.
+    /// Create a ProblemDetail for a cause with the status and detail the emitter chose. The type is derived from the
+    /// cause ([ProblemType#of(Cause)]); this and the other cause-taking factories are the only way to set `type`.
     ///
-    /// @param type      Problem type URI
+    /// @param cause     The error cause the type is derived from
     /// @param status    HTTP status
     /// @param detail    Error detail message
     /// @param instance  Request path/URI
     /// @param requestId Request identifier
     /// @return ProblemDetail instance
-    public static ProblemDetail problemDetail(String type,
+    public static ProblemDetail problemDetail(Cause cause,
                                               HttpStatus status,
                                               String detail,
                                               String instance,
                                               String requestId) {
-        return new ProblemDetail(type,
+        return new ProblemDetail(ProblemType.of(cause),
                                  status.message(),
                                  status.code(),
                                  Option.option(detail),
@@ -94,7 +93,7 @@ public record ProblemDetail(String type,
                                  requestId);
     }
 
-    /// Create a ProblemDetail with default type.
+    /// Create a ProblemDetail with no cause behind it (a route miss, a refused admission): the type is `about:blank`.
     ///
     /// @param status    HTTP status
     /// @param detail    Error detail message
@@ -102,7 +101,7 @@ public record ProblemDetail(String type,
     /// @param requestId Request identifier
     /// @return ProblemDetail instance
     public static ProblemDetail problemDetail(HttpStatus status, String detail, String instance, String requestId) {
-        return new ProblemDetail(DEFAULT_TYPE,
+        return new ProblemDetail(ProblemType.ABOUT_BLANK,
                                  status.message(),
                                  status.code(),
                                  Option.option(detail),

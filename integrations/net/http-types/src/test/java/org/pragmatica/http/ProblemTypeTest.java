@@ -12,9 +12,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #2791 part 2 (RULING C-2791-1), red-first: the problem `type` is a URN derived from the Cause's declaring sealed
 /// chain by ONE function; a cause with no sealed declaration stays `about:blank`.
 ///
-/// The tests naming a derived URN are RED at the base (every factory answers `about:blank`); the `about:blank` tests are
-/// the green guards for ruling condition (3). The prefix is written out here as a literal: the real constant is the
-/// fix's to name (condition 1), and this literal is the one place the test needs updating when it is.
+/// The tests naming a derived URN were RED at the base (every factory answered `about:blank`); the `about:blank` tests are
+/// the guards for ruling condition (3). The prefix is written out here as a literal, pinned apart from
+/// [ProblemType#PREFIX].
 class ProblemTypeTest {
     private static final String BLANK = "about:blank";
     private static final String NOT_FOUND_URN = "urn:pragmatica:problem:order-error.not-found";
@@ -36,19 +36,19 @@ class ProblemTypeTest {
         }
     }
 
-    /// RED at base: the Cause-taking factory answers about:blank for a typed cause.
+    /// the Cause-taking factory answers about:blank for a typed cause.
     @Test
     void fromCause_ofTypedCause_carriesTheDerivedUrn() {
         assertThat(ProblemDetail.fromCause(new OrderError.NotFound("order 7"), "/x", "req").type()).isEqualTo(NOT_FOUND_URN);
     }
 
-    /// RED at base: a second variant of the same sealed chain gets its own tail (the tail is the variant, not the chain).
+    /// a second variant of the same sealed chain gets its own tail (the tail is the variant, not the chain).
     @Test
     void fromCause_ofAnotherVariant_carriesItsOwnTail() {
         assertThat(ProblemDetail.fromCause(new OrderError.AlreadyExists("order 7"), "/x", "req").type()).isEqualTo(ALREADY_EXISTS_URN);
     }
 
-    /// RED at base: the type is read through the HttpError wrapper (`status.with(cause)` is how every mapper wraps a
+    /// the type is read through the HttpError wrapper (`status.with(cause)` is how every mapper wraps a
     /// cause), from the origin, not from the wrapper's own anonymous declaration.
     @Test
     void fromHttpError_wrappingTypedCause_carriesTheOriginsUrn() {
@@ -80,5 +80,41 @@ class ProblemTypeTest {
     @Test
     void problemDetail_withoutCause_staysAboutBlank() {
         assertThat(ProblemDetail.problemDetail(HttpStatus.NOT_FOUND, "no route", "/x", "req").type()).isEqualTo(BLANK);
+    }
+
+    record Declared(String message, String problemType) implements ProblemTypeAware {}
+
+    /// Condition (4): a cause declaring its own absolute URI wins over the derivation.
+    @Test
+    void problemTypeAware_declaredAbsoluteUri_winsOverDerivation() {
+        var cause = new Declared("m", "https://example.org/problems/declared");
+
+        assertThat(ProblemDetail.fromCause(cause, "/x", "req").type()).isEqualTo("https://example.org/problems/declared");
+    }
+
+    /// A declaration that is not an absolute URI never reaches the wire.
+    @Test
+    void problemTypeAware_relativeOrMalformedDeclaration_isAboutBlank() {
+        assertThat(ProblemType.of(new Declared("m", "relative/path"))).isEqualTo(BLANK);
+        assertThat(ProblemType.of(new Declared("m", "not a uri"))).isEqualTo(BLANK);
+        assertThat(ProblemType.of(new Declared("m", null))).isEqualTo(BLANK);
+    }
+
+    /// The override also wins when the declaring cause sits behind the HttpError wrapper.
+    @Test
+    void problemTypeAware_behindHttpError_isSeenThrough() {
+        var error = HttpStatus.CONFLICT.with(new Declared("m", "urn:example:declared"));
+
+        assertThat(ProblemDetail.fromHttpError(error, "/x", "req").type()).isEqualTo("urn:example:declared");
+    }
+
+    /// The cause-taking factory for emitters that choose their own status and text derives the same type.
+    @Test
+    void problemDetail_withCauseAndStatus_derivesTheSameType() {
+        var problem = ProblemDetail.problemDetail(new OrderError.NotFound("order 7"), HttpStatus.NOT_FOUND, "text", "/x", "req");
+
+        assertThat(problem.type()).isEqualTo(NOT_FOUND_URN);
+        assertThat(problem.status()).isEqualTo(404);
+        assertThat(problem.detail().or("")).isEqualTo("text");
     }
 }

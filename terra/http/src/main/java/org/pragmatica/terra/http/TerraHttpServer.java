@@ -234,16 +234,19 @@ public final class TerraHttpServer {
                          ? HttpStatus.OK
                          : HttpStatus.SERVICE_UNAVAILABLE,
                          status().ready()
-                         ? "ready".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-                         : "draining".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                         ? "ready".getBytes(StandardCharsets.UTF_8)
+                         : "draining".getBytes(StandardCharsets.UTF_8),
                          CommonContentType.TEXT_PLAIN);
         } else if (mount.isPresent()) {
             mount.onPresent(owner -> serveMount(owner, request, writer));
         } else if (admission.admit()) {
-            dispatch(request).recover(_ -> TerraProblem.response(HttpStatus.INTERNAL_SERVER_ERROR,
-                                                                 "Internal server error",
-                                                                 request.path(),
-                                                                 request.requestId()))
+            // FER: a dispatch that fails outside the router degrades to a 500 problem so the request completes; the cause
+            // names the `type` (a caught throwable stays about:blank). Pinned by TerraProblemJsonTest.
+            dispatch(request).recover(cause -> TerraProblem.response(cause,
+                                                                     HttpStatus.INTERNAL_SERVER_ERROR,
+                                                                     "Internal server error",
+                                                                     request.path(),
+                                                                     request.requestId()))
                     .flatMap(response -> write(writer, response))
                     .withResult(admission::complete);
         } else {
@@ -277,9 +280,9 @@ public final class TerraHttpServer {
     @Contract
     private void serveMount(TerraHttpMount mount, HttpRequest request, ResponseWriter writer) {
         if (mount.owns(request.path())) {
-            authorizedMountCall(mount, requestContext(request)).fold(result -> write(writer, mountResponse(result)));
+            authorizedMountCall(mount, requestContext(request)).fold(result -> write(writer, mountResponse(result, request)));
         } else {
-            writer.error(HttpStatus.NOT_FOUND, "No route found");
+            TerraProblem.write(writer, HttpStatus.NOT_FOUND, "No route found", request.path(), request.requestId());
         }
     }
 
@@ -301,18 +304,20 @@ public final class TerraHttpServer {
                       .flatMap(promise -> promise);
     }
 
-    // FER: a refused or failed mount call degrades to its HTTP answer -- the refusal's status and headers (a 401 keeps
-    // its challenge), any other failure a 500 -- so the request always completes with a response.
-    private static HttpResponseData mountResponse(Result<HttpResponseData> result) {
-        return result.fold(TerraHttpServer::refusalResponse, response -> response);
+    // FER: a refused or failed mount call degrades to its HTTP answer -- an RFC 9457 problem carrying the refusal's status
+    // and headers (a 401 keeps its challenge), any other failure a 500 -- so the request always completes with a response.
+    private static HttpResponseData mountResponse(Result<HttpResponseData> result, HttpRequest request) {
+        return result.fold(cause -> refusalResponse(cause, request), response -> response);
     }
 
-    private static HttpResponseData refusalResponse(Cause cause) {
+    private static HttpResponseData refusalResponse(Cause cause, HttpRequest request) {
         return cause instanceof HttpError error
-               ? HttpResponseData.httpResponseData(error.status().code(),
-                                                   error.responseHeaders(),
-                                                   error.clientMessage().getBytes(StandardCharsets.UTF_8))
-               : HttpResponseData.httpResponseData(500, "Internal server error");
+               ? TerraProblem.refusal(error, request.path(), request.requestId())
+               : TerraProblem.response(cause,
+                                       HttpStatus.INTERNAL_SERVER_ERROR,
+                                       "Internal server error",
+                                       request.path(),
+                                       request.requestId());
     }
 
     private static Promise<Unit> write(ResponseWriter writer, HttpResponseData response) {
