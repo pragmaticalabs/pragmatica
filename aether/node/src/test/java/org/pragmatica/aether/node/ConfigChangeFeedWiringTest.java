@@ -17,7 +17,6 @@ import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.resource.ResourceProvider;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.consensus.NodeId;
@@ -52,21 +51,11 @@ class ConfigChangeFeedWiringTest {
         ResourceProvider.clear();
     }
 
-    @Test
-    @Timeout(value = 120, unit = SECONDS)
-    void legacyNode_theApplierPublishesToTheFeed_beforeTheDeploymentFsmListener() {
-        assertFeedRunsFirst(DeploymentEngine.LEGACY);
-    }
-
-    @Test
-    @Timeout(value = 120, unit = SECONDS)
-    void fsm2Node_theApplierPublishesToTheFeed_beforeTheDeploymentFsmListener() {
-        assertFeedRunsFirst(DeploymentEngine.FSM2);
-    }
-
     /// The listener names an assembled and started node's applier holds, in the order it runs them.
-    private void assertFeedRunsFirst(DeploymentEngine engine) {
-        var assembled = AetherNode.aetherNode(configuredNode(tempDir, engine), () -> {})
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void node_theApplierPublishesToTheFeed_beforeTheDeploymentFsmListener() {
+        var assembled = AetherNode.aetherNode(configuredNode(tempDir), () -> {})
                                   .onFailure(cause -> fail("assembly must succeed: " + cause.message()))
                                   .unwrap();
 
@@ -87,11 +76,11 @@ class ConfigChangeFeedWiringTest {
         var source = AssemblySource.spaced();
 
         assertThat(source).containsOnlyOnce("configChangeFeed.shutdown()")
-                          .containsOnlyOnce("deploymentWiring.deactivateCluster(clusterDeploymentManager::deactivate)")
+                          .containsOnlyOnce("deploymentWiring.deactivateCluster()")
                           .containsOnlyOnce("() -> stopNodeComponents(backupFlushed), this::releaseWatchesThenDeactivate,");
         assertThat(source).as("the first stop step is one chain: the deactivation runs in the shutdown's flatMap, so after it at runtime")
                           .containsOnlyOnce("private Promise<Unit> releaseWatchesThenDeactivate() { return configChangeFeed.shutdown()"
-                                            + " .flatMap(() -> deploymentWiring.deactivateCluster(clusterDeploymentManager::deactivate)); }");
+                                            + " .flatMap(() -> deploymentWiring.deactivateCluster()); }");
     }
 
     @Test
@@ -102,7 +91,7 @@ class ConfigChangeFeedWiringTest {
                           .containsOnlyOnce("configChangeFeed.setOperatorWarningSink(operatorWarningSink)");
     }
 
-    private static AetherNodeConfig configuredNode(Path storageRoot, DeploymentEngine engine) {
+    private static AetherNodeConfig configuredNode(Path storageRoot) {
         var self = NodeId.nodeId("feed-wiring-" + UUID.randomUUID()).unwrap();
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
 
@@ -121,7 +110,6 @@ class ConfigChangeFeedWiringTest {
                                .environment(Option.none())
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(HermeticStorage.nodeStorageIn(storageRoot, false))
-                               .build()
-                               .withDeploymentEngine(engine);
+                               .build();
     }
 }

@@ -19,7 +19,6 @@ import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -98,8 +97,7 @@ class ObservedSourceCallSiteBootTest {
         var config = AetherNodeContentStorageWarnBootTest.minimalConfig(Option.none(),
                                                                         Option.none(),
                                                                         ConfigurationProvider.builder().build(),
-                                                                        tempDir)
-                                                         .withDeploymentEngine(DeploymentEngine.FSM2);
+                                                                        tempDir);
 
         node = AetherNode.aetherNode(config, router, NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()), () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))

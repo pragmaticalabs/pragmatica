@@ -25,7 +25,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -123,7 +122,7 @@ class DrainGuardRowSourceBootTest {
     }
 
     private void boot(int managementPort) {
-        node = AetherNode.aetherNode(minimalConfig(tempDir, managementPort).withDeploymentEngine(DeploymentEngine.FSM2), () -> {})
+        node = AetherNode.aetherNode(minimalConfig(tempDir, managementPort), () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         node.start().await(timeSpan(30).seconds()).onFailure(cause -> fail("start() must succeed: " + cause.message()));
