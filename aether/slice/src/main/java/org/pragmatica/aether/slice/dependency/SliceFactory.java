@@ -36,10 +36,8 @@ public interface SliceFactory {
     Logger log = LoggerFactory.getLogger(SliceFactory.class);
 
     static Promise<Slice> createSlice(Class<?> sliceClass,
-                                      SliceCreationContext creationContext,
-                                      List<Slice> dependencies,
-                                      List<DependencyDescriptor> descriptors) {
-        log.debug("Creating slice from class {} with {} dependencies", sliceClass.getName(), dependencies.size());
+                                      SliceCreationContext creationContext) {
+        log.debug("Creating slice from class {}", sliceClass.getName());
         Result<Method> factoryMethodResult;
 
         try {
@@ -54,17 +52,15 @@ public interface SliceFactory {
                                                                               sliceClass.getName(),
                                                                               cause.message()))
                                                 .flatMap(method -> {
-                                                             log.debug("Verifying parameters for method {} with {} dependencies",
-                                                                       method.getName(),
-                                                                       dependencies.size());
+                                                             log.debug("Verifying parameters for method {}", method.getName());
 
-                                                             return verifyParameters(method, dependencies, descriptors).onFailure(cause -> log.error("Failed to verify parameters for {}: {}",
+                                                             return verifyParameters(method).onFailure(cause -> log.error("Failed to verify parameters for {}: {}",
                                                                                                                                                      method.getName(),
                                                                                                                                                      cause.message()));
                                                          });
 
         return verifiedResult.async()
-                             .flatMap(method -> invokeFactory(method, creationContext, dependencies));
+                             .flatMap(method -> invokeFactory(method, creationContext));
     }
 
     private static Result<Method> findFactoryMethod(Class<?> sliceClass) {
@@ -120,9 +116,7 @@ public interface SliceFactory {
     /// (`getParameterTypes` clones a `Class<?>[]` the VM filled when it built the Method in
     /// `getDeclaredMethods0`), so an unresolvable parameter type surfaces in `getDeclaredMethods`
     /// above and never reaches this call — a guard here would be unreachable and unpinnable (#758).
-    private static Result<Method> verifyParameters(Method method,
-                                                   List<Slice> dependencies,
-                                                   List<DependencyDescriptor> descriptors) {
+    private static Result<Method> verifyParameters(Method method) {
         var parameterTypes = method.getParameterTypes();
 
         if (parameterTypes.length != 1) {
@@ -139,8 +133,7 @@ public interface SliceFactory {
     // JBCT-RET-08: reflective static invoke — null receiver is the JDK Method.invoke contract
     @SuppressWarnings({"unchecked", "JBCT-RET-03", "JBCT-RET-08"})
     private static Promise<Slice> invokeFactory(Method method,
-                                                SliceCreationContext creationContext,
-                                                List<Slice> dependencies) {
+                                                SliceCreationContext creationContext) {
         log.debug("Invoking factory method {}", method.getName());
 
         return Promise.lift(Causes::fromThrowable,
