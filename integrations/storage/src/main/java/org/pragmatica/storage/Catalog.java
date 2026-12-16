@@ -30,7 +30,9 @@ interface Catalog {
     /// Patches the object's metadata, keeping its name. [ContentStoreError.ObjectNotFound] when it does not exist.
     Promise<ObjectInfo> update(ObjectId id, MetaPatch patch);
     /// Removes the object and the name bound to it. The object removed is reported to exactly one of any number of
-    /// concurrent callers; every other caller, and any caller after it, gets none.
+    /// concurrent callers; every other caller, and any caller after it, gets none. An object is always removable: a record
+    /// of it that cannot be read is removed rather than consulted, and an entry that cannot be read is removed and reported
+    /// as none, since what it recorded cannot be known.
     Promise<Option<ObjectInfo>> remove(ObjectId id);
     /// Objects in order of (name, id), unnamed objects first; `after` continues a previous page.
     Promise<Page<ObjectInfo>> list(Option<String> namePrefix, Option<Cursor> after, int limit);

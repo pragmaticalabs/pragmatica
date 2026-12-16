@@ -206,12 +206,18 @@ final class LocalCatalog implements Catalog {
                           former -> dropNameIfBoundTo(former, id));
     }
 
+    /// A binding that cannot be read is dropped too: whose it was cannot be known, and it fails every reader of the name.
     private Promise<Unit> dropNameIfBoundTo(ObjectName name, ObjectId id) {
-        return holderOf(name).flatMap(holder -> holder.filter(id::equals)
-                                                      .isPresent()
-                                                ? storage.dropRef(nameRef(name))
-                                                         .map(_ -> unit())
-                                                : Promise.success(unit()));
+        return holderOf(name).fold(read -> read.fold(_ -> dropName(name),
+                                                     holder -> holder.filter(id::equals)
+                                                                     .isPresent()
+                                                               ? dropName(name)
+                                                               : Promise.success(unit())));
+    }
+
+    private Promise<Unit> dropName(ObjectName name) {
+        return storage.dropRef(nameRef(name))
+                      .map(_ -> unit());
     }
 
     @Override
@@ -239,10 +245,18 @@ final class LocalCatalog implements Catalog {
 
     /// The entry is dropped (its own credit given back), then the names it records, if they still point at the object.
     /// [StorageInstance#dropRef] reports what it removed exactly once, so of two removals of one object only one reports it.
+    /// An entry that cannot be read is dropped without it: the names and blocks it recorded cannot be known, so nothing is
+    /// reported (the name bindings it left hold no name once their entry is gone, see [#liveHolderOf]).
     @Override
     public Promise<Option<ObjectInfo>> remove(ObjectId id) {
-        return readEntry(id).flatMap(entry -> entry.fold(() -> Promise.success(Option.<ObjectInfo> none()),
-                                                         found -> removeEntry(id, found)));
+        return readEntry(id).fold(read -> read.fold(_ -> removeUnreadable(id),
+                                                    entry -> entry.fold(() -> Promise.success(Option.<ObjectInfo> none()),
+                                                                        found -> removeEntry(id, found))));
+    }
+
+    private Promise<Option<ObjectInfo>> removeUnreadable(ObjectId id) {
+        return storage.dropRef(entryRef(id))
+                      .map(_ -> Option.<ObjectInfo> none());
     }
 
     private Promise<Option<ObjectInfo>> removeEntry(ObjectId id, ObjectEntry entry) {

@@ -21,9 +21,9 @@ import static org.assertj.core.api.Assertions.fail;
 /// 4. the name binding of the entry's second name (`alsoBound`, left by an interrupted rename), read by `dropNames` after the
 ///    entry was already dropped.
 ///
-/// Kind 3 is pinned in `ContentStoreDeleteAtomicityTest` (enabled tripwire plus the real assertion `@Disabled` beside it);
-/// the tests here are red at the tip for kinds 1, 2 and 4, each because delete fails on the record it should have removed. The
-/// chunk leak a fix accepts is not asserted: the ruling on how it is bounded is not made.
+/// Kind 3 is asserted in `ContentStoreDeleteAtomicityTest`; the tests here cover kinds 1, 2 and 4, each red at the base because
+/// delete fails on the record it should have removed. The chunk credits an unreadable manifest or entry leaves credited (nothing
+/// else records which blocks they are) are not asserted.
 @Timeout(value = 15, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ContentStoreDeleteUnreadableRecordTest {
     private static final ObjectName NAME = ObjectName.objectName("stuck").unwrap();
@@ -63,10 +63,13 @@ class ContentStoreDeleteUnreadableRecordTest {
         var rotted = fixtureWithRottedManifest(data);
         var store = rotted.store("alpha");
         var info = uploaded(store, data);
+        var creditsBefore = rotted.refCountOf(info.ref().manifest());
 
         deleteOrFail(store, info, "an unreadable manifest");
         assertThat(store.stat(info.ref().id()).await().unwrap()).as("the object is gone from the catalog")
                   .isEqualTo(none());
+        assertThat(rotted.refCountOf(info.ref().manifest())).as("the manifest's own credit is released")
+                  .isLessThan(creditsBefore);
     }
 
     @Test
@@ -121,7 +124,13 @@ class ContentStoreDeleteUnreadableRecordTest {
                    Precondition.nameFree()).await().unwrap();
         leaveSecondName(info);
         fixture.storage.swapRef("n/alpha/" + SECOND.value(), unreadable(ContentEnvelope.NAME)).await().unwrap();
+
+        var creditsBefore = fixture.refCountOf(info.ref().manifest());
+
         deleteOrFail(store, info, "an unreadable second-name binding");
+        assertThat(fixture.refCountOf(info.ref().manifest())).as("the delete is not partial: the manifest credit is released")
+                  .isLessThan(creditsBefore);
+        assertThat(fixture.storage.resolveRef("n/alpha/" + SECOND.value())).as("the unreadable binding is removed").isEqualTo(none());
         assertThat(fixture.storage.resolveRef(entryRef(info))).as("entry gone").isEqualTo(none());
         assertThat(store.stat(info.ref().id()).await().unwrap()).as("the object is gone from the catalog")
                   .isEqualTo(none());

@@ -43,25 +43,13 @@ class TierManagementIntegrationTest {
                              id -> id);
     }
 
-    /// Store a block directly in the memory tier and register lifecycle metadata.
-    /// Bypasses StorageInstance to ensure metadata correctly reflects MEMORY tier presence.
-    private BlockId storeInMemoryDirectly(byte[] content) {
-        var id = BlockId.blockId(content)
-                        .fold(c -> { fail("blockId failed: " + c.message()); return null; },
-                              blockId -> blockId);
-        memoryTier.put(id, content).await()
-                  .onFailure(c -> fail("put failed: " + c.message()));
-        metadataStore.createLifecycle(BlockLifecycle.blockLifecycle(id, TierLevel.MEMORY));
-        return id;
-    }
-
     @Nested
     class DemotionPromotionRoundTripTests {
 
         @Test
         void demotion_then_promotion_roundTrip() {
-            // Store directly in memory tier with correct metadata tracking
-            var id = storeInMemoryDirectly(CONTENT_A);
+            // The production write path (#907): put -> memory tier + lifecycle tracking, as trackNewBlock records it
+            var id = storeBlock(CONTENT_A);
 
             assertThat(memoryTier.usedBytes()).isGreaterThan(0);
 

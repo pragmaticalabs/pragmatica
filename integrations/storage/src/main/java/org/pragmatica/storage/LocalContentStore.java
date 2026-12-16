@@ -114,26 +114,27 @@ final class LocalContentStore implements ContentStore {
 
     // --- Delete ---
     /// Releases, never deletes: the object is removed from the catalog (its entry and name give back their own credits),
-    /// then the credits the object's chunks and manifest took at write time are released. The manifest is read BEFORE
-    /// anything is removed, so an object whose manifest cannot be read fails the delete with nothing changed. The catalog
-    /// reports a removed object exactly once ([Catalog#remove]), so two deletes of one object release its blocks once.
+    /// then the credits the object's chunks and manifest took at write time are released. An object can always be removed:
+    /// the catalog removal comes first and consults no record it cannot read, and the manifest is read only afterwards, to
+    /// find the chunk credits. A manifest that cannot be read releases its own credit only; the chunks it credited stay
+    /// credited, because nothing else records which they are. The catalog reports a removed object exactly once
+    /// ([Catalog#remove]), so two deletes of one object release its blocks once.
     @Override
     public Promise<Unit> delete(ObjectId id) {
-        return catalog.stat(id)
-                      .flatMap(info -> info.fold(() -> Promise.success(unit()),
-                                                 found -> deleteObject(id,
-                                                                       found.ref().manifest())));
+        return catalog.remove(id)
+                      .flatMap(removed -> removed.fold(() -> Promise.success(unit()),
+                                                       info -> releaseObject(info.ref()
+                                                                                 .manifest())));
     }
 
-    private Promise<Unit> deleteObject(ObjectId id, BlockId manifestId) {
-        return readBlock(manifestId).flatMap(bytes -> ContentManifest.fromBytes(bytes).async(MANIFEST_PARSE_FAILED))
-                        .flatMap(manifest -> catalog.remove(id)
-                                                    .flatMap(removed -> removed.fold(() -> Promise.success(unit()),
-                                                                                     _ -> releaseObject(manifestId,
-                                                                                                        manifest))));
+    private Promise<Unit> releaseObject(BlockId manifestId) {
+        return readBlock(manifestId).flatMap(bytes -> ContentManifest.fromBytes(bytes)
+                                                                     .async(MANIFEST_PARSE_FAILED))
+                        .fold(read -> read.fold(_ -> releaseAll(List.of(manifestId)),
+                                                manifest -> releaseAll(withManifest(manifestId, manifest))));
     }
 
-    private Promise<Unit> releaseObject(BlockId manifestId, ContentManifest manifest) {
+    private static List<BlockId> withManifest(BlockId manifestId, ContentManifest manifest) {
         var ids = new ArrayList<>(manifest.chunkBlockIds()
                                           .stream()
                                           .flatMap(hex -> BlockId.fromHex(hex).fold(_ -> Stream.<BlockId> empty(),
@@ -141,8 +142,7 @@ final class LocalContentStore implements ContentStore {
                                           .toList());
 
         ids.add(manifestId);
-
-        return releaseAll(ids);
+        return ids;
     }
 
     /// The releases are independent, so they are started together: no chain deeper than the object has blocks.
