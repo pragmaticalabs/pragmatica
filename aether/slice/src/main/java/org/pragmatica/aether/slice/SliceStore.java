@@ -796,9 +796,9 @@ public interface SliceStore {
 
         /// Cleanup cannot change the outcome: it is carried through, failed or not.
         private Promise<Unit> finishUnload(Artifact artifact, LoadedSliceEntry entry, Result<Unit> outcome) {
-            cleanup(artifact, entry);
-
-            return outcome.async();
+            return Result.success(cleanup(artifact, entry))
+                         .flatMap(_ -> outcome)
+                         .async();
         }
 
         private Unit cleanup(Artifact artifact, LoadedSliceEntry entry) {
