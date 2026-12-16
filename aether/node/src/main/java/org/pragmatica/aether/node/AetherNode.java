@@ -51,7 +51,6 @@ import org.pragmatica.aether.deployment.config.DefaultConfigChangeFeed;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.config.ConfigNotificationManager;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
 import org.pragmatica.aether.deployment.wiring.SliceRuntimeAdapter;
@@ -96,7 +95,6 @@ import org.pragmatica.aether.deployment.schema.SchemaPolicy;
 import org.pragmatica.aether.resource.db.DatasourceConnectionProvider;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
 import org.pragmatica.aether.deployment.loadbalancer.LoadBalancerManager;
-import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
 import org.pragmatica.aether.dht.HighWaterOwnerEpochGate;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.endpoint.TopicSubscriptionRegistry;
@@ -1092,7 +1090,7 @@ public interface AetherNode extends ManageableNode {
     /// the sender must NEVER fall back to applying locally — that is a second writer on the key.
     TimeSpan ENTITY_FORWARD_TIMEOUT = TimeSpan.timeSpan(30).seconds();
 
-    /// Cadence for the NodeDeploymentManager activation level-heal. On a cold-start
+    /// Cadence for the node deployment FSM activation level-heal. On a cold-start
     /// `restart_all_nodes` the single CAS-latched `ClusterStateNotification.ACTIVE` edge can be
     /// dropped while the message-router delegate is being rebuilt, leaving NDM stuck in `Dormant`
     /// (never runs `Active.onEntry` → self-ready → `subsystemsReady`) so the node reports `SYNCING`
@@ -1549,21 +1547,6 @@ public interface AetherNode extends ManageableNode {
         Option.option(controllerRef.get()).onPresent(ReplicaSetController::reconcile);
     }
 
-    /// Periodic activation level-heal tick (see [#NDM_ACTIVATION_RECONCILE_INTERVAL]). Gated on a
-    /// LIVE consensus-active sample (`clusterNode::isActive`, the SAME accessor the readiness pong
-    /// and leader election use) so it only acts when this node IS in quorum: a dropped ACTIVE edge
-    /// then surfaces as NDM still Dormant, and `reconcileActivation()` re-dispatches the missing
-    /// `QuorumEstablished`. No-op when consensus is not active (correctly Dormant) or once NDM has
-    /// activated.
-    @Contract
-    static void reconcileNodeActivation(BooleanSupplier consensusActive, NodeDeploymentManager nodeDeploymentManager) {
-        if (!consensusActive.getAsBoolean()) {
-            return;
-        }
-
-        nodeDeploymentManager.reconcileActivation();
-    }
-
     /// #1555: a partition whose owner promotion waits for an operator (a divergent peer, or members unreachable
     /// past the alarm window). The gate raises each distinct block once.
     ///
@@ -1725,8 +1708,7 @@ public interface AetherNode extends ManageableNode {
                           RabiaNode<KVCommand<AetherKey>> clusterNode,
                           Fn1<Result<NodeId>, TaskGroup> taskGroupOwnerResolver,
                           SwitchableClusterNode<KVCommand<AetherKey>> switchableCluster,
-                          NodeDeploymentManager nodeDeploymentManager,
-                          ClusterDeploymentManager clusterDeploymentManager,
+                          SchemaOrchestratorService schemaOrchestrator,
                           EndpointRegistry endpointRegistry,
                           HttpRouteRegistry httpRouteRegistry,
                           ClusterSyncCollector metricsCollector,
@@ -2516,11 +2498,6 @@ public interface AetherNode extends ManageableNode {
             }
 
             @Override
-            public SchemaOrchestratorService schemaOrchestrator() {
-                return clusterDeploymentManager.schemaOrchestrator();
-            }
-
-            @Override
             public int managementPort() {
                 return config.managementPort();
             }
@@ -2628,7 +2605,6 @@ public interface AetherNode extends ManageableNode {
         var deploymentMetricsScheduler = DeploymentMetricsScheduler.deploymentMetricsScheduler(config.self(),
                                                                                                clusterNode.network(),
                                                                                                deploymentMetricsCollector);
-        var initialTopology = config.topology().coreNodes().stream().map(NodeInfo::id).toList();
         var schemaPolicy = SchemaPolicy.schemaPolicy();
         var schemaManager = AetherSchemaManager.aetherSchemaManager(schemaPolicy);
         var repository = compositeRepository(repositories);
@@ -2646,12 +2622,12 @@ public interface AetherNode extends ManageableNode {
                                                                                                            clusterNode,
                                                                                                            membershipFsmRef));
         var deploymentMap = DeploymentMap.deploymentMap();
-        // #114 W2c + Wave 2 / W3+W6: CDM membership source is the per-node MembershipFsm's
+        // #114 W2c + Wave 2 / W3+W6: the core-counted membership source is the per-node MembershipFsm's
         // CORE-SCOPED counting projection (lazy deref — the FSM holder is populated before the
-        // CDM reconcile loop first runs). Core-scoping at THIS seam makes role assignment count
+        // deployment reconcile loop first runs). Core-scoping at THIS seam makes role assignment count
         // cores only (W3 — a would-be core below coreMax is never mis-assigned WORKER because
         // workers inflated the count) and keeps workers out of activeNodes()/allocatableNodes()/
-        // AllocationPool.coreNodes, so CORE_ONLY placement can never land on a worker (W6).
+        // the allocation pool's core nodes, so CORE_ONLY placement can never land on a worker (W6).
         // Wave 9 item 5 (M4 sentinel): before the FSM holder is populated (boot window), the
         // supplier yields the identity-distinguished `MEMBERSHIP_NOT_WIRED` sentinel (NOT an
         // empty set) so a stale-entry cleanup that races the wiring no-ops instead of
@@ -2687,36 +2663,6 @@ public interface AetherNode extends ManageableNode {
                                                                                           nodeReplacements,
                                                                                           readyCoreCandidates(stableCdmReadyNodesSupplier.get(),
                                                                                                               membershipFsmRef::get));
-        // #241 (worker-membership-spec §4.1 / D2): the CDM resolves a joining worker's membership
-        // source at role-assignment time to mint/reuse its per-source community. Reads the last-wins
-        // MemberDescriptor.source from the membership FSM (retained even across DEAD/rejoin), through
-        // the same shared membershipFsmRef the other CDM suppliers deref. Absent → none() → "default".
-        Function<NodeId, Option<String>> cdmMemberSourceSupplier = nodeId -> Option.option(membershipFsmRef.get())
-                                                                                   .flatMap(fsm -> fsm.memberDescriptor(nodeId))
-                                                                                   .map(MemberDescriptor::source);
-        // #2937: local membership's DEAD set, through the same shared membershipFsmRef; empty until the FSM is installed.
-        Supplier<Map<NodeId, MemberDescriptor>> cdmDeadMembersSupplier = () -> Option.option(membershipFsmRef.get())
-                                                                                     .map(MembershipFsm::deadMembers)
-                                                                                     .or(Map.of());
-        var clusterDeploymentManager = ClusterDeploymentManager.clusterDeploymentManager(config.self(),
-                                                                                         clusterNode,
-                                                                                         kvStore,
-                                                                                         delegateRouter,
-                                                                                         initialTopology,
-                                                                                         clusterNode.topologyManager(),
-                                                                                         config.atomicity(),
-                                                                                         config.topology().coreMax(),
-                                                                                         config.timeouts()
-                                                                                               .deployment()
-                                                                                               .reconciliationInterval(),
-                                                                                         schemaOrchestrator,
-                                                                                         cdmCoreCountedMembersSupplier,
-                                                                                         stableCdmReadyNodesSupplier,
-                                                                                         stableCdmDrainingNodesSupplier,
-                                                                                         cdmMemberSourceSupplier,
-                                                                                         config.deploymentDefaults()
-                                                                                               .communitySizing(),
-                                                                                         cdmDeadMembersSupplier);
         var loadBalancerManager = config.environment()
                                         .flatMap(EnvironmentIntegration::loadBalancer)
                                         .map(provider -> LoadBalancerManager.loadBalancerManager(config.self(),
@@ -2828,8 +2774,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                              kvStore,
                                                                                                              dp,
                                                                                                              config.self()));
-        // #774: the config change feed is registered BEFORE the FSM listener (`nodeDeploymentManager::onConfigChanged`,
-        // registered with the KV routes), so a Watched subscription is triggered ahead of the legacy push path.
+        // #774: the config change feed is registered BEFORE the node deployment FSM's config-change listener
+        // (registered with the KV routes), so a Watched subscription is triggered ahead of the FSM push path.
         dynamicConfigManager.onPresent(dcm -> dcm.onApplied(CONFIG_CHANGE_FEED_LISTENER, configChangeFeed::publish));
         var minuteAggregator = MinuteAggregator.minuteAggregator();
         var gcMetricsCollector = GCMetricsCollector.gcMetricsCollector();
@@ -2846,7 +2792,6 @@ public interface AetherNode extends ManageableNode {
         var eventAggregatorOut = ClusterEventsAssembly.eventAggregator(new ClusterEventsAssembly.EventAggregatorInputs(config,
                                                                                                                        kvStore,
                                                                                                                        hlcClock,
-                                                                                                                       clusterDeploymentManager,
                                                                                                                        isLeaderSupplier,
                                                                                                                        clusterTopologyManager,
                                                                                                                        periodicTasks::defer));
@@ -3012,30 +2957,6 @@ public interface AetherNode extends ManageableNode {
         var scheduledTaskManager = sliceInvokerOut.scheduledTaskManager();
         // D1-react (KVStore dispatcher design §3.5.1 rows 25/28): registry-driven timer arms run on the scheduler's react executor.
         scheduledTaskManager.installReactExecutor(reactors.executor("ScheduledTaskRegistry"));
-        var selfAddress = findSelfAddress(config);
-        // The two registrars are no-ops: a FSM2 node has no legacy replay-end sweep or node stop to register (the legacy NDM itself goes with the next slice).
-        var nodeDeploymentManager = NodeDeploymentManager.nodeDeploymentManagerFromSnapshot(config.self(),
-                                                                                            selfAddress,
-                                                                                            delegateRouter,
-                                                                                            sliceStore,
-                                                                                            switchableCluster,
-                                                                                            kvStore,
-                                                                                            invocationHandler,
-                                                                                            config.sliceAction(),
-                                                                                            nodeCodec,
-                                                                                            Option.some(httpRoutePublisher),
-                                                                                            Option.some(sliceInvoker),
-                                                                                            config.timeouts()
-                                                                                                  .deployment()
-                                                                                                  .activationChain(),
-                                                                                            config.timeouts()
-                                                                                                  .deployment()
-                                                                                                  .transitionRetryDelay(),
-                                                                                            currentGenerationEpochSupplier,
-                                                                                            _ -> {},
-                                                                                            _ -> {});
-        // #1935: a declared stream consumer that cannot be registered reaches THIS node's event log.
-        nodeDeploymentManager.setOperatorWarningSink(operatorWarningSink);
         configChangeFeed.setOperatorWarningSink(operatorWarningSink);
         // B4, B10, B11 (design 8.3): B10 and B11 reach a FSM2 core's cluster FSM as `WorkerJoin` (#2762); B4 is a FSM2 worker's entry edge (F3). B12 is bound to the cluster FSM2 below.
         var passiveClientActivation = deploymentWiring.passiveClientSwitch();
@@ -3105,8 +3026,6 @@ public interface AetherNode extends ManageableNode {
         // #2688: watches the LeaderChange deliveries the toggles receive, for stop() to wait on.
         var leaderDeactivation = LeaderDeactivation.leaderDeactivation();
         var aetherEntries = collectRouteEntries(kvStore,
-                                                nodeDeploymentManager,
-                                                clusterDeploymentManager,
                                                 deploymentWiring,
                                                 endpointRegistry,
                                                 topicSubscriptionRegistry,
@@ -3415,13 +3334,10 @@ public interface AetherNode extends ManageableNode {
         var quorumLossChain = quorumLossDrain.quorumLossChain();
         var coreAbsenceDetector = quorumLossDrain.coreAbsenceDetector();
         var communityLiveness = WorkerHierarchyAssembly.communityReachability(new WorkerHierarchyAssembly.CommunityReachabilityInputs(config,
-                                                                                                                                      clusterDeploymentManager,
                                                                                                                                       metricsCollector,
                                                                                                                                       communityDirectory,
                                                                                                                                       allEntries,
-                                                                                                                                      membershipFsm,
-                                                                                                                                      communityHealth,
-                                                                                                                                      communityHealthRuntime));
+                                                                                                                                      communityHealth));
         var membershipEdgesOut = MembershipAssembly.membershipEdges(new MembershipAssembly.MembershipEdgesInputs(config,
                                                                                                                  delegateRouter,
                                                                                                                  kvStore,
@@ -3724,8 +3640,7 @@ public interface AetherNode extends ManageableNode {
                                   clusterNode,
                                   taskGroupOwnerResolver,
                                   switchableCluster,
-                                  nodeDeploymentManager,
-                                  clusterDeploymentManager,
+                                  schemaOrchestrator,
                                   endpointRegistry,
                                   httpRouteRegistry,
                                   metricsCollector,
@@ -3808,7 +3723,6 @@ public interface AetherNode extends ManageableNode {
                                   reactors,
                                   leaderDeactivation);
 
-        nodeDeploymentManager.setShutdownCallback(node::stop);
         StreamAssembly.retentionWatch(new StreamAssembly.RetentionWatchInputs(kvStore,
                                                                               alertManager,
                                                                               streamSegmentIndex,
@@ -3940,8 +3854,7 @@ public interface AetherNode extends ManageableNode {
                                                                             clusterNode,
                                                                             taskGroupOwnerResolver,
                                                                             switchableCluster,
-                                                                            nodeDeploymentManager,
-                                                                            clusterDeploymentManager,
+                                                                            schemaOrchestrator,
                                                                             endpointRegistry,
                                                                             httpRouteRegistry,
                                                                             metricsCollector,
@@ -4990,8 +4903,6 @@ public interface AetherNode extends ManageableNode {
     }
 
     private static List<MessageRouter.Entry<?>> collectRouteEntries(KVStore<AetherKey, AetherValue> kvStore,
-                                                                    NodeDeploymentManager nodeDeploymentManager,
-                                                                    ClusterDeploymentManager clusterDeploymentManager,
                                                                     DeploymentWiring deploymentWiring,
                                                                     EndpointRegistry endpointRegistry,
                                                                     TopicSubscriptionRegistry topicSubscriptionRegistry,
