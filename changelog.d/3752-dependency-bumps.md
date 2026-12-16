@@ -14,4 +14,4 @@
 - **Jackson 3.2 reads an absent primitive creator property as zero**, where 3.1 refused it like an explicit `null`; a request body
   that left out a primitive field (`expectedVersion` on scale and upgrade) would have decoded as `0`. The JSON mapper builder now adds
   `StrictPrimitivesModule` to every mapper it builds, so an absent `long`, `int` or `boolean` is refused again (wrapper types are
-  untouched). [verified: `StrictPrimitivesTest`, `ClusterConfigRoutesScaleFenceTest`, `ClusterConfigRoutesUpgradeFenceTest`]
+  untouched). [verified: `StrictPrimitivesTest`, `ApplyConfigRequestDecodeTest`, `ClusterConfigRoutesScaleFenceTest`, `ClusterConfigRoutesUpgradeFenceTest`]
