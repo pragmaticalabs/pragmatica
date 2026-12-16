@@ -1450,7 +1450,7 @@ public final class EmberCluster {
         inFlightStops.put(token, new InFlightStop(nodeId, tracked));
 
         return stopped(node).onResult(tracked::resolve)
-                            .onResult(_ -> inFlightStops.remove(token));
+                      .onResult(_ -> inFlightStops.remove(token));
     }
 
     private static Promise<Unit> bounded(Promise<Unit> stop, TimeSpan bound) {
@@ -1761,8 +1761,12 @@ public final class EmberCluster {
     /// until it resolves. A forced kill used to get one second, which a real node's stop (its HTTP listener close alone may take two) never
     /// met; with the expiry swallowed that was invisible, and a bound a stop cannot meet only turns every kill into a failure.
     private Promise<Unit> stoppedWithinBound(String nodeIdStr, Promise<Unit> stop) {
-        return bounded(stop, NODE_TIMEOUT).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr, NODE_TIMEOUT, cause))
-                                          .onFailure(cause -> log.warn("Kill of node {} failed: {}", nodeIdStr, cause.message()));
+        return bounded(stop, NODE_TIMEOUT).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr,
+                                                                                           NODE_TIMEOUT,
+                                                                                           cause))
+                      .onFailure(cause -> log.warn("Kill of node {} failed: {}",
+                                                   nodeIdStr,
+                                                   cause.message()));
     }
 
     /// The node's own stop promise (unbounded), or none when another path already removed the node.
