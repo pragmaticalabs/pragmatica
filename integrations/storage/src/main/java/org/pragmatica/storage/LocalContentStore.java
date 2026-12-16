@@ -133,15 +133,20 @@ final class LocalContentStore implements ContentStore {
     }
 
     private static List<BlockId> withManifest(BlockId manifestId, ContentManifest manifest) {
-        var ids = new ArrayList<>(manifest.chunkBlockIds()
-                                          .stream()
-                                          .flatMap(hex -> BlockId.fromHex(hex).fold(_ -> Stream.<BlockId> empty(),
-                                                                                    Stream::of))
-                                          .toList());
+        var ids = new ArrayList<>(chunkIds(manifest).fold(_ -> List.<BlockId> of(), chunks -> chunks));
 
         ids.add(manifestId);
 
         return ids;
+    }
+
+    /// The block ids of a manifest's chunks. A chunk id that is not a block id is skipped: its credit stays held.
+    static Result<List<BlockId>> chunkIds(ContentManifest manifest) {
+        return Result.success(manifest.chunkBlockIds()
+                                      .stream()
+                                      .flatMap(hex -> BlockId.fromHex(hex).fold(_ -> Stream.<BlockId> empty(),
+                                                                                Stream::of))
+                                      .toList());
     }
 
     /// The releases are independent, so they are started together: no chain deeper than the object has blocks.
