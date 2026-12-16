@@ -905,8 +905,8 @@ public final class ConfigLoader {
         return SharedTierConfig.sharedTierConfig(doc, name).map(shared -> Map.entry(name, shared));
     }
 
-    /// Instances with a `[storage.<name>.shared]` section or anything nested under it (a sub-table, or a dotted key,
-    /// which the TOML parser stores as one), so a sub-table alone still reaches the shared-tier refusals.
+    /// Instances with a `[storage.<name>.shared]` section. A sub-table under it, or a dotted key (which the TOML parser
+    /// stores as one), is refused by the node layer before this runs.
     private static List<String> sharedSectionInstances(TomlDocument doc) {
         return doc.sectionNames()
                   .stream()
@@ -919,7 +919,7 @@ public final class ConfigLoader {
     }
 
     private static boolean isUnderSharedSection(String[] parts) {
-        return parts.length >= 3
+        return parts.length == 3
                && "storage".equals(parts[0])
                && "shared".equals(parts[2]);
     }
