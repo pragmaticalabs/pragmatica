@@ -222,6 +222,12 @@ public class CstLinter {
         // JBCT-TREE-02
         // Anchors (JBCT-ANC-*, #2528)
         // A use-case shape carries @UseCase or @Slice
+                                  new CstAnchorCountRule(),
+        // JBCT-ANC-01
+        // An anchor sits alone in its package
+                                  new CstAnchorRolePackageRule(),
+        // JBCT-ANC-02
+        // io and shared sit beside or above a use case, hold no anchor
                                   new CstAnchorNetRule(),
         // JBCT-ANC-05
         // Static imports (JBCT-STATIC-*)

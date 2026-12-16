@@ -1,0 +1,3 @@
+### Added (2026-12-16 — #2528: jbct-lint: package class table and run rules `JBCT-ANC-01`, `JBCT-ANC-02`)
+- **Package class table** (`PackageClasses`): every package of a source root gets one class (third party, io, shared, refused, use-case node, grouping, step package, loose) from its anchors and the package tree; the anchor structure rules read it.
+- **`JBCT-ANC-01` (one anchor per package)** and **`JBCT-ANC-02` (`shared` not below a use case, no anchor in `io`/`shared`)** (#2528), WARNING, business mode only, run rules judged per source root. Silent in a root without a package tree, in a test root and in a partial run; their coverage lines print `judged 0 of N` there. An enclosing-type `@SuppressWarnings` on the anchored type silences the finding on that anchor.

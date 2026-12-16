@@ -136,6 +136,12 @@ public record LintConfig(Map<String, DiagnosticSeverity> ruleSeverities,
                                                                                 DiagnosticSeverity.WARNING),
     // A main file is declared under [project] basePackage
     // Anchors (#2528): WARNING by design.
+                                                                      Map.entry("JBCT-ANC-01",
+                                                                                DiagnosticSeverity.WARNING),
+    // One anchor per package
+                                                                      Map.entry("JBCT-ANC-02",
+                                                                                DiagnosticSeverity.WARNING),
+    // io and shared beside or above a use case, no anchor in them
                                                                       Map.entry("JBCT-ANC-05",
                                                                                 DiagnosticSeverity.WARNING),
     // A use-case shape carries @UseCase or @Slice

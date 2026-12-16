@@ -98,6 +98,10 @@ public sealed interface RuleCategoryMapping permits RuleCategoryMapping.unused {
     // no sideways import inside the package tree
                                                        Map.entry("JBCT-TREE-02", ScoreCategory.PATTERN_PURITY),
     // main file declared under [project] basePackage
+                                                       Map.entry("JBCT-ANC-01", ScoreCategory.PATTERN_PURITY),
+    // one anchor per package
+                                                       Map.entry("JBCT-ANC-02", ScoreCategory.PATTERN_PURITY),
+    // io and shared beside or above a use case, no anchor in them
                                                        Map.entry("JBCT-ANC-05", ScoreCategory.PATTERN_PURITY),
     // use-case shape carries @UseCase or @Slice
                                                        Map.entry("JBCT-MUT-01", ScoreCategory.PATTERN_PURITY),

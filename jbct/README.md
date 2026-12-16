@@ -195,6 +195,11 @@ A type is an **anchor** when it carries `@UseCase` (`org.pragmatica.lang`) or `@
 or its fully qualified name; a `@Slice` of another library, or a simple name with no import, is not one. A type with both
 annotations is one anchor.
 
+- `JBCT-ANC-01` (WARNING): a package holds one anchor. Every anchor of a package with two or more is flagged, at its line.
+- `JBCT-ANC-02` (WARNING): `shared` sits beside or above a use case, never below one (the topmost `shared` package below a
+  use case is flagged), and no anchor sits in an `io` or `shared` package (flagged at its line). `io` below a use case is
+  clean. ANC-01 and ANC-02 judge a main root with a package tree that the run linted whole: a partial run is silent and
+  its coverage line says `judged 0`.
 - `JBCT-ANC-05` (WARNING): an interface with the use-case shape (an `execute` entry with nested `Request`/`Response`
   records or a static factory returning its own type) that carries no anchor. Judged only in a main root with a
   package tree, inside it.
