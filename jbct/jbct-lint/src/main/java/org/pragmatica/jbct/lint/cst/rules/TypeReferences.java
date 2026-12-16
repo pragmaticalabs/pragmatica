@@ -47,8 +47,9 @@ public sealed interface TypeReferences permits TypeReferences.unused {
                                                                        packageName,
                                                                        imports,
                                                                        declared));
-        var qualifiers = findAll(root, RuleKind.POSTFIX).stream()
-                                .flatMap(postfix -> callHead(postfix).stream())
+        var qualifiers = Stream.concat(findAll(root, RuleKind.POSTFIX).stream(),
+                                       findAll(root, RuleKind.STMT_EXPR).stream())
+                                .flatMap(call -> callHead(call).stream())
                                 .flatMap(head -> qualifierReferences(head, packageName, imports, declared));
 
         return Stream.concat(typeNodes, qualifiers)
@@ -56,9 +57,10 @@ public sealed interface TypeReferences permits TypeReferences.unused {
                      .toList();
     }
 
-    /// The head of a postfix that is a call: a first child directly followed by an argument list.
-    private static Option<Cursor> callHead(Cursor postfix) {
-        var kids = children(postfix);
+    /// The head of a call expression (a postfix, or an expression statement, whose call is a statement of its own): a
+    /// first child directly followed by an argument list.
+    private static Option<Cursor> callHead(Cursor call) {
+        var kids = children(call);
 
         return kids.size() < 2 || !text(kids.get(1)).trim()
                                        .startsWith("(")
