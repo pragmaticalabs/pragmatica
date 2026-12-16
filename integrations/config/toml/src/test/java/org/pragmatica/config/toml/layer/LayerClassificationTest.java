@@ -125,7 +125,7 @@ class LayerClassificationTest {
             quorum = "free"
             """);
 
-        assertThat(ok(doc.section(CONSENSUS.handle()).get(QUORUM)).isPresent()).isTrue();
+        assertThat(ok(ok(doc.section(CONSENSUS.handle())).get(QUORUM)).isPresent()).isTrue();
         assertThat(ok(doc.freeMap(CREDENTIALS))).containsOnlyKeys("quorum");
         assertThat(failure(doc.freeMap(CONSENSUS.handle()))).contains("consensus");
         assertThat(failure(doc.section(CREDENTIALS))).contains("cloud.credentials");
@@ -220,7 +220,7 @@ class LayerClassificationTest {
             """);
 
         assertThat(doc.resourceBoundSections()).containsExactly("click-events", "database.pool_config", "zeta-pool");
-        assertThat(ok(doc.section(CONSENSUS.handle()).get(QUORUM)).isPresent()).isTrue();
+        assertThat(ok(ok(doc.section(CONSENSUS.handle())).get(QUORUM)).isPresent()).isTrue();
     }
 
     @Test
