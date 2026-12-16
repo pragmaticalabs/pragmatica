@@ -135,6 +135,49 @@ class AppHttpServerProblemJsonTest {
         assertThat(answer.problem().detail().or("")).as("no text beyond HttpError.clientMessage").isEqualTo(HttpError.clientMessage(failure));
     }
 
+    sealed interface OrderError extends Cause, HttpStatusAware {
+        record NotFound(String message) implements OrderError {
+            @Override
+            public HttpStatus httpStatus() {
+                return HttpStatus.NOT_FOUND;
+            }
+        }
+    }
+
+    /// #2791 part 2, RED at base: a typed cause out of a slice route answers a derived URN `type` on the AppHttpServer path.
+    @Test
+    void typedCauseFailure_answersTheDerivedUrnType() throws Exception {
+        var answer = answer(failing(new OrderError.NotFound("order 7")), "/local/thing");
+
+        assertThat(answer.http().statusCode()).isEqualTo(404);
+        assertThat(answer.problem().type()).isEqualTo("urn:pragmatica:problem:order-error.not-found");
+    }
+
+    /// Green guard, ruling condition (3): an unexpected exception is an untyped cause and stays about:blank.
+    @Test
+    void unexpectedException_staysAboutBlankType() throws Exception {
+        var answer = answer(failing(Causes.fromThrowable(new IllegalStateException(SECRET))), "/local/thing");
+
+        assertThat(answer.problem().type()).isEqualTo("about:blank");
+    }
+
+    /// #2791 part 2, RED at base: the AppHttpServer's OWN refusal (sendProblem, a SecurityError cause that the server
+    /// itself answers before any slice runs) carries the derived URN: the cause is available at the site (:1829) and today
+    /// is reduced to a status and text.
+    @Test
+    void authRefusal_answersTheDerivedUrnType() throws Exception {
+        var server = server(AppHttpConfig.appHttpConfig(0, Set.of("some-valid-key")), okRoute(), SecurityPolicy.apiKeyRequired());
+
+        try {
+            var answer = new Answer(send(server, "/local/thing", "GET", ""));
+
+            assertThat(answer.http().statusCode()).isEqualTo(401);
+            assertThat(answer.problem().type()).isEqualTo("urn:pragmatica:problem:security-error.missing-credentials");
+        } finally {
+            server.stop().await();
+        }
+    }
+
     /// The AppHttpServer row: a refusal before any slice runs. Already `application/problem+json` at the base; kept as the
     /// guard that the encoder change did not move it.
     @Test

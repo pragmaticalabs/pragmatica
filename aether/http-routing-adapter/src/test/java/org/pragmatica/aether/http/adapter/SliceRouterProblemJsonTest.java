@@ -18,6 +18,7 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.ProblemDetail;
 import org.pragmatica.http.ProblemDetailJson;
+import org.pragmatica.http.routing.ParameterError;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteMountMode;
 import org.pragmatica.http.routing.RouteSource;
@@ -90,6 +91,43 @@ class SliceRouterProblemJsonTest {
     @Test
     void causeFailureWithHttpStatusAware_isItsDeclaredStatusProblemJson() {
         assertProblem(send(failing(new Conflicting("order already exists")), "/thing"), 409, "/thing");
+    }
+
+    sealed interface OrderError extends Cause, HttpStatusAware {
+        record NotFound(String message) implements OrderError {
+            @Override
+            public HttpStatus httpStatus() {
+                return HttpStatus.NOT_FOUND;
+            }
+        }
+    }
+
+    /// #2791 part 2, RED at base: a typed cause (a sealed `*Error` hierarchy implementing [HttpStatusAware]) answers a
+    /// derived URN `type`, and the answer to ANY cause is built by the one derivation, not a hand-written type.
+    @Test
+    void typedCauseFailure_answersTheDerivedUrnType() {
+        var response = send(failing(new OrderError.NotFound("order 7")), "/thing");
+
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(problem(response).type()).isEqualTo("urn:pragmatica:problem:order-error.not-found");
+    }
+
+    /// #2791 part 2, RED at base: the derivation is not limited to [HttpStatusAware] causes: a [ParameterError] is
+    /// answered 400 by the router's own boundary mapping and is a sealed typed cause all the same.
+    @Test
+    void parameterErrorFailure_answersTheDerivedUrnType() {
+        var response = send(failing(new ParameterError.MissingParameter("id")), "/thing");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(problem(response).type()).isEqualTo("urn:pragmatica:problem:parameter-error.missing-parameter");
+    }
+
+    /// Green guard, ruling condition (3): an unexpected exception is an untyped cause and stays about:blank.
+    @Test
+    void unexpectedException_staysAboutBlankType() {
+        var response = send(failing(Causes.fromThrowable(new IllegalStateException(SECRET))), "/thing");
+
+        assertThat(problem(response).type()).isEqualTo("about:blank");
     }
 
     /// #3723 flips the pin of the old text (the stack trace): a caught throwable answers the fixed text and nothing of the trace.
