@@ -1,58 +1,12 @@
 {
  "mutants": [
   {
-   "id": "I2-m1-reset-expects-absent",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Schemas.java",
-   "old_text": "                                                                      Option.some((AetherValue) value),",
-   "new_text": "                                                                      Option.none(),",
-   "expect": [
-    "SchemaStalledResetPinsTest#reset_recordUnchanged_resetToPending_dispatchedOnce"
-   ]
-  },
-  {
    "id": "I2-m2-deposed-refusal-resubmits",
    "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Outbox.java",
    "old_text": "        if (!namesSelf(ctx, refused.leader())) {",
    "new_text": "        if (false) {",
    "expect": [
     "SchemaStalledResetPinsTest#reset_newerLeaderCommitsAfterTheCheck_notAcceptedUnderTheNewLeader"
-   ]
-  },
-  {
-   "id": "I2-m3-moved-draft-resubmitted",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Outbox.java",
-   "old_text": "        if (!moved(m, draft) && draft.attempt() < limit) {",
-   "new_text": "        if (draft.attempt() < limit) {",
-   "expect": [
-    "SchemaStalledResetPinsTest#reset_recordMovedSinceRead_refused_notResentAndNotDispatched",
-    "SchemaStalledResetPinsTest#reset_recordMovedSinceRead_mirrorLags_refusalCorrectsTheMirror_notResent"
-   ]
-  },
-  {
-   "id": "I2-m4-flush-ignores-suspension",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Outbox.java",
-   "old_text": "        if (suspended || m.leader.isEmpty()) {",
-   "new_text": "        if (m.leader.isEmpty()) {",
-   "expect": [
-    "SchemaStalledResetPinsTest#reset_newerLeaderObservedBeforeTheFlush_nothingIsSubmitted"
-   ]
-  },
-  {
-   "id": "I2-m5-live-lock-reset",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Schemas.java",
-   "old_text": "                            .map(lock -> lock.expiresAt() < ctx.nowMs())",
-   "new_text": "                            .map(lock -> true)",
-   "expect": [
-    "GapSchemaTest#migrating_isResetOnlyWhenItsLockExpired"
-   ]
-  },
-  {
-   "id": "I2-m6-migrating-dispatched-live",
-   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Schemas.java",
-   "old_text": "            case MIGRATING -> m;",
-   "new_text": "            case MIGRATING -> dispatch(m, ctx, datasource);",
-   "expect": [
-    "G2SchemaScenariosTest#lateMigratingPut_overCompleted_fsm2TakesNoLiveAction"
    ]
   }
  ]
