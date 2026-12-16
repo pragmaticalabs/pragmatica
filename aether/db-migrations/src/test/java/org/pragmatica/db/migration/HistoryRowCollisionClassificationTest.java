@@ -13,6 +13,7 @@ import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.PoolConfig;
 import org.pragmatica.aether.resource.db.RowMapper;
 import org.pragmatica.aether.resource.db.SqlConnector;
+import org.pragmatica.db.migration.ParsedMigration.MigrationType;
 import org.pragmatica.db.migration.SchemaHistoryRepository.AppliedMigration;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
