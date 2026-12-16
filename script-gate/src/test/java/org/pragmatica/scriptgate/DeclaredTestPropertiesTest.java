@@ -25,9 +25,9 @@ import static org.assertj.core.api.Assertions.fail;
 /// #3759 staleness guard - every system property a JVM under surefire/failsafe can read is declared in a pom's
 /// `systemPropertyVariables` (or an `argLine`), or is listed below with the reason it is not.
 ///
-/// Why it matters: the build cache keys a test run on what the pom references, so a `-D` read only by Java code is invisible to the
-/// key and a cached green can stand for a run whose property would have turned it red. The declaration is the fix; this test is
-/// what keeps the fix from decaying. [TestPropertyScan] enumerates the reads from the sources on every run (no hand list of reads),
+/// What the declaration buys: every property a test JVM reads is part of the effective surefire/failsafe configuration, visible and
+/// checked in one place (a build-cache extension, if one is enabled, keys on that configuration; none is configured in the repo
+/// today). The unset ones stay absent in the fork (UnsetPropertyPruner). This test is what keeps the declaration from decaying. [TestPropertyScan] enumerates the reads from the sources on every run (no hand list of reads),
 /// over `src/test` AND `src/main`: a read in `src/main` runs inside a test JVM whenever a test exercises that code.
 ///
 /// A new `System.getProperty("x.y")` anywhere, with no declaration and no entry here, turns [#testReads_areDeclaredOrExempt] or
@@ -40,8 +40,7 @@ import static org.assertj.core.api.Assertions.fail;
 /// The limit this guard states instead of hiding: a system property table SCAN (`SystemPropertyConfigSource`, `ConfigurationProvider.
 /// withSystemProperties("aether.")`) reads names nobody can list, and a prefix has no pom form, so it cannot be keyed. What bounds it
 /// is the CLOSED set of prefixes ([#PREFIXES]) and of whole-table readers ([#BULK_READERS]): a new prefix or reader is red until it is
-/// classified. An ad-hoc `-Daether.<config key>=` typed on a developer command line therefore stays outside the key; that is
-/// acceptable only because the cache is an iteration aid, never gate evidence.
+/// classified. An ad-hoc `-Daether.<config key>=` typed on a developer command line therefore stays outside the declared set.
 class DeclaredTestPropertiesTest {
     /// Read in some JVM, never declared, with the reason it need not be. Each entry must still be read (a stale one is red).
     private static final Map<String, String> EXEMPT = exemptions();
@@ -318,7 +317,7 @@ class DeclaredTestPropertiesTest {
         exempt.put("basedir", surefire);
         exempt.put("surefire.test.class.path", surefire);
         exempt.put("maven.repo.local",
-                   "an environment path of the tree: declaring it puts the host path into every cache key and the cache never hits; tests save and restore it around their own value");
+                   "an environment path of the tree: declaring it puts the host path into the effective configuration of every tree (a keyed cache would never hit); tests save and restore it around their own value");
         exempt.put("unsetknobs.scratch.unset", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.given", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.empty", "scratch name UnsetKnobsTest writes and removes itself");

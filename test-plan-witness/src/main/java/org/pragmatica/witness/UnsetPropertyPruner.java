@@ -9,11 +9,11 @@ import org.junit.platform.launcher.TestPlan;
 /// Makes a declared-but-unset test property read as absent (#3759).
 ///
 /// The root pom declares every system property a test reads in the surefire and failsafe `systemPropertyVariables`, as
-/// `<name>${name}</name>`, so the build cache keys on the `-D` value. Surefire has no "absent" for such an entry: an
+/// `<name>${name}</name>`, so the `-D` value is part of the effective test configuration. Surefire has no "absent" for such an entry: an
 /// unset `${name}` would reach the fork as an empty string, and `System.getProperty(name)` would stop being `null`
 /// (probe on surefire 3.5.4: `""`, not `null`). The pom therefore defaults each knob to the sentinel it publishes in
 /// [#SENTINEL_PROPERTY], and this listener removes every property still holding the sentinel when the plan starts,
-/// before a test class initialises. A knob given a `-D` value is not the sentinel and is left alone.
+/// before a test class initialises. A knob given a `-D` value is not the sentinel and is left alone, including `-Dname=` (the empty string is a value the user chose, not the sentinel, and stays `""`).
 ///
 /// Without [#SENTINEL_PROPERTY] (an IDE run, a plain launcher, a module outside the root pom) it does nothing.
 public final class UnsetPropertyPruner implements TestExecutionListener {

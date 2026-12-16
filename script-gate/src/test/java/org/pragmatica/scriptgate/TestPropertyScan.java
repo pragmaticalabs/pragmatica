@@ -381,11 +381,12 @@ sealed interface TestPropertyScan {
         }
 
         if (source.startsWith("\"\"\"", i)) {
-            var end = source.indexOf("\"\"\"", i + 3);
+            var end = textBlockEnd(source, i + 3);
 
             out.append("\"\"\"");
+            blank(source, i + 3, end < 0 ? source.length() : end, out);
 
-            return blank(source, i + 3, end < 0 ? source.length() : end, out);
+            return end < 0 ? source.length() : closeTextBlock(end, out);
         }
 
         if (source.charAt(i) == '"' || source.charAt(i) == '\'') {
@@ -395,6 +396,26 @@ sealed interface TestPropertyScan {
         out.append(source.charAt(i));
 
         return i + 1;
+    }
+
+    /// The index of the delimiter closing the text block whose body starts at `from`, or -1; a backslash escapes the next character.
+    private static int textBlockEnd(String source, int from) {
+        for (var i = from; i < source.length(); i++) {
+            if (source.charAt(i) == '\\') {
+                i++;
+            } else if (source.startsWith("\"\"\"", i)) {
+                return i;
+            }
+        }
+
+        return - 1;
+    }
+
+    /// Copies the closing delimiter at `end`, so it is not mistaken for the opening of another block; returns the index after it.
+    private static int closeTextBlock(int end, StringBuilder out) {
+        out.append("\"\"\"");
+
+        return end + 3;
     }
 
     private static int blank(String source, int from, int to, StringBuilder out) {
