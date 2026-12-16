@@ -9,6 +9,7 @@ import java.util.stream.IntStream;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.storage.PrefetchConfig.prefetchConfig;
 import static org.pragmatica.storage.PrefetchHint.prefetchHint;
 import static org.pragmatica.storage.PrefetchManager.prefetchManager;
@@ -28,9 +30,10 @@ class PrefetchWarmTest {
     /// Deliberately not the default (4): the tests must be reading the configured cap, not a constant.
     private static final int CAP = 3;
     private static final int HINT_COUNT = CAP + 2;
-    /// Ceiling on the slot bound, not its value: whoever acquires a slot guarantees its release, so a warm that never resolves
-    /// must give the slot back inside this window. [unverified: the bound lane B picks; 60 s is a marked guess, lower it to the real bound]
-    private static final long SLOT_BOUND_CEILING_MS = 60_000L;
+    /// The slot bound the tests give the manager through its constructor seam (production: 30 s, see [DefaultPrefetchManager]).
+    private static final TimeSpan SHORT_SLOT_BOUND = timeSpan(150).millis();
+    /// Ceiling on the wait for that short bound to pass: far above it (a loaded host), far below the production 30 s.
+    private static final long SLOT_BOUND_CEILING_MS = 15_000L;
     private static final long POLL_MS = 250L;
 
     /// A storage instance whose `warm` stays pending until the test resolves it; everything else it refuses.
@@ -77,6 +80,18 @@ class PrefetchWarmTest {
 
     private PendingWarmStorage storage;
     private PrefetchManager manager;
+
+    /// A manager whose slot bound is [#SHORT_SLOT_BOUND], so a warm that never resolves expires in milliseconds.
+    private PrefetchManager shortBoundManager() {
+        var shortBound = new DefaultPrefetchManager(storage.instance,
+                                                    prefetchConfig(3, 5, 60_000, 300_000, 10_000, CAP),
+                                                    System::currentTimeMillis,
+                                                    SHORT_SLOT_BOUND);
+
+        shortBound.activate();
+
+        return shortBound;
+    }
 
     @BeforeEach
     void setUp() {
@@ -159,12 +174,13 @@ class PrefetchWarmTest {
             assertThat(manager.stats().droppedInFlight()).isEqualTo(1);
         }
 
-        /// Red at the tip: a warm that never resolves holds its slot for ever (no bound on the warm path), so after the cap is
-        /// full of them every later hint is dropped. Lane B: the bound frees the slot on expiry and counts the expiry next to
-        /// droppedInFlight (the count's accessor does not exist yet, so it is asserted there, not here).
+        /// A warm that never resolves holds its slot only for the slot bound: after it the slot is given back, the expiry is
+        /// counted next to droppedInFlight, and a later hint starts. (Red before the bound: no bound on the warm path, so after the
+        /// cap is full of such warms every later hint is dropped for ever.)
         @Test
-        @Timeout(90)
+        @Timeout(60)
         void processHints_afterAnAttemptNeverResolves_itsSlotIsFreeAgainOnceTheBoundPasses() {
+            manager = shortBoundManager();
             manager.processHints(IntStream.range(0, CAP).mapToObj(PrefetchWarmTest::hintFor).toList());
             manager.processHints(List.of(hintFor(HINT_COUNT)));
 
@@ -182,6 +198,30 @@ class PrefetchWarmTest {
             assertThat(storage.warmed).as("a slot held by a warm that never resolved was given back within %d ms: a later hint started",
                                           SLOT_BOUND_CEILING_MS)
                                       .hasSizeGreaterThan(CAP);
+            assertThat(manager.stats().expired()).as("the expiry is counted, next to droppedInFlight").isPositive();
+            assertThat(manager.stats().failed()).as("an expired warm is a failed warm").isGreaterThanOrEqualTo(manager.stats().expired());
+        }
+
+        /// The slot is given back once: after a warm expired, its late resolve must not give back a second time, or the manager
+        /// would run more than the cap at once (inFlight below zero).
+        @Test
+        @Timeout(60)
+        void processHints_aWarmResolvingAfterItsExpiry_doesNotGiveItsSlotBackTwice() {
+            manager = shortBoundManager();
+            manager.processHints(IntStream.range(0, CAP).mapToObj(PrefetchWarmTest::hintFor).toList());
+            awaitExpired(CAP);
+
+            storage.pending.forEach(promise -> promise.succeed(true));
+
+            assertThat(manager.stats().expired()).as("a late resolve changes nothing that was counted").isEqualTo(CAP);
+            assertThat(manager.stats().warmed()).as("a warm that expired never counts as warmed").isZero();
+
+            var droppedBefore = manager.stats().droppedInFlight();
+
+            manager.processHints(IntStream.range(HINT_COUNT, HINT_COUNT + CAP + 1).mapToObj(PrefetchWarmTest::hintFor).toList());
+
+            assertThat(manager.stats().started()).as("the CAP slots were given back once each: CAP more start, not more").isEqualTo(2L * CAP);
+            assertThat(manager.stats().droppedInFlight() - droppedBefore).as("the one hint past the cap is dropped").isEqualTo(1);
         }
 
         @Test
@@ -267,6 +307,59 @@ class PrefetchWarmTest {
         }
 
         @Test
+        void processHints_aWarmThatFails_isCountedAsFailed() {
+            manager.processHints(List.of(hintFor(0)));
+            storage.pending.getFirst().fail(Causes.cause("the shared tier is unreachable"));
+
+            var stats = manager.stats();
+
+            assertThat(stats.started()).isEqualTo(1);
+            assertThat(stats.failed()).isEqualTo(1);
+            assertThat(stats.notCopied()).isZero();
+            assertThat(stats.warmed()).isZero();
+            assertThat(stats.expired()).as("a failure that is not a timeout is not an expiry").isZero();
+        }
+
+        @Test
+        void processHints_aWarmThatCopiesNothing_isCountedAsNotCopied() {
+            manager.processHints(List.of(hintFor(0)));
+            storage.pending.getFirst().succeed(false);
+
+            var stats = manager.stats();
+
+            assertThat(stats.started()).isEqualTo(1);
+            assertThat(stats.notCopied()).isEqualTo(1);
+            assertThat(stats.failed()).isZero();
+            assertThat(stats.warmed()).isZero();
+        }
+
+        @Test
+        void processHints_aWarmThatCopies_isCountedAsWarmedOnly() {
+            manager.processHints(List.of(hintFor(0)));
+            storage.pending.getFirst().succeed(true);
+
+            var stats = manager.stats();
+
+            assertThat(stats.warmed()).isEqualTo(1);
+            assertThat(stats.failed()).isZero();
+            assertThat(stats.notCopied()).isZero();
+            assertThat(stats.expired()).isZero();
+        }
+
+        @Test
+        void stats_everyStartedPrefetchIsWarmedFailedNotCopiedOrStillRunning() {
+            manager.processHints(IntStream.range(0, CAP).mapToObj(PrefetchWarmTest::hintFor).toList());
+            storage.pending.get(0).succeed(true);
+            storage.pending.get(1).succeed(false);
+            storage.pending.get(2).fail(Causes.cause("boom"));
+
+            var stats = manager.stats();
+
+            assertThat(stats.started()).isEqualTo(CAP);
+            assertThat(stats.warmed() + stats.notCopied() + stats.failed()).as("nothing started is unaccounted for").isEqualTo(CAP);
+        }
+
+        @Test
         void stats_reportActivity_andTheNoopReportsNothing() {
             assertThat(manager.stats().active()).isTrue();
             manager.deactivate();
@@ -274,6 +367,16 @@ class PrefetchWarmTest {
             assertThat(PrefetchManager.NOOP.stats()).isEqualTo(PrefetchStats.empty());
             assertThat(PrefetchStats.empty().active()).as("a manager that does not exist is not active").isFalse();
         }
+    }
+
+    private void awaitExpired(int count) {
+        var deadline = System.currentTimeMillis() + SLOT_BOUND_CEILING_MS;
+
+        while (manager.stats().expired() < count && System.currentTimeMillis() < deadline) {
+            pause();
+        }
+
+        assertThat(manager.stats().expired()).as("the slot bound passed for every held warm").isEqualTo(count);
     }
 
     private static void pause() {
