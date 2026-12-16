@@ -1,6 +1,7 @@
 package org.pragmatica.scriptgate;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -70,13 +71,9 @@ class DeclaredTestPropertiesTest {
     static void scanRepository() {
         var root = ScriptRunner.repoRoot();
 
-        try {
-            index = TestPropertyScan.scan(root);
-            poms = poms(root);
-            declared = TestPropertyScan.declared(poms);
-        } catch (IOException e) {
-            fail("cannot walk the repository tree", e);
-        }
+        index = TestPropertyScan.scan(root);
+        poms = poms(root);
+        declared = TestPropertyScan.declared(poms);
     }
 
     @Test
@@ -100,15 +97,23 @@ class DeclaredTestPropertiesTest {
     }
 
     @Test
-    void aPlantedReadInASourceTree_failsTheGuard(@TempDir Path tree) throws IOException {
-        var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
-
-        Files.writeString(source.resolve("Planted.java"), "class Planted { String v = System.getProperty(\"x.y\"); }\n");
+    void aPlantedReadInASourceTree_failsTheGuard(@TempDir Path tree) {
+        plant(tree);
         var planted = TestPropertyScan.scan(tree);
 
         assertThatThrownBy(() -> assertNoUndeclaredReads(planted, Scope.TEST, "src/test")).isInstanceOf(AssertionError.class)
                           .hasMessageContaining("x.y")
                           .hasMessageContaining("planted/src/test/java/Planted.java:1");
+    }
+
+    private static void plant(Path tree) {
+        try {
+            var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
+
+            Files.writeString(source.resolve("Planted.java"), "class Planted { String v = System.getProperty(\"x.y\"); }\n");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @Test
@@ -319,14 +324,18 @@ class DeclaredTestPropertiesTest {
         return knobs;
     }
 
-    private static Map<String, String> poms(Path root) throws IOException {
+    private static Map<String, String> poms(Path root) {
         var poms = new TreeMap<String, String>();
 
-        for (var path : SourceWalk.files(root)) {
-            if (path.getFileName().toString().equals("pom.xml")) {
-                poms.put(root.relativize(path).toString(),
-                         Files.readString(path));
+        try {
+            for (var path : SourceWalk.files(root)) {
+                if (path.getFileName().toString().equals("pom.xml")) {
+                    poms.put(root.relativize(path).toString(),
+                             Files.readString(path));
+                }
             }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
 
         return poms;

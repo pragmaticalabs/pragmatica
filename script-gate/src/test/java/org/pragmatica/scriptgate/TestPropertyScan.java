@@ -1,6 +1,7 @@
 package org.pragmatica.scriptgate;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -107,15 +108,19 @@ sealed interface TestPropertyScan {
     int MAX_CHAIN = 6;
 
     /// The index of every `.java` file under `root` that sits in a `src/main` or `src/test` tree.
-    static Index scan(Path root) throws IOException {
+    static Index scan(Path root) {
         var facts = new ArrayList<Facts>();
 
-        for (var path : SourceWalk.files(root)) {
-            var relative = root.relativize(path).toString().replace('\\', '/');
+        try {
+            for (var path : SourceWalk.files(root)) {
+                var relative = root.relativize(path).toString().replace('\\', '/');
 
-            if (relative.endsWith(".java") && (Scope.MAIN.holds(relative) || Scope.TEST.holds(relative))) {
-                facts.add(facts(relative, Files.readString(path)));
+                if (relative.endsWith(".java") && (Scope.MAIN.holds(relative) || Scope.TEST.holds(relative))) {
+                    facts.add(facts(relative, Files.readString(path)));
+                }
             }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
 
         return Index.index(facts);
