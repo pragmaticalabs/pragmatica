@@ -39,6 +39,15 @@ sealed interface Entry {
         }
     }
 
+    /// A table removed as a whole, except for the named keys, which carry their own rule (a key that moved to
+    /// another layer is refused with where it went, every other key with the removal note). Refused with
+    /// `removed in rc6: <note>` unless every key present has its own rule.
+    record RemovedExcept(String note, Map<String, Entry> keys) implements Entry {
+        static RemovedExcept removedExcept(String note, Map<String, Entry> keys) {
+            return new RemovedExcept(note, Map.copyOf(keys));
+        }
+    }
+
     /// Refused with `belongs in <layer>`.
     record BelongsIn(String layer) implements Entry {
         static BelongsIn belongsIn(String layer) {

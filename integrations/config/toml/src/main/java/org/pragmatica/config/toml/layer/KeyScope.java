@@ -116,7 +116,7 @@ public final class KeyScope {
         return TableHandle.tableHandle(layerName, scopeId, tableName, kind, parentScope);
     }
 
-    Entry toEntry() {
+    Entry.LiveTable toEntry() {
         var keys = new LinkedHashMap<>(entries);
 
         inlineTables.forEach((name, scope) -> keys.put(name, scope.toEntry()));

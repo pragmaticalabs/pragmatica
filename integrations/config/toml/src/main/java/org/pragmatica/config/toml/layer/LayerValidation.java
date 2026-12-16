@@ -99,9 +99,26 @@ sealed interface LayerValidation {
     }
 
     private static Stream<String> findingsOfEntry(String label, Map<?, ?> values, Entry rule) {
-        return rule instanceof Entry.LiveTable table
-               ? findingsOfTable(label, values, table.keys())
-               : refusal(label, rule);
+        return switch (rule) {
+            case Entry.LiveTable table -> findingsOfTable(label, values, table.keys());
+            case Entry.RemovedExcept except -> findingsOfRetired(label, values, except);
+            default -> refusal(label, rule);
+        };
+    }
+
+    /// The keys with a rule of their own are judged by it; any other key, or an empty table, is refused as part
+    /// of the removed whole.
+    private static Stream<String> findingsOfRetired(String label, Map<?, ?> values, Entry.RemovedExcept except) {
+        var removedAsWhole = values.isEmpty() || values.keySet()
+                                                       .stream()
+                                                       .anyMatch(key -> !except.keys()
+                                                                               .containsKey(String.valueOf(key)));
+
+        return Stream.concat(removedAsWhole
+                             ? refusal(label,
+                                       Entry.Removed.removed(except.note()))
+                             : Stream.empty(),
+                             keyRules(label, values, except.keys()));
     }
 
     private static Stream<String> findingsOfTable(String label, Map<?, ?> values, Map<String, Entry> keys) {
@@ -133,7 +150,7 @@ sealed interface LayerValidation {
         return switch (rule) {
             case Entry.Removed removed -> Stream.of(subject + ": removed in rc6: " + removed.note());
             case Entry.BelongsIn belongsIn -> Stream.of(subject + ": belongs in " + belongsIn.layer());
-            case Entry.Live _, Entry.LiveTable _, Entry.FreeMap _ -> Stream.empty();
+            case Entry.Live _, Entry.LiveTable _, Entry.FreeMap _, Entry.RemovedExcept _ -> Stream.empty();
         };
     }
 }

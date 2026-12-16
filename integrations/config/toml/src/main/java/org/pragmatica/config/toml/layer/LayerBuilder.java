@@ -6,6 +6,8 @@ package org.pragmatica.config.toml.layer;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.pragmatica.lang.Contract;
+
 import static org.pragmatica.config.toml.layer.TableKey.Kind;
 
 
@@ -17,6 +19,8 @@ public final class LayerBuilder {
     private final Map<String, KeyScope> patterns = new LinkedHashMap<>();
     private final Map<String, KeyScope> tableArrays = new LinkedHashMap<>();
     private final Map<String, Entry> sectionRules = new LinkedHashMap<>();
+    private final Map<String, String> retiredNotes = new LinkedHashMap<>();
+    private final Map<String, KeyScope> retired = new LinkedHashMap<>();
     private final Map<String, Entry> tableArrayRules = new LinkedHashMap<>();
     private boolean resourceBound = false;
 
@@ -30,7 +34,7 @@ public final class LayerBuilder {
 
     /// Register a fixed section (`""` is the root) and return its key scope.
     public KeyScope section(String name) {
-        sectionRules.remove(name);
+        forgetRule(name);
 
         return sections.computeIfAbsent(name, key -> KeyScope.keyScope(layerName, key, key, Kind.SECTION, ""));
     }
@@ -38,7 +42,7 @@ public final class LayerBuilder {
     /// Register a free-form map section (e.g. `cloud.credentials`): every key is accepted, none is typed, and
     /// the values are read only as scalars through [LayerDocument#freeMap] with the returned handle.
     public TableKey freeMap(String name) {
-        sections.remove(name);
+        forgetScope(name);
         sectionRules.put(name, Entry.FreeMap.freeMap());
 
         return TableHandle.tableHandle(layerName, name, name, Kind.FREE_MAP, "");
@@ -73,15 +77,26 @@ public final class LayerBuilder {
 
     /// Register a whole section as removed: a document that still has it refuses `removed in rc6: <note>`.
     public LayerBuilder removedSection(String name, String note) {
-        sections.remove(name);
+        forgetScope(name);
         sectionRules.put(name, Entry.Removed.removed(note));
 
         return this;
     }
 
+    /// Register a whole section as removed, except for the keys registered on the returned scope with
+    /// [KeyScope#removed] or [KeyScope#belongsIn]: such a key refuses with its own rule, any other key (or an
+    /// empty section) refuses `removed in rc6: <note>`.
+    public KeyScope removedSectionExcept(String name, String note) {
+        sections.remove(name);
+        sectionRules.remove(name);
+        retiredNotes.put(name, note);
+
+        return retired.computeIfAbsent(name, key -> KeyScope.keyScope(layerName, key, key, Kind.SECTION, ""));
+    }
+
     /// Register a whole section as belonging to another layer: a document that has it refuses `belongs in <layer>`.
     public LayerBuilder belongsInSection(String name, String otherLayer) {
-        sections.remove(name);
+        forgetScope(name);
         sectionRules.put(name, Entry.BelongsIn.belongsIn(otherLayer));
 
         return this;
@@ -106,10 +121,36 @@ public final class LayerBuilder {
     /// Freeze the registrations into the layer.
     public ConfigLayer build() {
         return ConfigLayer.configLayer(layerName,
-                                       merged(sections, sectionRules),
+                                       withRetired(merged(sections, sectionRules)),
                                        tables(patterns),
                                        merged(tableArrays, tableArrayRules),
                                        resourceBound);
+    }
+
+    /// A section registered live replaces an earlier whole-section rule of the same name.
+    @Contract
+    private void forgetRule(String name) {
+        sectionRules.remove(name);
+        retired.remove(name);
+        retiredNotes.remove(name);
+    }
+
+    /// A whole-section rule replaces an earlier live registration of the same name.
+    @Contract
+    private void forgetScope(String name) {
+        sections.remove(name);
+        retired.remove(name);
+        retiredNotes.remove(name);
+    }
+
+    private Map<String, Entry> withRetired(Map<String, Entry> registered) {
+        var result = new LinkedHashMap<>(registered);
+
+        retired.forEach((name, scope) -> result.put(name,
+                                                    Entry.RemovedExcept.removedExcept(retiredNotes.get(name),
+                                                                                      scope.toEntry().keys())));
+
+        return result;
     }
 
     private static Map<String, Entry> merged(Map<String, KeyScope> scopes, Map<String, Entry> rules) {
