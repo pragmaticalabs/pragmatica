@@ -27,13 +27,17 @@ public final class OrdersFactory {
 
     public record LookupRequest(String orderId, int version) {}
 
+    public record MoveRequest(String orderId, int quantity) {}
+
     public static Promise<Orders> orders(SliceCreationContext ctx) {
         record OrdersWrapper(Fn1<Promise<String>, String> placeFn,
                                   Fn1<Promise<String>, String> cancelFn,
                                   Fn1<Promise<String>, Unit> pingFn,
                                   Fn1<Promise<String>, AmendRequest> amendFn,
                                   Fn1<Promise<String>, LookupRequest> lookupFn,
-                                  Fn1<Promise<String>, String> plainFn)
+                                  Fn1<Promise<String>, String> plainFn,
+                                  Fn1<Promise<String>, Unit> statusFn,
+                                  Fn1<Promise<String>, MoveRequest> moveFn)
                implements Orders {
 
             @Override
@@ -65,6 +69,16 @@ public final class OrdersFactory {
             public Promise<String> plain(String orderId) {
                 return plainFn.apply(orderId);
             }
+
+            @Override
+            public Promise<String> status() {
+                return statusFn.apply(Unit.unit());
+            }
+
+            @Override
+            public Promise<String> move(String orderId, int quantity) {
+                return moveFn.apply(new MoveRequest(orderId, quantity));
+            }
         }
 
         return Promise.all(
@@ -85,8 +99,10 @@ public final class OrdersFactory {
                 var amendWrapped = methodInterceptor_retry_orders.intercept((AmendRequest req) -> impl.amend(req.orderId(), req.quantity()));
                 var lookupWrapped = methodInterceptor_cache_orders_lookup.intercept((LookupRequest req) -> impl.lookup(req.orderId(), req.version()));
                 Fn1<Promise<String>, String> plainWrapped = impl::plain;
+                Fn1<Promise<String>, Unit> statusWrapped = _unit -> impl.status();
+                Fn1<Promise<String>, MoveRequest> moveWrapped = req -> impl.move(req.orderId(), req.quantity());
 
-                Orders wrapped = new OrdersWrapper(placeWrapped, cancelWrapped, pingWrapped, amendWrapped, lookupWrapped, plainWrapped);
+                Orders wrapped = new OrdersWrapper(placeWrapped, cancelWrapped, pingWrapped, amendWrapped, lookupWrapped, plainWrapped, statusWrapped, moveWrapped);
                 return wrapped;
             });
         });
@@ -132,6 +148,18 @@ public final class OrdersFactory {
                         delegate::plain,
                         new TypeToken<String>() {},
                         new TypeToken<String>() {}
+                    ),
+                    new SliceMethod<>(
+                        MethodName.methodName("status").expect("method name literal: status"),
+                        _unit -> delegate.status(),
+                        new TypeToken<String>() {},
+                        new TypeToken<Unit>() {}
+                    ),
+                    new SliceMethod<>(
+                        MethodName.methodName("move").expect("method name literal: move"),
+                        request -> delegate.move(request.orderId(), request.quantity()),
+                        new TypeToken<String>() {},
+                        new TypeToken<MoveRequest>() {}
                     )
                 );
             }
@@ -173,6 +201,21 @@ public final class OrdersFactory {
                             SliceCodec.expectTag(buf, SliceCodec.TAG_INT, "sample.OrdersFactory.LookupRequest.version");
                             var version = buf.readInt();
                             return new sample.OrdersFactory.LookupRequest(orderId, version);
+                        }),
+                    new SliceCodec.TypeCodec<sample.OrdersFactory.MoveRequest>(sample.OrdersFactory.MoveRequest.class,
+                        SliceCodec.deterministicTag("sample.OrdersFactory.MoveRequest"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.orderId());
+                            buf.writeByte(SliceCodec.TAG_INT);
+                            buf.writeInt(val.quantity());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "sample.OrdersFactory.MoveRequest.orderId");
+                            var orderId = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_INT, "sample.OrdersFactory.MoveRequest.quantity");
+                            var quantity = buf.readInt();
+                            return new sample.OrdersFactory.MoveRequest(orderId, quantity);
                         })
                 ));
             }
@@ -205,6 +248,16 @@ public final class OrdersFactory {
             @Override
             public Promise<String> plain(String orderId) {
                 return delegate.plain(orderId);
+            }
+
+            @Override
+            public Promise<String> status() {
+                return delegate.status();
+            }
+
+            @Override
+            public Promise<String> move(String orderId, int quantity) {
+                return delegate.move(orderId, quantity);
             }
         }
 

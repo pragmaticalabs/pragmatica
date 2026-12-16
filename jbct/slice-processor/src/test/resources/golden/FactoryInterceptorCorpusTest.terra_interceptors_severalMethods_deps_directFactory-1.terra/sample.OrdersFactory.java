@@ -22,13 +22,17 @@ public final class OrdersFactory {
 
     public record LookupRequest(String orderId, int version) {}
 
+    public record MoveRequest(String orderId, int quantity) {}
+
     public static Promise<Orders> orders(TerraContext ctx) {
         record OrdersWrapper(Fn1<Promise<String>, String> placeFn,
                                   Fn1<Promise<String>, String> cancelFn,
                                   Fn1<Promise<String>, Unit> pingFn,
                                   Fn1<Promise<String>, AmendRequest> amendFn,
                                   Fn1<Promise<String>, LookupRequest> lookupFn,
-                                  Fn1<Promise<String>, String> plainFn)
+                                  Fn1<Promise<String>, String> plainFn,
+                                  Fn1<Promise<String>, Unit> statusFn,
+                                  Fn1<Promise<String>, MoveRequest> moveFn)
                implements Orders {
 
             @Override
@@ -60,6 +64,16 @@ public final class OrdersFactory {
             public Promise<String> plain(String orderId) {
                 return plainFn.apply(orderId);
             }
+
+            @Override
+            public Promise<String> status() {
+                return statusFn.apply(Unit.unit());
+            }
+
+            @Override
+            public Promise<String> move(String orderId, int quantity) {
+                return moveFn.apply(new MoveRequest(orderId, quantity));
+            }
         }
 
         return Promise.all(
@@ -82,8 +96,10 @@ public final class OrdersFactory {
             var amendWrapped = methodInterceptor_retry_orders.intercept((AmendRequest req) -> impl.amend(req.orderId(), req.quantity()));
             var lookupWrapped = methodInterceptor_cache_orders_lookup.intercept((LookupRequest req) -> impl.lookup(req.orderId(), req.version()));
             Fn1<Promise<String>, String> plainWrapped = impl::plain;
+            Fn1<Promise<String>, Unit> statusWrapped = _unit -> impl.status();
+            Fn1<Promise<String>, MoveRequest> moveWrapped = req -> impl.move(req.orderId(), req.quantity());
 
-            Orders wrapped = new OrdersWrapper(placeWrapped, cancelWrapped, pingWrapped, amendWrapped, lookupWrapped, plainWrapped);
+            Orders wrapped = new OrdersWrapper(placeWrapped, cancelWrapped, pingWrapped, amendWrapped, lookupWrapped, plainWrapped, statusWrapped, moveWrapped);
             return wrapped;
         });
     }
