@@ -183,11 +183,15 @@ final class NodeLayerModel {
         storage.*.shared|credentials|LIVE|TOKEN|"env"
         storage.*.shared|max_inflight|LIVE|INT|
         storage.*.shared|request_timeout|LIVE|TIME_SPAN|
+        # [cloud.sources.<source>]: written per cloud source into a CORE node's TOML by SourceCloudBindings.putSource, read by SourceCloudBindings.read.
+        cloud.sources.*|provider|LIVE|STRING|
         app-http.api-keys.*|name|LIVE|STRING|
         app-http.api-keys.*|authorization_role|LIVE|STRING|
         app-http.api-keys.*|roles|LIVE|STRING_LIST|
         # --- free-form maps: every key accepted, none typed ---
-        {cloud.credentials,cloud.compute,cloud.load_balancer,cloud.discovery,cloud.secrets}||FREE_MAP|NONE|
+        {cloud.credentials,cloud.compute,cloud.load_balancer,cloud.discovery,cloud.secrets,cloud.security}||FREE_MAP|NONE|
+        # The per-source sub-tables SourceCloudBindings writes and reads (credentials, compute, discovery, security): operator-supplied keys, untyped.
+        {cloud.sources.*.credentials,cloud.sources.*.compute,cloud.sources.*.discovery,cloud.sources.*.security}||FREE_MAP|NONE|
         storage.encryption.keys||FREE_MAP|NONE|
         # --- removed ---
         # GUESS: note text for target_rf (names the cluster's [replication] section; ConfigLoaderTest pins it).
