@@ -4,7 +4,6 @@
 package org.pragmatica.aether.slice.dependency;
 
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -17,7 +16,6 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
-import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 
 
@@ -30,9 +28,7 @@ public interface SliceRegistry {
     Result<Unit> register(Artifact artifact, Slice slice);
     Result<Unit> unregister(Artifact artifact);
     Option<Slice> lookup(Artifact artifact);
-    Option<Slice> find(String className, VersionPattern versionPattern);
     List<Artifact> allArtifacts();
-    Option<Slice> findByArtifactKey(String groupId, String artifactId, VersionPattern versionPattern);
 
     record SliceRegistryImpl(ConcurrentMap<Artifact, Slice> registry) implements SliceRegistry {
         @Override
@@ -53,54 +49,8 @@ public interface SliceRegistry {
         }
 
         @Override
-        public Option<Slice> find(String className, VersionPattern versionPattern) {
-            return registry.entrySet()
-                           .stream()
-                           .filter(entry -> matchesClassName(entry.getKey(),
-                                                             className))
-                           .filter(entry -> versionPattern.matches(entry.getKey().version()))
-                           .map(Map.Entry::getValue)
-                           .findFirst()
-                           .map(Option::option)
-                           .orElse(none());
-        }
-
-        @Override
         public List<Artifact> allArtifacts() {
             return List.copyOf(registry.keySet());
-        }
-
-        @Override
-        public Option<Slice> findByArtifactKey(String groupId, String artifactId, VersionPattern versionPattern) {
-            return registry.entrySet()
-                           .stream()
-                           .filter(entry -> entry.getKey()
-                                                 .groupId()
-                                                 .id()
-                                                 .equals(groupId))
-                           .filter(entry -> entry.getKey()
-                                                 .artifactId()
-                                                 .id()
-                                                 .equals(artifactId))
-                           .filter(entry -> versionPattern.matches(entry.getKey().version()))
-                           .map(Map.Entry::getValue)
-                           .findFirst()
-                           .map(Option::option)
-                           .orElse(none());
-        }
-
-        private boolean matchesClassName(Artifact artifact, String className) {
-            return artifact.artifactId()
-                           .id()
-                           .equals(extractSimpleName(className));
-        }
-
-        private String extractSimpleName(String className) {
-            var lastDot = className.lastIndexOf('.');
-
-            return lastDot >= 0
-                   ? className.substring(lastDot + 1)
-                   : className;
         }
 
         private static final Fn1<Cause, String> ALREADY_REGISTERED = Causes.forOneValue("Artifact already registered: %s");
