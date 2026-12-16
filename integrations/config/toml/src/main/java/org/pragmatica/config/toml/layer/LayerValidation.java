@@ -56,7 +56,30 @@ sealed interface LayerValidation {
         return NearMiss.suggestion(layer, section).fold(Stream::empty,
                                                         registered -> Stream.of("[" + section
                                                                                + "]: did you mean [" + registered
-                                                                               + "]"));
+                                                                               + "]" + acceptedUnderRoot(layer, section)));
+    }
+
+    /// The help a misplaced section needs besides the nearest name: every section the layer accepts under the same
+    /// top-level name, sorted, so the operator sees the whole set to choose from.
+    private static String acceptedUnderRoot(ConfigLayer layer, String section) {
+        var root = rootOf(section);
+        var accepted = layer.liveSectionNames()
+                            .filter(name -> rootOf(name).equals(root))
+                            .sorted()
+                            .map(name -> "[" + name + "]")
+                            .toList();
+
+        return accepted.isEmpty()
+               ? ""
+               : " (accepted under [" + root + "]: " + String.join(", ", accepted) + ")";
+    }
+
+    private static String rootOf(String section) {
+        var dot = section.indexOf('.');
+
+        return dot < 0
+               ? section
+               : section.substring(0, dot);
     }
 
     private static Stream<String> tableArrayFindings(ConfigLayer layer, TomlDocument document) {
