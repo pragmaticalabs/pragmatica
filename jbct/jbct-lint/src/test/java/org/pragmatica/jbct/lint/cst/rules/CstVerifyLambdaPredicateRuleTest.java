@@ -87,23 +87,23 @@ class CstVerifyLambdaPredicateRuleTest {
 
     /// The breaker input: a lambda that captures a variable is not a catalog predicate.
     @ParameterizedTest
-    @CsvSource(delimiter = '|',
-               value = {"int|v -> v > limit",
-                        "int|v -> v >= limit",
-                        "int|v -> v > 5",
-                        "int|v -> v > 0.5",
-                        "int|v -> v > 0 && v < 100",
-                        "int|v -> v > 0 || v < -5",
-                        "int|v -> v != 0",
-                        "int|v -> other > 0",
-                        "int|v -> Math.abs(v) > 0",
-                        "BigDecimal|a -> a.compareTo(BigDecimal.ONE) >= 0",
-                        "BigDecimal|a -> a.compareTo(floor) >= 0",
-                        "String|s -> !s.isBlank() && s.length() < 10",
-                        "String|s -> s.matches(pattern)",
-                        "String|s -> s.contains(\"x\")",
-                        "List<String>|l -> !l.isEmpty()",
-                        "int|(a, b) -> a > 0"})
+    @CsvSource(delimiter = '#',
+               value = {"int#v -> v > limit",
+                        "int#v -> v >= limit",
+                        "int#v -> v > 5",
+                        "int#v -> v > 0.5",
+                        "int#v -> v > 0 && v < 100",
+                        "int#v -> v > 0 || v < -5",
+                        "int#v -> v != 0",
+                        "int#v -> other > 0",
+                        "int#v -> Math.abs(v) > 0",
+                        "BigDecimal#a -> a.compareTo(BigDecimal.ONE) >= 0",
+                        "BigDecimal#a -> a.compareTo(floor) >= 0",
+                        "String#s -> !s.isBlank() && s.length() < 10",
+                        "String#s -> s.matches(pattern)",
+                        "String#s -> s.contains(\"x\")",
+                        "List<String>#l -> !l.isEmpty()",
+                        "int#(a, b) -> a > 0"})
     void verifyLambdaPredicate_staysSilent_onALambdaTheCatalogDoesNotCover(String type, String lambda) {
         assertEquals(List.of(), messages(type, "Verify.ensure(value, " + lambda + ")"));
     }
