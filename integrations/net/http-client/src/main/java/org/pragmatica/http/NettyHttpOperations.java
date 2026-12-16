@@ -560,7 +560,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
             }
 
             armIdle(ctx);
-            headersFrame = frame;
+            keepResponseHeaders(frame);
         }
 
         @Override
@@ -587,6 +587,21 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
             failRequest(ctx, HttpClientError.fromException(cause));
+        }
+
+        /// The first final HEADERS frame is the response: a later one is the trailers and must not replace it.
+        /// An informational (1xx) frame is only a stand-in until the final one arrives.
+        @Contract
+        private void keepResponseHeaders(Http3HeadersFrame frame) {
+            if (headersFrame == null || isInformational(headersFrame)) {
+                headersFrame = frame;
+            }
+        }
+
+        private static boolean isInformational(Http3HeadersFrame frame) {
+            return option(frame.headers().status()).map(status -> status.toString()
+                                                                        .startsWith("1"))
+                         .or(false);
         }
 
         /// (Re)arms the idle guard: nothing was received for the idle bound. A zero or negative bound disables it.
