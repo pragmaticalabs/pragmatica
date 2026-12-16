@@ -17,6 +17,7 @@ import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.http.security.AdminGrant.RequestScope;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -55,6 +56,33 @@ class AuthenticatedLiveGrantTest {
         assertThat(granted.get().isPresent()).as("a live grant is handed out inside its scope").isTrue();
     }
 
+    /// The request scope is a ScopedValue: a plain thread does not inherit it, so a handler that resolves the grant after
+    /// hopping executors is refused even while the request is still running (RULING C-3907-2).
+    @Test
+    void liveGrant_calledOffTheRequestThread_isRefusedEvenInsideTheScope() {
+        var offThread = new AtomicReference<Result<Option<AdminGrant>>>();
+        var onThread = new AtomicReference<Result<Option<AdminGrant>>>();
+
+        RequestScope.requestScope().run(() -> {
+            var authenticated = authenticatedFor(ADMIN_KEY);
+            var worker = Thread.ofPlatform().unstarted(() -> offThread.set(authenticated.liveGrant()));
+
+            onThread.set(authenticated.liveGrant());
+            worker.start();
+            joinQuietly(worker);
+        });
+
+        assertThat(onThread.get().isSuccess()).as("control: the same call on the request thread is served").isTrue();
+        assertThat(offThread.get()).as("the off-thread call ran").isNotNull();
+        assertThat(offThread.get().fold(cause -> cause == SecurityError.DEAD_GRANT, _ -> false)).as("off-thread is refused as DEAD_GRANT").isTrue();
+    }
+
+    @Test
+    void deadGrant_clientMessageIsGenericAndTheMessageKeepsTheDetail() {
+        assertThat(SecurityError.DEAD_GRANT.clientMessage()).isEqualTo("Internal error");
+        assertThat(SecurityError.DEAD_GRANT.message()).contains("grant", "scope");
+    }
+
     @Test
     void liveGrant_noGrantMinted_isNoneNotARefusal() {
         var held = new AtomicReference<Authenticated>();
@@ -74,6 +102,14 @@ class AuthenticatedLiveGrantTest {
                              .toList();
 
         assertThat(exposing).as("public methods of Authenticated that return an AdminGrant").isEqualTo(List.of("liveGrant"));
+    }
+
+    private static void joinQuietly(Thread worker) {
+        try {
+            worker.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static boolean returnsGrant(Method method) {

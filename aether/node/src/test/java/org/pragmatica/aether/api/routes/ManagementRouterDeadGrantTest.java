@@ -42,7 +42,7 @@ class ManagementRouterDeadGrantTest {
         router.handle(new PathRequest(GrantedRouteProbe.PATH), writer, deadAuthenticated());
 
         assertThat(probe.received().isPresent()).as("the granted route body never ran on a dead grant").isFalse();
-        assertThat(writer.status()).as("the dead grant is refused, not answered OK").isNotEqualTo(HttpStatus.OK);
+        assertRefusedAsGenericServerFault(writer);
     }
 
     @Test
@@ -56,7 +56,7 @@ class ManagementRouterDeadGrantTest {
         router.handle(new PathRequest("/health/live"), writer, deadAuthenticated());
 
         assertThat(ran.get()).as("the granted route body never ran on a dead grant").isFalse();
-        assertThat(writer.status()).as("the dead grant is refused, not answered OK").isNotEqualTo(HttpStatus.OK);
+        assertRefusedAsGenericServerFault(writer);
     }
 
     /// Control: the same dispatch with a grant that is live while the route runs is served, so a refusal above is the
@@ -74,6 +74,15 @@ class ManagementRouterDeadGrantTest {
 
         assertThat(writer.status()).isEqualTo(HttpStatus.OK);
         assertThat(probe.liveAtCall()).as("the grant was live while the route ran").isTrue();
+    }
+
+    /// RULING C-3907-2: a dead grant is a server defect, so 500 (never 401/403), and the body names neither grant nor scope.
+    private static void assertRefusedAsGenericServerFault(RecordingWriter writer) {
+        assertThat(writer.status()).as("a dead grant is a server fault, not a credential refusal").isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        // The route path legitimately appears in the body (instance), so the probe path's own "grant" is not an internal.
+        assertThat(writer.body().toLowerCase()).as("the client body carries no grant or scope internals")
+                                               .doesNotContain("admin grant", "adminGrant".toLowerCase(), "scope", "requestscope", "ended")
+                                               .contains("internal error");
     }
 
     private static Authenticated deadAuthenticated() {
@@ -102,6 +111,11 @@ class ManagementRouterDeadGrantTest {
 
     private static final class RecordingWriter implements ResponseWriter {
         private final AtomicReference<HttpStatus> status = new AtomicReference<>();
+        private final AtomicReference<String> body = new AtomicReference<>("");
+
+        String body() {
+            return body.get();
+        }
 
         HttpStatus status() {
             assertThat(status.get()).as("the router answered the request").isNotNull();
@@ -112,6 +126,7 @@ class ManagementRouterDeadGrantTest {
         @Override
         public void write(HttpStatus status, byte[] content, ContentType contentType) {
             this.status.set(status);
+            this.body.set(new String(content, java.nio.charset.StandardCharsets.UTF_8));
         }
 
         @Override
