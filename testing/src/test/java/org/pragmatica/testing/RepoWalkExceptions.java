@@ -122,6 +122,7 @@ final class RepoWalkExceptions {
         "aether/node/src/test/java/org/pragmatica/aether/api/routes/ManagementStatusCoverageTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/OldArityCallerTripwireTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/ReplicaSeam.java",
+        "aether/resource/db-jooq-async/src/test/java/org/pragmatica/aether/resource/db/jooq/async/NoR2dbcInPublicSurfaceTest.java",
         "integrations/cluster/src/test/java/org/pragmatica/cluster/state/kvstore/ReplicaSeam.java"
     );
 
