@@ -3,9 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.config;
 
-import java.util.Map;
-
-import org.pragmatica.config.source.MapConfigSource;
+import org.pragmatica.config.source.TomlConfigSource;
 
 import org.junit.jupiter.api.Test;
 
@@ -14,9 +12,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class KeyHidingConfigProviderTest {
     private static ConfigurationProvider provider() {
-        var source = MapConfigSource.mapConfigSource("test",
-                                                     Map.of("jwt.secret", "s3cret", "server.port", "8080"))
-                                    .unwrap();
+        // A file-backed (TOML) source: ConfigurationProvider#staticKeys() lists only those, so a map source would
+        // make the staticKeys() assertion vacuous.
+        var source = TomlConfigSource.tomlConfigSource("""
+                                                       [jwt]
+                                                       secret = "s3cret"
+
+                                                       [server]
+                                                       port = "8080"
+                                                       """)
+                                     .unwrap();
 
         return ConfigurationProvider.configurationProvider(source);
     }
