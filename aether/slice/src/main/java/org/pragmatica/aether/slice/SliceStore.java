@@ -26,6 +26,7 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.IntrinsicConfigProvider;
 import org.pragmatica.config.LayeredConfigProvider;
 import org.pragmatica.config.NamedConfigProvider;
+import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
@@ -192,11 +193,16 @@ public interface SliceStore {
     /// local/deployment values — e.g. docker's node aether.toml matching the slice — make the order moot,
     /// which is why this was latent until a divergent cloud deployment exercised it.) Presence is
     /// order-independent: a section is in the composite iff it is in either layer.
+    ///
+    /// The node composite enters the slice-visible provider only through [RuntimeSecretKeys#AETHER]: the secrets the
+    /// runtime itself reads (jwt, cluster and API keys, cloud credentials, key material) are absent from it, the slice's
+    /// own layer and the operator's app settings are not touched (#3800, ruling C-3800-2).
     static ConfigurationProvider layerSliceComposite(ConfigurationProvider intrinsic,
                                                      ConfigurationProvider nodeComposite) {
         var labelledIntrinsic = NamedConfigProvider.namedConfigProvider("slice.toml", intrinsic);
 
-        return LayeredConfigProvider.layered(List.of(nodeComposite, labelledIntrinsic));
+        return LayeredConfigProvider.layered(List.of(RuntimeSecretKeys.AETHER.hiddenFrom(nodeComposite),
+                                                     labelledIntrinsic));
     }
 
     /// The text of `META-INF/resources.toml` shipped in the slice jar at `sliceJarUrl` — and in that jar

@@ -286,7 +286,7 @@ public interface TokenIssuer {
 
 On Terra, the application declares `resource-jwt` as a dependency (as it does `resource-db-jdbc`) and sets `[jwt] algorithm = "HS256"` with the secret supplied through `TERRA_JWT__SECRET`; see the launcher README.
 
-> The signing secret is still readable as the configuration key `jwt.secret` through the slice's configuration facade (tracked separately; this resource closes the path for applications that use `@Jwt`, not the configuration read).
+> The signing secret is not readable as configuration: `jwt.secret` is a runtime-owned key and is absent from the slice's configuration provider (`ctx.config()`, resource factories), together with the other secrets the runtime itself reads (cluster and API keys, cloud credentials, TLS key material). An application that read `jwt.secret` through its configuration facade must use `@Jwt` instead; secrets the application declares itself (its `resources.toml`, its own settings) stay readable.
 
 ---
 
