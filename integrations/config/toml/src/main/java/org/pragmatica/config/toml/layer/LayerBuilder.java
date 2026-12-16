@@ -5,6 +5,8 @@ package org.pragmatica.config.toml.layer;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Contract;
 
@@ -118,13 +120,41 @@ public final class LayerBuilder {
         return this;
     }
 
-    /// Freeze the registrations into the layer.
+    /// Freeze the registrations into the layer. A whole-section rule (removed, belongs elsewhere) whose name carries a
+    /// `*` is a pattern rule: it governs every instance, like an open section does.
     public ConfigLayer build() {
+        var wholeSections = withRetired(merged(sections, sectionRules));
+
         return ConfigLayer.configLayer(layerName,
-                                       withRetired(merged(sections, sectionRules)),
-                                       tables(patterns),
+                                       matching(wholeSections, false),
+                                       withPatternRules(tables(patterns), matching(wholeSections, true)),
                                        merged(tableArrays, tableArrayRules),
                                        resourceBound);
+    }
+
+    private static Map<String, Entry> matching(Map<String, Entry> rules, boolean patternNames) {
+        return rules.entrySet()
+                    .stream()
+                    .filter(rule -> isPatternName(rule.getKey()) == patternNames)
+                    .collect(Collectors.toMap(Map.Entry::getKey,
+                                              Map.Entry::getValue,
+                                              (_, later) -> later,
+                                              LinkedHashMap::new));
+    }
+
+    /// A whole-section rule registered by pattern replaces an open section of the same pattern.
+    private static Map<String, Entry> withPatternRules(Map<String, Entry> open, Map<String, Entry> rules) {
+        return Stream.of(open, rules)
+                     .flatMap(entries -> entries.entrySet()
+                                                .stream())
+                     .collect(Collectors.toMap(Map.Entry::getKey,
+                                               Map.Entry::getValue,
+                                               (_, later) -> later,
+                                               LinkedHashMap::new));
+    }
+
+    private static boolean isPatternName(String name) {
+        return SectionPattern.wildcards(name) > 0;
     }
 
     /// A section registered live replaces an earlier whole-section rule of the same name.
