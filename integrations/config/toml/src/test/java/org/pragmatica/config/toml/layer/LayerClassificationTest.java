@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.config.toml.layer;
+
+import java.util.List;
+import java.util.Map;
+
+import org.pragmatica.config.toml.TomlParser;
+import org.pragmatica.lang.Result;
+
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
+
+
+/// #3922 C-3922-2 -- [ConfigLayer#open] classifies every section of a document: registered -> typed;
+/// removed or belonging elsewhere -> refused with its note; inside a fixed section an unregistered key
+/// refuses; a free-map section accepts any key (read only as scalars, through one accessor); a section
+/// not registered is admitted as resource-bound when the layer opted in, unless its name is a near-miss
+/// of a registered section name (then it refuses with "did you mean"). A layer that did not opt in
+/// refuses every unregistered section.
+class LayerClassificationTest {
+    private static final LayerBuilder NODE = ConfigLayer.builder("node");
+    private static final KeyScope CONSENSUS = NODE.section("consensus");
+    private static final ConfigKey<Integer> QUORUM = CONSENSUS.integer("quorum");
+    private static final KeyScope TIMEOUTS = NODE.section("timeouts");
+    private static final ConfigKey<Integer> CONNECT = TIMEOUTS.integer("connect");
+    private static final KeyScope CLUSTER = NODE.section("cluster");
+    private static final ConfigKey<Integer> NODES = CLUSTER.integer("nodes");
+    private static final TableKey CREDENTIALS = NODE.freeMap("cloud.credentials");
+    private static final TableKey COMPUTE = NODE.freeMap("cloud.compute");
+    private static final TableKey STORAGE_CACHE = NODE.freeMap("storage.cache");
+    private static final KeyScope STORAGE = NODE.openSection("storage.*");
+    private static final ConfigKey<String> STORAGE_PATH = STORAGE.string("path");
+    private static final ConfigLayer NODE_LAYER = registerRemoved().admitResourceBound().build();
+
+    private static final LayerBuilder STRICT = ConfigLayer.builder("strict");
+    private static final TableKey STRICT_FREE = STRICT.freeMap("cloud.credentials");
+    private static final ConfigLayer STRICT_LAYER = strict().build();
+
+    private static LayerBuilder registerRemoved() {
+        NODE.removedSection("worker", "worker nodes were folded into the node layer");
+        return NODE;
+    }
+
+    private static LayerBuilder strict() {
+        STRICT.section("consensus").integer("quorum");
+        return STRICT;
+    }
+
+    private static LayerDocument open(ConfigLayer layer, String toml) {
+        return TomlParser.parse(toml)
+                         .flatMap(doc -> ConfigLayer.open(layer, doc))
+                         .fold(cause -> fail("must open: " + cause.message()), doc -> doc);
+    }
+
+    private static String refusal(ConfigLayer layer, String toml) {
+        return TomlParser.parse(toml)
+                         .flatMap(doc -> ConfigLayer.open(layer, doc))
+                         .fold(cause -> cause.message(), _ -> fail("must refuse"));
+    }
+
+    private static String refusal(String toml) {
+        return refusal(NODE_LAYER, toml);
+    }
+
+    private static <T> T ok(Result<T> result) {
+        return result.fold(cause -> fail("must succeed: " + cause.message()), value -> value);
+    }
+
+    private static <T> String failure(Result<T> result) {
+        return result.fold(cause -> cause.message(), _ -> fail("must fail"));
+    }
+
+    @Test
+    void freeMap_acceptsArbitraryKeys_andReadsScalars() {
+        var doc = open(NODE_LAYER, """
+            [cloud.credentials]
+            access_key = "AKIA"
+            retries = 3
+            big = 5000000000
+            ratio = 1.5
+            secure = true
+            any-weird.key = "x"
+            """);
+
+        assertThat(ok(doc.freeMap(CREDENTIALS))).containsEntry("access_key", "AKIA")
+                                                .containsEntry("retries", "3")
+                                                .containsEntry("big", "5000000000")
+                                                .containsEntry("ratio", "1.5")
+                                                .containsEntry("secure", "true")
+                                                .hasSize(6);
+    }
+
+    @Test
+    void freeMap_absentSection_readsEmpty() {
+        var doc = open(NODE_LAYER, """
+            [consensus]
+            quorum = 3
+            """);
+
+        assertThat(ok(doc.freeMap(CREDENTIALS))).isEmpty();
+    }
+
+    @Test
+    void freeMap_nonScalarValue_failsTheAccessor_namingTheKey_andOpenStillSucceeds() {
+        var doc = open(NODE_LAYER, """
+            [cloud.compute]
+            name = "vm"
+            zones = ["a", "b"]
+            """);
+
+        assertThat(failure(doc.freeMap(COMPUTE))).contains("cloud.compute").contains("zones");
+    }
+
+    @Test
+    void freeMapAndFixedSections_doNotLeakIntoEachOther() {
+        var doc = open(NODE_LAYER, """
+            [consensus]
+            quorum = 3
+
+            [cloud.credentials]
+            quorum = "free"
+            """);
+
+        assertThat(ok(doc.section(CONSENSUS.handle()).get(QUORUM)).isPresent()).isTrue();
+        assertThat(ok(doc.freeMap(CREDENTIALS))).containsOnlyKeys("quorum");
+        assertThat(failure(doc.freeMap(CONSENSUS.handle()))).contains("consensus");
+        assertThat(failure(doc.section(CREDENTIALS))).contains("cloud.credentials");
+        assertThat(refusal("""
+            [consensus]
+            quorum = 3
+            extra = 1
+
+            [cloud.credentials]
+            extra = 1
+            """)).contains("[consensus] unknown key(s) extra")
+                 .doesNotContain("cloud.credentials");
+    }
+
+    @Test
+    void freeMap_isNotAnInstanceOfAnOverlappingPattern() {
+        var doc = open(NODE_LAYER, """
+            [storage.main]
+            path = "/a"
+
+            [storage.cache]
+            anything = 1
+            """);
+        var instances = ok(doc.instances(STORAGE.handle()));
+
+        assertThat(instances).hasSize(1);
+        assertThat(ok(instances.getFirst().get(STORAGE_PATH)).isPresent()).isTrue();
+        assertThat(ok(doc.freeMap(STORAGE_CACHE))).containsEntry("anything", "1");
+    }
+
+    @Test
+    void misspelledSection_refuses_namingTheRegisteredOne() {
+        assertThat(refusal("""
+            [conssensus]
+            quorum = 3
+            """)).contains("[conssensus]: did you mean [consensus]");
+    }
+
+    @Test
+    void unknownKeyInRegisteredSection_refuses() {
+        assertThat(refusal("""
+            [timeouts]
+            bogus = 1
+            """)).contains("[timeouts] unknown key(s) bogus");
+    }
+
+    @Test
+    void subSectionOfRegisteredSection_refuses_sameFirstSegment() {
+        assertThat(refusal("""
+            [timeouts.bogus]
+            a = 1
+            """)).contains("[timeouts.bogus]: did you mean [timeouts]");
+        assertThat(refusal("""
+            [cluster.foo]
+            a = 1
+            """)).contains("[cluster.foo]: did you mean [cluster]");
+        assertThat(refusal("""
+            [cloud.bogus]
+            a = 1
+            """)).contains("[cloud.bogus]: did you mean [cloud.");
+    }
+
+    @Test
+    void typoInAnySegmentOfSameDepth_refuses_sameSegmentAloneDoesNot() {
+        assertThat(refusal("""
+            [clouds.credentials]
+            a = 1
+            """)).contains("[clouds.credentials]: did you mean [cloud.credentials]");
+
+        var doc = open(NODE_LAYER, """
+            [database.credentials]
+            a = 1
+            """);
+
+        assertThat(doc.resourceBoundSections()).containsExactly("database.credentials");
+    }
+
+    @Test
+    void unregisteredSections_areAdmittedAsResourceBound_andExposedSorted() {
+        var doc = open(NODE_LAYER, """
+            [consensus]
+            quorum = 3
+
+            [zeta-pool]
+            a = 1
+
+            [click-events]
+            a = 1
+
+            [database.pool_config]
+            max = 4
+            """);
+
+        assertThat(doc.resourceBoundSections()).containsExactly("click-events", "database.pool_config", "zeta-pool");
+        assertThat(ok(doc.section(CONSENSUS.handle()).get(QUORUM)).isPresent()).isTrue();
+    }
+
+    @Test
+    void documentWithoutUnregisteredSections_exposesNoResourceBoundSections() {
+        var doc = open(NODE_LAYER, """
+            [consensus]
+            quorum = 3
+
+            [cloud.credentials]
+            a = 1
+            """);
+
+        assertThat(doc.resourceBoundSections()).isEmpty();
+    }
+
+    @Test
+    void layerThatDidNotOptIn_refusesEveryUnregisteredSection() {
+        assertThat(refusal(STRICT_LAYER, """
+            [click-events]
+            a = 1
+            """)).contains("unknown section(s) click-events");
+        assertThat(refusal(STRICT_LAYER, """
+            [conssensus]
+            a = 1
+            """)).contains("unknown section(s) conssensus");
+        assertThat(open(STRICT_LAYER, """
+            [cloud.credentials]
+            a = 1
+            """).resourceBoundSections()).isEmpty();
+    }
+
+    @Test
+    void removedWholeSection_refuses_withItsNote_notAdmittedAsResourceBound() {
+        assertThat(refusal("""
+            [worker]
+            pool = 2
+            """)).contains("[worker]: removed in rc6: worker nodes were folded into the node layer");
+    }
+
+    @Test
+    void nearMissThreshold_distanceTwoRefused_distanceThreeAdmitted() {
+        assertThat(refusal("""
+            [timeoxxs]
+            a = 1
+            """)).contains("[timeoxxs]: did you mean [timeouts]");
+        assertThat(refusal("""
+            [timeoutx]
+            a = 1
+            """)).contains("[timeoutx]: did you mean [timeouts]");
+        assertThat(open(NODE_LAYER, """
+            [timexxxs]
+            a = 1
+            """).resourceBoundSections()).containsExactly("timexxxs");
+    }
+
+    @Test
+    void severalOffenders_areListedTogether() {
+        var message = refusal("""
+            [conssensus]
+            a = 1
+
+            [timeouts.bogus]
+            a = 1
+
+            [worker]
+            a = 1
+            """);
+
+        assertThat(message).contains("[conssensus]: did you mean [consensus]")
+                           .contains("[timeouts.bogus]: did you mean [timeouts]")
+                           .contains("[worker]: removed in rc6");
+    }
+
+    @Test
+    void handleDiscipline_foreignFreeMapHandleIsRefused_andFixedKeysStayOnTheirLayer() {
+        var doc = open(NODE_LAYER, """
+            [cloud.credentials]
+            a = 1
+            """);
+
+        assertThat(failure(doc.freeMap(STRICT_FREE))).contains("strict").contains("node");
+        assertThat(ok(doc.freeMap(CREDENTIALS))).isEqualTo(Map.of("a", "1"));
+        assertThat(List.of(NODES, CONNECT)).hasSize(2);
+    }
+}
