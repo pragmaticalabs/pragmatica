@@ -451,11 +451,26 @@ class ClusterTestPortsTest {
     /// `reserve`.
     @Test
     void probeBusySkip_releasesTheLocksItTook_andLeavesNoProbeSocket() throws IOException {
-        var candidate = unlockedFreeCandidate();
+        assertProbeBusySkipLeavesNoLock(0);
+    }
+
+    /// #3994: the fixture's own fallback may issue a port whose footprint (cluster port, SWIM port) overlaps the candidate's: an issued
+    /// port at `candidate + SWIM` holds the candidate's SWIM lock, one at `candidate - SWIM` holds the candidate's cluster lock. That
+    /// is the allocator working, not a leak, so the fixture must keep its fallback off the candidate's footprint. Forced here by a
+    /// fallback whose first draw is that port. (`candidate - SWIM` cannot be issued here: its SWIM probe reads the candidate's held UDP
+    /// busy, so it is refused and released; the lock-refusal fixture below is where that overlap bites.)
+    @Test
+    void probeBusySkip_isNotMistakenForALeak_whenTheFallbackDrawsTheCandidatesSwimPort() throws IOException {
+        assertProbeBusySkipLeavesNoLock(SWIM);
+    }
+
+    /// The candidate is probed busy; the fallback's first draw is `candidate + firstDrawOffset` (0: the candidate itself, #3819).
+    private void assertProbeBusySkipLeavesNoLock(int firstDrawOffset) throws IOException {
+        var candidate = unlockedFreeCandidate(firstDrawOffset);
         var skips = new ArrayList<ClusterTestPorts.Skip>();
 
         try (var held = new DatagramSocket(new InetSocketAddress(candidate))) {
-            ClusterTestPorts.freeClusterPort(offering(drawingFirst(candidate), candidate), skips);
+            ClusterTestPorts.freeClusterPort(offering(drawingFirst(candidate + firstDrawOffset), candidate), skips);
         }
         assertSingleSkip(skips, candidate, ClusterTestPorts.SkipCause.ProbeBusy.class);
         assertThat(List.of(ClusterTestPorts.heldHere(candidate), ClusterTestPorts.heldHere(candidate + SWIM)))
@@ -491,6 +506,18 @@ class ClusterTestPortsTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void lockRefusalOnTheSwimPort_releasesTheLockTakenOnTheClusterPort() throws Exception {
+        assertLockRefusalOnTheSwimPortReleasesTheClusterLock(0);
+    }
+
+    /// #3994, sibling of the probe-busy fixture: the fallback's first draw is the port whose SWIM port is the candidate, so an issued
+    /// fallback would hold the candidate's cluster lock legitimately. The fixture keeps its fallback off the candidate's footprint.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void lockRefusalOnTheSwimPort_isNotMistakenForALeak_whenTheFallbackDrawsAPortWhoseSwimPortIsTheCandidate() throws Exception {
+        assertLockRefusalOnTheSwimPortReleasesTheClusterLock(-SWIM);
+    }
+
+    private void assertLockRefusalOnTheSwimPortReleasesTheClusterLock(int firstDrawOffset) throws Exception {
         var child = PortHolder.start("new", "20");
 
         try {
@@ -498,11 +525,12 @@ class ClusterTestPortsTest {
                                  .map(port -> port - SWIM)
                                  .filter(ClusterTestPorts.WINDOW::contains)
                                  .filter(ClusterTestPortsTest::lockIsFree)
+                                 .filter(port -> firstDrawOffset == 0 || issuable(port + firstDrawOffset))
                                  .findFirst()
                                  .orElseThrow();
             var skips = new ArrayList<ClusterTestPorts.Skip>();
 
-            assertThat(ClusterTestPorts.freeClusterPort(offering(candidate), skips)).isNotEqualTo(candidate);
+            assertThat(ClusterTestPorts.freeClusterPort(offering(drawingFirst(candidate + firstDrawOffset), candidate), skips)).isNotEqualTo(candidate);
             assertSingleSkip(skips, candidate, ClusterTestPorts.SkipCause.LockRefused.class);
             assertThat(ClusterTestPorts.heldHere(candidate)).as("the cluster port's lock left behind by the refusal").isFalse();
             assertThat(ClusterTestPorts.reserve(candidate)).as("the cluster port can be locked again").isTrue();
@@ -609,16 +637,22 @@ class ClusterTestPortsTest {
     }
 
     /// A window port, with its SWIM port, that no allocator holds right now (checked by taking and dropping the locks) and whose
-    /// sockets are free. NOT kept reserved: a reservation would hide a lock the allocator leaks.
-    private static int unlockedFreeCandidate() {
+    /// sockets are free. NOT kept reserved: a reservation would hide a lock the allocator leaks. With `drawOffset != 0` the port
+    /// `candidate + drawOffset` (and its SWIM port) is also in the window, unlocked and free, so a fallback draw of it IS issued.
+    private static int unlockedFreeCandidate(int drawOffset) {
         for (int attempt = 0; attempt < 200; attempt++) {
             var port = ClusterTestPorts.windowCandidate();
 
-            if (ClusterTestPorts.WINDOW.contains(port + SWIM) && lockIsFree(port) && lockIsFree(port + SWIM) && ClusterTestPorts.isFreeClusterPort(port)) {
+            if (issuable(port) && (drawOffset == 0 || issuable(port + drawOffset))) {
                 return port;
             }
         }
         throw new IllegalStateException("no unlocked free window port");
+    }
+
+    private static boolean issuable(int port) {
+        return ClusterTestPorts.WINDOW.contains(port) && ClusterTestPorts.WINDOW.contains(port + SWIM)
+               && lockIsFree(port) && lockIsFree(port + SWIM) && ClusterTestPorts.isFreeClusterPort(port);
     }
 
     private static boolean lockIsFree(int port) {
@@ -652,6 +686,8 @@ class ClusterTestPortsTest {
 
     /// Offers each of `ports` once, in order, then random window ports. #3819: the fallback NEVER draws a port offered explicitly,
     /// so a fixture that offers a subject once never offers it again (a second draw of a held subject recorded a second skip).
+    /// #3994: nor a port whose cluster/SWIM footprint overlaps an offered one (`port +- SWIM`): an issued fallback there would hold
+    /// the subject's own lock legitimately, which the fixtures that assert "no lock left behind" read as a leak.
     private static IntSupplier offeringAll(int... ports) {
         return offeringAll(ClusterTestPorts::windowCandidate, ports);
     }
@@ -663,7 +699,7 @@ class ClusterTestPortsTest {
 
         for (int port : ports) {
             offers.add(port);
-            offered.add(port);
+            offered.addAll(List.of(port, port - SWIM, port + SWIM));
         }
         return () -> offers.isEmpty()
                      ? drawOtherThan(draws, offered)
@@ -680,6 +716,7 @@ class ClusterTestPortsTest {
             var command = new ArrayList<String>();
 
             command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+            command.add("-XX:+UseCompactObjectHeaders");
             command.add("-cp");
             command.add(System.getProperty("java.class.path"));
             command.add(PortHolderMain.class.getName());

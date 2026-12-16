@@ -168,6 +168,7 @@ class AppHttpServerForwardByReferenceTest {
     private static HashMap<String, String> runChild(long size) throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var process = new ProcessBuilder(java,
+                                         "-XX:+UseCompactObjectHeaders",
                                          "-Xmx" + CHILD_HEAP_MB + "m",
                                          "-XX:MaxDirectMemorySize=" + CHILD_HEAP_MB + "m",
                                          "-cp",

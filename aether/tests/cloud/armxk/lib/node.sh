@@ -40,7 +40,7 @@ EOF
         export AETHER_ADVERTISE_HOST="$adv"
         AETHER_CLUSTER_SECRET="$(cat "$ROOT/secrets/cluster-secret")"; export AETHER_CLUSTER_SECRET
         AETHER_API_KEYS="$(cat "$ROOT/secrets/api-keys")"; export AETHER_API_KEYS
-        nohup setsid java -XX:+ExitOnOutOfMemoryError "-Xmx$heap" -XX:+UseZGC -Djava.net.preferIPv4Stack=true \
+        nohup setsid java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders "-Xmx$heap" -XX:+UseZGC -Djava.net.preferIPv4Stack=true \
             --add-opens java.base/java.lang=ALL-UNNAMED $agent \
             "-Daether.state.dir=$dir/state" "-Daether.storage.defaultRoot=$dir/data" \
             -jar "$ROOT/bin/aether-node.jar" "--config=$dir/aether.toml" "--node-id=$id" \

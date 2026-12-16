@@ -45,7 +45,7 @@ done
 
 # A lowercase bare name is not the extractor's (bound variables are lowercase): SANY rejects it, at the edited Java line.
 fresh; sed -i.bak "$((first + 1)),${close}s/^\( *\)\/\/\/ ${name}\([ (=].*\)==/\1\/\/\/ ${name}\2== undefinedProbe \\/\\\\ /" "$v"
-extract >/dev/null; out=$( (cd "$work/out" && java -cp "$jar" tla2sany.SANY "$module.tla") 2>&1); rc=$?
+extract >/dev/null; out=$( (cd "$work/out" && java -XX:+UseCompactObjectHeaders -cp "$jar" tla2sany.SANY "$module.tla") 2>&1); rc=$?
 pos=$(grep -oE 'line [0-9]+, col [0-9]+' <<<"$out" | head -1 | grep -oE '[0-9]+' | head -1)
 src=$(python3 "$here/extract.py" --module "$module" --out "$work/out" --base "$work/src" --locate "${pos:-1}" "$work/src")
 want=$(grep -n 'undefinedProbe' "$v" | cut -d: -f1)

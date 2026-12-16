@@ -230,7 +230,7 @@ class DrainEntryOwnershipTest {
         assertThat(registry.isDrainRequested(TARGET)).as("E1: the eviction's command stands").isTrue();
     }
 
-    /// The eviction's command still ends where the invariant puts its end: the DEAD edge (`clearEndedLife`, the clear the node's
+    /// The eviction's command still ends where the invariant puts its end: the DEAD edge (`DrainLedgerWriter#clearEndedLife`, the clear the node's
     /// membership listener makes on the edge into DEAD).
     @Test
     void e1_evictionThenDrain_afterTheDrainEnds_theDeadEdgeEndsTheEvictionsCommand() {
@@ -239,7 +239,7 @@ class DrainEntryOwnershipTest {
         ctm.deactivate();
         assertThat(registry.isDrainRequested(TARGET)).as("instrument: the refused DRAIN attempt had nothing to end and the eviction's command stands").isTrue();
 
-        registry.clearEndedLife(TARGET, pins().getFirst().incarnation());
+        h.writer().clearEndedLife(TARGET, pins().getFirst().incarnation());
 
         assertThat(registry.isDrainRequested(TARGET)).as("the DEAD edge ends the eviction's command").isFalse();
     }

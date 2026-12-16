@@ -298,7 +298,7 @@ if [ ! -f "$INSTALL_DIR/lib/aether.jar" ]; then
     echo "The installation is incomplete or corrupted. Run install.sh again." >&2
     exit 1
 fi
-exec java -jar "$INSTALL_DIR/lib/aether.jar" "\$@"
+exec java -XX:+UseCompactObjectHeaders -jar "$INSTALL_DIR/lib/aether.jar" "\$@"
 WRAPPER
 
     cat > "$INSTALL_DIR/bin/aether-node" << WRAPPER
@@ -308,7 +308,7 @@ if [ ! -f "$INSTALL_DIR/lib/aether-node.jar" ]; then
     echo "The installation is incomplete or corrupted. Run install.sh again." >&2
     exit 1
 fi
-exec java -XX:+ExitOnOutOfMemoryError -XX:+UseZGC \${AETHER_JAVA_OPTS:-} -jar "$INSTALL_DIR/lib/aether-node.jar" "\$@"
+exec java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -XX:+UseZGC \${AETHER_JAVA_OPTS:-} -jar "$INSTALL_DIR/lib/aether-node.jar" "\$@"
 WRAPPER
 
     cat > "$INSTALL_DIR/bin/aether-forge" << WRAPPER
@@ -318,7 +318,7 @@ if [ ! -f "$INSTALL_DIR/lib/aether-forge.jar" ]; then
     echo "The installation is incomplete or corrupted. Run install.sh again." >&2
     exit 1
 fi
-exec java -XX:+ExitOnOutOfMemoryError -XX:+UseZGC \${AETHER_JAVA_OPTS:-} -jar "$INSTALL_DIR/lib/aether-forge.jar" "\$@"
+exec java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -XX:+UseZGC \${AETHER_JAVA_OPTS:-} -jar "$INSTALL_DIR/lib/aether-forge.jar" "\$@"
 WRAPPER
 
     chmod +x "$INSTALL_DIR/bin/aether" "$INSTALL_DIR/bin/aether-node" "$INSTALL_DIR/bin/aether-forge"

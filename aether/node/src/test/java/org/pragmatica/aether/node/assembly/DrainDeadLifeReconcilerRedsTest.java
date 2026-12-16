@@ -249,7 +249,7 @@ class DrainDeadLifeReconcilerRedsTest {
         assertThat(h.fsm.memberStates()).as("instrument: the target is DEAD").containsEntry(TARGET, "Dead");
         pause(SETTLE);
 
-        assertThat(attempts.get()).as("G45.2 F: the DEAD edge of a node with no tenure issued attempts (ledger reads of the writer); dead life committed: "
+        assertThat(attempts.get()).as("G45.2 F: the DEAD edge of a node with no tenure issued attempts (commit attempts of the writer); dead life committed: "
                                       + deadLifeCommitted())
                   .isZero();
     }
@@ -277,7 +277,7 @@ class DrainDeadLifeReconcilerRedsTest {
         betweenTheHalves(() -> nextLeader.deactivate());
         pause(SETTLE);
 
-        assertThat(attempts.get()).as("G45.2 S: the sink's half of an activation whose tenure had ended issued attempts (ledger reads of the writer); dead life committed: "
+        assertThat(attempts.get()).as("G45.2 S: the sink's half of an activation whose tenure had ended issued attempts (commit attempts of the writer); dead life committed: "
                                       + deadLifeCommitted())
                   .isZero();
     }
@@ -422,15 +422,16 @@ class DrainDeadLifeReconcilerRedsTest {
                 .or(false);
     }
 
-    /// A writer over the one ledger whose every attempt (its first read of the ledger) is counted in [#attempts].
+    /// A writer over the one ledger whose every attempt that reaches the commit (its read of the committed authority) is counted in [#attempts]. The
+    /// ledger reads are not the count: since #3980 D1 (INV-P) every edge and activation also reads the store to project the registry, which is no attempt.
     private DrainLedgerWriter countingWriterOf(Supplier<Option<LeaderValue>> authority) {
-        return DrainLedgerWriter.drainLedgerWriter(this::countedLedger, authority, h.applier(), h.tokens, h.registry);
+        return DrainLedgerWriter.drainLedgerWriter(h::ledger, () -> countedAuthority(authority), h.applier(), h.tokens, h.registry, h.membership());
     }
 
-    private Option<DrainLedger> countedLedger() {
+    private Option<LeaderValue> countedAuthority(Supplier<Option<LeaderValue>> authority) {
         attempts.incrementAndGet();
 
-        return h.ledger();
+        return authority.get();
     }
 
     /// The leader keeps losing the Gone's compare-and-set, its DEAD edge arrives, and the Gone is retried: more commit attempts than one call makes.
@@ -582,7 +583,7 @@ class DrainDeadLifeReconcilerRedsTest {
     }
 
     private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority) {
-        return new DrainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry, DrainLedgerWriter.Rederiving.rederiving(retryClock));
+        return new DrainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry, h.membership(), DrainLedgerWriter.Rederiving.rederiving(retryClock));
     }
 
     /// The writers made after this call retry on [#clock]: the test runs each tick, so an absence it asserts is decided by a tick it ran.

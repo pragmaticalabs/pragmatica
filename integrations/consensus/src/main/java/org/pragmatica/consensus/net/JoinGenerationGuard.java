@@ -63,7 +63,9 @@ public interface JoinGenerationGuard {
     /// 18: #3885 M1 (`KVCommand.RefusalKind` gained `GUARD`, `EPOCH`, `SCOPE` and `SPECIAL` before `UNKNOWN`; `UNKNOWN`'s ordinal moved from 6 to 10).
     /// 19: #3413, ONE bump for the integration branch (G42, one wire bump per release-branch PR): P6 (the hold wire left: `ClusterSyncPong` lost its `heldReport` component, `HeldReport` and `HeldEnd` left the wire baseline, tags 2960 and 2961 retired); P10b (`ClusterSyncPing` gained the `drainView` component); G40 (`DrainLedger` gained the `endedAttempts` component and the `EndedAttempt` type). An older node decodes the new ping and ledger one component short.
     /// 20: #3413 P7a (`ClusterSyncPong` gained its trailing `reported` component, `Option<ReportedInstance>`; the old-shape constructor defaults it to none).
-    int WIRE_GENERATION = 20;
+    /// 21: #3980 D1 round 3 (`ClusterSyncPing.drainNodes` retyped from `Set<NodeId>` to `Map<NodeId, Long>`: each commanded node carries the boot token of the process the command is bound to).
+    /// 22: #3980 D2 (`EndCause` gained `COMPLETED_WITH_DATA_AT_RISK` before `UNKNOWN`, whose ordinal moved from 5 to 6).
+    int WIRE_GENERATION = 22;
     /// Bound on waiting for core members to handshake [guess: taste; a constant, not configuration].
     TimeSpan JOIN_GENERATION_WAIT = TimeSpan.timeSpan(10).seconds();
     /// Handshake poll cadence while waiting.

@@ -174,7 +174,9 @@ public sealed interface EntityError extends Cause {
     }
 
     /// No ownership record is committed for the entity key's `(keyspace, partition)` arc yet, so no node
-    /// can prove it is the owner and the write is refused.
+    /// can prove it is the owner and the operation is refused: a write is not admitted, and a
+    /// [ReadConsistency#LINEARIZABLE] read is not served (#3924) — a local copy is unfenced, so serving it
+    /// under the stronger name would answer with data nothing ordered.
     ///
     /// **This is TRANSIENT and self-clearing** — the distinction from [NotCurrentOwner], which is a stable
     /// "someone else owns this, go there". Ownership records are minted by a leader-only reconcile pass,
@@ -185,10 +187,10 @@ public sealed interface EntityError extends Cause {
     record OwnershipNotYetCommitted(String key, String keyspace, int partition) implements EntityError, Cause.Transient {
         @Override
         public String message() {
-            return "Durable entity write for key '" + key
-                 + "' refused: no owner is committed yet for arc (" + keyspace
+            return "Durable entity operation for key '" + key
+                 + "' refused: ownership not yet established (no owner committed yet for arc (" + keyspace
                  + ", " + partition
-                 + ") — transient, retry once the ownership reconcile has converged";
+                 + ")) — transient, retry once the ownership reconcile has converged";
         }
     }
 
@@ -232,8 +234,8 @@ public sealed interface EntityError extends Cause {
     }
 
     /// A [ReadConsistency#LINEARIZABLE] read reached an entity provisioned WITHOUT an
-    /// [EntityLinearizableBarrier], so the no-op consensus round that makes the post-round epoch fence
-    /// current cannot be ordered. The guarantee the caller asked for cannot be met here, and the
+    /// [EntityLinearizableBarrier] (or, in a test-only form, without the owner-serve pipeline at all), so the
+    /// no-op consensus round that makes the post-round epoch fence current cannot be ordered. The guarantee the caller asked for cannot be met here, and the
     /// alternative — quietly serving the local [ReadConsistency#BOUNDED_STALE] read under the stronger
     /// name — is the thing this variant exists to prevent. Distinct in kind from every sibling above:
     /// those report that an OPERATION was refused, this reports that a requested GUARANTEE is
@@ -243,7 +245,7 @@ public sealed interface EntityError extends Cause {
         @Override
         public String message() {
             return "Linearizable read for durable entity key '" + key
-                 + "' cannot be served: no linearizable barrier is wired on this node, so the no-op "
+                 + "' cannot be served: no linearizable barrier or owner-serve is wired on this node, so the no-op "
                  + "consensus round cannot be ordered — request BOUNDED_STALE to read the local committed prefix";
         }
     }

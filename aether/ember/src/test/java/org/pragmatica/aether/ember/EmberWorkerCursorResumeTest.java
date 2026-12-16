@@ -7,6 +7,7 @@ package org.pragmatica.aether.ember;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
@@ -49,7 +50,8 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.engineKey;
 /// A worker's replica excludes cursor checkpoints, so B's mirror never holds A's checkpoint (asserted, the premise). Before the
 /// fix B resumed from that empty mirror and started at the reset point (earliest), redelivering 0..5; now its resume reads the
 /// checkpoint through consensus and B delivers exactly 6..9. A second group with no checkpoint, read ABSENT the same way,
-/// starts at the reset point and delivers 0..9.
+/// starts at the reset point and delivers 0..9. A checkpoint committed with an explicit ZERO owner epoch (no lineage) is
+/// re-read from the lowest kept start instead (r2a, #3950).
 @PortBudget
 class EmberWorkerCursorResumeTest {
     private static final int CORES = 3;
@@ -90,10 +92,34 @@ class EmberWorkerCursorResumeTest {
     @Test
     @Timeout(900)
     void workerSuccessor_resumesFromThePredecessorsCommittedCursor_freshGroupStartsAtTheResetPoint() {
+        var resumed = successorDeliveries(UnaryOperator.identity());
+
+        assertThat(resumed).as("the successor resumes at the committed cursor: no redelivery of 0..5, no skip")
+                           .containsExactlyElementsOf(offsets(COMMITTED_OFFSET));
+    }
+
+    /// Pins r2a (#3950): a checkpoint committed with an explicit ZERO owner epoch records no lineage, so the successor's read claims
+    /// UNKNOWN_LINEAGE and the owner sends it back to the lowest kept start: it re-reads 0..9, it never skips. The twin above commits
+    /// the owner epoch the production read admitted and resumes exactly at the cursor.
+    @Test
+    @Timeout(900)
+    void workerSuccessor_resumesFromAZeroOwnerEpochCheckpoint_rereadsFromTheLowestKeptStart() {
+        var resumed = successorDeliveries(_ -> Epoch.ZERO);
+
+        assertThat(resumed).as("a cursor with no lineage is re-read from the lowest kept start: redelivery of 0..5 allowed, no skip")
+                           .containsExactlyElementsOf(offsets(0L));
+    }
+
+    /// The scenario both tests share. `stamped` maps the partition's committed owner epoch (the one a worker's read is admitted
+    /// under) to the owner epoch the predecessor's checkpoint carries. Returns what the resumed group delivered; the fresh group's
+    /// delivery (the reset point) holds either way and is asserted here.
+    private List<Long> successorDeliveries(UnaryOperator<Epoch> stamped) {
         cluster = EmberTestPorts.startedCluster(PORTS, EmberWorkerCursorResumeTest::cores, START_BOUND);
         StreamTripwireSupport.awaitLeader(cluster);
         StreamTripwireSupport.createStream(leader(), StreamTripwireSupport.smallRingStream(STREAM, 1, 1_000L, 3_600_000L));
-        publishEvents(StreamTripwireSupport.awaitFullIsr(cluster, ENGINE_KEY, WAIT_BOUND_MS).owner());
+        var ownership = StreamTripwireSupport.awaitFullIsr(cluster, ENGINE_KEY, WAIT_BOUND_MS);
+
+        publishEvents(ownership.owner());
 
         var predecessor = startedWorker();
         var successor = startedWorker();
@@ -102,7 +128,11 @@ class EmberWorkerCursorResumeTest {
         var successorEpoch = leader().currentGenerationEpoch().withCounter(2L);
 
         assign(predecessor, predecessorEpoch);
-        commitFromWorker(predecessor, cursorKey, AssignmentToken.assignmentToken(predecessor, predecessorEpoch, Option.none()));
+
+        commitFromWorker(predecessor,
+                         cursorKey,
+                         AssignmentToken.assignmentToken(predecessor, predecessorEpoch, Option.none()),
+                         stamped.apply(ownership.ownerEpoch()));
         awaitUntil(() -> committedOffset(leader(), cursorKey).equals(Option.some(COMMITTED_OFFSET)),
                    WAIT_BOUND_MS,
                    "the predecessor's forwarded checkpoint is committed at " + COMMITTED_OFFSET + ", leader reads " + committedOffset(leader(), cursorKey));
@@ -123,10 +153,9 @@ class EmberWorkerCursorResumeTest {
                    WAIT_BOUND_MS,
                    "both groups on the successor reach the last event: resumed=" + resumed + " fresh=" + fresh);
 
-        assertThat(resumed).as("the successor resumes at the committed cursor: no redelivery of 0..5, no skip")
-                           .containsExactlyElementsOf(offsets(COMMITTED_OFFSET));
         assertThat(fresh).as("a group whose cursor the read proves ABSENT starts at the reset point (earliest)")
                          .containsExactlyElementsOf(offsets(0L));
+        return resumed;
     }
 
     private void publishEvents(NodeId owner) {
@@ -169,11 +198,14 @@ class EmberWorkerCursorResumeTest {
     }
 
     /// The checkpoint the predecessor's cursor store publishes, sent through that worker's own cluster `apply` (forwarded).
-    private void commitFromWorker(NodeId worker, AetherKey.StreamCursorCheckpointKey key, AssignmentToken token) {
+    /// `ownerEpoch` is what the production commit stamps (`ConsumerState#storedOwnerEpoch`): the epoch the worker's read was admitted
+    /// under, the owner epoch of the partition's committed ownership record (`StreamPartitionManager#admitted`).
+    private void commitFromWorker(NodeId worker, AetherKey.StreamCursorCheckpointKey key, AssignmentToken token, Epoch ownerEpoch) {
         var written = node(worker).<Object> apply(List.of(ClusterCursorStore.checkpointCommand(key,
                                                                                               COMMITTED_OFFSET,
                                                                                               token,
-                                                                                              RewindEpoch.NONE)))
+                                                                                              RewindEpoch.NONE,
+                                                                                              ownerEpoch)))
                                   .await(COMMIT_BOUND);
 
         assertThat(written.isSuccess()).as("the worker's forwarded checkpoint is applied: %s", written).isTrue();

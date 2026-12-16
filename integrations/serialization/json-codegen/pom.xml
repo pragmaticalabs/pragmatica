@@ -11,7 +11,7 @@
 
     <artifactId>serialization-json-codegen</artifactId>
     <name>Pragmatica Lite Serialization JSON Codegen</name>
-    <description>JSON codec source generation shared by the codec processor and the slice processor</description>
+    <description>JSON codec and binary codec body source generation shared by the codec processor and the slice processor</description>
 
     <!-- A plain library, deliberately not an annotation processor: no META-INF/services entry, so a processor
          that depends on it (the slice processor) does not drag another processor onto every module's path.

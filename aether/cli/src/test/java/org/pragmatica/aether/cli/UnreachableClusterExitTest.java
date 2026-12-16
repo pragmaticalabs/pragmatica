@@ -299,6 +299,7 @@ class UnreachableClusterExitTest {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        command.add("-XX:+UseCompactObjectHeaders");
         command.add("-Duser.home=" + home);
         command.add("-cp");
         command.add(System.getProperty("java.class.path"));

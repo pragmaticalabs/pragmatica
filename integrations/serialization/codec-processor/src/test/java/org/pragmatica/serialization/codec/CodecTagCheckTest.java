@@ -54,6 +54,16 @@ class CodecTagCheckTest {
         public record AllKinds(byte b, short sh, char c, int i, long l, float f, double d, boolean z, String s) {}
         """);
 
+    private static final javax.tools.JavaFileObject FLAGGED = JavaFileObjects.forSourceString("com.example.Flagged",
+        """
+        package com.example;
+
+        import org.pragmatica.serialization.Codec;
+
+        @Codec(tag = 203)
+        public record Flagged(boolean on, int n) {}
+        """);
+
     @Test
     void generatedReader_checksEveryFieldTag() {
         var compilation = compileWith(ALL_KINDS);
@@ -147,6 +157,39 @@ class CodecTagCheckTest {
         assertEquals(200, failure.expected());
         assertEquals(201, failure.actual());
         assertTrue(failure.getMessage().contains("Probe.inner"), failure.getMessage());
+    }
+
+    /// A boolean field carries TAG_TRUE or TAG_FALSE: both decode, anything else is a mismatch (#3920; the reader used to
+    /// read any other byte as `false` and run on, misaligned).
+    @Test
+    void read_decodesBothBooleanTags() throws Exception {
+        var loader = loaderOf(compileWith(FLAGGED));
+        var type = loader.loadClass("com.example.Flagged");
+
+        for (var on : new boolean[]{true, false}) {
+            var value = type.getConstructor(boolean.class, int.class).newInstance(on, 5);
+            var buf = Unpooled.buffer();
+
+            codecOf(loader).write(buf, value);
+
+            assertEquals(value, codecOf(loader).read(buf));
+        }
+    }
+
+    @Test
+    void read_failsWithTagMismatch_whenABooleanTagIsCorrupted() throws Exception {
+        var loader = loaderOf(compileWith(FLAGGED));
+        var value = loader.loadClass("com.example.Flagged").getConstructor(boolean.class, int.class).newInstance(true, 5);
+        var buf = Unpooled.buffer();
+
+        codecOf(loader).write(buf, value);
+        buf.setByte(firstFieldOffset(buf), SliceCodec.TAG_INT);
+
+        var failure = assertThrows(TagMismatchException.class, () -> codecOf(loader).read(buf));
+
+        assertEquals(SliceCodec.TAG_FALSE, failure.expected());
+        assertEquals(SliceCodec.TAG_INT, failure.actual());
+        assertTrue(failure.getMessage().contains("Flagged.on"), failure.getMessage());
     }
 
     private static ByteBuf encodedProbe(ClassLoader loader) throws Exception {

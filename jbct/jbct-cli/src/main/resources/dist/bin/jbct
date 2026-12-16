@@ -28,4 +28,4 @@ fi
 JBCT_OPTS="${JBCT_OPTS:-}"
 
 # Run JBCT
-exec java $JBCT_OPTS -jar "$JBCT_JAR" "$@"
+exec java -XX:+UseCompactObjectHeaders $JBCT_OPTS -jar "$JBCT_JAR" "$@"

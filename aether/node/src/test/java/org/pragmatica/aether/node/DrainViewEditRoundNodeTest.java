@@ -22,6 +22,7 @@ import org.mockito.Mockito;
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.ClusterSyncScheduler;
+import org.pragmatica.aether.metrics.DrainPins;
 import org.pragmatica.aether.metrics.PeriodicObservationConfig;
 import org.pragmatica.aether.metrics.observation.PeerObservationStore;
 import org.pragmatica.aether.node.assembly.DrainAssembly;
@@ -168,7 +169,7 @@ class DrainViewEditRoundNodeTest {
                                                                   PeriodicObservationConfig.defaultConfig(),
                                                                   () -> leader);
 
-        scheduler.setDrainTargets(() -> Set.of(DRAINED));
+        scheduler.setDrainPins(() -> DrainPins.drainPins(1L, Map.of(DRAINED, 0L)), () -> 1L);
         scheduler.setDrainViewStamp(() -> snapshot(12L, open(DRAINED)), DrainViewHolder.drainViewHolder());
         scheduler.onMembershipDecision(MembershipDecision.nodeJoined(PEER, List.of(SELF, PEER)));
         scheduler.onQuorumStateChange(ClusterStateNotification.active());
@@ -200,7 +201,7 @@ class DrainViewEditRoundNodeTest {
                                    0L,
                                    0L,
                                    Set.of(),
-                                   Set.of(WORKER),
+                                   Map.of(WORKER, 0L),
                                    Map.of(),
                                    Set.of(),
                                    true,

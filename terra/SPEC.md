@@ -54,7 +54,7 @@ The first increment is implemented. Subsequent milestones remain design scope an
 | 7. Configuration/interception | Explicit per-artifact configuration reaches the existing resource SPI and `ConfigFacade`. Example tests use the real LOCAL cache factory and intercepted slice. Configuration packaging, migration orchestration, and distributed collaborators are outside this increment. |
 | 8. Typed HTTP | `TerraExamplesTest` invokes generated `CatalogRoutes` against a Terra instance and asserts HTTP 200 plus the catalog body. This is in-JVM router evidence, not a network listener test. |
 
-Executed on 2026-10-07 with Maven 3.9.12, JDK 25.0.2, preview enabled, and an isolated Maven repository:
+Executed on 2026-10-07 with Maven 3.9.12, JDK 25.0.2 and an isolated Maven repository:
 
 - `mvn -o -T 1 -pl terra/examples -am install -DskipTests`: dependency reactor compilation passed.
 - `mvn -o -T 1 -pl terra/runtime,terra/examples,jbct/slice-processor clean install`: clean target-module compilation and all **376 tests** passed (12 runtime, 2 examples, 362 processor); no failures or skips.
@@ -130,7 +130,7 @@ The fourth increment assembles Terra-built slice JARs from a Maven project's res
 2. Bundle `application/` (blueprint, optional host/resource/per-slice files, schema), `lib/`, launch scripts, and SHA-256 library inventory. Attach a ZIP with classifier `terra`. Validate a staged bundle using the bundled launcher in a separate Java process before replacing an owned output directory. Refuse replacement of unmarked directories and application symlinks. Validation failure preserves the previous distribution. This is not a transactional publication guarantee for filesystem failures during final replacement.
 3. The launcher loads selected factory defaults only from the factory's own JAR/classes directory. Slice precedence is system properties (`terra.`), environment (`TERRA_`), per-slice file, deployment resources, intrinsic resources. Double underscores in environment names become dots; single underscores remain unchanged. No merging of unrelated JAR-local defaults. Reject malformed files and unresolved secret placeholders; use direct environment/property values for secrets.
 4. `--check` validates graph selection, configuration syntax/host options, and migration filenames/identity without constructing slices, acquiring resources, connecting to databases/JWKS, or opening a listener. Resource-specific configuration and actual TLS/route construction are checked at startup. Host settings support API keys, JWT, explicit public defaults, TLS, path/header versions, port/body size; unknown host options fail.
-5. Normal launch awaits migrations, constructs slices, binds HTTP, and reports readiness. Process termination invokes the host's graceful drain and resource cleanup. No forced shutdown deadline is implied. Java 25 with preview enabled is required; scripts use `JAVA_HOME` or `java` from PATH. Both scripts also pass `JAVA_OPTS` (default empty) to the JVM between `--enable-preview` and `-cp`; the Unix script splits it on whitespace without quote parsing or globbing. The Unix script is also runnable as `sh bin/terra` after ZIP extraction.
+5. Normal launch awaits migrations, constructs slices, binds HTTP, and reports readiness. Process termination invokes the host's graceful drain and resource cleanup. No forced shutdown deadline is implied. Java 25 is required; scripts use `JAVA_HOME` or `java` from PATH. Both scripts also pass `JAVA_OPTS` (default empty) to the JVM before `-cp`; the Unix script splits it on whitespace without quote parsing or globbing. The Unix script is also runnable as `sh bin/terra` after ZIP extraction.
 6. Prove that the extracted archive serves unchanged Catalog from a working directory outside the checkout and shuts down on termination. Prove check mode, resource ownership/precedence, invalid selection/configuration/migrations, duplicate-class refusal, and preservation of previous output after validation failure.
 
 ### Fourth increment reconciliation
@@ -200,13 +200,13 @@ Moved from the user README (#2800). This section is reference for embedders and 
 
 The [example blueprint](examples/src/main/resources/blueprint.toml) selects six slices. The test invokes Catalog's generated HTTP router and PricingService, then exercises Shop's direct dependencies and delivery to Sink. The runnable demo publishes once and closes the application.
 
-From the repository root, using Java 25 with preview enabled and the repository's normal Maven bootstrap completed:
+From the repository root, using Java 25 and the repository's normal Maven bootstrap completed:
 
 ```sh
 mvn -pl terra/examples -am install -DskipTests
 mvn -pl terra/runtime,terra/examples,jbct/slice-processor test
 mvn -pl terra/examples dependency:build-classpath -Dmdep.outputFile=/tmp/terra-classpath
-java --enable-preview -cp "terra/examples/target/classes:$(cat /tmp/terra-classpath)" org.pragmatica.terra.example.TerraDemo
+java -cp "terra/examples/target/classes:$(cat /tmp/terra-classpath)" org.pragmatica.terra.example.TerraDemo
 ```
 
 Follow the repository's isolated Maven repository instructions in `CLAUDE.md`. The demo prints a successful delivery and exits; it does not bind a network port or require a database.

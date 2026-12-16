@@ -17,9 +17,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.function.Function;
 
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.metrics.DrainPin;
 import org.pragmatica.aether.metrics.DrainSubject;
 import org.pragmatica.aether.node.assembly.DrainLedgerWriter.Failure;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -44,6 +46,7 @@ import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.consensus.drain.ReportedInstance;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -86,11 +89,21 @@ class DrainLedgerWriterTest {
         final List<KVCommand.LeaderTransaction<AetherKey, AetherValue>> commands = new ArrayList<>();
         final BootTokens tokens = BootTokens.bootTokens(99L);
         final DrainCommandRegistry registry = DrainCommandRegistry.drainCommandRegistry();
+        final MembershipFsm fsm = MembershipFsm.membershipFsm();
         Function<Integer, Option<KVCommand.Refusal>> script = _ -> none();
         Option<LeaderValue> authority = some(LEADER);
 
+        Fixture() {
+            SEVEN.forEach(node -> fsm.onSwimHealthy(node, 0L));
+        }
+
+        /// The membership the writer projects against (INV-P): the seven voters are tracked at life 0, the life of an entry the fixture opens.
+        Supplier<Option<MembershipFsm>> membership() {
+            return () -> some(fsm);
+        }
+
         DrainLedgerWriter writer() {
-            return DrainLedgerWriter.drainLedgerWriter(ledger::get, () -> authority, this::submit, tokens, registry);
+            return DrainLedgerWriter.drainLedgerWriter(ledger::get, () -> authority, this::submit, tokens, registry, membership());
         }
 
         /// The writer whose retries run when the test calls [ManualRetryClock#runDue].
@@ -100,6 +113,7 @@ class DrainLedgerWriterTest {
                                          this::submit,
                                          tokens,
                                          registry,
+                                         membership(),
                                          DrainLedgerWriter.Rederiving.rederiving(clock));
         }
 
@@ -143,6 +157,16 @@ class DrainLedgerWriterTest {
                                    false,
                                    none(),
                                    0L);
+    }
+
+    private static OpenDrain openAt(NodeId target, long token, long life) {
+        return OpenDrain.openDrain(target,
+                                   AcceptId.acceptId(UUID.randomUUID()),
+                                   token,
+                                   Origin.OPERATOR,
+                                   false,
+                                   none(),
+                                   life);
     }
 
     private static OpenDrain openBy(NodeId target, long token, Origin origin, boolean started) {
@@ -302,7 +326,7 @@ class DrainLedgerWriterTest {
         var first = AcceptId.acceptId(UUID.randomUUID());
         var second = AcceptId.acceptId(UUID.randomUUID());
 
-        fixture.registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> incarnation.get()));
+        fixture.registry.bindSubject(DrainSubject.drainSubject(_ -> incarnation.get()));
         var acceptedAt = fixture.writer().lifeOf(A);
 
         incarnation.set(3L);
@@ -326,22 +350,29 @@ class DrainLedgerWriterTest {
                   .containsExactly(second);
     }
 
-    /// b03 (#3413 G44): the edge out of DEAD (re-admitted at `incarnation`) drops the registry pin of an earlier life, and keeps the pin of that life.
+    /// b03 (#3413 G44), #3980 D1 (INV-P'): the edge out of DEAD (re-admitted at `incarnation`) projects the registry again, and membership no longer holds the
+    /// node Dead: the head, of whatever life, is pinned at its own life. The producer does not judge process identity; the receiver's token compare does.
     @Test
-    void clearPriorLives_dropsThePinOfAnEarlierLife_andKeepsThePinOfTheReadmittedLife() {
+    void clearPriorLives_pinsTheHeadAtItsOwnLife_whateverLifeMembershipNowHolds() {
         var fixture = new Fixture();
-        var incarnation = new AtomicLong(2L);
 
-        fixture.registry.bindSubject(DrainSubject.drainSubject(_ -> 0L, _ -> incarnation.get()));
-        fixture.registry.requestDrain(A, DrainCommandRegistry.Requester.MANAGER);
-        incarnation.set(3L);
-        fixture.registry.requestDrain(B, DrainCommandRegistry.Requester.MANAGER);
-
-        fixture.writer().clearPriorLives(B, 3L);
+        fixture.fsm.onSwimHealthy(A, 3L);
+        fixture.ledger.set(some(ledgerOf(openAt(A, TOKEN_A, 2L))));
         fixture.writer().clearPriorLives(A, 3L);
 
-        assertThat(fixture.registry.isDrainRequested(A)).as("a pin of life 2 is a drain of a life that ended before the re-admission").isFalse();
-        assertThat(fixture.registry.isDrainRequested(B)).as("a pin of the re-admitted life is the new life's").isTrue();
+        assertThat(fixture.registry.pinOf(A).map(DrainPin::incarnation)).as("the head of life 2 is pinned at life 2, the node being a member of life 3").isEqualTo(some(2L));
+    }
+
+    /// The same edge with membership holding the node Dead at the head's life or later (the Gone not yet committed): no pin.
+    @Test
+    void clearEndedLife_pinsNothing_whileMembershipHoldsTheHeadsTargetDead() {
+        var fixture = new Fixture();
+
+        fixture.ledger.set(some(ledgerOf(openAt(A, TOKEN_A, 0L))));
+        fixture.fsm.onSwimDeparted(A, 0L);
+        fixture.writer().clearEndedLife(A, 0L);
+
+        assertThat(fixture.registry.isDrainRequested(A)).as("membership holds A Dead at the head's life").isFalse();
     }
 
     /// An END that names no attempt (a fact kind) finds nothing to end and has no id to record: it succeeds without a commit.
@@ -552,7 +583,10 @@ class DrainLedgerWriterTest {
         var entry = openBy(A, TOKEN_A, Origin.OPERATOR, false);
 
         fixture.ledger.set(some(ledgerOf(entry)));
-        fixture.registry.requestDrain(A, DrainCommandRegistry.Requester.OPERATOR);
+        fixture.registry.projectExactly(Option.some(DrainCommandRegistry.Head.head(A,
+                                                                                    DrainCommandRegistry.Requester.OPERATOR,
+                                                                                    fixture.writer().lifeOf(A),
+                                                                                    TOKEN_A)), 1L);
         var result = fixture.writer().end(A,
                                           EndKind.CLEARED,
                                           entry.acceptId(),
@@ -824,7 +858,8 @@ class DrainLedgerWriterTest {
                                                          () -> cancelledBeforeTheSubmit(ref),
                                                          fixture::submit,
                                                          fixture.tokens,
-                                                         fixture.registry);
+                                                         fixture.registry,
+                                                         fixture.membership());
 
         ref.set(writer);
         fixture.ledger.set(some(ledgerOf(open(B, TOKEN_B))));
@@ -893,6 +928,7 @@ class DrainLedgerWriterTest {
                                            fixture::submit,
                                            fixture.tokens,
                                            fixture.registry,
+                                           fixture.membership(),
                                            DrainLedgerWriter.Rederiving.rederiving(clock));
         var tenure = writer.beginTenure();
 

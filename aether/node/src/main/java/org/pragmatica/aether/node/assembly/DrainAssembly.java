@@ -194,6 +194,9 @@ public sealed interface DrainAssembly {
         // drain edge for scheduled tasks is THIS emitter, not a MembershipDecision — `NodeDraining` has
         // no producer since the membership-v2 finale removed the per-node lifecycle projection.
         var scheduledTaskDrainHookRef = new java.util.concurrent.atomic.AtomicReference<Runnable>(() -> {});
+        // #3980 D2: the push-settled emitter receives the DepartureOutcome; the holder latch deliberately ignores it. Every reader of the
+        // node-reported `SETTLED` matches it as draining (`NodeReportedState#isDraining`: drain ack, eviction, readiness, CLI display) and none
+        // gates on "halted safely", so a wire value for at-risk would have no reader. Whoever feeds the ledger (E1) must carry the outcome.
         var drainProcedure = DrainProcedure.drainProcedure(inFlightTrackerForDrain,
                                                            () -> {},
                                                            drainInitiatedEmitter(scheduledTaskDrainHookRef,
@@ -203,7 +206,7 @@ public sealed interface DrainAssembly {
                                                            jvmExit,
                                                            () -> HoldAnswerSource.notHeld().holdAnswer(DrainEpisode.drainEpisode(config.self(),
                                                                                                                                  0)),
-                                                           nodeReportedStateHolder::onPushSettled);
+                                                           _ -> nodeReportedStateHolder.onPushSettled());
         var communityDrain = CommunityDrainCoordinator.communityDrainCoordinator(config.self(),
                                                                                  () -> kvStore.getTyped(LeaderKey.INSTANCE,
                                                                                                         LeaderValue.class)
@@ -281,7 +284,7 @@ public sealed interface DrainAssembly {
         // window lets all nodes reform; a genuine minority still self-fences once the window elapses.
         quorumLossDetector.setColdBootSupplier(swimIsBootingSupplier);
         // #2315: the registry pins each drain to the target's boot token and incarnation, and compares an FSM edge against them.
-        drainCommandRegistry.bindSubject(drainSubject(swimHealthDetector, membershipFsm));
+        drainCommandRegistry.bindSubject(drainSubject(membershipFsm));
         metricsCollector.setDrainCommandHandler(() -> commandedDrain(drainProcedure, nodeReportedStateHolder));
         // #2014: the leader is the only node that saw DrainRequested, so its FSM edge is the only place the
         // announced-departure mark was set. The leader's broadcast ping carries the global drain set to every
@@ -374,10 +377,10 @@ public sealed interface DrainAssembly {
     /// withdrawn, and each edge here names that drain by the identity the entry was pinned with, never by the node alone:
     ///
     /// - into DEAD: the life the drain was for ended. An entry pinned at a LATER incarnation is a drain of a newer life that this
-    ///   (late) edge does not describe, and is kept ([DrainCommandRegistry#clearEndedLife]).
+    ///   (late) edge does not describe, and is kept ([DrainLedgerWriter#clearEndedLife]).
     /// - out of DEAD: a drain commanded on an already-DEAD node is ignored by the FSM, so it leaves no edge of its own and would be
     ///   inherited by the rejoin; an entry pinned before the re-admitted incarnation is cleared, one pinned at it is the new
-    ///   life's ([DrainCommandRegistry#clearPriorLives]).
+    ///   life's ([DrainLedgerWriter#clearPriorLives]).
     /// - into MEMBER: no edge clears. A restarted process never reaches MEMBER under the id it drained under: the real `BootTokens`
     ///   keeps the first token of an id, refuses the restarted process and retires its id, so the drain of that life ends at its
     ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW refuting or
@@ -393,13 +396,10 @@ public sealed interface DrainAssembly {
         }
     }
 
-    /// The identity facts the registry pins a drain with and compares an edge against (#2315): the boot token the node's id names
-    /// now (`0` without a token registry, or while none is recorded for the node) and the FSM's incarnation high-water mark for it.
-    static DrainSubject drainSubject(CoreSwimHealthDetector swimHealthDetector, MembershipFsm membershipFsm) {
-        return DrainSubject.drainSubject(node -> swimHealthDetector.bootTokens()
-                                                                   .map(tokens -> tokens.tokenOf(node))
-                                                                   .or(0L),
-                                         node -> Option.option(membershipFsm.memberIncarnations().get(node)).or(0L));
+    /// The identity fact the registry compares an edge against (#2315): the FSM's incarnation high-water mark for the node. The boot token a pin
+    /// carries is not read here: it is the ledger entry's `processToken` (#3980 D1 round 3b, I1').
+    static DrainSubject drainSubject(MembershipFsm membershipFsm) {
+        return DrainSubject.drainSubject(node -> Option.option(membershipFsm.memberIncarnations().get(node)).or(0L));
     }
 
     @Contract

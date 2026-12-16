@@ -209,7 +209,7 @@ public sealed interface ClusterSyncAssembly {
         peerObservationStore.setCapSupplier(() -> Math.max(periodicConfig.capFloor().getAsInt(),
                                                            clusterNode.topologyManager().topology().size() * 4));
         metricsCollector.addPongListener(pong -> metricsScheduler.onPongReceived(pong.sender()));
-        metricsScheduler.setDrainTargets(drainCommandRegistry::drainTargets);
+        metricsScheduler.setDrainPins(drainCommandRegistry::pins, drainCommandRegistry::currentTerm);
         // #3413 P10b: the node's one drain-view holder. The collector offers each leader ping's view to it; the scheduler stamps the leader's own
         // exact view from the store's drain-ledger snapshot and offers it to the same holder (the leader never receives its own ping).
         var drainViewHolder = DrainViewHolder.drainViewHolder();

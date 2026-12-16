@@ -1,0 +1,2 @@
+### Changed (2026-12-14 — compact object headers, JEP 519)
+- **Every JVM we run or generate now starts with `-XX:+UseCompactObjectHeaders`**: Maven test forks and antrun forks, dist and install/upgrade launchers, start scripts, Dockerfile entrypoints, the generated systemd, local, Docker and Kubernetes launchers, and test-spawned child JVMs. The flag sits before any operator `JAVA_OPTS`, so `-XX:-UseCompactObjectHeaders` there still turns it off.

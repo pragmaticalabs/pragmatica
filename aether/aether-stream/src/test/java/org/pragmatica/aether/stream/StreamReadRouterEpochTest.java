@@ -46,6 +46,7 @@ class StreamReadRouterEpochTest {
     private StreamPartitionManager assigneePartitions;
     private StreamReadRouter ownerRouter;
     private StreamReadRouter assigneeRouter;
+    private StreamForwardClient forwardClient;
 
     @BeforeEach
     void setUp() {
@@ -68,6 +69,7 @@ class StreamReadRouterEpochTest {
         StreamForwardTransport assigneeToOwner = AcceptingStreamForwardTransport.accepting((_, message) -> ownerHandler.onReadForward((ReadForward) message));
 
         clientRef[0] = StreamForwardClient.streamForwardClient(ASSIGNEE, assigneeToOwner, TimeSpan.timeSpan(5).seconds());
+        forwardClient = clientRef[0];
         ownerRouter = StreamReadRouter.localOnly(ownerPartitions);
         assigneeRouter = StreamReadRouter.streamReadRouter(assigneePartitions,
                                                            Option.none(),
@@ -116,6 +118,19 @@ class StreamReadRouterEpochTest {
 
         assertThat(read.ownerEpoch()).isEqualTo(E2);
         assertThat(read.events()).extracting(OffHeapRingBuffer.RawEvent::offset).containsExactly(2L, 3L, 4L);
+    }
+
+    /// r2a 3c: ZERO is the "no lineage claim" value of a plain forwarded read (`ForwardingReadRouter` -> `readRemote`), which
+    /// carries no consumer epoch. The owner serves it at an offset above the lowest kept start (0) and above E2's start (3): a
+    /// consumer's UNKNOWN_LINEAGE would be answered `EpochDiverged` there (control below), the no-claim read is not judged.
+    @Test
+    void plainForwardedRead_atAnOffsetAboveTheLowestStart_isServed_withoutALineageClaim() {
+        var plain = forwardClient.readRemote(OWNER, STREAM, PARTITION, 4L, 10).await().unwrap();
+        var judged = assigneeRouter.readValidated(STREAM, PARTITION, 4L, 10, EpochValidation.UNKNOWN_LINEAGE).await();
+
+        assertThat(plain.events()).extracting(event -> event.offset()).as("the plain read is served from 4").containsExactly(4L);
+        assertThat(judged.isFailure()).as("control: a consumer that claims an unknown lineage at the same offset is judged").isTrue();
+        judged.onFailure(cause -> assertThat(cause).isInstanceOf(StreamError.EpochDiverged.class));
     }
 
     @Test

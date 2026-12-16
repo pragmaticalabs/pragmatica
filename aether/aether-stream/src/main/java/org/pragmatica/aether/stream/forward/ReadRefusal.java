@@ -41,6 +41,12 @@ import static org.pragmatica.lang.Option.some;
 /// consensus failure, an engine integrity error no read raises) travels as its text and is rebuilt as
 /// [StreamForwardError.ReadForwardFailed], as before.
 ///
+/// `CURSOR_EXPIRED` carries the owner epoch the refused read was admitted under in `epochFirst` (r2b: the consumer's new
+/// position and its lineage are produced together by the one answer that moves it); `epochSecond` stays at its default. A
+/// refusal from a node that predates the slot has `epochFirst` at [Epoch#ZERO], which decodes to an expiry with no lineage.
+/// The slot already existed, so the wire format is unchanged; pre-GA there is no mixed-version support for it, and nothing more
+/// is claimed for such a refusal than that decode.
+///
 /// `epochDiverged` is not here: it already travels typed in its own response slots.
 @Codec
 public record ReadRefusal(Kind kind,
@@ -300,7 +306,8 @@ public record ReadRefusal(Kind kind,
                                                                  second,
                                                                  reasonOfCursor(),
                                                                  cause,
-                                                                 StreamError.CursorExpired.causesOf(causes));
+                                                                 StreamError.CursorExpired.causesOf(causes),
+                                                                 epochFirst);
             case STREAM_NOT_MATERIALIZED -> new StreamError.StreamNotMaterialized(stream);
             case BELOW_COPY_TAIL -> new StreamError.BelowCopyTail(first, second);
             case OWNER_NOT_ACTIVATED -> new StreamError.OwnerNotActivated(stream, partition);
@@ -343,11 +350,12 @@ public record ReadRefusal(Kind kind,
             case StreamError.PartitionOutOfRange(var stream, var partition, var count) -> some(readRefusal(Kind.PARTITION_OUT_OF_RANGE,
                                                                                                            stream,
                                                                                                            partition).withFirst(count));
-            case StreamError.CursorExpired(var requested, var tail, var reason, var cause, var causes) -> some(cursorRefusal(requested,
-                                                                                                                             tail,
-                                                                                                                             reason == StreamError.CursorExpired.Reason.LOST,
-                                                                                                                             cause,
-                                                                                                                             StreamError.CursorExpired.maskOf(causes)));
+            case StreamError.CursorExpired(var requested, var tail, var reason, var cause, var causes, var ownerEpoch) -> some(cursorRefusal(requested,
+                                                                                                                                             tail,
+                                                                                                                                             reason == StreamError.CursorExpired.Reason.LOST,
+                                                                                                                                             cause,
+                                                                                                                                             StreamError.CursorExpired.maskOf(causes),
+                                                                                                                                             ownerEpoch));
             case StreamError.StreamNotMaterialized(var stream) -> some(readRefusal(Kind.STREAM_NOT_MATERIALIZED,
                                                                                    stream,
                                                                                    0));
@@ -398,7 +406,12 @@ public record ReadRefusal(Kind kind,
     }
 
     /// The cursor refusal, built once and canonically: the slots a cursor uses and the defaults of every other.
-    private static ReadRefusal cursorRefusal(long requested, long tail, boolean lost, RemovalCause cause, int causes) {
+    private static ReadRefusal cursorRefusal(long requested,
+                                             long tail,
+                                             boolean lost,
+                                             RemovalCause cause,
+                                             int causes,
+                                             Epoch ownerEpoch) {
         return new ReadRefusal(Kind.CURSOR_EXPIRED,
                                "",
                                0,
@@ -408,7 +421,7 @@ public record ReadRefusal(Kind kind,
                                "",
                                "",
                                "",
-                               Epoch.ZERO,
+                               ownerEpoch,
                                Epoch.ZERO,
                                cause,
                                causes);
