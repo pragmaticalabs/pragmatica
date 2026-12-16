@@ -34,7 +34,7 @@ public sealed interface TypeReferences permits TypeReferences.unused {
         var declared = declaredNames(root);
 
         return distinctByPosition(root).stream()
-                                 .flatMap(node -> referenceOf(node, packageName, imports, declared).stream())
+                                 .flatMap(node -> referenceOf(node, packageName, imports, declared))
                                  .toList();
     }
 
