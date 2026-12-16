@@ -108,7 +108,6 @@ public final class BackupRestoreCoordinator {
     static final long CHUNK_BYTES = 8L * 1024 * 1024;
 
     private final NodeId self;
-    private final DeploymentEngine runningEngine;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier;
     private final Option<Source> source;
@@ -279,7 +278,6 @@ public final class BackupRestoreCoordinator {
     }
 
     private BackupRestoreCoordinator(NodeId self,
-                                     DeploymentEngine runningEngine,
                                      KVStore<AetherKey, AetherValue> kvStore,
                                      Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                      Option<Source> source,
@@ -287,7 +285,6 @@ public final class BackupRestoreCoordinator {
                                      RetryScheduler scheduler,
                                      Predicate<Map.Entry<AetherKey, AetherValue>> preCheck) {
         this.self = self;
-        this.runningEngine = runningEngine;
         this.kvStore = kvStore;
         this.applier = applier;
         this.source = source;
@@ -300,13 +297,11 @@ public final class BackupRestoreCoordinator {
     /// is announced here, once, because its restore source is only the local repository of whichever node
     /// leads the cold start.
     public static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                                    DeploymentEngine runningEngine,
                                                                     KVStore<AetherKey, AetherValue> kvStore,
                                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                                     Option<Source> source,
                                                                     BackupWarning.Sink warnings) {
         var coordinator = new BackupRestoreCoordinator(self,
-                                                       runningEngine,
                                                        kvStore,
                                                        applier,
                                                        source,
@@ -325,14 +320,12 @@ public final class BackupRestoreCoordinator {
 
     /// Test factory with explicit warning sink and scheduler seams.
     static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                             DeploymentEngine runningEngine,
                                                              KVStore<AetherKey, AetherValue> kvStore,
                                                              Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                              Option<Source> source,
                                                              BackupWarning.Sink warnings,
                                                              RetryScheduler scheduler) {
         return backupRestoreCoordinator(self,
-                                        runningEngine,
                                         kvStore,
                                         applier,
                                         source,
@@ -343,14 +336,13 @@ public final class BackupRestoreCoordinator {
 
     /// Test factory with an explicit pre-check seam as well.
     static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                             DeploymentEngine runningEngine,
                                                              KVStore<AetherKey, AetherValue> kvStore,
                                                              Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                              Option<Source> source,
                                                              BackupWarning.Sink warnings,
                                                              RetryScheduler scheduler,
                                                              Predicate<Map.Entry<AetherKey, AetherValue>> preCheck) {
-        return new BackupRestoreCoordinator(self, runningEngine, kvStore, applier, source, warnings, scheduler, preCheck);
+        return new BackupRestoreCoordinator(self, kvStore, applier, source, warnings, scheduler, preCheck);
     }
 
     /// #3303 the restore pre-check, production judge: whether the applier would admit a normalised backed-up entry over the applied
@@ -840,7 +832,7 @@ public final class BackupRestoreCoordinator {
 
     /// The marker of the engine this node runs, minted by this node now: what a genesis mint would have written.
     private Option<AetherValue> runningMarker() {
-        return Option.some(new DeploymentEngineValue(runningEngine, self, System.currentTimeMillis()));
+        return Option.some(new DeploymentEngineValue(DeploymentEngine.FSM2, self, System.currentTimeMillis()));
     }
 
     /// The marker mutation rides on [ClusterIncarnation#replaceCommands]' put transaction, which carries no guard of its own

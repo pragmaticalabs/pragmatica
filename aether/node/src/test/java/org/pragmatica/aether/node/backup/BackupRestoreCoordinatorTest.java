@@ -125,8 +125,6 @@ class BackupRestoreCoordinatorTest {
     /// the finish); nothing by default.
     private Runnable whileRestoring = () -> {};
     private int markerMints;
-    /// The engine the coordinator's node runs: what a markerless backup restores into (FSM replacement plan 3.2 delta (a)).
-    private DeploymentEngine runningEngine = DeploymentEngine.FSM2;
     private long slot;
     /// Tears the next two-transaction finish once (`aTornFinish_isRetried_andConverges`).
     private boolean tearFinishOnce;
@@ -635,18 +633,24 @@ class BackupRestoreCoordinatorTest {
                                                                                                                             20L)));
         }
 
-        /// FSM replacement plan 3.2 delta (a): a pre-phase-3 backup restored where no marker exists ends with the marker of the engine the
-        /// restoring node runs, minted by that node in the finish. Red when the finish leaves the marker absent (which reads LEGACY), and red
-        /// for one of the two engines when the minted engine is fixed rather than the running one.
+        /// FSM replacement plan 3.2 delta (a): a pre-phase-3 backup restored where no marker exists ends with the FSM2 marker (the only engine a
+        /// node runs), minted by the restoring node in the finish. Red when the finish leaves the marker absent (which reads LEGACY).
         @Test
         void aPrePhase3Backup_restoredWithNoLocalMarker_mintsTheFsm2Marker_onAnFsm2Node() {
-            restoresMarkerlessBackupInto(DeploymentEngine.FSM2);
-        }
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var self = NodeId.nodeId("node-1").unwrap();
 
-        /// The same rule on a node still running LEGACY (selectable until F7): the minted marker names LEGACY, never a fixed engine.
-        @Test
-        void aPrePhase3Backup_restoredWithNoLocalMarker_mintsTheLegacyMarker_onALegacyNode() {
-            restoresMarkerlessBackupInto(DeploymentEngine.LEGACY);
+            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA));
+
+            runToCompletion(coordinator(self, Option.some(source(Option.some(remote), RestoreMode.AUTO))));
+
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ALPHA));
+            assertThat(kvStore.get(DeploymentEngineKey.deploymentEngineKey())
+                              .map(DeploymentEngineValue.class::cast)
+                              .map(marker -> marker.engine() + "/" + marker.mintedBy())).as("the FSM2 marker, minted by the restoring node")
+                                                                                       .isEqualTo(Option.some(DeploymentEngine.FSM2 + "/" + self));
+            assertThat(ReplaceWriteCheck.unimpliedPreconditions(finishBatch())).as("T1 witnesses the marker T2 puts").isEmpty();
         }
 
         /// A backup shaped like an rc4 one (no engine marker, an IN_PROGRESS deployment outcome) restored into an FSM2 node `[instrument: a synthetic
@@ -659,7 +663,6 @@ class BackupRestoreCoordinatorTest {
             var self = NodeId.nodeId("node-1").unwrap();
             var outcomeKey = DeploymentOutcomeKey.deploymentOutcomeKey(BLUEPRINT);
 
-            runningEngine = DeploymentEngine.FSM2;
             seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA,
                                                                                   outcomeKey, DeploymentOutcomeValue.inProgress(77L)));
 
@@ -671,24 +674,6 @@ class BackupRestoreCoordinatorTest {
             assertThat(kvStore.get(DeploymentEngineKey.deploymentEngineKey())
                               .map(DeploymentEngineValue.class::cast)
                               .map(DeploymentEngineValue::engine)).isEqualTo(Option.some(DeploymentEngine.FSM2));
-        }
-
-        private void restoresMarkerlessBackupInto(DeploymentEngine engine) {
-            var remote = bareRemote(temp.resolve("remote.git"));
-            var self = NodeId.nodeId("node-1").unwrap();
-
-            runningEngine = engine;
-            seedRemote(remote, BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40), Map.of(ConfigKey.forKey("alpha"), ALPHA));
-
-            runToCompletion(coordinator(self, Option.some(source(Option.some(remote), RestoreMode.AUTO))));
-
-            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
-            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ALPHA));
-            assertThat(kvStore.get(DeploymentEngineKey.deploymentEngineKey())
-                              .map(DeploymentEngineValue.class::cast)
-                              .map(marker -> marker.engine() + "/" + marker.mintedBy())).as("the running engine's marker, minted by the restoring node")
-                                                                                       .isEqualTo(Option.some(engine + "/" + self));
-            assertThat(ReplaceWriteCheck.unimpliedPreconditions(finishBatch())).as("T1 witnesses the marker T2 puts").isEmpty();
         }
 
         /// The same constructed state over a phase-3 backup. Red when the finish leaves the local marker instead of the backup's.
@@ -1463,7 +1448,6 @@ class BackupRestoreCoordinatorTest {
 
         private void productionCoordinator(Map<String, String> environment) {
             BackupRestoreCoordinator.backupRestoreCoordinator(NodeId.nodeId("node-1").unwrap(),
-                                                              runningEngine,
                                                               kvStore,
                                                               BackupRestoreCoordinatorTest.this::gatedApply,
                                                               Option.some(BackupRestoreCoordinator.Source.source(shimmedService(Option.none(), environment),
@@ -1628,7 +1612,6 @@ class BackupRestoreCoordinatorTest {
 
     private BackupRestoreCoordinator coordinator(NodeId self, Option<BackupRestoreCoordinator.Source> source) {
         return BackupRestoreCoordinator.backupRestoreCoordinator(self,
-                                                                 runningEngine,
                                                                  kvStore,
                                                                  this::gatedApply,
                                                                  source,
