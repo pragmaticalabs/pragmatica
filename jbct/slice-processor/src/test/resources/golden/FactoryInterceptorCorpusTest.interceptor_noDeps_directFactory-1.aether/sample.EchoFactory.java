@@ -24,12 +24,12 @@ public final class EchoFactory {
     private EchoFactory() {}
 
     public static Promise<Echo> echo(SliceCreationContext ctx) {
-        record EchoWrapper(Fn1<Promise<String>, String> echoFn)
+        record EchoWrapper(Fn1<Promise<String>, String> speakFn)
                implements Echo {
 
             @Override
-            public Promise<String> echo(String name) {
-                return echoFn.apply(name);
+            public Promise<String> speak(String name) {
+                return speakFn.apply(name);
             }
         }
 
@@ -39,9 +39,9 @@ public final class EchoFactory {
         .map((methodInterceptor_retry_orders) -> {
             var impl = Echo.echo();
 
-            var echoWrapped = methodInterceptor_retry_orders.intercept(impl::echo);
+            var speakWrapped = methodInterceptor_retry_orders.intercept(impl::speak);
 
-            Echo wrapped = new EchoWrapper(echoWrapped);
+            Echo wrapped = new EchoWrapper(speakWrapped);
             return wrapped;
         });
     }
@@ -52,8 +52,8 @@ public final class EchoFactory {
             public List<SliceMethod<?, ?>> methods() {
                 return List.of(
                     new SliceMethod<>(
-                        MethodName.methodName("echo").expect("method name literal: echo"),
-                        delegate::echo,
+                        MethodName.methodName("speak").expect("method name literal: speak"),
+                        delegate::speak,
                         new TypeToken<String>() {},
                         new TypeToken<String>() {}
                     )
@@ -71,8 +71,8 @@ public final class EchoFactory {
             }
 
             @Override
-            public Promise<String> echo(String name) {
-                return delegate.echo(name);
+            public Promise<String> speak(String name) {
+                return delegate.speak(name);
             }
         }
 

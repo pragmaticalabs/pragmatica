@@ -19,12 +19,12 @@ public final class EchoFactory {
     private EchoFactory() {}
 
     public static Promise<Echo> echo(TerraContext ctx) {
-        record EchoWrapper(Fn1<Promise<String>, String> echoFn)
+        record EchoWrapper(Fn1<Promise<String>, String> speakFn)
                implements Echo {
 
             @Override
-            public Promise<String> echo(String name) {
-                return echoFn.apply(name);
+            public Promise<String> speak(String name) {
+                return speakFn.apply(name);
             }
         }
 
@@ -35,9 +35,9 @@ public final class EchoFactory {
         .map((methodInterceptor_retry_orders, stock) -> {
             var impl = Echo.echo(stock);
 
-            var echoWrapped = methodInterceptor_retry_orders.intercept(impl::echo);
+            var speakWrapped = methodInterceptor_retry_orders.intercept(impl::speak);
 
-            Echo wrapped = new EchoWrapper(echoWrapped);
+            Echo wrapped = new EchoWrapper(speakWrapped);
             return wrapped;
         });
     }
