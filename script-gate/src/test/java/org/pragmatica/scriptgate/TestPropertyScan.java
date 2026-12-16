@@ -1,7 +1,6 @@
 package org.pragmatica.scriptgate;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -15,6 +14,7 @@ import java.util.TreeSet;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 
+import org.pragmatica.lang.Result;
 import org.pragmatica.testlogging.SourceWalk;
 
 
@@ -109,18 +109,18 @@ sealed interface TestPropertyScan {
 
     /// The index of every `.java` file under `root` that sits in a `src/main` or `src/test` tree.
     static Index scan(Path root) {
+        return Result.lift(() -> walk(root)).unwrap();
+    }
+
+    private static Index walk(Path root) throws IOException {
         var facts = new ArrayList<Facts>();
 
-        try {
-            for (var path : SourceWalk.files(root)) {
-                var relative = root.relativize(path).toString().replace('\\', '/');
+        for (var path : SourceWalk.files(root)) {
+            var relative = root.relativize(path).toString().replace('\\', '/');
 
-                if (relative.endsWith(".java") && (Scope.MAIN.holds(relative) || Scope.TEST.holds(relative))) {
-                    facts.add(facts(relative, Files.readString(path)));
-                }
+            if (relative.endsWith(".java") && (Scope.MAIN.holds(relative) || Scope.TEST.holds(relative))) {
+                facts.add(facts(relative, Files.readString(path)));
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
 
         return Index.index(facts);

@@ -1,7 +1,6 @@
 package org.pragmatica.scriptgate;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -12,6 +11,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
+import org.pragmatica.lang.Result;
 import org.pragmatica.scriptgate.TestPropertyScan.Index;
 import org.pragmatica.scriptgate.TestPropertyScan.Scope;
 import org.pragmatica.testlogging.SourceWalk;
@@ -107,13 +107,13 @@ class DeclaredTestPropertiesTest {
     }
 
     private static void plant(Path tree) {
-        try {
-            var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
+        Result.lift(() -> writePlanted(tree)).unwrap();
+    }
 
-            Files.writeString(source.resolve("Planted.java"), "class Planted { String v = System.getProperty(\"x.y\"); }\n");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+    private static Path writePlanted(Path tree) throws IOException {
+        var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
+
+        return Files.writeString(source.resolve("Planted.java"), "class Planted { String v = System.getProperty(\"x.y\"); }\n");
     }
 
     @Test
@@ -325,17 +325,17 @@ class DeclaredTestPropertiesTest {
     }
 
     private static Map<String, String> poms(Path root) {
+        return Result.lift(() -> readPoms(root)).unwrap();
+    }
+
+    private static Map<String, String> readPoms(Path root) throws IOException {
         var poms = new TreeMap<String, String>();
 
-        try {
-            for (var path : SourceWalk.files(root)) {
-                if (path.getFileName().toString().equals("pom.xml")) {
-                    poms.put(root.relativize(path).toString(),
-                             Files.readString(path));
-                }
+        for (var path : SourceWalk.files(root)) {
+            if (path.getFileName().toString().equals("pom.xml")) {
+                poms.put(root.relativize(path).toString(),
+                         Files.readString(path));
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
 
         return poms;
