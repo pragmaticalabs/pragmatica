@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +69,7 @@ import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
 import org.pragmatica.http.HttpRequest;
 import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.ProblemDetailJson;
 import org.pragmatica.http.QueryParams;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.http.server.ResponseWriter;
@@ -258,6 +260,20 @@ class ManagementServerSecurityCouplingTest {
 
         verify(validator).validate(any(), any());
         assertThat(writer.status()).isEqualTo(401);
+    }
+
+    /// #2791 site `handleManagementSecurityFailure`: the 401 a security-enabled plane answers locally is a problem whose `type` is the
+    /// URN derived from the refusing [SecurityError].
+    @Test
+    void securityEnabled_localPath_refusal_answersTheTypeDerivedFromTheSecurityError() {
+        var validator = validatorReturning(SecurityError.MISSING_API_KEY.result());
+        var writer = new RecordingResponseWriter();
+
+        server(validator, true).handleRequest(new StubHttpRequest("/api/v1/no-such-route"), writer);
+
+        assertThat(writer.status()).isEqualTo(401);
+        assertThat(ProblemDetailJson.CODEC.decode(writer.bodyText().getBytes(StandardCharsets.UTF_8)).unwrap().type())
+                .isEqualTo("urn:pragmatica:problem:security-error.missing-credentials");
     }
 
     /// The management port serves no static assets any more (the dashboard was removed): `/`, `/index.html` and the
