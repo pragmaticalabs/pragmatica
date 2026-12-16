@@ -3,11 +3,15 @@ package org.pragmatica.dht;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.dht.storage.KeyStamp;
+import org.pragmatica.dht.storage.StorageEngine;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,7 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -35,6 +41,38 @@ class DHTDepartureReceiverViewTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
+    private static final long ENUMERATION_STALL_MILLIS = 100;
+
+    @Test
+    void concurrentDrain_losesNoKey_whenOneDrainersEnumerationIsSlow() {
+        var rnd = new Random(1820);
+        int lost = 0;
+        int trials = 0;
+
+        while (trials < 3) {
+            var names = new ArrayList<String>();
+            int n = 5 + rnd.nextInt(5);
+
+            for (int i = 0; i < n; i++) {
+                names.add("node-" + Integer.toString(rnd.nextInt(1 << 20), 36));
+            }
+
+            if (new HashSet<>(names).size() != n) {
+                continue;
+            }
+
+            var shuffled = new ArrayList<>(names.stream().map(NodeId::new).toList());
+
+            Collections.shuffle(shuffled, rnd);
+
+            var drainers = Set.copyOf(shuffled.subList(0, 2 + rnd.nextInt(Math.min(2, n - 3))));
+
+            trials++;
+            lost += losses(names, drainers, drainers, drainers, shuffled.get(0));
+        }
+
+        assertThat(lost).as("keys lost when one drainer's enumeration takes %d ms", ENUMERATION_STALL_MILLIS).isZero();
+    }
 
     @Test
     void concurrentDrain_losesNoKey_whateverPartOfTheDrainSetTheReceiversHaveSeen() {
@@ -98,7 +136,16 @@ class DHTDepartureReceiverViewTest {
     /// set it saw, while every receiver knows only `receiversKnow`. Pushes landing on a drainer die with it.
     /// Returns the keys no surviving node holds.
     private static int losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, Set<NodeId> receiversKnow) {
-        var cluster = new Cluster(names);
+        return losses(names, drainers, coDeparting, receiversKnow, null);
+    }
+
+    /// `slowEnumerator`'s storage answers `stamps()` after ENUMERATION_STALL_MILLIS (the test-side seam of #4027).
+    private static int losses(List<String> names,
+                              Set<NodeId> drainers,
+                              Set<NodeId> coDeparting,
+                              Set<NodeId> receiversKnow,
+                              NodeId slowEnumerator) {
+        var cluster = new Cluster(names, slowEnumerator);
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
 
@@ -137,7 +184,11 @@ class DHTDepartureReceiverViewTest {
         final Set<NodeId> departing = new HashSet<>();
         volatile boolean queueing = false;
 
-        Cluster(List<String> names) {
+        private final NodeId slowEnumerator;
+
+        Cluster(List<String> names, NodeId slowEnumerator) {
+            this.slowEnumerator = slowEnumerator;
+
             var ids = names.stream().map(NodeId::new).toList();
 
             ids.forEach(id -> members.put(id, member(id, ids)));
@@ -148,10 +199,38 @@ class DHTDepartureReceiverViewTest {
 
             ids.forEach(ring::addNode);
 
-            var node = dhtNode(id, memoryStorageEngine(), ring, CONFIG);
+            var node = dhtNode(id, storage(id), ring, CONFIG);
             DHTNetwork network = AcceptingNetwork.accepting(this::deliver);
 
             return new Member(id, node, dhtRebalancer(node, network, CONFIG), dhtAntiEntropy(node, network, CONFIG, departing::contains));
+        }
+
+        private StorageEngine storage(NodeId id) {
+            StorageEngine real = memoryStorageEngine();
+
+            if (!id.equals(slowEnumerator)) {
+                return real;
+            }
+
+            return (StorageEngine) Proxy.newProxyInstance(StorageEngine.class.getClassLoader(),
+                                                          new Class<?>[]{StorageEngine.class},
+                                                          (proxy, method, args) -> {
+                                                              if (!method.getName().equals("stamps") || method.getParameterCount() != 0) {
+                                                                  try {
+                                                                      return method.invoke(real, args);
+                                                                  } catch (InvocationTargetException e) {
+                                                                      throw e.getCause();
+                                                                  }
+                                                              }
+
+                                                              var delayed = Promise.<List<KeyStamp>>promise();
+
+                                                              CompletableFuture.runAsync(() -> real.stamps().onSuccess(delayed::succeed),
+                                                                                         CompletableFuture.delayedExecutor(ENUMERATION_STALL_MILLIS,
+                                                                                                                           TimeUnit.MILLISECONDS));
+
+                                                              return delayed;
+                                                          });
         }
 
         ConsistentHashRing<NodeId> anyRing() {
