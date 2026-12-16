@@ -126,7 +126,9 @@ class SchemaStalledResetPinsTest {
     // FSM held; a newer leader commits before the verdict. The reset carries the record held at the check, the applier refuses it, and
     // the deposed FSM does not resubmit it under the newer leader's record (which the applier would accept).
     // Red when: the reset carries a leader record other than the one held at the check, or a refusal by a newer leader makes the node
-    // resubmit the reset under that leader's record, so the reset lands from a node that is no longer leader.
+    // resubmit the reset under that leader's record, so the reset lands from a node that is no longer leader. The refusal route is pinned by
+    // its metric because a second guard (the flush's suspension) also stops the resubmission: the route is the first guard, and only its
+    // outcome tells it from the second.
     @Test
     void reset_newerLeaderCommitsAfterTheCheck_notAcceptedUnderTheNewLeader() {
         var h = stalledMigration(Set.of(SubmitKind.SCHEMA));
@@ -147,6 +149,13 @@ class SchemaStalledResetPinsTest {
                   .as("no reset is sent under any leader record other than the one checked")
                   .allSatisfy(submit -> assertThat(submit.transaction().leader()).isEqualTo(reset.transaction().leader()));
         assertThat(h.effects(ClusterEffect.DispatchMigration.class)).as("no script is dispatched by a deposed leader").isEmpty();
+        assertThat(outcomeCount(h, "refused_deposed")).as("the refusal is settled as a deposition: the reset is dropped, nothing is queued again").isEqualTo(1L);
+        assertThat(outcomeCount(h, "refused_witness_stale")).as("never as a stale witness, which resubmits the reset under the new record").isZero();
+    }
+
+    private static long outcomeCount(FsmHarness h, String outcome) {
+        return h.metricTotal("aether_deployment_fsm_submissions_total",
+                             tags -> SubmitKind.SCHEMA.name().equals(tags.get("kind")) && outcome.equals(tags.get("outcome")));
     }
 
     // CF-3 legacy leader-race, the earlier arm: the newer leader's record is already observed when the reset reaches the flush, so
