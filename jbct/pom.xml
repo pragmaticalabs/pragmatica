@@ -74,7 +74,6 @@
         <!-- Test dependencies -->
 
         <!-- Plugin versions -->
-        <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
         <maven-plugin-plugin.version>4.0.0-beta-2</maven-plugin-plugin.version>
     </properties>
 
