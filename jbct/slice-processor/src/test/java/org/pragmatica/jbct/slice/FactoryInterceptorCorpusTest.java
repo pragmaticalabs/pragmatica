@@ -34,6 +34,8 @@ class FactoryInterceptorCorpusTest {
         @Retry Promise<String> amend(String orderId, int quantity);
         @Cache Promise<String> lookup(@Key String orderId, int version);
         Promise<String> plain(String orderId);
+        Promise<String> status();
+        Promise<String> move(String orderId, int quantity);
         """;
     private static final String STOCK = """
         package sample.dep;
@@ -105,6 +107,22 @@ class FactoryInterceptorCorpusTest {
     @Test void interceptors_severalMethods_deps_resultFactory() throws Exception {
         succeeds(compile(slice("Orders", SEVERAL_METHODS,
                                "static Result<Orders> orders(Stock stock) { return Result.success(null); }"), stock()));
+    }
+
+    // Non-direct factory with dependencies and no interceptor: the plain arm of the non-direct call emitter.
+    @Test void noInterceptor_deps_promiseFactory() throws Exception {
+        succeeds(compile(slice("Echo", "Promise<String> echo(String name);",
+                               "static Promise<Echo> echo(Stock stock) { return Promise.success(Promise::success); }"), stock()));
+    }
+
+    @Test void noInterceptor_deps_resultFactory() throws Exception {
+        succeeds(compile(slice("Echo", "Promise<String> echo(String name);",
+                               "static Result<Echo> echo(Stock stock) { return Result.success(Promise::success); }"), stock()));
+    }
+
+    @Test void noInterceptor_deps_optionFactory() throws Exception {
+        succeeds(compile(slice("Echo", "Promise<String> echo(String name);",
+                               "static Option<Echo> echo(Stock stock) { return Option.none(); }"), stock()));
     }
 
     // ---------------------------------------------------------------- Terra target
