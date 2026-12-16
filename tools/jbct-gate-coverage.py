@@ -197,74 +197,77 @@ def doc_violations(root_pom, doc_path, reasons_path):
     return problems
 
 
-HEADER = re.compile(r"---\s+\S*jbct\S*:check\s+\(.*?\)\s+@\s+(\S+)\s+---")
-ANY_HEADER = re.compile(r"\[INFO\] ---\s")
 RUNNING = re.compile(r"Running JBCT check on (\d+) Java file")
 SKIPPING = re.compile(r"Skipping JBCT check")
 NOTHING = re.compile(r"JBCT check examined NOTHING in (\S+?):")
 NO_FILES = re.compile(r"No Java files found")
 
 
-def parse_log(lines):
-    """{artifactId: ("running", n) | ("skipped", 0) | ("nothing", 0)} for every module the check goal ran at, in the log."""
-    outcomes = {}
-    current = None
+def expected_outcome(module, modules):
+    """What the check goal prints at this module: ("running", files) | ("skipped", 0) | ("nothing", 0) | ("nofiles", 0)."""
+    status, main, tests, skip, include_tests = classify(module, modules)
+    if skip:
+        return "skipped", 0
+    if main > 0 or (include_tests and tests > 0):
+        return "running", main + (tests if include_tests else 0)
+    return ("nothing", 0) if tests > 0 else ("nofiles", 0)
+
+
+def tally(lines):
+    """The outcome counts a Maven log holds: {"running": (lines, files), "skipped": n, "nothing": [modules], "nofiles": n}.
+
+    The gate runs module-parallel (`-T 1C` in .mvn/maven.config), so a plugin's log lines are NOT adjacent to the
+    `--- jbct:check @ module ---` header that owns them (the next module's banner lands between them); a per-module
+    attribution of the lines is not possible, and the totals are. `examined NOTHING` names its module in the message."""
+    running, files, skipped, nofiles, nothing = 0, 0, 0, 0, []
     for line in lines:
-        header = HEADER.search(line)
-        if header:
-            current = header.group(1)
-            outcomes[current] = ("silent", 0)
-            continue
-        if ANY_HEADER.search(line) or "Reactor Summary" in line:
-            current = None
-            continue
-        if current is None:
-            continue
-        running = RUNNING.search(line)
-        if running:
-            outcomes[current] = ("running", int(running.group(1)))
+        found = RUNNING.search(line)
+        if found:
+            running += 1
+            files += int(found.group(1))
         elif SKIPPING.search(line):
-            outcomes[current] = ("skipped", 0)
-        elif NOTHING.search(line) or NO_FILES.search(line):
-            outcomes[current] = ("nothing", 0)
-    return outcomes
+            skipped += 1
+        elif NOTHING.search(line):
+            nothing.append(NOTHING.search(line).group(1))
+        elif NO_FILES.search(line):
+            nofiles += 1
+    return {"running": (running, files), "skipped": skipped, "nothing": nothing, "nofiles": nofiles}
 
 
-def log_violations(root_pom, reasons_path, step, log_lines):
-    """(violations, summary) for one gate run's Maven output against what the poms say that run's reactor holds."""
-    reasons = exclusions(reasons_path)
-    expected = {row["artifact"]: row for row in rows(root_pom)
-                if row["step"] == step or (step == DEFAULT_PROFILE_STEP and row["step"] == DEFAULT_PROFILE_STEP)}
-    outcomes = parse_log(log_lines)
+def log_violations(root_pom, reasons_path, step, log_lines, only=(), exclude=()):
+    """(violations, summary): the gate run's Maven output against what the poms say that run's reactor holds.
+
+    `only` restricts the expected modules to those paths (the `-pl` of a step that selects some), `exclude` drops paths
+    (`-pl '!jbct'`)."""
+    modules = reactor(root_pom)
+    selected = [m for m in modules.values() if m.step == step and not (only and m.path() not in only) and m.path() not in exclude]
+    outcomes = [(m, expected_outcome(m, modules)) for m in selected]
+    got = tally(log_lines)
     problems = []
-    examined = 0
-    modules = 0
-    for artifact, (kind, count) in sorted(outcomes.items()):
-        row = expected.get(artifact)
-        if row is None:
-            problems.append(f"{artifact}: the gate ran here but the poms-derived list does not know this module")
-            continue
-        if kind == "running" and count > 0:
-            examined += count
-            modules += 1
-            if row["status"] != "GATED":
-                problems.append(f"{artifact}: examined {count} file(s) but the coverage list says {row['status']}")
-        elif row["status"] == "GATED":
-            problems.append(f"{artifact}: the coverage list says GATED but the gate reported {kind}: it examined NOTHING")
-        elif kind == "nothing" and row["status"] == "VACUOUS" and row["path"] in reasons:
-            pass
-        elif kind == "skipped" and row["status"] == "SKIPPED" and row["path"] in reasons:
-            pass
-        elif row["status"] == "NO-SOURCES":
-            pass
-        else:
-            problems.append(f"{artifact}: gate reported {kind} but the list says {row['status']} (documented: {row['path'] in reasons})")
-    for artifact, row in sorted(expected.items()):
-        if artifact not in outcomes and row["status"] in ("GATED",):
-            problems.append(f"{artifact}: coverage list says GATED but the gate never ran at it (module missing from this run's reactor)")
-    summary = (f"JBCT gate examined {examined} Java file(s) in {modules} module(s); "
-               f"{sum(1 for v in outcomes.values() if v[0] == 'skipped')} module(s) skipped, "
-               f"{sum(1 for v in outcomes.values() if v[0] == 'nothing')} examined nothing (all documented in {DOC})")
+    want_running = [(m, o) for m, o in outcomes if o[0] == "running"]
+    want_files = sum(o[1] for _, o in want_running)
+    want_skipped = sum(1 for _, o in outcomes if o[0] == "skipped")
+    want_nothing = sorted(m.artifact_id for m, o in outcomes if o[0] == "nothing")
+    want_nofiles = sum(1 for _, o in outcomes if o[0] == "nofiles")
+    reasons = exclusions(reasons_path)
+    documented = sorted(m.artifact_id for m, o in outcomes if o[0] == "nothing" and m.path() in reasons)
+    for module in sorted(set(got["nothing"]) - set(documented)):
+        problems.append(f"{module}: the gate reported `examined NOTHING` here, so a green result says nothing about it, and "
+                        f"{EXCLUSIONS} does not document it as deliberately vacuous")
+    if sorted(got["nothing"]) != want_nothing:
+        problems.append(f"modules that examined NOTHING: the log has {sorted(got['nothing'])}, the poms say {want_nothing}")
+    if got["running"][0] != len(want_running):
+        problems.append(f"modules that examined files: the log has {got['running'][0]}, the poms say {len(want_running)}: "
+                        "a module the list says is gated did not run the check, or one it says is not gated did")
+    if got["running"][1] != want_files:
+        problems.append(f"Java files examined: the log has {got['running'][1]}, the poms and sources say {want_files}")
+    if got["skipped"] != want_skipped:
+        problems.append(f"modules skipped (jbct.skip): the log has {got['skipped']}, the poms say {want_skipped}")
+    if got["nofiles"] != want_nofiles:
+        problems.append(f"modules with no Java files: the log has {got['nofiles']}, the poms say {want_nofiles}")
+    summary = (f"JBCT gate step '{step}': examined {got['running'][1]} Java file(s) in {got['running'][0]} module(s); "
+               f"{got['skipped']} module(s) skipped by jbct.skip, {len(got['nothing'])} examined NOTHING, "
+               f"{got['nofiles']} had no Java files (what is excluded and why: {DOC})")
     return problems, summary
 
 
@@ -293,17 +296,19 @@ def main():
             print("JBCT gate coverage doc matches the poms")
         return 1 if problems else 0
     step = DEFAULT_PROFILE_STEP
-    logs = []
+    only, exclude, logs = [], [], []
     index = 1
     while index < len(arguments):
-        if arguments[index] == "--step":
-            step = arguments[index + 1]
+        if arguments[index] in ("--step", "--only", "--exclude"):
+            {"--step": lambda v: None, "--only": only.append, "--exclude": exclude.append}[arguments[index]](arguments[index + 1])
+            if arguments[index] == "--step":
+                step = arguments[index + 1]
             index += 2
         else:
             logs.append(arguments[index])
             index += 1
     lines = [line for log in logs for line in Path(log).read_text(errors="replace").splitlines()]
-    problems, summary = log_violations(root_pom, reasons_path, step, lines)
+    problems, summary = log_violations(root_pom, reasons_path, step, lines, only, exclude)
     print(summary)
     for problem in problems:
         print("VIOLATION " + problem)

@@ -124,66 +124,72 @@ class Documentation(unittest.TestCase):
         self.assertTrue(any("stale against the poms" in p for p in self.problems()), self.problems())
 
 
-LOG_HEADER = "[INFO] --- jbct:1.0.0-rc5:check (default-cli) @ {} ---"
-
-
 class LogCheck(unittest.TestCase):
+    """The fixture's default step: skipped (3 files, skip), gated (2 files), testonly (2 test files, includeTests),
+    vacuous (documented vacuous), agg (no sources, skip=false) and the e2e aggregator (skip inherited true)."""
+
     def setUp(self):
         self.tree = fixture()
         self.reasons = self.tree.root / "reasons.txt"
         self.reasons.write_text("skipped | r\nvacuous | r\n")
 
-    def log(self, **outcomes):
-        lines = []
-        for artifact, outcome in outcomes.items():
-            lines.append(LOG_HEADER.format(artifact))
-            lines.append(outcome)
-        return lines
+    def run_check(self, lines, step="default", **options):
+        return gate.log_violations(self.tree.root / "pom.xml", self.reasons, step, lines, **options)
 
-    def run_check(self, lines, step="default"):
-        return gate.log_violations(self.tree.root / "pom.xml", self.reasons, step, lines)
-
-    def healthy(self, **overrides):
-        base = {"skipped": "[INFO] Skipping JBCT check", "gated": "[INFO] Running JBCT check on 5 Java file(s)",
-                "testonly": "[INFO] Running JBCT check on 2 Java file(s)",
-                "vacuous": "[WARNING] JBCT check examined NOTHING in vacuous: no Java files under x, and 2 test file(s) under y were excluded",
-                "agg": "[INFO] No Java files found.", "e2e": "[INFO] No Java files found."}
-        base.update(overrides)
-        return self.log(**base)
+    def healthy(self, drop=(), extra=()):
+        lines = ["[INFO] Skipping JBCT check", "[INFO] Skipping JBCT check", "[INFO] Skipping JBCT check",
+                 "[INFO] Running JBCT check on 2 Java file(s)", "[INFO] Running JBCT check on 2 Java file(s)",
+                 "[WARNING] JBCT check examined NOTHING in vacuous: no Java files under x, and 2 test file(s) under y were excluded",
+                 "[INFO] No Java files found."]
+        for line in drop:
+            lines.remove(line)
+        return lines + list(extra)
 
     def test_a_healthy_run_passes_and_reports_the_total_examined(self):
         problems, summary = self.run_check(self.healthy())
         self.assertEqual([], problems)
-        self.assertIn("examined 7 Java file(s) in 2 module(s)", summary)
+        self.assertIn("examined 4 Java file(s) in 2 module(s)", summary)
 
-    def test_a_covered_module_that_examined_nothing_fails(self):
-        problems, _ = self.run_check(self.healthy(gated="[WARNING] JBCT check examined NOTHING in gated: no Java files"))
-        self.assertTrue(any(p.startswith("gated:") and "examined NOTHING" in p for p in problems), problems)
-
-    def test_a_covered_module_that_was_skipped_fails(self):
-        problems, _ = self.run_check(self.healthy(gated="[INFO] Skipping JBCT check"))
-        self.assertTrue(any(p.startswith("gated:") for p in problems), problems)
-
-    def test_a_covered_module_the_gate_never_reached_fails(self):
-        lines = [line for line in self.healthy() if "@ gated" not in line and "Running JBCT check on 5" not in line]
+    def test_a_gated_module_that_examined_nothing_fails_the_step(self):
+        lines = self.healthy(drop=["[INFO] Running JBCT check on 2 Java file(s)"],
+                             extra=["[WARNING] JBCT check examined NOTHING in gated: no Java files under x, and 1 test file(s)"])
         problems, _ = self.run_check(lines)
-        self.assertTrue(any(p.startswith("gated:") and "never ran" in p for p in problems), problems)
+        self.assertTrue(any(p.startswith("gated: the gate reported `examined NOTHING`") for p in problems), problems)
 
-    def test_a_module_skipped_without_the_poms_saying_so_fails(self):
-        problems, _ = self.run_check(self.healthy(testonly="[INFO] Skipping JBCT check"))
-        self.assertTrue(any(p.startswith("testonly:") for p in problems), problems)
+    def test_a_vacuous_module_the_list_does_not_document_fails_the_step(self):
+        self.reasons.write_text("skipped | r\n")
+        problems, _ = self.run_check(self.healthy())
+        self.assertTrue(any(p.startswith("vacuous: the gate reported `examined NOTHING`") for p in problems), problems)
 
-    def test_a_documented_exclusion_that_starts_examining_files_is_a_stale_list(self):
-        problems, _ = self.run_check(self.healthy(skipped="[INFO] Running JBCT check on 3 Java file(s)"))
-        self.assertTrue(any(p.startswith("skipped:") and "coverage list says SKIPPED" in p for p in problems), problems)
+    def test_a_module_that_silently_stops_being_examined_fails_on_the_counts(self):
+        problems, _ = self.run_check(self.healthy(drop=["[INFO] Running JBCT check on 2 Java file(s)"]))
+        self.assertTrue(any(p.startswith("modules that examined files: the log has 1, the poms say 2") for p in problems), problems)
 
-    def test_the_other_goals_header_lines_do_not_leak_into_a_module(self):
-        lines = self.healthy()
-        lines.insert(2, "[INFO] --- maven-compiler-plugin:3.15.0:compile (default-compile) @ skipped ---")
-        lines.insert(3, "[INFO] Running JBCT check on 99 Java file(s)")
-        problems, summary = self.run_check(lines)
+    def test_a_module_examining_fewer_files_than_the_tree_holds_fails_on_the_file_total(self):
+        lines = self.healthy(drop=["[INFO] Running JBCT check on 2 Java file(s)"], extra=["[INFO] Running JBCT check on 1 Java file(s)"])
+        problems, _ = self.run_check(lines)
+        self.assertEqual(1, sum("Java files examined: the log has 3, the poms and sources say 4" in p for p in problems), problems)
+
+    def test_a_module_skipped_that_the_poms_say_is_gated_fails(self):
+        lines = self.healthy(drop=["[INFO] Running JBCT check on 2 Java file(s)"], extra=["[INFO] Skipping JBCT check"])
+        problems, _ = self.run_check(lines)
+        self.assertTrue(any(p.startswith("modules skipped (jbct.skip): the log has 4, the poms say 3") for p in problems), problems)
+
+    def test_interleaved_parallel_output_does_not_confuse_the_totals(self):
+        lines = ["[INFO] --- jbct:1.0.0-rc5:check (default-cli) @ gated ---", "[INFO] --- jbct:1.0.0-rc5:check (default-cli) @ testonly ---"]
+        problems, summary = self.run_check(lines + self.healthy())
         self.assertEqual([], problems)
-        self.assertIn("examined 7 Java file(s)", summary)
+        self.assertIn("examined 4 Java file(s)", summary)
+
+    def test_a_step_restricted_with_only_expects_just_those_modules(self):
+        problems, summary = self.run_check(["[INFO] Running JBCT check on 2 Java file(s)"], only=["gated"])
+        self.assertEqual([], problems)
+        self.assertIn("examined 2 Java file(s) in 1 module(s)", summary)
+
+    def test_exclude_drops_a_module_from_the_expectation(self):
+        lines = self.healthy(drop=["[INFO] No Java files found."])
+        problems, _ = self.run_check(lines, exclude=["agg"])
+        self.assertEqual([], problems)
 
 
 if __name__ == "__main__":
