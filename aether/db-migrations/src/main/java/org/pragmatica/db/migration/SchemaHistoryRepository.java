@@ -19,6 +19,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.SqlStates;
 
 import static org.pragmatica.db.migration.MigrationError.HistoryRowCollision.historyRowCollision;
 import static org.pragmatica.db.migration.MigrationError.PhysicalDatasourceOwnershipConflict.physicalDatasourceOwnershipConflict;
@@ -352,7 +353,7 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     }
 
     /// FDB-2b (design §2.3): an insert that meets an existing `(version, type)` row is [MigrationError.HistoryRowCollision],
-    /// a FAILED outcome, never converted to success. The database's integrity-constraint SQLSTATE class (23) names it;
+    /// a FAILED outcome, never converted to success. The database's integrity-constraint SQLSTATE, as [SqlStates] classifies it, names it;
     /// SQLite's driver reports no SQLSTATE, so its message is read.
     private static Cause collisionOr(Cause cause, SchemaHistoryRepository.AppliedMigration migration) {
         return isUniqueViolation(cause)
@@ -363,10 +364,15 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     }
 
     private static boolean isUniqueViolation(Cause cause) {
-        return cause instanceof DatabaseConnectorError error && (error instanceof DatabaseConnectorError.ConstraintViolation || error.sqlState()
-                                                                                                                                     .map(state -> state.startsWith("23"))
-                                                                                                                                     .or(false) || error.message()
-                                                                                                                                                        .contains("UNIQUE constraint failed"));
+        return cause instanceof DatabaseConnectorError error && (error instanceof DatabaseConnectorError.ConstraintViolation || isConstraintState(error) || error.message()
+                                                                                                                                                                 .contains("UNIQUE constraint failed"));
+    }
+
+    private static boolean isConstraintState(DatabaseConnectorError error) {
+        return error.sqlState()
+                    .map(SqlStates::classify)
+                    .filter(SqlStates.Kind.CONSTRAINT_VIOLATION::equals)
+                    .isPresent();
     }
 
     /// UPSERT the `IN_PROGRESS` checkpoint row for `(version, type)` via delete-then-insert so a
