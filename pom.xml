@@ -128,7 +128,10 @@
              `report` lists every site with its verdict and passes (how the sites are enumerated). -->
         <port.bind.gate.mode>enforce</port.bind.gate.mode>
 
-        <!-- Default true to avoid reactor cycle; override with -Djbct.skip=false -pl !jbct -->
+        <!-- Default true to avoid reactor cycle; override with -Djbct.skip=false -pl !jbct.
+             Every module inherits it unless a pom on its parent chain sets false (aether/pom.xml, integrations/pom.xml, core/pom.xml
+             and others do), so a module that does not is outside CI's gate: docs/contributors/jbct-gate-coverage.md lists them
+             with the reason for each, generated from the poms; CI fails when a module is skipped with no reason there (#880). -->
         <jbct.skip>true</jbct.skip>
 
         <!-- Fork JVM baseline: compact object headers (JEP 519, a product flag on JDK 25, no unlock) plus the virtual thread
