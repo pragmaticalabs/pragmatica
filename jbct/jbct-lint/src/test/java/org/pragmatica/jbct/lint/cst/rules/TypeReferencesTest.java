@@ -134,4 +134,77 @@ class TypeReferencesTest {
         assertEquals(1, found.size());
         assertEquals(3, found.getFirst().line());
     }
+
+    @Test
+    void staticCallQualifier_isATypeUse_resolvedLikeAnyOther() {
+        assertEquals(List.of(List.of("java.nio.file.Files"),
+                             List.of("org.pragmatica.lang.Result"),
+                             List.of("com.example.order.Money")),
+                     candidates("""
+            package com.example.order;
+            import java.nio.file.Files;
+            import org.pragmatica.lang.Result;
+            class PlaceOrder {
+                void run() {
+                    Files.readString(null);
+                    Result.lift(() -> 1);
+                    Money.zero();
+                }
+            }
+            """));
+    }
+
+    @Test
+    void staticCallQualifier_qualifiedAndNestedNames_keepTheirShape() {
+        assertEquals(List.of(List.of("java.nio.file.Files"),
+                             List.of("java.util.Map.Entry"),
+                             List.of("com.example.order.System")),
+                     candidates("""
+            package com.example.order;
+            import java.util.Map;
+            class PlaceOrder {
+                void run() {
+                    java.nio.file.Files.exists(null);
+                    Map.Entry.comparingByKey();
+                    System.out.println("x");
+                }
+            }
+            """));
+    }
+
+    @Test
+    void callReceiver_thatIsNoTypeName_isNoReference() {
+        assertEquals(List.of(), candidates("""
+            package com.example.order;
+            class PlaceOrder {
+                void run() {
+                    var list = java.util.List.of();
+                    list.stream();
+                    this.items.hashCode();
+                    list.size.value();
+                    list.items().stream().map(x -> x);
+                    list.stream().map(x -> x).toList();
+                }
+            }
+            """).stream()
+                .filter(names -> !names.equals(List.of("java.util.List")))
+                .toList());
+    }
+
+    @Test
+    void callQualifier_carriesItsLineAndColumn() {
+        var references = referencesOf("""
+            package com.example.order;
+            import java.nio.file.Files;
+            class PlaceOrder {
+                void run() {
+                    Files.exists(null);
+                }
+            }
+            """);
+
+        assertEquals(1, references.size());
+        assertEquals(5, references.getFirst().line());
+        assertEquals(9, references.getFirst().column());
+    }
 }
