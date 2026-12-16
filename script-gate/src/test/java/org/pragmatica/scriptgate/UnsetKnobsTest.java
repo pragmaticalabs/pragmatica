@@ -21,7 +21,7 @@ class UnsetKnobsTest {
     @Test
     void aDeclaredKnobNobodyPassed_readsAsAbsent_inThisFork() {
         assertThat(System.getProperty("pragmatica.test.unsetSentinel")).as("the pom publishes its sentinel to the fork")
-                                                                       .isNotBlank();
+                  .isNotBlank();
         assertThat(System.getProperty("m1.n")).isNull();
         assertThat(System.getProperty("tla.spec")).isNull();
         assertThat(System.getProperty("aether.s3.region")).isNull();
@@ -37,7 +37,6 @@ class UnsetKnobsTest {
         System.setProperty(SCRATCH_GIVEN, "7");
         try {
             new UnsetPropertyPruner().testPlanExecutionStarted(null);
-
             assertThat(System.getProperty(SCRATCH_UNSET)).isNull();
             assertThat(System.getProperty(SCRATCH_GIVEN)).isEqualTo("7");
             assertThat(System.getProperty("pragmatica.test.unsetSentinel")).isEqualTo(sentinel);

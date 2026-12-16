@@ -39,6 +39,7 @@ public final class UnsetPropertyPruner implements TestExecutionListener {
 
         properties.entrySet()
                   .removeIf(entry -> sentinel.equals(entry.getValue()) && !SENTINEL_PROPERTY.equals(entry.getKey()));
+
         return before - properties.size();
     }
 }
