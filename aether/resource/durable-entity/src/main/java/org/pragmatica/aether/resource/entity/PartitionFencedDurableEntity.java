@@ -210,10 +210,14 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
     }
 
     private Promise<Option<S>> readLinearizable(K key) {
-        // Unwired fallback note (#596 review): with no serve wired this degrades to the bounded-stale
-        // read — which may now FORWARD on a non-holding node. Unreachable in production wiring
-        // (DurableEntityFactory always provisions the serve); recorded, not defended.
-        return linearizableServe.fold(() -> get(key), serve -> serve.serve(key));
+        // Unwired form (#3924): with no serve wired there is no owner proof, so the read refuses rather
+        // than degrading to the bounded-stale read (which may even FORWARD on a non-holding node).
+        // Unreachable in production wiring (DurableEntityFactory always provisions the serve).
+        return linearizableServe.fold(() -> linearizableUnavailable(key), serve -> serve.serve(key));
+    }
+
+    private static <S> Promise<Option<S>> linearizableUnavailable(Object key) {
+        return new EntityError.LinearizableUnavailable(String.valueOf(key)).promise();
     }
 
     @Override

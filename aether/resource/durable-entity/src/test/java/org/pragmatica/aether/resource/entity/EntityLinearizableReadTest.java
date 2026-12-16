@@ -80,16 +80,17 @@ class EntityLinearizableReadTest {
                     .onFailure(cause -> assertThat(cause).isInstanceOf(EntityError.NotCurrentOwner.class));
         }
 
-        /// No committed record (legacy / unowned arc): LINEARIZABLE degrades to the local read. This
-        /// absence is benign — with no committed owner there is nothing to route to and nothing to fence
-        /// against — unlike an absent BARRIER, which refuses (see [MissingBarrier]).
+        /// No committed record (cold start / unowned arc): LINEARIZABLE REFUSES with a retryable cause
+        /// (#3924). With no committed owner nothing can order the read, so a local copy would answer the
+        /// stronger guarantee with unfenced data — the same absence already refuses the write path.
         @Test
-        void get_fallsBackToLocal_whenNoCommittedRecord() {
-            seeded(CommittedPartitionOwnerSource.none(), noHighWater(), Option.none())
+        void get_refusesTransiently_whenNoCommittedRecord() {
+            seeded(CommittedPartitionOwnerSource.none(), noHighWater(), someBarrier())
                     .get(KEY, ReadConsistency.LINEARIZABLE)
                     .await(AWAIT)
-                    .onFailure(EntityLinearizableReadTest::failCause)
-                    .onSuccess(state -> assertThat(state.or(-1)).isEqualTo(7));
+                    .onSuccess(state -> fail("a LINEARIZABLE read with no committed owner must refuse, got " + state))
+                    .onFailure(cause -> assertThat(cause).isInstanceOf(EntityError.OwnershipNotYetCommitted.class)
+                                                         .matches(Cause::isTransient));
         }
     }
 
@@ -223,18 +224,17 @@ class EntityLinearizableReadTest {
         }
 
         /// With no owner-serve wiring at all (the bare [InMemoryDurableEntity], which has no committed-owner
-        /// routing to consult) a LINEARIZABLE read degrades to the local read — honest only because that
-        /// entity is a single process-local map with one serialized writer per key. Distinct from a WIRED
-        /// entity whose BARRIER is missing, which refuses ([MissingBarrier]): there the pipeline exists and
-        /// cannot complete the round, here there is no pipeline and no replica for a round to synchronize.
+        /// routing to consult) a LINEARIZABLE read has no owner proof, so it REFUSES like the wired entity
+        /// whose barrier is missing ([MissingBarrier]) and the fenced-log entity with no serve wired
+        /// (#3924): the same invariant at every site, not one that holds only while the entity is single-copy.
         @Test
-        void get_linearizable_degradesToLocal_whenUnwired() {
+        void get_linearizable_rejectsLinearizableUnavailable_whenUnwired() {
             var entity = seededPlain();
 
             entity.get(KEY, ReadConsistency.LINEARIZABLE)
                   .await(AWAIT)
-                  .onFailure(EntityLinearizableReadTest::failCause)
-                  .onSuccess(state -> assertThat(state.or(-1)).isEqualTo(7));
+                  .onSuccess(state -> fail("an unwired LINEARIZABLE read must refuse, got " + state))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(EntityError.LinearizableUnavailable.class));
         }
     }
 

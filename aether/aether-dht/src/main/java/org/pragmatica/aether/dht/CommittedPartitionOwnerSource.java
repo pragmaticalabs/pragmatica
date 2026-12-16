@@ -20,8 +20,9 @@ import org.pragmatica.lang.Option;
 /// [KvPartitionOwnerEpochSource], which reads the same record's `ownerEpoch` to STAMP writes; this source
 /// reads its `owner` (to route the read) AND its `ownerEpoch` (so the read-side epoch fence runs off the
 /// same single committed lookup). [Option#none] when no ownership record is committed yet (cold start, or
-/// a legacy / unowned partition predating the reshuffle driver, #277) — the `LINEARIZABLE` arm then
-/// degrades to the local read so those keyspaces keep serving.
+/// a legacy / unowned partition predating the reshuffle driver, #277) — the entity `LINEARIZABLE`
+/// arm then REFUSES with the transient `OwnershipNotYetCommitted` (#3924): nobody can prove it owns the
+/// arc, so no local copy is fenced.
 @FunctionalInterface
 public interface CommittedPartitionOwnerSource {
     /// The committed owner record for the entity family `keyspace`'s `partition` arc, or [Option#none]
@@ -34,7 +35,7 @@ public interface CommittedPartitionOwnerSource {
     record CommittedOwner(NodeId owner, Epoch ownerEpoch) {}
 
     /// The no-owner source ([Option#none] for every arc) for non-cluster entity paths, legacy callers,
-    /// and tests — the `LINEARIZABLE` arm degrades to the local read for every partition.
+    /// and tests — the `LINEARIZABLE` arm refuses every partition (no committed owner anywhere).
     static CommittedPartitionOwnerSource none() {
         return (_, _) -> Option.none();
     }

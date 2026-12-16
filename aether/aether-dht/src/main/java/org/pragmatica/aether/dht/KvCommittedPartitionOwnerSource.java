@@ -24,8 +24,8 @@ import org.pragmatica.lang.Option;
 /// ([org.pragmatica.aether.slice.fence.OwnershipEpochHighWater]) and leader-only writer that make stream
 /// reads linearizable make entity reads linearizable, with no new ownership record type. [Option#none]
 /// when no ownership record is committed yet (cold start, or before a reshuffle driver writes one for this
-/// keyspace, #277) — the `LINEARIZABLE` arm then degrades to the local read so those keyspaces are never
-/// broken.
+/// keyspace, #277) — the `LINEARIZABLE` arm then refuses with the transient `OwnershipNotYetCommitted`
+/// (#3924) until the leader-only reconcile mints the record, rather than serving an unfenced local copy.
 public final class KvCommittedPartitionOwnerSource implements CommittedPartitionOwnerSource {
     private final KVStore<AetherKey, AetherValue> kvStore;
 
