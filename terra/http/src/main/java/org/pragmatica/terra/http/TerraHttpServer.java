@@ -280,7 +280,8 @@ public final class TerraHttpServer {
     @Contract
     private void serveMount(TerraHttpMount mount, HttpRequest request, ResponseWriter writer) {
         if (mount.owns(request.path())) {
-            authorizedMountCall(mount, requestContext(request)).fold(result -> write(writer, mountResponse(result, request)));
+            authorizedMountCall(mount, requestContext(request)).fold(result -> write(writer,
+                                                                                     mountResponse(result, request)));
         } else {
             TerraProblem.write(writer, HttpStatus.NOT_FOUND, "No route found", request.path(), request.requestId());
         }

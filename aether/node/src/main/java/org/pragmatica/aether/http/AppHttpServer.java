@@ -1877,11 +1877,13 @@ class AppHttpServerAdapter implements AppHttpServer {
     /// [SecurityError#INVALID_TOKEN].
     static SecurityStatusMessage mapSecurityError(Cause cause) {
         return switch (cause) {
-            case SecurityError.MissingCredentials mc -> securityStatusMessage(HttpStatus.UNAUTHORIZED, mc.message(), cause);
+            case SecurityError.MissingCredentials mc -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
+                                                                              mc.message(),
+                                                                              cause);
             case SecurityError.TokenExpired _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED, "Token expired", cause);
             case SecurityError.SignatureInvalid _, SecurityError.IssuerMismatch _, SecurityError.AudienceMismatch _, SecurityError.KeyNotFound _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
-                                                                                                                                                                         "Invalid token",
-                                                                                                                                                                         SecurityError.INVALID_TOKEN);
+                                                                                                                                                                          "Invalid token",
+                                                                                                                                                                          SecurityError.INVALID_TOKEN);
             case SecurityError.InvalidCredentials _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
                                                                              "Invalid credentials",
                                                                              cause);
@@ -2423,10 +2425,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                  httpCtx.path(),
                  cause.message());
         recordSecurityDenial(cause, httpCtx.path(), request.requestId(), method);
-        sendForwardSuccess(network,
-                           request,
-                           ser,
-                           problemResponseData(problem, refusalHeaders(status, cause)));
+        sendForwardSuccess(network, request, ser, problemResponseData(problem, refusalHeaders(status, cause)));
     }
 
     private Map<String, String> refusalHeaders(HttpStatus status, Cause cause) {

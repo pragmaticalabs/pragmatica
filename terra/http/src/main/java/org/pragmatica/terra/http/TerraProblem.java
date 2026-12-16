@@ -46,7 +46,9 @@ sealed interface TerraProblem {
     /// The problem written straight to the transport, for a request refused before routing (no cause behind it).
     @Contract
     static void write(ResponseWriter writer, HttpStatus status, String detail, String path, String requestId) {
-        writer.write(status, ProblemDetailJson.CODEC.encode(ProblemDetail.problemDetail(status, detail, path, requestId)), CONTENT_TYPE);
+        writer.write(status,
+                     ProblemDetailJson.CODEC.encode(ProblemDetail.problemDetail(status, detail, path, requestId)),
+                     CONTENT_TYPE);
     }
 
     private static HttpResponseData answer(ProblemDetail problem, Map<String, String> headers) {

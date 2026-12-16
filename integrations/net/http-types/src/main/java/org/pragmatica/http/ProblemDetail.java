@@ -68,7 +68,11 @@ public record ProblemDetail(String type,
     /// @param requestId Request identifier
     /// @return ProblemDetail instance
     public static ProblemDetail fromCause(Cause cause, String instance, String requestId) {
-        return problemDetail(cause, HttpStatus.INTERNAL_SERVER_ERROR, HttpError.clientMessage(cause), instance, requestId);
+        return problemDetail(cause,
+                             HttpStatus.INTERNAL_SERVER_ERROR,
+                             HttpError.clientMessage(cause),
+                             instance,
+                             requestId);
     }
 
     /// Create a ProblemDetail for a cause with the status and detail the emitter chose. The type is derived from the

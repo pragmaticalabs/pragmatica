@@ -42,6 +42,7 @@ import org.pragmatica.lang.Option;
 public sealed interface ProblemType {
     /// The namespace of every derived problem type.
     String PREFIX = "urn:pragmatica:problem:";
+
     /// The RFC 9457 default: no further semantics than the status.
     String ABOUT_BLANK = "about:blank";
 
@@ -69,7 +70,7 @@ public sealed interface ProblemType {
 
     private static String derived(Cause cause) {
         return sealedRoot(cause.getClass()).map(root -> urn(root, cause))
-                                           .or(() -> seenThrough(cause));
+                         .or(() -> seenThrough(cause));
     }
 
     private static String urn(Class<?> root, Cause cause) {
@@ -93,12 +94,8 @@ public sealed interface ProblemType {
     }
 
     private static Option<Class<?>> sealedRoot(Class<?> type) {
-        var sealedCauses = closure(type).distinct()
-                                        .filter(ProblemType::isDomainSealedCause)
-                                        .toList();
-        var roots = sealedCauses.stream()
-                                .filter(candidate -> isTopmost(candidate, sealedCauses))
-                                .toList();
+        var sealedCauses = closure(type).distinct().filter(ProblemType::isDomainSealedCause).toList();
+        var roots = sealedCauses.stream().filter(candidate -> isTopmost(candidate, sealedCauses)).toList();
 
         return roots.size() == 1
                ? Option.some(roots.getFirst())
@@ -106,8 +103,10 @@ public sealed interface ProblemType {
     }
 
     private static boolean isDomainSealedCause(Class<?> type) {
-        return type.isSealed() && Cause.class.isAssignableFrom(type) && !type.getName()
-                                                                             .startsWith("org.pragmatica.lang.");
+        return type.isSealed()
+               && Cause.class.isAssignableFrom(type)
+               && !type.getName()
+                       .startsWith("org.pragmatica.lang.");
     }
 
     private static boolean isTopmost(Class<?> candidate, List<Class<?>> sealedCauses) {
@@ -118,14 +117,16 @@ public sealed interface ProblemType {
     // Class.getSuperclass() is a JDK reflection boundary that answers null for an interface or Object
     private static Stream<Class<?>> closure(Class<?> type) {
         return Stream.concat(Stream.of(type),
-                             Stream.concat(Stream.<Class<?>>ofNullable(type.getSuperclass()),
+                             Stream.concat(Stream.<Class<?>> ofNullable(type.getSuperclass()),
                                            Arrays.stream(type.getInterfaces()))
                                    .flatMap(ProblemType::closure));
     }
 
     private static String kebab(String name) {
-        return name.replaceAll("([a-z0-9])([A-Z])", "$1-$2")
-                   .replaceAll("([A-Z]+)([A-Z][a-z])", "$1-$2")
+        return name.replaceAll("([a-z0-9])([A-Z])",
+                               "$1-$2")
+                   .replaceAll("([A-Z]+)([A-Z][a-z])",
+                               "$1-$2")
                    .toLowerCase(Locale.ROOT);
     }
 
