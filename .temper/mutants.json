@@ -28,15 +28,6 @@
     "ContentStoreDeleteTransientReadTest#delete_whenTheBindingOfAnotherObjectsNameFailsToReadOnce_neverDropsThatBinding",
     "ContentStoreDeleteTransientReadTest#rename_whenTheFormerNamesBindingReadFailsOnce_neverDropsAnotherObjectsLiveBinding"
    ]
-  },
-  {
-   "id": "m4-unparseable-chunk-id-not-corrupt",
-   "file": "integrations/storage/src/main/java/org/pragmatica/storage/LocalContentStore.java",
-   "old_text": ".mapError(_ -> ContentStoreError.ChunkIdUnparseable.chunkIdUnparseable(text));",
-   "new_text": ".mapError(_ -> ContentStoreError.General.WRITER_CLOSED);",
-   "expect": [
-    "ContentStoreUnparseableChunkIdTest#aManifestNamingAChunkIdThatIsNotHex_isCorrupt_andNamesTheId"
-   ]
   }
  ]
 }

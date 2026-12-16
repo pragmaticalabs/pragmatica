@@ -7,7 +7,7 @@ import org.pragmatica.lang.Promise;
 
 
 /// What a failed read of a record says about the record. Corrupt: the record is definitively damaged (its bytes do not parse,
-/// do not hash to its id, it names a chunk that is no block id, or its block is missing), so no retry will read it. Anything else (a tier that failed, was not
+/// do not hash to its id, or its block is missing), so no retry will read it. Anything else (a tier that failed, was not
 /// admitted, has gone, or any cause this classification does not name) says nothing about the record: it may be whole, so
 /// nothing that depends on its content may be removed or released on its account. A cause is corrupt only when named here;
 /// a new kind of failure is therefore not corrupt until someone decides it is.
@@ -17,7 +17,7 @@ sealed interface ReadFailure {
     static boolean isCorrupt(Cause cause) {
         return switch (cause) {
             case ContentStoreError.General general -> isCorrupt(general);
-            case StorageError.BlockNotFound _, StorageError.IntegrityError _, ContentStoreError.ChunkIdUnparseable _ -> true;
+            case StorageError.BlockNotFound _, StorageError.IntegrityError _ -> true;
             default -> false;
         };
     }

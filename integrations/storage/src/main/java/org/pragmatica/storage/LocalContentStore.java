@@ -141,7 +141,7 @@ final class LocalContentStore implements ContentStore {
     }
 
     private Promise<Option<List<BlockId>>> creditsOfManifest(ObjectId id, BlockId manifestId) {
-        return ReadFailure.whenCorrupt(readManifest(manifestId).flatMap(manifest -> chunkIds(manifest).async())
+        return ReadFailure.whenCorrupt(readManifest(manifestId).flatMap(manifest -> blockIdsOf(manifest).async())
                                                    .map(chunks -> withManifest(manifestId, chunks)),
                                        cause -> unreadableManifest(id, manifestId, cause))
                           .map(Option::some);
@@ -169,21 +169,22 @@ final class LocalContentStore implements ContentStore {
                                                        info -> releaseAll(credits.or(List.of(info.ref().manifest())))));
     }
 
-    /// The credits of a manifest: its chunks and itself. A chunk id that is not a block id fails the manifest as corrupt
-    /// ([ContentStoreError.ChunkIdUnparseable]), never skipped: a skipped id would stay credited without a word. The first
-    /// such id is the cause, unchanged: [Result#allOf] would wrap it in a composite that [ReadFailure] does not recognise.
-    static Result<List<BlockId>> chunkIds(ContentManifest manifest) {
-        var parsed = manifest.chunkBlockIds().stream().map(LocalContentStore::chunkId).toList();
+    /// Unreachable from storage (a stored manifest holds every id as hex), kept total: a chunk id that is no block id fails as
+    /// [ContentStoreError.General#MANIFEST_PARSE_FAILED], never skipped.
+    private static Result<List<BlockId>> blockIdsOf(ContentManifest manifest) {
+        var ids = new ArrayList<BlockId>(manifest.chunkBlockIds().size());
 
-        return parsed.stream()
-                     .filter(Result::isFailure)
-                     .findFirst()
-                     .map(failed -> failed.<List<BlockId>> map(_ -> List.of()))
-                     .orElseGet(() -> Result.allOf(parsed));
-    }
+        for (var hex : manifest.chunkBlockIds()) {
+            var parsed = BlockId.fromHex(hex);
 
-    private static Result<BlockId> chunkId(String text) {
-        return BlockId.fromHex(text).mapError(_ -> ContentStoreError.ChunkIdUnparseable.chunkIdUnparseable(text));
+            if (parsed.isFailure()) {
+                return MANIFEST_PARSE_FAILED.result();
+            }
+
+            ids.add(parsed.unwrap());
+        }
+
+        return Result.success(ids);
     }
 
     private static List<BlockId> withManifest(BlockId manifestId, List<BlockId> chunks) {
