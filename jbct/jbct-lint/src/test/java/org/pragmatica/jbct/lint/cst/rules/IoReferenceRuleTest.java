@@ -116,12 +116,12 @@ class IoReferenceRuleTest {
     /// method of the use case is not.
     @Test
     void composing_handleInNestedStepFactory_isClean_theSameHandleInAnotherMethod_isFlagged() {
-        assertEquals(List.of(7), lines(rooted("com.acme"), COMPOSING.formatted("@UseCase\n")));
+        assertEquals(List.of(8), lines(rooted("com.acme"), COMPOSING.formatted("@UseCase\n")));
     }
 
     @Test
     void composing_stepFactoryOfAnUnanchoredType_isNotIoCode() {
-        assertEquals(List.of(7, 11), lines(rooted("com.acme"), COMPOSING.formatted("")));
+        assertEquals(List.of(7, 12), lines(rooted("com.acme"), COMPOSING.formatted("")));
     }
 
     @Test
