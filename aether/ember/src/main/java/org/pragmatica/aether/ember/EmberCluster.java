@@ -149,10 +149,23 @@ public final class EmberCluster {
     private final Map<String, Integer> exitCodes = new ConcurrentHashMap<>();
     /// #3173/#3174: every node stop that has been started and has not RESOLVED yet, however long ago it hit its bound. A stop
     /// that expired its bound is still running (QUIC port bound), so it stays here until it resolves; [#stop] awaits these
-    /// alongside the registry, which a node removed by [#stopRemoved] has already left. The key is a per-stop token.
+    /// alongside the registry, which a node removed by [#removeAndStop] has already left. The key is a per-stop token.
     private final Map<Object, InFlightStop> inFlightStops = new ConcurrentHashMap<>();
 
     private record InFlightStop(String nodeId, Promise<Unit> stop) {}
+
+    /// #3791: the failure of [#killNode] for a stop that did not complete: it outlasted `bound` (the node may still be running,
+    /// its ports bound) or it failed. `cause` is the stop's own failure, the timeout's for an expiry.
+    private record NodeNotStopped(String nodeId, TimeSpan bound, Cause cause) implements Cause {
+        static NodeNotStopped nodeNotStopped(String nodeId, TimeSpan bound, Cause cause) {
+            return new NodeNotStopped(nodeId, bound, cause);
+        }
+
+        @Override
+        public String message() {
+            return "Node " + nodeId + " not stopped within " + bound + " (it may still be running): " + cause.message();
+        }
+    }
 
     private final int initialClusterSize;
     private final Set<String> localWorkerAdmissions = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -1427,13 +1440,17 @@ public final class EmberCluster {
 
     /// Start `node.stop()` and keep it in [#inFlightStops] until it resolves. The returned promise is the node's own, never
     /// failed by a bound: bound a COPY with [#bounded], so a stop that resolves after its bound is still seen.
+    ///
+    /// The stop is registered BEFORE `node.stop()` runs: its synchronous prologue can be long (#929), and a second path that
+    /// finds the node already out of the registry ([#stopRemoved]) must find this stop in flight, not nothing.
     private Promise<Unit> trackedStop(String nodeId, AetherNode node) {
         var token = new Object();
-        var raw = stopped(node);
+        var tracked = Promise.<Unit> promise();
 
-        inFlightStops.put(token, new InFlightStop(nodeId, raw));
+        inFlightStops.put(token, new InFlightStop(nodeId, tracked));
 
-        return raw.onResult(_ -> inFlightStops.remove(token));
+        return stopped(node).onResult(tracked::resolve)
+                            .onResult(_ -> inFlightStops.remove(token));
     }
 
     private static Promise<Unit> bounded(Promise<Unit> stop, TimeSpan bound) {
@@ -1688,6 +1705,7 @@ public final class EmberCluster {
                         .collect(Collectors.toCollection(ArrayList::new));
     }
 
+    /// [#killNode(String, boolean)] graceful: the stop is bounded at the node timeout.
     public Promise<Unit> killNode(String nodeIdStr) {
         return killNode(nodeIdStr, true);
     }
@@ -1709,6 +1727,10 @@ public final class EmberCluster {
 
     private static final Cause NULL_NODE_ID = org.pragmatica.lang.utils.Causes.cause("killNode needs a node id, got null");
 
+    /// Stop and remove the node. Resolves successfully only when the node HAS stopped (#3791): a stop that outlasts its bound
+    /// (graceful: the node timeout, forced: one second) or fails resolves as a failure naming the node and the bound, and the node
+    /// may still be running with its ports bound. A node another path is already stopping is awaited under the same bound. An id
+    /// not in the registry, or one the node was already gone for, has nothing to stop and resolves successfully; a null id fails.
     public Promise<Unit> killNode(String nodeIdStr, boolean graceful) {
         return Option.option(nodeIdStr)
                      .map(id -> killKnownOrMissing(id, graceful))
@@ -1721,6 +1743,8 @@ public final class EmberCluster {
                      .or(() -> nodeNotFound(nodeIdStr));
     }
 
+    /// An id that is not in the registry has nothing to stop: success, so a repeated kill or a provisioner terminate is idempotent
+    /// (#3791 S3; pinned by `EmberClusterStopBoundTest#killNode_ofAnIdNotInTheRegistry_succeeds_nothingToStop`).
     private Promise<Unit> nodeNotFound(String nodeIdStr) {
         log.warn("Node {} not found", nodeIdStr);
 
@@ -1728,18 +1752,26 @@ public final class EmberCluster {
     }
 
     private Promise<Unit> killNodeInternal(String nodeIdStr, AetherNode node, boolean graceful) {
-        return stopRemoved(nodeIdStr, node, graceful).recover(_ -> Unit.unit());
+        var bound = stopBound(graceful);
+
+        return stopRemoved(nodeIdStr, node, graceful, bound).mapError(cause -> NodeNotStopped.nodeNotStopped(nodeIdStr, bound, cause));
+    }
+
+    private static TimeSpan stopBound(boolean graceful) {
+        return graceful
+               ? NODE_TIMEOUT
+               : TimeSpan.timeSpan(1).seconds();
     }
 
     /// Remove the node from the registry and stop it, bounded; the result FAILS when the bound expires (the node may still be
-    /// running), so the caller decides whether that matters. [#killNodeInternal] swallows it, the self-exit path does not.
+    /// running) or the stop fails: [#killNodeInternal] names the node and the bound, and the caller decides whether that matters
+    /// (#3791), as the self-exit path does. When another path already removed the node (a concurrent kill, a self-drain) the
+    /// result follows THAT stop, under the same bound, never a bare success while it is in flight; only a node with no stop in
+    /// flight at all is already stopped.
     /// The bound is on a copy: the stop itself stays tracked in [#inFlightStops] until it resolves.
-    private Promise<Unit> stopRemoved(String nodeIdStr, AetherNode node, boolean graceful) {
-        var bound = graceful
-                    ? NODE_TIMEOUT
-                    : TimeSpan.timeSpan(1).seconds();
-
-        return removeAndStop(nodeIdStr, node, graceful).map(stop -> bounded(stop, bound))
+    private Promise<Unit> stopRemoved(String nodeIdStr, AetherNode node, boolean graceful, TimeSpan bound) {
+        return removeAndStop(nodeIdStr, node, graceful).orElse(() -> inFlightStopOf(nodeIdStr))
+                            .map(stop -> bounded(stop, bound))
                             .or(() -> Promise.unitPromise());
     }
 
