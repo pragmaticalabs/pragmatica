@@ -139,8 +139,14 @@
              An unset one defaults to the sentinel; test-plan-witness's UnsetPropertyPruner removes it in the fork, so the test reads
              null exactly as before (surefire hands an empty entry to the fork as "", not null). The list: the PR body of #3759. -->
         <test.unset>__unset__</test.unset>
+        <NODE_ID>${test.unset}</NODE_ID>
+        <aether.allowNonDurableStreams>${test.unset}</aether.allowNonDurableStreams>
+        <aether.config.path>${test.unset}</aether.config.path>
         <aether.deployment.engine>${test.unset}</aether.deployment.engine>
+        <aether.ember.portLockDir>${test.unset}</aether.ember.portLockDir>
         <aether.hideDocker>${test.unset}</aether.hideDocker>
+        <aether.journal.capacityPerLayer>${test.unset}</aether.journal.capacityPerLayer>
+        <aether.jvm-gate.runtime-version>${test.unset}</aether.jvm-gate.runtime-version>
         <aether.live.hetzner>${test.unset}</aether.live.hetzner>
         <aether.live.hetzner.image>${test.unset}</aether.live.hetzner.image>
         <aether.live.hetzner.type>${test.unset}</aether.live.hetzner.type>
@@ -171,6 +177,7 @@
         <gate.parallel>${test.unset}</gate.parallel>
         <golden.regenerate>${test.unset}</golden.regenerate>
         <history.fixture.capture>${test.unset}</history.fixture.capture>
+        <jbct.mode>${test.unset}</jbct.mode>
         <knownred.fixtures>${test.unset}</knownred.fixtures>
         <lifecycle.golden.update>${test.unset}</lifecycle.golden.update>
         <lostTail.readForwardSeconds>${test.unset}</lostTail.readForwardSeconds>
@@ -207,6 +214,8 @@
         <m1.sha>${test.unset}</m1.sha>
         <m1.source>${test.unset}</m1.source>
         <m1.stopOnFlood>${test.unset}</m1.stopOnFlood>
+        <pg.async.encoding>${test.unset}</pg.async.encoding>
+        <pg.io.buffer.length>${test.unset}</pg.io.buffer.length>
         <quic.test.dropRate>${test.unset}</quic.test.dropRate>
         <s8.durableWriteCost>${test.unset}</s8.durableWriteCost>
         <s8.rounds>${test.unset}</s8.rounds>
@@ -697,8 +706,14 @@
                         <systemPropertyVariables>
                             <aether.state.dir>${project.build.directory}/aether-state</aether.state.dir>
                             <pragmatica.test.unsetSentinel>${test.unset}</pragmatica.test.unsetSentinel>
+                            <NODE_ID>${NODE_ID}</NODE_ID>
+                            <aether.allowNonDurableStreams>${aether.allowNonDurableStreams}</aether.allowNonDurableStreams>
+                            <aether.config.path>${aether.config.path}</aether.config.path>
                             <aether.deployment.engine>${aether.deployment.engine}</aether.deployment.engine>
+                            <aether.ember.portLockDir>${aether.ember.portLockDir}</aether.ember.portLockDir>
                             <aether.hideDocker>${aether.hideDocker}</aether.hideDocker>
+                            <aether.journal.capacityPerLayer>${aether.journal.capacityPerLayer}</aether.journal.capacityPerLayer>
+                            <aether.jvm-gate.runtime-version>${aether.jvm-gate.runtime-version}</aether.jvm-gate.runtime-version>
                             <aether.live.hetzner>${aether.live.hetzner}</aether.live.hetzner>
                             <aether.live.hetzner.image>${aether.live.hetzner.image}</aether.live.hetzner.image>
                             <aether.live.hetzner.type>${aether.live.hetzner.type}</aether.live.hetzner.type>
@@ -729,6 +744,7 @@
                             <gate.parallel>${gate.parallel}</gate.parallel>
                             <golden.regenerate>${golden.regenerate}</golden.regenerate>
                             <history.fixture.capture>${history.fixture.capture}</history.fixture.capture>
+                            <jbct.mode>${jbct.mode}</jbct.mode>
                             <knownred.fixtures>${knownred.fixtures}</knownred.fixtures>
                             <lifecycle.golden.update>${lifecycle.golden.update}</lifecycle.golden.update>
                             <lostTail.readForwardSeconds>${lostTail.readForwardSeconds}</lostTail.readForwardSeconds>
@@ -765,6 +781,8 @@
                             <m1.sha>${m1.sha}</m1.sha>
                             <m1.source>${m1.source}</m1.source>
                             <m1.stopOnFlood>${m1.stopOnFlood}</m1.stopOnFlood>
+                            <pg.async.encoding>${pg.async.encoding}</pg.async.encoding>
+                            <pg.io.buffer.length>${pg.io.buffer.length}</pg.io.buffer.length>
                             <quic.test.dropRate>${quic.test.dropRate}</quic.test.dropRate>
                             <s8.durableWriteCost>${s8.durableWriteCost}</s8.durableWriteCost>
                             <s8.rounds>${s8.rounds}</s8.rounds>
@@ -801,8 +819,14 @@
                         <systemPropertyVariables>
                             <aether.state.dir>${project.build.directory}/aether-state</aether.state.dir>
                             <pragmatica.test.unsetSentinel>${test.unset}</pragmatica.test.unsetSentinel>
+                            <NODE_ID>${NODE_ID}</NODE_ID>
+                            <aether.allowNonDurableStreams>${aether.allowNonDurableStreams}</aether.allowNonDurableStreams>
+                            <aether.config.path>${aether.config.path}</aether.config.path>
                             <aether.deployment.engine>${aether.deployment.engine}</aether.deployment.engine>
+                            <aether.ember.portLockDir>${aether.ember.portLockDir}</aether.ember.portLockDir>
                             <aether.hideDocker>${aether.hideDocker}</aether.hideDocker>
+                            <aether.journal.capacityPerLayer>${aether.journal.capacityPerLayer}</aether.journal.capacityPerLayer>
+                            <aether.jvm-gate.runtime-version>${aether.jvm-gate.runtime-version}</aether.jvm-gate.runtime-version>
                             <aether.live.hetzner>${aether.live.hetzner}</aether.live.hetzner>
                             <aether.live.hetzner.image>${aether.live.hetzner.image}</aether.live.hetzner.image>
                             <aether.live.hetzner.type>${aether.live.hetzner.type}</aether.live.hetzner.type>
@@ -833,6 +857,7 @@
                             <gate.parallel>${gate.parallel}</gate.parallel>
                             <golden.regenerate>${golden.regenerate}</golden.regenerate>
                             <history.fixture.capture>${history.fixture.capture}</history.fixture.capture>
+                            <jbct.mode>${jbct.mode}</jbct.mode>
                             <knownred.fixtures>${knownred.fixtures}</knownred.fixtures>
                             <lifecycle.golden.update>${lifecycle.golden.update}</lifecycle.golden.update>
                             <lostTail.readForwardSeconds>${lostTail.readForwardSeconds}</lostTail.readForwardSeconds>
@@ -869,6 +894,8 @@
                             <m1.sha>${m1.sha}</m1.sha>
                             <m1.source>${m1.source}</m1.source>
                             <m1.stopOnFlood>${m1.stopOnFlood}</m1.stopOnFlood>
+                            <pg.async.encoding>${pg.async.encoding}</pg.async.encoding>
+                            <pg.io.buffer.length>${pg.io.buffer.length}</pg.io.buffer.length>
                             <quic.test.dropRate>${quic.test.dropRate}</quic.test.dropRate>
                             <s8.durableWriteCost>${s8.durableWriteCost}</s8.durableWriteCost>
                             <s8.rounds>${s8.rounds}</s8.rounds>
