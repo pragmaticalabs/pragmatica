@@ -246,6 +246,24 @@ class EmberClusterStopBoundTest {
         outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
     }
 
+    /// #3791, the other half of the bound: a kill that gave up on a stop (the failure above) does not forget it. The stop stays in
+    /// flight, so the cluster stop still awaits it and fails naming the node, instead of reporting a clean shutdown.
+    @Test
+    @Timeout(60)
+    void killNode_whoseStopOutlastedItsBound_leavesTheStopInFlightForTheClusterStopToAwait() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
+        adopt(cluster, "sb-2", PORT + 1, Promise::<Unit> promise);
+
+        var kill = cluster.killNode("sb-2").await(PAST_THE_BOUND);
+        var outcome = cluster.stop().await(PAST_THE_BOUND);
+
+        assertThat(kill.isFailure()).as("the kill gave up on a stop that never resolved, got %s", kill).isTrue();
+        assertThat(outcome.isFailure()).as("the cluster stop must still await the stop the kill gave up on, got %s", outcome).isTrue();
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-2").doesNotContain("sb-1"));
+    }
+
     /// A stop that resolves after the old one-second forced bound but inside the node timeout is a stopped node: the kill succeeds.
     @Test
     @Timeout(40)
