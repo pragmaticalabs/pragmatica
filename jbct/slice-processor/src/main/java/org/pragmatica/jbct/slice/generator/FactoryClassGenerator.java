@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
 
 import org.pragmatica.jbct.slice.BuildInfo;
 import org.pragmatica.jbct.slice.generator.source.ImportTracker;
+import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
@@ -215,7 +216,7 @@ public class FactoryClassGenerator {
         // notifyConfigUpdate() method (only if config update methods or JSON codec settings exist)
         if (model.hasConfigUpdateSubscriptions() || jsonSettings) {
             bodyOut.println();
-            configUpdates.generateNotifyConfigUpdateMethod(bodyOut, model, importTracker, jsonSettings);
+            configUpdates.generateNotifyConfigUpdateMethod(classBodyWriter(bodyOut, importTracker), model, jsonSettings);
         }
 
         bodyOut.println("}");
@@ -229,6 +230,12 @@ public class FactoryClassGenerator {
 
         out.println();
         out.print(bodyBuffer);
+    }
+
+    /// TRANSITIONAL adapter (#3931): the shared `PrintWriter` and tracker seen as a [SourceWriter] positioned inside the
+    /// factory class body, for emitters already converted while their callers still hold a `PrintWriter`.
+    private static SourceWriter classBodyWriter(PrintWriter out, ImportTracker importTracker) {
+        return SourceWriter.sourceWriter(out, importTracker, 1);
     }
 
     private boolean hasMultiParamMethods(SliceModel model) {
