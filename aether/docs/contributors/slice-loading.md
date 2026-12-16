@@ -115,7 +115,7 @@ Slice loading is triggered by KV-Store events and involves:
 │  Step 10: Instantiate Slice via Factory Method                              │
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  • SliceFactory.createSlice(sliceClass, creationContext)                    │
-│  • Find static factory: ClassName.className(deps...)                        │
+│  • Find static factory: ClassName.className(SliceCreationContext)           │
 │  • Verify the single parameter is SliceCreationContext                      │
 │  • Invoke reflectively                                                       │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -125,7 +125,7 @@ Slice loading is triggered by KV-Store events and involves:
 │  Step 11: Register in SliceRegistry                                         │
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  • registry.register(artifact, slice)                                       │
-│  • Makes slice available for other slices' dependencies                     │
+│  • Records the instance under its artifact (one entry per load)             │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
