@@ -201,7 +201,7 @@ class GeneratedProjectsBuildIT {
 
     private static void addSidewaysImport(Path dir) throws IOException {
         var sources = dir.resolve("src/main/java");
-        var hello = sources.resolve(find(sources, "HelloWorld.java")).getParent();
+        var hello = find(sources, "HelloWorld.java").getParent();
         var analytics = hello.getParent().resolve("analytics");
         var helloPackage = sources.relativize(hello).toString().replace('/', '.');
         var analyticsPackage = sources.relativize(analytics).toString().replace('/', '.');
@@ -211,14 +211,17 @@ class GeneratedProjectsBuildIT {
     }
 
     private static Path find(Path sources, String fileName) throws IOException {
-        try (var files = Files.walk(sources)) {
-            return sources.relativize(files.filter(path -> path.getFileName().toString().equals(fileName)).findFirst().orElseThrow());
-        }
+        return generatedFiles(sources).stream().filter(path -> path.getFileName().toString().equals(fileName)).findFirst().orElseThrow();
     }
 
     private static List<String> generatedFileNames(Path projectDir) throws IOException {
-        try (var files = Files.walk(projectDir.resolve("src"))) {
-            return files.filter(Files::isRegularFile).map(path -> path.getFileName().toString()).toList();
+        return generatedFiles(projectDir.resolve("src")).stream().map(path -> path.getFileName().toString()).toList();
+    }
+
+    /// The one walk of this file, declared in `RepoWalkExceptions` (the root is a project the test generated into its `@TempDir`).
+    private static List<Path> generatedFiles(Path root) throws IOException {
+        try (var files = Files.walk(root)) {
+            return files.filter(Files::isRegularFile).toList();
         }
     }
 
