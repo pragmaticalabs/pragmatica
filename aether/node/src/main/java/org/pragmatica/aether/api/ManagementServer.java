@@ -1854,13 +1854,14 @@ class ManagementServerImpl implements ManagementServer {
                                               node.taskGroupOwnerResolver(),
                                               () -> nodeSupplier.get()
                                                                 .leader(),
+
         // Method reference, not a captured node: this forwarder is
         // built once and cached, so the owner must be re-read from
         // the CURRENT node on every dispatch. A captured `node`
         // would pin a membership view from forwarder-construction
         // time, which on this endpoint is the view least likely to
         // still be right (it is queried during failover).
-                                              this::resolvePartitionOwner);
+        this::resolvePartitionOwner);
         var wrapped = Option.<HttpForwarder> some(fwd);
 
         return mgmtForwarderRef.compareAndSet(existing, wrapped)
@@ -1946,6 +1947,7 @@ class ManagementServerImpl implements ManagementServer {
     private void sendForwardError(InstrumentedResponseWriter response, String path, String requestId, Cause cause) {
         log.warn("Management forward failed [{}] {}: {}", requestId, path, cause.message());
         ProblemResponses.writeProblem(response,
+                                      cause,
                                       managementForwardFailureStatus(cause),
                                       "Management forward failed: " + HttpError.clientMessage(cause),
                                       path,
@@ -2379,6 +2381,7 @@ class ManagementServerImpl implements ManagementServer {
         probeJsonMapper.writeAsString(value)
                        .onSuccess(json -> response.respond(httpStatus, json))
                        .onFailure(cause -> ProblemResponses.writeProblem(response,
+                                                                         cause,
                                                                          org.pragmatica.http.HttpStatus.INTERNAL_SERVER_ERROR,
                                                                          HttpError.clientMessage(cause),
                                                                          "/health",
@@ -2646,7 +2649,7 @@ class ManagementServerImpl implements ManagementServer {
             response.header("WWW-Authenticate", authenticateChallenge(cause));
         }
 
-        ProblemResponses.writeProblem(response, toRoutingStatus(status), denialDetail(cause), path, requestId);
+        ProblemResponses.writeProblem(response, cause, toRoutingStatus(status), denialDetail(cause), path, requestId);
     }
 
     /// #2926: `ApiKey realm="Aether"`, plus the RFC 6750 section 3.1 `error` auth-param when a credential was
