@@ -4,6 +4,8 @@ import java.nio.file.Path;
 import java.util.List;
 
 import org.pragmatica.jbct.lint.Diagnostic;
+import org.pragmatica.jbct.lint.DiagnosticSeverity;
+import org.pragmatica.jbct.lint.LintConfig;
 import org.pragmatica.jbct.lint.LintContext;
 import org.pragmatica.jbct.lint.cst.CstLinter;
 import org.pragmatica.jbct.shared.SourceFile;
@@ -141,6 +143,38 @@ class CstChainLengthRuleTest {
                 """));
     }
 
+    /// #3797: the 2-5 step cap is a recommendation, not a requirement. The message must read as advisory and
+    /// must not state a hard maximum.
+    @Test
+    void chainLength_messageIsAdvisory_notARequirement() {
+        var message = messageAt(PROBE, REAL_CHAIN_LINE);
+
+        assertTrue(message.contains("advisory"), "message must read as advisory, was: " + message);
+        assertFalse(message.contains("(max"), "message must not state a hard maximum, was: " + message);
+    }
+
+    /// #3797: the advice does not prescribe splitting; it asks for a check of the process's structure.
+    @Test
+    void chainLength_adviceDoesNotPrescribeASplit() {
+        var details = detailsAt(PROBE, REAL_CHAIN_LINE);
+
+        assertFalse(details.contains("Split into"), "advice must not prescribe a split, was: " + details);
+        assertTrue(details.contains("process"), "advice must point at the process's structure, was: " + details);
+    }
+
+    /// #3797: severity stays WARNING in the default configuration and on the emitted finding, so a chain
+    /// can never fail a build on its own.
+    @Test
+    void chainLength_isAWarning_inTheDefaultConfigAndOnTheFinding() {
+        assertEquals(DiagnosticSeverity.WARNING, LintConfig.DEFAULT.ruleSeverities().get(RULE_ID));
+        assertEquals(List.of(DiagnosticSeverity.WARNING),
+                     lint(PROBE).stream()
+                                .filter(diagnostic -> diagnostic.ruleId().equals(RULE_ID)
+                                                      && diagnostic.line() == REAL_CHAIN_LINE)
+                                .map(Diagnostic::severity)
+                                .toList());
+    }
+
     private List<Integer> linesOf(String source) {
         return lint(source).stream()
                            .filter(diagnostic -> diagnostic.ruleId()
@@ -155,6 +189,15 @@ class CstChainLengthRuleTest {
                            .filter(diagnostic -> diagnostic.ruleId()
                                                            .equals(RULE_ID) && diagnostic.line() == line)
                            .map(Diagnostic::message)
+                           .findFirst()
+                           .orElse("<no JBCT-SEQ-01 at line " + line + ">");
+    }
+
+    private String detailsAt(String source, int line) {
+        return lint(source).stream()
+                           .filter(diagnostic -> diagnostic.ruleId()
+                                                           .equals(RULE_ID) && diagnostic.line() == line)
+                           .map(Diagnostic::details)
                            .findFirst()
                            .orElse("<no JBCT-SEQ-01 at line " + line + ">");
     }
