@@ -4,7 +4,9 @@
 The gate's coverage is decided by three facts per module, none of them visible in the CI command line:
   - the effective `jbct.skip` (root pom default true, overridden down the parent chain: `Skipping JBCT check`);
   - whether the module has Java under src/main/java (the goal examines nothing without it);
-  - the effective `jbct.includeTests` (default false: test sources are examined only when it is true).
+  - the effective `jbct.includeTests` (default false: test sources are examined only when it is true);
+  - the root jbct.toml `[files]` excludes and `maxFileSize` (default 1 MB): a file that matches or is larger is dropped before
+    the `Running JBCT check on N Java file(s)` count, so it is examined by nobody.
 A module that is not skipped, has no main sources and does not include tests is VACUOUS: the goal runs, WARNs
 `examined NOTHING` when test files exist, and exits green. A green exit then says nothing about that module.
 
@@ -21,6 +23,7 @@ Exit 1 with one line per violation.
 from pathlib import Path
 import re
 import sys
+import tomllib
 import xml.etree.ElementTree as ET
 
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
@@ -66,9 +69,55 @@ class Module:
     def own_property(self, name):
         return text(self.root, "m:properties/m:" + name)
 
-    def java_files(self, source_root):
+    def all_java_files(self, source_root):
         directory = self.dir / source_root
         return sorted(directory.rglob("*.java")) if directory.is_dir() else []
+
+    def java_files(self, source_root):
+        """The files the gate examines under source_root: every *.java the plugin's collector keeps (excludes and size applied)."""
+        config = files_config()
+        return [file for file in self.all_java_files(source_root) if excluding_pattern(file, config) is None and not oversized(file, config)]
+
+
+DEFAULT_MAX_FILE_SIZE = 1_048_576   # FilesConfig.DEFAULT.maxFileSize: the plugin skips larger files
+
+
+def files_config():
+    """([(glob, regex)], max file size) of the root jbct.toml `[files]` table, the only one the repository has."""
+    path = ROOT / "jbct.toml"
+    files = tomllib.loads(path.read_text()).get("files", {}) if path.is_file() else {}
+    return [(pattern, glob_regex(pattern)) for pattern in files.get("excludes", [])], int(files.get("maxFileSize", DEFAULT_MAX_FILE_SIZE))
+
+
+def glob_regex(pattern):
+    """java.nio `glob:` semantics for the subset the repository uses: `**` crosses `/`, `*` and `?` do not."""
+    out, index = [], 0
+    while index < len(pattern):
+        if pattern.startswith("**", index):
+            out.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            out.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            out.append("[^/]")
+            index += 1
+        else:
+            out.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def excluding_pattern(file, config):
+    """The jbct.toml exclude glob that drops this file (matching its path or its bare name, as FileCollector does), or None."""
+    for pattern, regex in config[0]:
+        if regex.match(str(file)) or regex.match(file.name):
+            return pattern
+    return None
+
+
+def oversized(file, config):
+    return config[1] > 0 and file.stat().st_size > config[1]
 
 
 def reactor(root_pom):

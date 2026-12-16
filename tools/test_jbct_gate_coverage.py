@@ -88,6 +88,34 @@ class Classification(unittest.TestCase):
         self.assertEqual("PROFILE-ONLY", row["status"], "no CI step runs the gate under the benchmark profile")
 
 
+class FileFilters(unittest.TestCase):
+    """The plugin drops root jbct.toml `[files]` excludes and files over maxFileSize before it counts (jbct-parser v6/ is why #880 saw 435 vs 431)."""
+
+    def test_glob_semantics_of_the_subset_the_repository_uses(self):
+        match = lambda pattern, text: bool(gate.glob_regex(pattern).match(text))
+        self.assertTrue(match("**/v6/**", "/r/jbct/src/main/java/v6/A.java"))
+        self.assertTrue(match("**/A.java", "/r/x/y/A.java"))
+        self.assertFalse(match("*/A.java", "/r/x/y/A.java"), "a single * does not cross a separator")
+        self.assertTrue(match("A?.java", "AB.java"))
+
+    def test_an_excluded_file_is_not_examined_and_does_not_count(self):
+        tree = fixture()
+        (tree.root / "jbct.toml").write_text('[files]\nexcludes = ["**/C0.java"]\n')
+        row = tree.rows()["gated"]
+        self.assertEqual(1, row["main"], "2 main files, one excluded by jbct.toml")
+
+    def test_an_oversized_file_is_not_examined(self):
+        tree = fixture()
+        (tree.root / "jbct.toml").write_text("[files]\nmaxFileSize = 5\n")
+        row = tree.rows()["gated"]
+        self.assertEqual(0, row["main"], "`class C {}` is 10 bytes, over the 5 byte limit")
+
+    def test_a_module_whose_every_file_is_excluded_has_nothing_for_the_gate_to_see(self):
+        tree = fixture()
+        (tree.root / "jbct.toml").write_text('[files]\nexcludes = ["**/src/main/java/**"]\n')
+        self.assertEqual("NO-SOURCES", tree.rows()["skipped"]["status"], "3 main files, all excluded")
+
+
 class Documentation(unittest.TestCase):
     def setUp(self):
         self.tree = fixture()
