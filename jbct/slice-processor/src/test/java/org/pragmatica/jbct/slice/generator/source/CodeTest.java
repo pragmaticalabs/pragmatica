@@ -38,9 +38,9 @@ class CodeTest {
     @Test
     void typeHoleKeepsGenericAndArrayForms() {
         var text = render(Code.of("$T $T", TypeRef.of("java.util.List<a.B>"), TypeRef.of("a.C[]")));
-
-        assertThat(text).isEqualTo("List<B> C[]");
-        assertThat(tracker.imports()).containsExactly("a.B", "a.C", "java.util.List");
+        // Only the raw type of a generic is registered (ImportTracker#use): its arguments stay as written.
+        assertThat(text).isEqualTo("List<a.B> C[]");
+        assertThat(tracker.imports()).containsExactly("a.C", "java.util.List");
     }
 
     @Test

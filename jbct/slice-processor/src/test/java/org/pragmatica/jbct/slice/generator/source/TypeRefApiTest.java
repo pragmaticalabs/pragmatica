@@ -15,7 +15,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TypeRefApiTest {
     @Test
     void noPublicMethodAnswersText() {
+        // Declared here, not inherited: `Object#toString` is public and answers text, `toStringIsNotDeclared` pins that
+        // TypeRef does not override it.
         var textual = Arrays.stream(TypeRef.class.getMethods())
+                            .filter(m -> m.getDeclaringClass() == TypeRef.class)
                             .filter(m -> String.class.isAssignableFrom(m.getReturnType()) || CharSequence.class.isAssignableFrom(m.getReturnType()))
                             .map(m -> m.getName())
                             .toList();
