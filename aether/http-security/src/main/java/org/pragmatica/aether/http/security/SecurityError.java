@@ -6,6 +6,7 @@ package org.pragmatica.aether.http.security;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 
 
@@ -60,7 +61,17 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
         }
     }
 
-    record InvalidCredentials(String message) implements SecurityError {}
+    /// `clientMessage` is the client-safe text of `message` (#2108): a message framed around another cause is built with
+    /// [#framing], which derives it from that cause's `clientMessage()`, never its `message()`.
+    record InvalidCredentials(String message, String clientMessage) implements SecurityError {
+        public InvalidCredentials(String message) {
+            this(message, message);
+        }
+
+        public static InvalidCredentials framing(Cause cause, Fn1<String, String> frame) {
+            return new InvalidCredentials(frame.apply(cause.message()), frame.apply(cause.clientMessage()));
+        }
+    }
 
     record AccessDenied(String message) implements SecurityError {
         @Override

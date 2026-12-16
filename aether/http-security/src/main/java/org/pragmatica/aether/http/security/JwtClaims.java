@@ -47,7 +47,7 @@ public record JwtClaims(String subject, Duration lifetime, Map<String, Object> e
     private static Cause asSecurityError(Cause cause) {
         return cause instanceof SecurityError
                ? cause
-               : new SecurityError.InvalidCredentials(cause.message());
+               : SecurityError.InvalidCredentials.framing(cause, text -> text);
     }
 
     private static boolean inRange(Duration lifetime) {
