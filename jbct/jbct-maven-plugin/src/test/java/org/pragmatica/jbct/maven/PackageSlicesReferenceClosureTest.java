@@ -2,6 +2,7 @@ package org.pragmatica.jbct.maven;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.jar.JarFile;
 
+import org.apache.maven.project.MavenProject;
 import org.pragmatica.jbct.slice.SliceManifest;
 
 import org.codehaus.plexus.archiver.jar.JarArchiver;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// A slice bundle must be closed under bytecode reference, and closed under nothing more.
@@ -140,6 +143,7 @@ class PackageSlicesReferenceClosureTest {
                       SLICE_DIR + "/BuyTicket.class",
                       "\u0001\u0041L" + SHARED_DIR + "/SeatSoldPublisher;");
         writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyRequest.class");
         writeClass(classesDir, SHARED_DIR + "/SeatSoldPublisher.class");
         writeClass(classesDir, SHARED_DIR + "/NeverMentioned.class");
 
@@ -151,21 +155,21 @@ class PackageSlicesReferenceClosureTest {
                     "descriptor handling must not turn the closure into bundle-everything, got: " + entries);
     }
 
+    /// #767 inverts the former "skipped" behaviour: a project-root reference with no class file
+    /// anywhere is a non-closed bundle, and the build must say so instead of shipping it.
     @Test
-    void createImplJarClassSet_referenceWithNoCompiledClass_isSkipped() throws Exception {
+    void createImplJarClassSet_referenceWithNoCompiledClass_failsTheBuild() throws Exception {
         var classesDir = tempDir.resolve("classes");
-        // "org/example/app/shared/Ghost" matches the internal-name scan but has no class file:
-        // the intersection with compiled output is what makes a parser unnecessary here
+        // "org/example/app/shared/Ghost" has no class file in the output and on no classpath jar
         writeClass(classesDir, SLICE_DIR + "/BuyTicket.class", SHARED_DIR + "/Ghost", "java/lang/String");
         writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
         writeClass(classesDir, SLICE_DIR + "/BuyRequest.class");
 
-        var entries = buildSliceJar(MANIFEST_TEXT, classesDir, "ghost.jar");
+        var failure = assertThrows(InvocationTargetException.class,
+                                   () -> buildSliceJar(MANIFEST_TEXT, classesDir, "ghost.jar"));
 
-        assertFalse(entries.contains(SHARED_DIR + "/Ghost.class"),
-                    "a scan hit with no compiled class must be skipped, got: " + entries);
-        assertTrue(entries.contains(SLICE_DIR + "/BuyTicket.class"),
-                   "declared impl classes must still be bundled, got: " + entries);
+        assertTrue(failure.getCause().getMessage().contains(SHARED_DIR + "/Ghost"),
+                   "the unresolved reference must fail the build and be named, got: " + failure.getCause());
     }
 
     /// Drives the same collection walk createImplJar performs against a real JarArchiver.
@@ -235,6 +239,13 @@ class PackageSlicesReferenceClosureTest {
 
         field.setAccessible(true);
         field.set(mojo, classesDir);
+    }
+
+    private static void setProject(PackageSlicesMojo mojo, MavenProject project) throws Exception {
+        var field = PackageSlicesMojo.class.getDeclaredField("project");
+
+        field.setAccessible(true);
+        field.set(mojo, project);
     }
 
     private static void invokeAddBundleClasses(PackageSlicesMojo mojo,
