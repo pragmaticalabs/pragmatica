@@ -125,7 +125,7 @@ class ProblemResponsesTypeTest {
     void securityDenial_withPlaneText_answersTheDerivedType() {
         var authentication = body(SecurityError.MISSING_API_KEY,
                                   HttpStatus.UNAUTHORIZED,
-                                  ManagementServer.denialDetail(SecurityError.MISSING_API_KEY));
+                                  ManagementServerImpl.denialDetail(SecurityError.MISSING_API_KEY));
         var authorization = body(new RoleEnforcer.AuthorizationError.AccessDenied("Access denied: role VIEWER cannot access ADMIN endpoint"),
                                  HttpStatus.FORBIDDEN,
                                  "denied");
