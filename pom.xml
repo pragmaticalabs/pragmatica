@@ -114,6 +114,7 @@
         <jakarta.persistence.version>3.2.0</jakarta.persistence.version>
         <jooq.version>3.21.10</jooq.version>
         <postgresql-jdbc.version>42.7.15</postgresql-jdbc.version>
+        <hikari.version>7.1.0</hikari.version>
 
         <!-- Maven Plugin versions -->
         <maven-compiler-plugin.version>3.15.0</maven-compiler-plugin.version>
