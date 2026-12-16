@@ -42,6 +42,12 @@ class DHTDepartureReceiverViewTest {
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
     private static final long ENUMERATION_STALL_MILLIS = 100;
+    /// The attempts window starts before enumeration (DHTRebalancer.pushOnDeparture takes t0 first), so a zero-loss arm's window
+    /// must exceed the slowest enumeration a loaded host can produce (#4027). A run ends as soon as nothing is owed, so the
+    /// window costs time only when keys stay owed.
+    private static final TimeSpan ZERO_LOSS_WINDOW = TimeSpan.timeSpan(5).seconds();
+    /// The positive control loses keys by design and runs to its deadline, so it keeps a short window.
+    private static final TimeSpan CONTROL_WINDOW = TimeSpan.timeSpan(50).millis();
 
     @Test
     void concurrentDrain_losesNoKey_whenOneDrainersEnumerationIsSlow() {
@@ -68,7 +74,7 @@ class DHTDepartureReceiverViewTest {
             var drainers = Set.copyOf(shuffled.subList(0, 2 + rnd.nextInt(Math.min(2, n - 3))));
 
             trials++;
-            lost += losses(names, drainers, drainers, drainers, shuffled.get(0));
+            lost += losses(names, drainers, drainers, drainers, ZERO_LOSS_WINDOW, shuffled.get(0));
         }
 
         assertThat(lost).as("keys lost when one drainer's enumeration takes %d ms", ENUMERATION_STALL_MILLIS).isZero();
@@ -129,14 +135,14 @@ class DHTDepartureReceiverViewTest {
         arms.firstOnlyKnown += losses(names, drainers, drainers, first);
         arms.staleAtPusher += losses(names, drainers, Set.copyOf(stale), drainers);
         arms.staleKnownByAll += losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale));
-        arms.control += losses(names, drainers, Set.of(), Set.of());
+        arms.control += losses(names, drainers, Set.of(), Set.of(), CONTROL_WINDOW, null);
     }
 
     /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the drain
     /// set it saw, while every receiver knows only `receiversKnow`. Pushes landing on a drainer die with it.
     /// Returns the keys no surviving node holds.
     private static int losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, Set<NodeId> receiversKnow) {
-        return losses(names, drainers, coDeparting, receiversKnow, null);
+        return losses(names, drainers, coDeparting, receiversKnow, ZERO_LOSS_WINDOW, null);
     }
 
     /// `slowEnumerator`'s storage answers `stamps()` after ENUMERATION_STALL_MILLIS (the test-side seam of #4027).
@@ -144,6 +150,7 @@ class DHTDepartureReceiverViewTest {
                               Set<NodeId> drainers,
                               Set<NodeId> coDeparting,
                               Set<NodeId> receiversKnow,
+                              TimeSpan window,
                               NodeId slowEnumerator) {
         var cluster = new Cluster(names, slowEnumerator);
         var rf = CONFIG.effectiveReplicationFactor(names.size());
@@ -163,7 +170,7 @@ class DHTDepartureReceiverViewTest {
 
         var pushes = drainers.stream()
                              .map(d -> DeparturePushes.push(cluster.members.get(d).rebalancer(),
-                                                         TimeSpan.timeSpan(50).millis(),
+                                                         window,
                                                          coDeparting,
                                                          DeparturePushObserver.noop()))
                              .toList();
