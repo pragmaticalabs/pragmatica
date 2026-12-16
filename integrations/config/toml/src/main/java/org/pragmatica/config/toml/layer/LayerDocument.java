@@ -95,12 +95,14 @@ public final class LayerDocument {
 
     /// The scalar values of a free-map section as text, in document order (empty when the section is
     /// absent). The only read of a free map: a value that is not a string, number or boolean fails,
-    /// naming every such key; a handle of another layer or of another kind of table is refused.
+    /// naming every such key; a handle of another layer or of another kind of table is refused, and so is the handle
+    /// of a free map registered by pattern (it names no single section to read).
     public Result<Map<String, String>> freeMap(TableKey table) {
         return HandleChecks.sameLayer(layer.name(),
                                       table.layer(),
                                       table.name())
                            .flatMap(() -> HandleChecks.kind(table, TableKey.Kind.FREE_MAP))
+                           .flatMap(() -> HandleChecks.nameCount(table.name(), 0))
                            .flatMap(() -> scalars(table.name()));
     }
 

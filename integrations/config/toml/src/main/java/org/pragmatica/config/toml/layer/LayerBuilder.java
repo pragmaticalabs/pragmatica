@@ -42,7 +42,9 @@ public final class LayerBuilder {
     }
 
     /// Register a free-form map section (e.g. `cloud.credentials`): every key is accepted, none is typed, and
-    /// the values are read only as scalars through [LayerDocument#freeMap] with the returned handle.
+    /// the values are read only as scalars through [LayerDocument#freeMap] with the returned handle. A name with `*`
+    /// (e.g. `cloud.sources.*.credentials`) registers the free map under every instance of the pattern; the layer
+    /// accepts it, and the handle has no accessor yet (a read of it is refused).
     public TableKey freeMap(String name) {
         forgetScope(name);
         sectionRules.put(name, Entry.FreeMap.freeMap());
