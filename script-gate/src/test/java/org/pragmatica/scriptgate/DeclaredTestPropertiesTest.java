@@ -113,7 +113,8 @@ class DeclaredTestPropertiesTest {
     private static Path writePlanted(Path tree) throws IOException {
         var source = Files.createDirectories(tree.resolve("planted/src/test/java"));
 
-        return Files.writeString(source.resolve("Planted.java"), "class Planted { String v = System.getProperty(\"x.y\"); }\n");
+        return Files.writeString(source.resolve("Planted.java"),
+                                 "class Planted { String v = System.getProperty(\"x.y\"); }\n");
     }
 
     @Test
