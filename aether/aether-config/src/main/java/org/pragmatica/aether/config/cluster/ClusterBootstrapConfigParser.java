@@ -18,6 +18,7 @@ import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -248,15 +249,16 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<SourceName> parseSourceName(String name, String section) {
-        return SourceName.sourceName(name).mapError(cause -> parseFailed("Invalid source name in [" + section
-                                                                        + "]: " + cause.message()));
+        return SourceName.sourceName(name).mapError(cause -> framing(cause,
+                                                                     text -> "Invalid source name in [" + section
+                                                                            + "]: " + text));
     }
 
     private static Result<SourceType> parseSourceType(TomlDocument doc, String section) {
         return doc.getString(section, "type")
                   .toResult(parseFailed("Missing required field: " + section + ".type"))
                   .flatMap(SourceType::sourceType)
-                  .mapError(cause -> parseFailed(cause.message()));
+                  .mapError(ClusterBootstrapConfigParser::wrapError);
     }
 
     private static Result<SourceProfile> buildSourceProfile(TomlDocument doc,
@@ -307,11 +309,12 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<Option<TimeSpan>> resolveReplacementCeiling(String section, String raw) {
-        return timeSpan(raw).mapError(cause -> parseFailed(section
-                                                          + "." + REPLACEMENT_CEILING_KEY
-                                                          + ": " + cause.message()
-                                                          + " (was '" + raw
-                                                          + "')"))
+        return timeSpan(raw).mapError(cause -> framing(cause,
+                                                       text -> section
+                                                              + "." + REPLACEMENT_CEILING_KEY
+                                                              + ": " + text
+                                                              + " (was '" + raw
+                                                              + "')"))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(ceiling -> requirePositiveCeiling(section, raw, ceiling))
                        .flatMap(ceiling -> requireCeilingAboveMinimum(section, raw, ceiling))
@@ -401,7 +404,7 @@ public final class ClusterBootstrapConfigParser {
                                                                             String leadTimeSection,
                                                                             String roleName) {
         return NodeRole.nodeRole(roleName)
-                       .mapError(cause -> parseFailed(leadTimeSection + "." + roleName + ": " + cause.message()))
+                       .mapError(cause -> framing(cause, text -> leadTimeSection + "." + roleName + ": " + text))
                        .flatMap(role -> doc.getString(leadTimeSection, roleName)
                                            .toResult(parseFailed(leadTimeSection
                                                                 + "." + roleName
@@ -411,7 +414,8 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<TimeSpan> parseLeadTime(String path, String raw) {
-        return timeSpan(raw).mapError(cause -> parseFailed(path + ": " + cause.message() + " (was '" + raw + "')"))
+        return timeSpan(raw).mapError(cause -> framing(cause,
+                                                       text -> path + ": " + text + " (was '" + raw + "')"))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(leadTime -> requirePositiveLeadTime(path, raw, leadTime));
     }
@@ -437,21 +441,23 @@ public final class ClusterBootstrapConfigParser {
     private static Result<CostClass> parseCostClass(TomlDocument doc, String section) {
         return doc.getString(section, COST_CLASS_KEY)
                   .fold(() -> success(CostClass.ONDEMAND),
-                        raw -> CostClass.costClass(raw).mapError(cause -> parseFailed(section
-                                                                                     + "." + COST_CLASS_KEY
-                                                                                     + ": " + cause.message()
-                                                                                     + " (was '" + raw
-                                                                                     + "')")));
+                        raw -> CostClass.costClass(raw).mapError(cause -> framing(cause,
+                                                                                  text -> section
+                                                                                         + "." + COST_CLASS_KEY
+                                                                                         + ": " + text
+                                                                                         + " (was '" + raw
+                                                                                         + "')")));
     }
 
     private static Result<SourceFallback> parseSourceFallback(TomlDocument doc, String section) {
         return doc.getString(section, FALLBACK_KEY)
                   .fold(() -> success(SourceFallback.ALLOW),
-                        raw -> SourceFallback.sourceFallback(raw).mapError(cause -> parseFailed(section
-                                                                                               + "." + FALLBACK_KEY
-                                                                                               + ": " + cause.message()
-                                                                                               + " (was '" + raw
-                                                                                               + "')")));
+                        raw -> SourceFallback.sourceFallback(raw).mapError(cause -> framing(cause,
+                                                                                            text -> section
+                                                                                                   + "." + FALLBACK_KEY
+                                                                                                   + ": " + text
+                                                                                                   + " (was '" + raw
+                                                                                                   + "')")));
     }
 
     private static final String LEAD_TIME_KEY = "lead_time";
@@ -475,10 +481,11 @@ public final class ClusterBootstrapConfigParser {
     private static Result<Option<CloudProviderName>> resolveProvider(String section, String raw) {
         return CloudProviderName.cloudProviderName(raw)
                                 .map(Option::some)
-                                .mapError(cause -> parseFailed(section
-                                                              + ".provider: " + cause.message()
-                                                              + " (was '" + raw
-                                                              + "')"));
+                                .mapError(cause -> framing(cause,
+                                                           text -> section
+                                                                  + ".provider: " + text
+                                                                  + " (was '" + raw
+                                                                  + "')"));
     }
 
     private static SourceProfile assembleSourceProfile(TomlDocument doc,
@@ -725,7 +732,7 @@ public final class ClusterBootstrapConfigParser {
         return doc.getString(section, "type")
                   .toResult(parseFailed("Missing required field: " + section + ".type"))
                   .flatMap(RuntimeType::runtimeType)
-                  .mapError(cause -> parseFailed(cause.message()))
+                  .mapError(ClusterBootstrapConfigParser::wrapError)
                   .map(type -> buildRuntimeProfile(doc, section, type));
     }
 
@@ -889,7 +896,11 @@ public final class ClusterBootstrapConfigParser {
         return new ClusterConfigError.ParseFailed(detail);
     }
 
+    private static ClusterConfigError.ParseFailed framing(Cause cause, Fn1<String, String> frame) {
+        return ClusterConfigError.ParseFailed.framing(cause, frame);
+    }
+
     private static ClusterConfigError.ParseFailed wrapError(Cause cause) {
-        return new ClusterConfigError.ParseFailed(cause.message());
+        return framing(cause, text -> text);
     }
 }

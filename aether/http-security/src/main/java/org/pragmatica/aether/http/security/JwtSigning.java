@@ -97,7 +97,7 @@ final class JwtSigning {
     }
 
     private static Cause serializationFailed(Cause cause) {
-        return new SecurityError.InvalidCredentials("JWT claims cannot be serialized: " + cause.message());
+        return SecurityError.InvalidCredentials.framing(cause, text -> "JWT claims cannot be serialized: " + text);
     }
 
     private static Cause payloadFailed(Throwable t) {
