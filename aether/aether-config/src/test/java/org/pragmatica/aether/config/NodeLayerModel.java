@@ -199,6 +199,7 @@ final class NodeLayerModel {
         timeouts.rolling_update|{kv_operation,terminal_retention,cleanup_grace_period}|REMOVED|NONE|no node component reads it
         timeouts.consensus|{sync_retry_interval,cleanup_interval,proposal_timeout,phase_stall_check,git_persistence}|REMOVED|NONE|no node component reads it
         timeouts.observability|{sampler_recalculation,trace_store_capacity,alert_history_size}|REMOVED|NONE|no node component reads it
+        timeouts.observability|dashboard_broadcast|REMOVED|NONE|removed with the dashboard
         timeouts.worker|{heartbeat_interval,heartbeat_timeout,metrics_aggregation}|REMOVED|NONE|no node component reads it
         timeouts.security|{websocket_auth,dns_query,cert_renewal_retry}|REMOVED|NONE|no node component reads it
         timeouts.repository|{http_timeout,locate_timeout}|REMOVED|NONE|no node component reads it

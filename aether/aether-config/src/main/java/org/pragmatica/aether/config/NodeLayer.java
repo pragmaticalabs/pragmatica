@@ -285,6 +285,7 @@ public sealed interface NodeLayer {
                                         "sampler_recalculation",
                                         "trace_store_capacity",
                                         "alert_history_size"),
+                                removed("timeouts.observability", "removed with the dashboard", "dashboard_broadcast"),
                                 removed("timeouts.worker",
                                         NO_READER,
                                         "heartbeat_interval",
