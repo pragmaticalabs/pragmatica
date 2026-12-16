@@ -135,7 +135,7 @@
              carrier pool, min 8 to prevent deadlocks on low-vCPU CI runners. Every surefire/failsafe argLine reads this property.
              The flag comes first, so a later -XX:-UseCompactObjectHeaders in an argLine still turns it off. -->
         <vthread.argLine>-XX:+UseCompactObjectHeaders -Djdk.virtualThreadScheduler.parallelism=8</vthread.argLine>
-        <!-- #3759: every system property a test reads, so surefire/failsafe can declare it and the build cache keys on its -D value.
+        <!-- #3759: every system property a test reads, so surefire/failsafe can declare it and a -D value is part of the effective test configuration.
              An unset one defaults to the sentinel; test-plan-witness's UnsetPropertyPruner removes it in the fork, so the test reads
              null exactly as before (surefire hands an empty entry to the fork as "", not null). The list: the PR body of #3759. -->
         <test.unset>__unset__</test.unset>
