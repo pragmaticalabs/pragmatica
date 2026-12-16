@@ -73,6 +73,7 @@ import org.pragmatica.config.DynamicConfigurationProvider;
 import org.pragmatica.config.LayeredConfigProvider;
 import org.pragmatica.config.NamedConfigProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
+import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.dht.DHTClient;
@@ -584,7 +585,10 @@ public sealed interface SliceRuntimeAssembly {
                                                                                                                             provider);
                                                                 ConfigurationProvider nodeComposite = LayeredConfigProvider.layered(List.of(kvLayer,
                                                                                                                                             nodeTomlLayer));
-                                                                var configService = ProviderBasedConfigService.providerBasedConfigService(nodeComposite);
+                                                                // #3800 C-3800-3: the process-wide singleton is static-reachable from slice code and is the no-composite
+                                                                // fallback of the runtime's resource factories (none reads a runtime-owned key), so it
+                                                                // holds ONLY the hiding view; the unhidden composite stays in `ResourceProviderSetup`.
+                                                                var configService = ProviderBasedConfigService.providerBasedConfigService(RuntimeSecretKeys.AETHER.hiddenFrom(nodeComposite));
 
                                                                 ConfigService.setInstance(configService);
                                                                 var resourceProvider = SpiResourceProvider.spiResourceProvider();
