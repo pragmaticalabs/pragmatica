@@ -1240,16 +1240,11 @@ public final class ConfigLoader {
         return new TimeoutsConfig(parseInvocationTimeouts(doc, defaults.invocation()),
                                   parseForwardingTimeouts(doc, defaults.forwarding()),
                                   parseDeploymentTimeouts(doc, defaults.deployment()),
-                                  parseRollingUpdateTimeouts(doc, defaults.rollingUpdate()),
                                   parseClusterTimeouts(doc, defaults.cluster()),
-                                  parseConsensusTimeouts(doc, defaults.consensus()),
                                   parseElectionTimeouts(doc, defaults.election()),
                                   parseSwimTimeouts(doc, defaults.swim()),
                                   parseObservabilityTimeouts(doc, defaults.observability()),
                                   parseDhtTimeouts(doc, defaults.dht()),
-                                  parseWorkerTimeouts(doc, defaults.worker()),
-                                  parseSecurityTimeouts(doc, defaults.security()),
-                                  parseRepositoryTimeouts(doc, defaults.repository()),
                                   parseScalingTimeouts(doc, defaults.scaling()),
                                   parseStorageMaintenanceTimeouts(doc, defaults.storageMaintenance()));
     }
@@ -1261,10 +1256,6 @@ public final class ConfigLoader {
                                                                    "timeouts.invocation",
                                                                    "invoker_timeout",
                                                                    d.invokerTimeout()),
-                                                     parseTimeSpan(doc,
-                                                                   "timeouts.invocation",
-                                                                   "retry_base_delay",
-                                                                   d.retryBaseDelay()),
                                                      parseInt(doc, "timeouts.invocation", "max_retries", d.maxRetries()));
     }
 
@@ -1334,22 +1325,6 @@ public final class ConfigLoader {
                                                                    d.applySchemaPauseMax()));
     }
 
-    private static TimeoutsConfig.RollingUpdateTimeouts parseRollingUpdateTimeouts(TomlDocument doc,
-                                                                                   TimeoutsConfig.RollingUpdateTimeouts d) {
-        return new TimeoutsConfig.RollingUpdateTimeouts(parseTimeSpan(doc,
-                                                                      "timeouts.rolling_update",
-                                                                      "kv_operation",
-                                                                      d.kvOperation()),
-                                                        parseTimeSpan(doc,
-                                                                      "timeouts.rolling_update",
-                                                                      "terminal_retention",
-                                                                      d.terminalRetention()),
-                                                        parseTimeSpan(doc,
-                                                                      "timeouts.rolling_update",
-                                                                      "cleanup_grace_period",
-                                                                      d.cleanupGracePeriod()));
-    }
-
     private static TimeoutsConfig.ClusterTimeouts parseClusterTimeouts(TomlDocument doc,
                                                                        TimeoutsConfig.ClusterTimeouts d) {
         // Ordering of core_absence vs community_absence (#590) is checked by ConfigValidator, so an
@@ -1376,30 +1351,6 @@ public final class ConfigLoader {
                                                                 "timeouts.cluster",
                                                                 "offline_buffer_cap",
                                                                 d.offlineBufferCap()));
-    }
-
-    private static TimeoutsConfig.ConsensusTimeouts parseConsensusTimeouts(TomlDocument doc,
-                                                                           TimeoutsConfig.ConsensusTimeouts d) {
-        return new TimeoutsConfig.ConsensusTimeouts(parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "sync_retry_interval",
-                                                                  d.syncRetryInterval()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "cleanup_interval",
-                                                                  d.cleanupInterval()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "proposal_timeout",
-                                                                  d.proposalTimeout()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "phase_stall_check",
-                                                                  d.phaseStallCheck()),
-                                                    parseTimeSpan(doc,
-                                                                  "timeouts.consensus",
-                                                                  "git_persistence",
-                                                                  d.gitPersistence()));
     }
 
     private static TimeoutsConfig.ElectionTimeouts parseElectionTimeouts(TomlDocument doc,
@@ -1430,20 +1381,8 @@ public final class ConfigLoader {
                                                                       d.eventLoopProbe()),
                                                         parseTimeSpan(doc,
                                                                       "timeouts.observability",
-                                                                      "sampler_recalculation",
-                                                                      d.samplerRecalculation()),
-                                                        parseTimeSpan(doc,
-                                                                      "timeouts.observability",
                                                                       "invocation_cleanup",
-                                                                      d.invocationCleanup()),
-                                                        parseInt(doc,
-                                                                 "timeouts.observability",
-                                                                 "trace_store_capacity",
-                                                                 d.traceStoreCapacity()),
-                                                        parseInt(doc,
-                                                                 "timeouts.observability",
-                                                                 "alert_history_size",
-                                                                 d.alertHistorySize()));
+                                                                      d.invocationCleanup()));
     }
 
     private static TimeoutsConfig.DhtTimeouts parseDhtTimeouts(TomlDocument doc, TimeoutsConfig.DhtTimeouts d) {
@@ -1454,66 +1393,9 @@ public final class ConfigLoader {
                                                             d.antiEntropyInterval()));
     }
 
-    private static TimeoutsConfig.WorkerTimeouts parseWorkerTimeouts(TomlDocument doc,
-                                                                     TimeoutsConfig.WorkerTimeouts d) {
-        return new TimeoutsConfig.WorkerTimeouts(parseTimeSpan(doc,
-                                                               "timeouts.worker",
-                                                               "heartbeat_interval",
-                                                               d.heartbeatInterval()),
-                                                 parseTimeSpan(doc,
-                                                               "timeouts.worker",
-                                                               "heartbeat_timeout",
-                                                               d.heartbeatTimeout()),
-                                                 parseTimeSpan(doc,
-                                                               "timeouts.worker",
-                                                               "metrics_aggregation",
-                                                               d.metricsAggregation()));
-    }
-
-    private static TimeoutsConfig.SecurityTimeouts parseSecurityTimeouts(TomlDocument doc,
-                                                                         TimeoutsConfig.SecurityTimeouts d) {
-        return new TimeoutsConfig.SecurityTimeouts(parseTimeSpan(doc,
-                                                                 "timeouts.security",
-                                                                 "websocket_auth",
-                                                                 d.websocketAuth()),
-                                                   parseTimeSpan(doc, "timeouts.security", "dns_query", d.dnsQuery()),
-                                                   parseTimeSpan(doc,
-                                                                 "timeouts.security",
-                                                                 "cert_renewal_retry",
-                                                                 d.certRenewalRetry()));
-    }
-
-    private static TimeoutsConfig.RepositoryTimeouts parseRepositoryTimeouts(TomlDocument doc,
-                                                                             TimeoutsConfig.RepositoryTimeouts d) {
-        return new TimeoutsConfig.RepositoryTimeouts(parseTimeSpan(doc,
-                                                                   "timeouts.repository",
-                                                                   "http_timeout",
-                                                                   d.httpTimeout()),
-                                                     parseTimeSpan(doc,
-                                                                   "timeouts.repository",
-                                                                   "locate_timeout",
-                                                                   d.locateTimeout()));
-    }
-
     private static TimeoutsConfig.ScalingTimeouts parseScalingTimeouts(TomlDocument doc,
                                                                        TimeoutsConfig.ScalingTimeouts d) {
         return new TimeoutsConfig.ScalingTimeouts(parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "evaluation_interval",
-                                                                d.evaluationInterval()),
-                                                  parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "warmup_period",
-                                                                d.warmupPeriod()),
-                                                  parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "slice_cooldown",
-                                                                d.sliceCooldown()),
-                                                  parseTimeSpan(doc,
-                                                                "timeouts.scaling",
-                                                                "community_cooldown",
-                                                                d.communityCooldown()),
-                                                  parseTimeSpan(doc,
                                                                 "timeouts.scaling",
                                                                 "auto_heal_startup_cooldown",
                                                                 d.autoHealStartupCooldown()),
