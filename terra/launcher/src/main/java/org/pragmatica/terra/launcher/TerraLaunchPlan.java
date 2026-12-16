@@ -232,7 +232,6 @@ public final class TerraLaunchPlan {
     /// the signing source built from the same [org.pragmatica.aether.config.JwtConfig] the HTTP authenticator is built from, and
     /// only when that authenticator is a JWT validator. A plan with any other authenticator stamps nothing, so a
     /// `@Jwt` resource is refused by name.
-    @Contract
     private SpiResourceProvider resourceProvider() {
         var resources = SpiResourceProvider.spiResourceProvider((_, _) -> new TerraLaunchError("Resource configuration must be slice-scoped").result());
 
