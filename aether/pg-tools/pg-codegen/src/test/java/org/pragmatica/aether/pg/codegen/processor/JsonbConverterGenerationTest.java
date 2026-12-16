@@ -57,7 +57,8 @@ class JsonbConverterGenerationTest {
 
         assertThat(converter).contains("Converter<org.jooq.JSONB, test.Profile>")
                              .contains("Converter<org.jooq.JSON, test.Profile>")
-                             .contains("ProfileJsonbCodec.CODEC");
+                             .contains("ProfileJsonbCodec.decode(")
+                             .contains("ProfileJsonbCodec.encode(");
     }
 
     @Test
