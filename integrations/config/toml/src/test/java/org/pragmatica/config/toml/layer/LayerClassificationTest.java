@@ -55,6 +55,7 @@ class LayerClassificationTest {
 
     private static LayerBuilder registerRemoved() {
         NODE.removedSection("worker", "worker nodes were folded into the node layer");
+        NODE.removedSection("storage.*.nested.*", "nested tables are refused under every storage instance");
         return NODE;
     }
 
@@ -291,6 +292,27 @@ class LayerClassificationTest {
             [worker]
             pool = 2
             """)).contains("[worker]: removed in rc6: worker nodes were folded into the node layer");
+    }
+
+    /// A removed section registered by pattern (`*` matches one segment) refuses every instance with its note, and is
+    /// never offered as an accepted section. Mutation that reddens it: register the pattern as an exact name (the
+    /// instance then falls to the near-miss refusal, which carries no note).
+    @Test
+    void removedSectionPattern_refusesEveryInstance_withItsNote_neverListedAsAccepted() {
+        var message = refusal("""
+            [storage.main.nested.creds]
+            secret = "s3cr3t"
+            [storage.other.nested.tuning]
+            retries = 3
+            [storage.main.sharde]
+            path = "p"
+            """);
+
+        assertThat(message).contains("[storage.main.nested.creds]: removed in rc6: nested tables are refused under every storage instance")
+                           .contains("[storage.other.nested.tuning]: removed in rc6: nested tables are refused under every storage instance")
+                           .contains("[storage.main.sharde]: did you mean")
+                           .doesNotContain("nested.*")
+                           .doesNotContain("s3cr3t");
     }
 
     @Test
