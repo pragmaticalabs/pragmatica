@@ -42,6 +42,10 @@ public final class Authenticated {
     /// The grant, gated by liveness: none when no ADMIN credential matched, the grant while its request scope is bound
     /// on this thread, and [SecurityError#DEAD_GRANT] once that scope has ended (or on another thread). The only way
     /// to a grant from outside this package.
+    ///
+    /// The request scope is a `ScopedValue` and does not cross plain executors: a call from another thread is refused
+    /// the same way. A handler that continues asynchronously resolves the grant here, on the request thread, before it
+    /// hands off, and carries the result (RULING C-3907-2).
     public Result<Option<AdminGrant>> liveGrant() {
         return grant.filter(held -> !held.live())
                     .isPresent()

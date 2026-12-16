@@ -226,8 +226,16 @@ public final class ManagementRouter {
                                                 RequestContext routingCtx,
                                                 Authenticated authenticated) {
         return authenticated.liveGrant()
-                            .fold(Cause::promise,
+                            .fold(ManagementRouter::refuseDeadGrant,
                                   _ -> granted.handle(routingCtx, authenticated));
+    }
+
+    /// A dead grant reaching a route is a server defect (the grant leaked out of its request): the details go to the
+    /// server log, the client body stays generic (RULING C-3907-2).
+    private static <T> Promise<T> refuseDeadGrant(Cause cause) {
+        log.error("Refused a granted route: {}", cause.message());
+
+        return cause.promise();
     }
 
     private void writeError(ResponseWriter response, org.pragmatica.lang.Cause cause, HttpRequest serverCtx) {
