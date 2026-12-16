@@ -222,10 +222,10 @@ class RunFactsTest {
         var register = source(module, "main", "com.example.register", "Register.java", REGISTER);
 
         source(module, "main", "com.example.checkout", "Checkout.java", CHECKOUT);
-        var whole = List.of(StructureRules.Entry.entry("JBCT-WHOLE-01", true, true));
+        var whole = List.of(StructureRules.Entry.entry("JBCT-ANC-05", true, true));
 
-        assertEquals(List.of("JBCT-WHOLE-01: judged 0 of 1 file(s)"), coverage(partial(register, whole)));
-        assertEquals(List.of("JBCT-WHOLE-01: judged 2 of 2 file(s)"), coverage(partial(module, whole)));
+        assertEquals(List.of("JBCT-ANC-05: judged 0 of 1 file(s)"), coverage(partial(register, whole)));
+        assertEquals(List.of("JBCT-ANC-05: judged 2 of 2 file(s)"), coverage(partial(module, whole)));
     }
 
     private static RunResult partial(Path path, List<StructureRules.Entry> structure) {

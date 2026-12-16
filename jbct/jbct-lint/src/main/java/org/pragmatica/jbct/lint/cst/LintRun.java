@@ -132,7 +132,8 @@ public final class LintRun {
     private RunResult performed(Invocation invocation) {
         var activities = invocation.activities();
         var files = fileResults(activities);
-        var roots = groups.stream().map(group -> group.rootResult(activities, files)).toList();
+        var runs = groups.stream().map(group -> group.rootRun(activities, files)).toList();
+        var roots = runs.stream().map(RootRun::root).toList();
         var score = RunScore.scoreOf(invocation, files);
         var refusals = refusals(activities);
         var verdict = verdict(invocation, activities, files, roots, score, refusals);
@@ -146,7 +147,7 @@ public final class LintRun {
 
         return RunResult.runResult(files,
                                    roots,
-                                   findings(invocation, activities, files),
+                                   findings(invocation, files, runs),
                                    verdict,
                                    lines.before(),
                                    lines.after(),
@@ -238,15 +239,12 @@ public final class LintRun {
 
     /// The release's `score` printed no finding: the diagnostics feed the score, not the output. The run knows the command, so
     /// a score run returns none and no front end needs a per-command condition.
-    private List<Diagnostic> findings(Invocation invocation, Activities activities, List<FileResult> files) {
+    private static List<Diagnostic> findings(Invocation invocation, List<FileResult> files, List<RootRun> runs) {
         return invocation.command() == Command.SCORE
                ? List.of()
                : Stream.concat(files.stream().flatMap(LintRun::diagnosticsOf),
-                               activities.lint()
-                               ? groups.stream()
-                                       .flatMap(group -> group.runFindings(group.mine(files))
-                                                              .stream())
-                               : Stream.empty())
+                               runs.stream().flatMap(run -> run.runFindings()
+                                                               .stream()))
                        .toList();
     }
 
@@ -338,6 +336,14 @@ public final class LintRun {
         }
     }
 
+    /// What one root of the run came to and the run rules' findings it produced: evaluated once, read by the root's
+    /// result and by the run's findings.
+    private record RootRun(RootResult root, List<Diagnostic> runFindings) {
+        static RootRun rootRun(RootResult root, List<Diagnostic> runFindings) {
+            return new RootRun(root, runFindings);
+        }
+    }
+
     private record Group(Path path, LintContext context, boolean testRoot, List<RunRule> runRules, Detail detail) {
         static Group group(ResolvedRoot root, Detail detail, List<RunRule> extraRules) {
             return new Group(root.path(),
@@ -415,8 +421,13 @@ public final class LintRun {
         }
 
         /// What this root of a performed run came to, from the recorded outcomes of its files.
-        RootResult rootResult(Activities activities, List<FileResult> all) {
-            return rootResultOf(detail, activities, mine(all));
+        RootRun rootRun(Activities activities, List<FileResult> all) {
+            var files = mine(all);
+            var runFound = activities.lint()
+                           ? runFindings(files)
+                           : List.<Diagnostic> of();
+
+            return RootRun.rootRun(rootResultOf(detail, activities, files, runFound), runFound);
         }
 
         List<FileResult> mine(List<FileResult> all) {
@@ -426,12 +437,12 @@ public final class LintRun {
                       .toList();
         }
 
-        private RootResult rootResultOf(Detail known, Activities activities, List<FileResult> files) {
+        private RootResult rootResultOf(Detail known,
+                                        Activities activities,
+                                        List<FileResult> files,
+                                        List<Diagnostic> runFound) {
             var found = Stream.concat(files.stream().flatMap(LintRun::diagnosticsOf),
-                                      activities.lint()
-                                      ? runFindings(files).stream()
-                                      : Stream.<Diagnostic> empty())
-                              .toList();
+                                      runFound.stream()).toList();
             var errorCount = severityCount(found, DiagnosticSeverity.ERROR);
             var warningCount = severityCount(found, DiagnosticSeverity.WARNING);
 

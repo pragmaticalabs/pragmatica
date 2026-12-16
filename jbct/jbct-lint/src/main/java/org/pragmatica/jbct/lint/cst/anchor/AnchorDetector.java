@@ -171,11 +171,20 @@ public final class AnchorDetector {
                                 .collect(Collectors.toSet()));
     }
 
-    /// The qualified name an `import` declaration brings in, none for a static import: it names a member, never a type
-    /// read as an annotation. `import static` is the only import whose tokens are not exactly `import <name>;`.
+    /// The qualified name an `import` declaration brings in (`a.b.C`, or `a.b.*` on demand), none for a static import: it
+    /// names a member, never a type read as an annotation. `import static` is the only import whose tokens are not
+    /// exactly `import <name>;`.
     private static Option<String> typeImport(Cursor declaration) {
-        return childByRule(declaration, RuleKind.QUALIFIED_IMPORT_NAME).map(CstNodes::tokenText)
-                          .filter(name -> tokenText(declaration).equals("import" + name + ";"));
+        return importedName(declaration).filter(name -> tokenText(declaration).equals("import" + name + ";"));
+    }
+
+    /// A single-type import is a `QualifiedImportName`; an on-demand one a `QualifiedName` followed by `.*`.
+    private static Option<String> importedName(Cursor declaration) {
+        var single = childByRule(declaration, RuleKind.QUALIFIED_IMPORT_NAME).map(CstNodes::tokenText);
+
+        return single.isPresent()
+               ? single
+               : childByRule(declaration, RuleKind.QUALIFIED_NAME).map(name -> tokenText(name) + ON_DEMAND);
     }
 
     private static String simpleName(String qualifiedName) {
