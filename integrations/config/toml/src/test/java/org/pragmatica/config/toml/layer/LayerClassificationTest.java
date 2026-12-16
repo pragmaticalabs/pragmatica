@@ -40,6 +40,12 @@ class LayerClassificationTest {
     private static final TableKey STRICT_FREE = STRICT.freeMap("cloud.credentials");
     private static final ConfigLayer STRICT_LAYER = strict().build();
 
+    private static final LayerBuilder INSTANCED = ConfigLayer.builder("instanced");
+    private static final KeyScope SOURCES = INSTANCED.openSection("cloud.sources.*");
+    private static final ConfigKey<String> SOURCE_PROVIDER = SOURCES.string("provider");
+    private static final TableKey SOURCE_CREDENTIALS = INSTANCED.freeMap("cloud.sources.*.credentials");
+    private static final ConfigLayer INSTANCED_LAYER = INSTANCED.build();
+
     private static final LayerBuilder LIMITS = ConfigLayer.builder("limits");
     private static final ConfigLayer LIMITS_LAYER = limits().build();
 
@@ -359,5 +365,48 @@ class LayerClassificationTest {
         assertThat(failure(doc.freeMap(STRICT_FREE))).contains("strict").contains("node");
         assertThat(ok(doc.freeMap(CREDENTIALS))).isEqualTo(Map.of("a", "1"));
         assertThat(List.of(NODES, CONNECT)).hasSize(2);
+    }
+
+    @Test
+    void freeMapByPattern_acceptsArbitraryKeysUnderEveryInstance() {
+        var doc = open(INSTANCED_LAYER, """
+            [cloud.sources.eu-1]
+            provider = "hetzner"
+
+            [cloud.sources.eu-1.credentials]
+            api_token = "t"
+            any-key = 1
+
+            [cloud.sources.eu-2.credentials]
+            other = true
+            """);
+
+        assertThat(doc.resourceBoundSections()).isEmpty();
+        assertThat(ok(doc.instances(SOURCES.handle()))).hasSize(1);
+    }
+
+    @Test
+    void freeMapByPattern_leavesItsParentInstanceStrict() {
+        assertThat(refusal(INSTANCED_LAYER, """
+            [cloud.sources.eu-1]
+            provider = "hetzner"
+            bogus = 1
+
+            [cloud.sources.eu-1.credentials]
+            api_token = "t"
+            """)).contains("[cloud.sources.eu-1] unknown key(s) bogus (valid keys: provider)")
+                 .doesNotContain("credentials");
+    }
+
+    @Test
+    void freeMapByPattern_isNotReadWithoutTheNamesItsWildcardsBind() {
+        var doc = open(INSTANCED_LAYER, """
+            [cloud.sources.eu-1.credentials]
+            api_token = "t"
+            """);
+
+        assertThat(failure(doc.freeMap(SOURCE_CREDENTIALS))).contains("cloud.sources.*.credentials")
+                                                            .contains("takes 1 name(s), got 0");
+        assertThat(SOURCE_PROVIDER.layer()).isEqualTo("instanced");
     }
 }
