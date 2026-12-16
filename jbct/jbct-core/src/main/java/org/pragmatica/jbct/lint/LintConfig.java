@@ -146,6 +146,9 @@ public record LintConfig(Map<String, DiagnosticSeverity> ruleSeverities,
                                                                       Map.entry("JBCT-UTIL-02",
                                                                                 DiagnosticSeverity.WARNING),
     // Verify.Is predicates
+                                                                      Map.entry("JBCT-UTIL-03",
+                                                                                DiagnosticSeverity.WARNING),
+    // lambda duplicating a Verify.Is predicate
     // Nesting
                                                                       Map.entry("JBCT-NEST-01",
                                                                                 DiagnosticSeverity.WARNING),
