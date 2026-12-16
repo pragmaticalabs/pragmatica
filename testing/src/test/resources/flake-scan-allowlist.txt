@@ -1070,7 +1070,6 @@ integrations/consensus/src/test/java/org/pragmatica/consensus/rabia/RabiaSyncAdo
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverConnectivityQuorumTest.java|SLEEP|dbd5138dd5e1
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverTest.java|SLEEP|e8903ffaa590
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverVoterQuorumTest.java|SLEEP|67579e27adcd
-integrations/db/jpa/src/test/java/org/pragmatica/jpa/TransactionalLateFailureTest.java|SLEEP|67579e27adcd
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb

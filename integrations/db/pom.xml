@@ -16,7 +16,6 @@
     <description>Database access integrations</description>
 
     <modules>
-        <module>jpa</module>
         <module>jooq</module>
         <module>jdbc</module>
         <module>r2dbc</module>
@@ -26,7 +25,6 @@
     </modules>
 
     <properties>
-        <jakarta.persistence.version>3.2.0</jakarta.persistence.version>
         <jooq.version>3.21.1</jooq.version>
         <hikari.version>7.0.2</hikari.version>
         <r2dbc.version>1.0.0.RELEASE</r2dbc.version>
@@ -34,11 +32,6 @@
 
     <dependencyManagement>
         <dependencies>
-            <dependency>
-                <groupId>jakarta.persistence</groupId>
-                <artifactId>jakarta.persistence-api</artifactId>
-                <version>${jakarta.persistence.version}</version>
-            </dependency>
             <dependency>
                 <groupId>org.jooq</groupId>
                 <artifactId>jooq</artifactId>

@@ -101,7 +101,6 @@ g4 aether/slice-testkit  # 7.3 s at run 41351583462
 g4 integrations/cloud/aws  # 5.3 s at run 41351583462
 g4 integrations/db/jdbc  # 25.3 s at run 41351583462
 g4 integrations/db/jooq-r2dbc  # 2.9 s at run 41351583462
-g4 integrations/db/jpa  # 1.9 s at run 41351583462
 g4 integrations/db/postgres-async  # 75.6 s at run 41351583462
 g4 integrations/db/r2dbc  # 1.7 s at run 41351583462
 g4 integrations/email-http  # 1.5 s at run 41351583462
