@@ -1109,6 +1109,70 @@ class SliceProcessorTest {
         return props;
     }
 
+    /// #767: every class the manifest declares must be a class javac actually produced, under that exact
+    /// name. The adapter and proxy records of a factory are declared INSIDE its methods; javac names a
+    /// local class `Outer$<n>name`, a number the processor cannot know, so `Outer$name` is a name no class
+    /// file ever has. They reach the bundle as nested classes of the factory, and the closure gate checks
+    /// that through the factory's bytecode references.
+    @Test
+    void should_declare_in_the_manifest_only_classes_that_compile_under_that_name() throws Exception {
+        var provider = JavaFileObjects.forSourceString("com.example.app.payments.PaymentService",
+                                                       """
+            package com.example.app.payments;
+
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface PaymentService {
+                Promise<Boolean> processPayment(String paymentRequest);
+
+                static PaymentService paymentService() {
+                    return null;
+                }
+            }
+            """);
+        var consumer = JavaFileObjects.forSourceString("com.example.app.orders.OrderService",
+                                                       """
+            package com.example.app.orders;
+
+            import com.example.app.payments.PaymentService;
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface OrderService {
+                Promise<String> placeOrder(String orderId);
+
+                static OrderService orderService(PaymentService payments) {
+                    return null;
+                }
+            }
+            """);
+        var sources = commonSources();
+
+        sources.add(provider);
+        sources.add(consumer);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .withOptions("-Aslice.groupId=com.example", "-Aslice.artifactId=app")
+                                         .compile(sources);
+
+        assertCompilation(compilation).succeeded();
+
+        var compiled = compilation.generatedFiles()
+                                  .stream()
+                                  .filter(file -> file.getKind() == JavaFileObject.Kind.CLASS)
+                                  .map(file -> file.toUri().getPath())
+                                  .toList();
+        var declared = sliceManifestProperties(compilation, "OrderService").getProperty("impl.classes").split(",");
+        var withoutClassFile = Arrays.stream(declared)
+                                     .filter(name -> compiled.stream().noneMatch(path -> path.endsWith("CLASS_OUTPUT/" + name.replace('.', '/') + ".class")))
+                                     .toList();
+
+        assertThat(withoutClassFile).isEmpty();
+    }
+
     /// A cross-slice dependency coordinate must be keyed on the MODULE, never on package adjacency.
     ///
     /// `jbct:package-slices` builds the dependency file's `[slices]` section by prefix-matching

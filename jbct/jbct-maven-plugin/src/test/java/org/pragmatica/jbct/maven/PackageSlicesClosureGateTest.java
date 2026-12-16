@@ -132,6 +132,69 @@ class PackageSlicesClosureGateTest {
                    "the declared class with no class file must be named, got: " + failure.getMessage());
     }
 
+    /// The shape of a real slice: the factory's method-local adapter record is compiled as
+    /// `BuyTicketFactory$1buyTicketSlice`, reached from the factory's bytecode and bundled with it. The manifest
+    /// declares the top-level classes only; the local record is held to the gate by the reference rule.
+    @Test
+    void addBundleClasses_factoryWithMethodLocalRecord_passes() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class", SLICE_DIR + "/BuyTicketFactory$1buyTicketSlice");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory$1buyTicketSlice.class");
+
+        assertDoesNotThrow(() -> bundle(classesDir, List.of()),
+                           "a method-local record bundled with its factory and referenced from it is closed");
+    }
+
+    /// The gate resolves a declared class EXACTLY. javac numbers a local class `Outer$<n>name` and the number is
+    /// not stable, so `Outer$name` matches no file; matching it loosely would let one local record of that name
+    /// satisfy a declaration meant for another (two methods can each declare a local `name`).
+    @Test
+    void addBundleClasses_declaredNameOfTwoSameNamedLocalRecords_isNotMatchedLoosely() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+        var manifest = MANIFEST_TEXT.replace("BuyTicketFactory\n", "BuyTicketFactory,org.example.app.booking.purchase.buyticket.BuyTicketFactory$connector\n");
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory$1connector.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory$2connector.class");
+
+        var failure = assertThrows(MojoExecutionException.class, () -> bundle(manifest, classesDir, List.of()));
+
+        assertTrue(failure.getMessage().contains("BuyTicketFactory$connector"),
+                   "the source name matches no compiled class and must be named, got: " + failure.getMessage());
+    }
+
+    /// Request, response and message types of a slice commonly live in a shared module: the class is in a
+    /// dependency jar, which is exactly where the build guarantees it.
+    @Test
+    void addBundleClasses_declaredClassInAClasspathJar_isAccountedFor() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+        var manifest = MANIFEST_TEXT + "response.classes=org.example.app.shared.Money\n";
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+
+        var shared = jar("shared.jar", SHARED_DIR + "/Money.class");
+
+        assertDoesNotThrow(() -> bundle(manifest, classesDir, List.of(artifact("shared", shared))),
+                           "a declared class found in a classpath jar is accounted for");
+    }
+
+    /// `byte[]` is a declared payload type, not a class: its element type is primitive and has no file.
+    @Test
+    void addBundleClasses_declaredArrayOfPrimitive_isNotAClass() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+        var manifest = MANIFEST_TEXT + "response.classes=byte[]\n";
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+
+        assertDoesNotThrow(() -> bundle(manifest, classesDir, List.of()),
+                           "a primitive array type is not a class file to look for");
+    }
+
     /// Two unrelated roots: the longest common prefix is empty (fewer than two segments), so the gate
     /// falls back to the exact packages of the module output.
     @Test
