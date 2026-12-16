@@ -8,6 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.config.cluster.ClusterConfigError;
 import org.pragmatica.aether.environment.SecretsProvider;
@@ -38,7 +39,46 @@ sealed interface ConfigReferenceResolver {
             return new ClusterConfigError.SecretResolutionFailed(formatUnresolved(unresolved)).result();
         }
 
+        var unparseable = unparseableValues(tomlContent, resolved);
+
+        if (!unparseable.isEmpty()) {
+            return new ClusterConfigError.SecretResolutionFailed(formatUnresolved(unparseable)).result();
+        }
+
         return success(applyReplacements(tomlContent, resolved));
+    }
+
+    /// #2066 — a resolved value is spliced into the TOML text before the TOML is parsed, so a real newline or quote in it
+    /// (a PEM exported as-is) would surface later as a parse error naming no key. Refused here instead, naming the
+    /// reference and the TOML key it sits under, and the one-line `\n`-escaped form that parses to the multi-line value.
+    private static LinkedHashSet<String> unparseableValues(String tomlContent, ArrayList<ResolvedMatch> resolved) {
+        return resolved.stream()
+                       .filter(match -> !isSingleLineTomlSafe(match.value()))
+                       .map(match -> describeUnparseable(tomlContent,
+                                                         match.reference()))
+                       .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private static boolean isSingleLineTomlSafe(String value) {
+        return value.indexOf('\n') < 0
+               && value.indexOf('\r') < 0
+               && value.indexOf('"') < 0;
+    }
+
+    private static String describeUnparseable(String tomlContent, String reference) {
+        return reference
+             + " (" + keyOf(tomlContent, reference)
+             + ") -> the value contains a real newline or quote, which cannot sit in a TOML string."
+             + " Write a multi-line value (a PEM) on one line with each newline as the two characters \\n,"
+             + " e.g. -----BEGIN PRIVATE KEY-----\\nMIIE...\\n-----END PRIVATE KEY-----";
+    }
+
+    private static String keyOf(String tomlContent, String reference) {
+        var line = Pattern.compile("(?m)^[ \\t]*([A-Za-z0-9_.\"-]+)[ \\t]*=[^\\n]*" + Pattern.quote(reference)).matcher(tomlContent);
+
+        return line.find()
+               ? "key '" + line.group(1) + "'"
+               : "no key found on its line";
     }
 
     private static void collectMatches(Matcher matcher,

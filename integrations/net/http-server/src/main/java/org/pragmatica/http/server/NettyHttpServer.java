@@ -373,13 +373,14 @@ final class NettyHttpServer implements HttpServer {
             this.maxMessageLength = maxMessageLength;
         }
 
-        /// #2386: an upgrade with more than one `Host` line passes on, to be refused 400 by [HttpRequestHandler].
+        /// #2386, #2406: an upgrade whose `Host` is not admitted by [HostField] passes on, to be refused 400 by
+        /// [HttpRequestHandler].
         @Contract
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) {
             if (refused) {
                 ReferenceCountUtil.release(msg);
-            } else if (msg instanceof FullHttpRequest request && isWebSocketUpgrade(request) && !hasMultipleHosts(request)) {
+            } else if (msg instanceof FullHttpRequest request && isWebSocketUpgrade(request) && HostField.admits(request)) {
                 route(ctx, request);
             } else {
                 ctx.fireChannelRead(msg);
@@ -511,8 +512,8 @@ final class NettyHttpServer implements HttpServer {
                 return;
             }
 
-            if (hasMultipleHosts(request)) {
-                rejectMultipleHosts(ctx, requestId);
+            if (!HostField.admits(request)) {
+                rejectInvalidHost(ctx, requestId);
 
                 return;
             }
@@ -597,16 +598,13 @@ final class NettyHttpServer implements HttpServer {
                    pendingResponses::decrementAndGet);
         }
 
-        /// #2386: RFC 9112 §3.2 — a request with more than one `Host` line is answered 400, and the connection is
-        /// closed, since which host the client meant is ambiguous. Netty's decoder keeps every line.
-        private void rejectMultipleHosts(ChannelHandlerContext ctx, String requestId) {
-            log.debug("Rejecting request {} with 400: more than one Host header line", requestId);
+        /// #2386, #2406: RFC 9112 §3.2 — a request whose `Host` is missing (HTTP/1.1), repeated or malformed is answered
+        /// 400, and the connection is closed, since which host the client meant is ambiguous. Netty's decoder keeps
+        /// every line and checks no value.
+        private void rejectInvalidHost(ChannelHandlerContext ctx, String requestId) {
+            log.debug("Rejecting request {} with 400: Host header missing, repeated or malformed", requestId);
             pendingResponses.incrementAndGet();
-            refuse(ctx,
-                   requestId,
-                   HttpStatus.BAD_REQUEST,
-                   "More than one Host header",
-                   pendingResponses::decrementAndGet);
+            refuse(ctx, requestId, HttpStatus.BAD_REQUEST, "Invalid Host header", pendingResponses::decrementAndGet);
         }
 
         /// The one way a refusal is answered: the response closes the connection, and nothing pipelined behind the request
@@ -743,13 +741,6 @@ final class NettyHttpServer implements HttpServer {
 
             return fieldMap;
         }
-    }
-
-    /// #2386: `Host` lines counted case-insensitively, as Netty's header names are matched.
-    private static boolean hasMultipleHosts(FullHttpRequest request) {
-        return request.headers()
-                      .getAll(HttpHeaderNames.HOST)
-                      .size() > 1;
     }
 
     /// #2184: the request path exactly as sent, without the query. Netty's handshake compares the raw URI, so

@@ -830,7 +830,8 @@ public final class ClusterBootstrapConfigParser {
                    ? "it"
                    : "them";
 
-        return parseFailed("PF-26: [operations.auto_heal] " + String.join(", ", keys)
+        return parseFailed(PreflightRule.INERT_KEY_REFUSED.prefix()
+                          + "[operations.auto_heal] " + String.join(", ", keys)
                           + " never took effect — the node builds its auto-heal settings from its own aether.toml"
                           + " and never reads this document. Remove " + them
                           + " (#675)." + relocatedAutoHealKeys(keys)).result();

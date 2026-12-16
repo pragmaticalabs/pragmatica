@@ -169,6 +169,25 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         }
     }
 
+    /// #2066: a cloud source's own region/zone and the `node_config` `[cloud.credentials]` location name different
+    /// places. The source's location used to overwrite the explicit one silently; now the operator picks one.
+    record CredentialLocationConflict(String sourceName,
+                                      String provider,
+                                      String key,
+                                      String nodeConfigValue,
+                                      String sourceValue) implements ClusterConfigError {
+        @Override
+        public String message() {
+            return "Source '" + sourceName
+                 + "' (provider " + provider
+                 + ") names two locations: [source." + sourceName
+                 + ".node_config.cloud.credentials] " + key
+                 + " = '" + nodeConfigValue
+                 + "' but the source's own region/zone is '" + sourceValue
+                 + "'. Remove one, or make them equal.";
+        }
+    }
+
     record ValidationFailed(List<ClusterConfigError> errors) implements ClusterConfigError {
         @Override
         public String message() {

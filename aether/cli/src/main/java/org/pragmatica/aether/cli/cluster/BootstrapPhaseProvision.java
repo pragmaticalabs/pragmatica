@@ -426,13 +426,7 @@ sealed interface BootstrapPhaseProvision {
             return Map.of();
         }
 
-        var result = new LinkedHashMap<String, String>();
-
-        for (var alias : CREDENTIAL_FIELD_KEYS) {
-            result.put(alias, envName);
-        }
-
-        return Map.copyOf(result);
+        return Map.of(CREDENTIAL_FIELD_KEY, envName);
     }
 
     private static String matchCredentialEnvName(String stanza) {
@@ -467,7 +461,9 @@ sealed interface BootstrapPhaseProvision {
                : rawToml.substring(headerIndex, after);
     }
 
-    List<String> CREDENTIAL_FIELD_KEYS = List.of("api_token", "access_key", "credentials_file");
+    /// #2066 — the one key a scalar `credentials = "${env:...}"` stands for: the hetzner `api_token` (the schema's only
+    /// scalar-credential provider; cleanup and `ProviderResolver` read this key and no other).
+    String CREDENTIAL_FIELD_KEY = "api_token";
 
     static String resolveProviderName(SourceProfile source) {
         return source.provider()

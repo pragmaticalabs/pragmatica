@@ -97,7 +97,8 @@ public final class ClusterBootstrapConfigValidator {
             return;
         }
 
-        errors.add("PF-25: [operations.auto_heal] enabled = false has no runtime effect — the parsed"
+        errors.add(PreflightRule.AUTO_HEAL_DISABLE_REFUSED.prefix()
+                  + "[operations.auto_heal] enabled = false has no runtime effect — the parsed"
                   + " value is never read by the cluster's provisioning path. Remove the key (or set"
                   + " it to true, its only honest value) and use the live operator toggle instead:"
                   + " `aether cluster topology auto-heal disable`, which actually suppresses"
@@ -308,7 +309,8 @@ public final class ClusterBootstrapConfigValidator {
         }
 
         if (worstLength > OperationId.MAX_LENGTH) {
-            errors.add("PF-36: Cluster name '" + cluster
+            errors.add(PreflightRule.CLUSTER_NAME_FITS_SERVER_NAME.prefix()
+                      + "Cluster name '" + cluster
                       + "' (" + cluster.length()
                       + " characters) is too long for source '" + worst[0]
                       + "' role '" + worst[1]
@@ -359,7 +361,8 @@ public final class ClusterBootstrapConfigValidator {
         }
 
         if (source.type() != SourceType.CLOUD) {
-            errors.add("PF-37: cost_class = \"spot\" only allowed on cloud sources, found on '" + name
+            errors.add(PreflightRule.SPOT_COST_CLASS.prefix()
+                      + "cost_class = \"spot\" only allowed on cloud sources, found on '" + name
                       + "' (type: " + source.type().value()
                       + ")");
 
@@ -368,7 +371,7 @@ public final class ClusterBootstrapConfigValidator {
 
         source.provider()
               .flatMap(ClusterBootstrapConfigValidator::spotUnsupportedReason)
-              .onPresent(reason -> errors.add("PF-37: " + reason
+              .onPresent(reason -> errors.add(PreflightRule.SPOT_COST_CLASS.prefix() + reason
                                              + " on source '" + name
                                              + "': cost_class = \"spot\" refused"));
     }
@@ -378,7 +381,8 @@ public final class ClusterBootstrapConfigValidator {
     /// cap, so it is refused rather than letting the two disagree.
     private static void rejectNodeConfigFleetCap(String name, SourceProfile source, List<String> errors) {
         if (source.nodeConfig().map(doc -> doc.hasKey("cluster", "max_nodes")).or(false)) {
-            errors.add("PF-38: Source '" + name
+            errors.add(PreflightRule.FLEET_CAP_AT_CLUSTER_LEVEL.prefix()
+                      + "Source '" + name
                       + "' sets node_config.cluster.max_nodes; the fleet cap is now the cluster-level [cluster] max_nodes."
                       + " Move it there.");
         }
@@ -393,7 +397,8 @@ public final class ClusterBootstrapConfigValidator {
             return;
         }
 
-        errors.add("PF-26: Source '" + name
+        errors.add(PreflightRule.INERT_KEY_REFUSED.prefix()
+                  + "Source '" + name
                   + "' is type '" + source.type().value()
                   + "' and sets replacement_ceiling, which only a cloud source's auto-heal replacements read"
                   + " — the value would be silently ignored. Remove it; replacements outside a cloud source"
@@ -418,9 +423,15 @@ public final class ClusterBootstrapConfigValidator {
 
     private static void validateSshRole(String sourceName, NodeRole role, RoleSubTable sub, List<String> errors) {
         if (sub.hosts().equals(Option.none()) && sub.count().equals(Option.none())) {
-            errors.add("PF-10: SSH source '" + sourceName + "' role '" + role.value() + "' must have hosts");
+            errors.add(PreflightRule.SSH_HOSTS_REQUIRED.prefix()
+                      + "SSH source '" + sourceName
+                      + "' role '" + role.value()
+                      + "' must have hosts");
         } else if (sub.count().map(c -> c > 0).or(false) && sub.hosts().equals(Option.none())) {
-            errors.add("PF-10: SSH source '" + sourceName + "' role '" + role.value() + "' must use hosts (not count)");
+            errors.add(PreflightRule.SSH_HOSTS_REQUIRED.prefix()
+                      + "SSH source '" + sourceName
+                      + "' role '" + role.value()
+                      + "' must use hosts (not count)");
         }
     }
 
@@ -429,9 +440,15 @@ public final class ClusterBootstrapConfigValidator {
                                                  RoleSubTable sub,
                                                  List<String> errors) {
         if (sub.count().equals(Option.none()) && sub.hosts().equals(Option.none())) {
-            errors.add("PF-11: Source '" + sourceName + "' role '" + role.value() + "' must have count");
+            errors.add(PreflightRule.COUNT_REQUIRED.prefix()
+                      + "Source '" + sourceName
+                      + "' role '" + role.value()
+                      + "' must have count");
         } else if (sub.hosts().map(h -> !h.isEmpty()).or(false) && sub.count().equals(Option.none())) {
-            errors.add("PF-11: Source '" + sourceName + "' role '" + role.value() + "' must use count (not hosts)");
+            errors.add(PreflightRule.COUNT_REQUIRED.prefix()
+                      + "Source '" + sourceName
+                      + "' role '" + role.value()
+                      + "' must use count (not hosts)");
         }
     }
 
@@ -441,7 +458,8 @@ public final class ClusterBootstrapConfigValidator {
         }
 
         if (source.type() != SourceType.CLOUD) {
-            errors.add("PF-15: Spot nodes only allowed on cloud sources, found on '" + name
+            errors.add(PreflightRule.SPOT_ONLY_ON_CLOUD.prefix()
+                      + "Spot nodes only allowed on cloud sources, found on '" + name
                       + "' (type: " + source.type().value()
                       + ")");
         }
@@ -464,7 +482,9 @@ public final class ClusterBootstrapConfigValidator {
     private static void checkSpotProviderSupport(String name, SourceProfile source, List<String> errors) {
         source.provider()
               .flatMap(ClusterBootstrapConfigValidator::spotUnsupportedReason)
-              .onPresent(reason -> errors.add("PF-16: " + reason + " on source '" + name + "'"));
+              .onPresent(reason -> errors.add(PreflightRule.SPOT_PROVIDER_SUPPORT.prefix() + reason
+                                             + " on source '" + name
+                                             + "'"));
     }
 
     private static Option<String> spotUnsupportedReason(CloudProviderName provider) {
@@ -473,14 +493,16 @@ public final class ClusterBootstrapConfigValidator {
 
     private static void validateElectedLbRestriction(String name, SourceProfile source, List<String> errors) {
         if (source.loadBalancer() == LoadBalancerMode.ELECTED && source.type() == SourceType.SSH) {
-            errors.add("PF-17: Elected load balancer not supported on SSH source '" + name + "'");
+            errors.add(PreflightRule.ELECTED_LB_NOT_ON_SSH.prefix()
+                      + "Elected load balancer not supported on SSH source '" + name
+                      + "'");
         }
     }
 
     /// PF-28 (#2059): a cloud source must carry every credential key its provider's integration factory
     /// requires, so the operator learns the missing key at validate time, before any node is provisioned.
     private static void validateCloudCredentials(SourceProfile source, List<String> errors) {
-        CloudCredentialSchema.validate(source).onFailure(cause -> errors.add("PF-28: " + cause.clientMessage()));
+        CloudCredentialSchema.validate(source).onFailure(cause -> errors.add(PreflightRule.CLOUD_CREDENTIAL_KEYS.prefix() + cause.clientMessage()));
     }
 
     private static void validateElectedLbHasNonSpot(String name, SourceProfile source, List<String> errors) {
@@ -491,7 +513,9 @@ public final class ClusterBootstrapConfigValidator {
         var hasNonSpot = source.roles().keySet().stream().anyMatch(role -> role != NodeRole.SPOT);
 
         if (!hasNonSpot) {
-            errors.add("PF-14: Source '" + name + "' with elected LB must have at least one non-spot sub-table");
+            errors.add(PreflightRule.ELECTED_LB_NEEDS_NON_SPOT.prefix()
+                      + "Source '" + name
+                      + "' with elected LB must have at least one non-spot sub-table");
         }
     }
 
@@ -547,7 +571,8 @@ public final class ClusterBootstrapConfigValidator {
             return;
         }
 
-        errors.add("PF-24: Source '" + name
+        errors.add(PreflightRule.MANAGEMENT_SECURITY.prefix()
+                  + "Source '" + name
                   + "' opens the management port " + managementPort
                   + " to " + ANY_CIDR
                   + " while the management plane's security_mode is \"none\" ([management] security_mode, or"
@@ -562,7 +587,8 @@ public final class ClusterBootstrapConfigValidator {
     /// ([ConfigLoader#refuseUnsupportedSecurityModes]) on the COMPOSED document a node loads, so key, value and allowed values read exactly
     /// as the node would report them and the two cannot disagree.
     private static void checkSecurityModesAreSupported(String name, SourceProfile source, List<String> errors) {
-        composedAppHttp(source).onPresent(doc -> ConfigLoader.refuseUnsupportedSecurityModes(doc).onFailure(cause -> errors.add("PF-24: Source '" + name
+        composedAppHttp(source).onPresent(doc -> ConfigLoader.refuseUnsupportedSecurityModes(doc).onFailure(cause -> errors.add(PreflightRule.MANAGEMENT_SECURITY.prefix()
+                                                                                                                               + "Source '" + name
                                                                                                                                + "': " + cause.clientMessage()
                                                                                                                                + " Every node would refuse to start on it;"
                                                                                                                                + " fix the node_config before provisioning.")));
@@ -578,7 +604,8 @@ public final class ClusterBootstrapConfigValidator {
     private static void checkJwtWithoutJwks(String name, SourceProfile source, List<String> errors) {
         composedAppHttp(source).filter(doc -> isJwtServer(doc))
                        .flatMap(doc -> jwksProblem(doc))
-                       .onPresent(problem -> errors.add("PF-34: Source '" + name
+                       .onPresent(problem -> errors.add(PreflightRule.JWT_NEEDS_JWKS.prefix()
+                                                       + "Source '" + name
                                                        + "' sets [app-http] security_mode = \"jwt\" but " + problem
                                                        + ". Every node would refuse to start: there is nothing to verify"
                                                        + " tokens against. jwks_url is required (issuer/audience optional); set it, or change"
@@ -591,7 +618,8 @@ public final class ClusterBootstrapConfigValidator {
     /// the same verdict for every key, not for one.
     private static void checkNodeConfigLoads(String name, SourceProfile source, List<String> errors) {
         composedAppHttp(source).flatMap(ClusterBootstrapConfigValidator::nodeLoadFailure)
-                       .onPresent(problem -> errors.add("PF-35: Source '" + name
+                       .onPresent(problem -> errors.add(PreflightRule.NODE_CONFIG_LOADS.prefix()
+                                                       + "Source '" + name
                                                        + "' node_config cannot be loaded by a node: " + problem
                                                        + ". Every node would refuse to start."));
     }
@@ -666,7 +694,8 @@ public final class ClusterBootstrapConfigValidator {
         }
 
         if (source.type() != SourceType.CLOUD) {
-            errors.add("PF-23: Source '" + name
+            errors.add(PreflightRule.INGRESS_PROVIDER_SUPPORT.prefix()
+                      + "Source '" + name
                       + "' is type '" + source.type().value()
                       + "', which has no cloud ingress API — `allow_ingress` would be silently ignored."
                       + " Manage the host firewall yourself and remove `[source." + name
@@ -677,7 +706,7 @@ public final class ClusterBootstrapConfigValidator {
 
         source.provider()
               .flatMap(provider -> Option.option(INGRESS_UNSUPPORTED_REASONS.get(provider)))
-              .onPresent(reason -> errors.add("PF-23: " + reason
+              .onPresent(reason -> errors.add(PreflightRule.INGRESS_PROVIDER_SUPPORT.prefix() + reason
                                              + " on source '" + name
                                              + "'. Manage ingress via your own security groups"
                                              + " and remove `[source." + name
@@ -686,17 +715,21 @@ public final class ClusterBootstrapConfigValidator {
 
     private static void validateSingleFirewallRule(String sourceName, FirewallRule rule, List<String> errors) {
         if (rule.port() < 1 || rule.port() > 65535) {
-            errors.add("PF-18: Firewall rule on source '" + sourceName + "' has invalid port " + rule.port());
+            errors.add(PreflightRule.FIREWALL_RULE_VALID.prefix()
+                      + "Firewall rule on source '" + sourceName
+                      + "' has invalid port " + rule.port());
         }
 
         if (!VALID_PROTOCOLS.contains(rule.protocol())) {
-            errors.add("PF-18: Firewall rule on source '" + sourceName
+            errors.add(PreflightRule.FIREWALL_RULE_VALID.prefix()
+                      + "Firewall rule on source '" + sourceName
                       + "' has invalid protocol '" + rule.protocol()
                       + "'");
         }
 
         if (!CIDR_PATTERN.matcher(rule.sourceCidr()).matches()) {
-            errors.add("PF-18: Firewall rule on source '" + sourceName
+            errors.add(PreflightRule.FIREWALL_RULE_VALID.prefix()
+                      + "Firewall rule on source '" + sourceName
                       + "' has invalid CIDR '" + rule.sourceCidr()
                       + "'");
         }
@@ -775,7 +808,8 @@ public final class ClusterBootstrapConfigValidator {
                                           RuntimeType runtimeType,
                                           List<String> errors) {
         if (runtimeType != RuntimeType.EMBER) {
-            errors.add("PF-19: Forge source '" + sourceName
+            errors.add(PreflightRule.FORGE_RUNTIME.prefix()
+                      + "Forge source '" + sourceName
                       + "' role '" + role.value()
                       + "' runtime '" + runtimeRef
                       + "' must be EMBER type, got " + runtimeType.value());
@@ -788,7 +822,8 @@ public final class ClusterBootstrapConfigValidator {
                                            RuntimeType runtimeType,
                                            List<String> errors) {
         if (runtimeType != RuntimeType.DOCKER) {
-            errors.add("PF-20: Docker source '" + sourceName
+            errors.add(PreflightRule.DOCKER_RUNTIME.prefix()
+                      + "Docker source '" + sourceName
                       + "' role '" + role.value()
                       + "' runtime '" + runtimeRef
                       + "' must be DOCKER type, got " + runtimeType.value());
@@ -801,7 +836,8 @@ public final class ClusterBootstrapConfigValidator {
                                           RuntimeType runtimeType,
                                           List<String> errors) {
         if (!CLOUD_RUNTIME_TYPES.contains(runtimeType)) {
-            errors.add("PF-21: Cloud source '" + sourceName
+            errors.add(PreflightRule.CLOUD_RUNTIME.prefix()
+                      + "Cloud source '" + sourceName
                       + "' role '" + role.value()
                       + "' runtime '" + runtimeRef
                       + "' must be CONTAINER or JVM, got " + runtimeType.value());
@@ -816,7 +852,8 @@ public final class ClusterBootstrapConfigValidator {
         // #1090 review SF-2: the deploy phase launches only a container over SSH; admitting JVM/EMBER
         // here meant every other source provisioned before DEPLOY_RUNTIME refused the profile by name.
         if (runtimeType != RuntimeType.CONTAINER) {
-            errors.add("PF-22: SSH source '" + sourceName
+            errors.add(PreflightRule.SSH_RUNTIME.prefix()
+                      + "SSH source '" + sourceName
                       + "' role '" + role.value()
                       + "' runtime '" + runtimeRef
                       + "' must be CONTAINER (only a container is launched over SSH), got " + runtimeType.value());
@@ -835,7 +872,8 @@ public final class ClusterBootstrapConfigValidator {
               .values()
               .forEach(sub -> sub.hosts()
                                  .onPresent(hosts -> collectDuplicateHosts(hosts, hostsSeen, duplicates)));
-        duplicates.forEach(host -> errors.add("PF-09: SSH source '" + name
+        duplicates.forEach(host -> errors.add(PreflightRule.SSH_PORT_CONFLICT.prefix()
+                                             + "SSH source '" + name
                                              + "' has host '" + host
                                              + "' in multiple role sub-tables (port conflict risk)"));
     }
@@ -852,7 +890,8 @@ public final class ClusterBootstrapConfigValidator {
         config.sources()
               .forEach((name, source) -> sshHosts(source).forEach(host -> Option.option(owners.putIfAbsent(host, name))
                                                                                 .filter(owner -> !owner.equals(name))
-                                                                                .onPresent(owner -> errors.add("PF-27: Host '" + host
+                                                                                .onPresent(owner -> errors.add(PreflightRule.SSH_HOST_UNIQUE_ACROSS_SOURCES.prefix()
+                                                                                                              + "Host '" + host
                                                                                                               + "' is declared by SSH sources '" + owner
                                                                                                               + "' and '" + name
                                                                                                               + "' — one host runs one node"))));
