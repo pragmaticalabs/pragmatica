@@ -14,6 +14,7 @@ import java.util.stream.LongStream;
 import org.pragmatica.aether.stream.OffHeapRingBuffer.RawEvent;
 import org.pragmatica.aether.stream.StreamError;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
 
@@ -129,7 +130,7 @@ class TieredReaderHoleFillRaceTest {
         assertThat(offsetsOf(reader.read(STREAM, PARTITION, 5, 5).await())).containsExactly(5L, 6L, 7L, 8L, 9L);
     }
 
-    private static List<Long> offsetsOf(org.pragmatica.lang.Result<List<RawEvent>> result) {
+    private static List<Long> offsetsOf(Result<List<RawEvent>> result) {
         return result.fold(cause -> List.of(-1L), events -> events.stream().map(RawEvent::offset).toList());
     }
 
