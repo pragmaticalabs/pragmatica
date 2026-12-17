@@ -153,7 +153,6 @@ public sealed interface ManagementRoutePermissions {
                        ManagementRoute.SCHEDULED_TASK_INJECT,
                        ManagementRoute.ALERTS_INJECT,
                        ManagementRoute.TRACES_INJECT,
-                       ManagementRoute.DHT_INJECT,
                        ManagementRoute.METRICS_BACKFILL);
     }
 
