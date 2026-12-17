@@ -1643,7 +1643,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     }
 
     /// #2306: every exit from lagging closes the warning. Observing again is [#onObserverResumed]; promotion to voter is the
-    /// ACTIVE branch of [#onQuorumStateChange]; leaving the cluster is [#onSelfShutdown] and [#onMembershipDecision]. A crash
+    /// ACTIVE branch of [#onQuorumStateChange]; leaving the cluster is [#onMembershipDecision]. A crash
     /// publishes nothing from this node, and the node's NODE_FAILED supersedes the open warning. A close with no open warning
     /// publishes nothing (#752), so the exits need no state of their own.
     private void closeObserverLag(String how) {
@@ -1651,12 +1651,6 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
         onOperatorWarning(OperatorWarning.operatorWarning(OperatorWarningCode.OBSERVER_CONSENSUS_RESUMED,
                                                           selfNode.id(),
                                                           "Observer " + selfNode.id() + " " + how));
-    }
-
-    /// #2306: this node is shutting down; a lag warning still open for it is closed.
-    @Contract
-    public void onSelfShutdown(TransportObservation.SelfShutdown event) {
-        closeObserverLag("is shutting down, no longer lagging");
     }
 
     private void closeObserverLagWhenSelfLeaves(MembershipDecision decision) {

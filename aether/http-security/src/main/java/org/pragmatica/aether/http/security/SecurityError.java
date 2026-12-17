@@ -6,6 +6,8 @@ package org.pragmatica.aether.http.security;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.http.ProblemType;
+import org.pragmatica.http.ProblemTypeAware;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -54,6 +56,9 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
     /// the configured scheme.
     SecurityError MISSING_BEARER_TOKEN = new MissingCredentials("JWT token is missing");
     SecurityError MALFORMED_TOKEN = new InvalidCredentials("Malformed JWT token");
+    /// The one cause a refused token is answered as when the client text must not say which check failed (signature,
+    /// issuer, audience, key, not-yet-valid): the 401 `type` is derived from it, so the type hides the check as the text does.
+    SecurityError INVALID_TOKEN = new InvalidCredentials("Invalid token");
 
     record MissingCredentials(String message) implements SecurityError {
         @Override
@@ -149,7 +154,7 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
     /// message names the grant and its scope for the server log; the client sees only the generic internal-error text.
     SecurityError DEAD_GRANT = new GrantExpired("The ADMIN grant was used after its request scope ended");
 
-    record GrantExpired(String message) implements SecurityError {
+    record GrantExpired(String message) implements SecurityError, ProblemTypeAware {
         /// Generic by ruling C-3907-2: a dead grant is a server defect, and the grant and scope internals stay in the log.
         @Override
         public String clientMessage() {
@@ -164,6 +169,12 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
         @Override
         public HttpStatus httpStatus() {
             return HttpStatus.INTERNAL_SERVER_ERROR;
+        }
+
+        /// RULING C-4031-1: a generic problem, no grant internals on the wire (server defect, C-3907-2), so no derived URN.
+        @Override
+        public String problemType() {
+            return ProblemType.ABOUT_BLANK;
         }
     }
 

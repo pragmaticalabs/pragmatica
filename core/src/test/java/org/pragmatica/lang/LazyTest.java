@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -217,58 +218,53 @@ class LazyTest {
     @Nested
     class ThreadSafety {
         @Test
-        void lazy_threadSafeUnderConcurrentAccess() throws InterruptedException {
+        void lazy_threadSafeWithMapUnderConcurrentAccess() throws Exception {
             var threadCount = 100;
             var counter = new AtomicInteger(0);
             var lazy = Lazy.lazy(() -> {
                 counter.incrementAndGet();
-                return 42;
-            });
-
-            var latch = new CountDownLatch(threadCount);
-            try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
-                for (int i = 0; i < threadCount; i++) {
-                    executor.submit(() -> {
-                        try {
-                            assertEquals(42, lazy.get());
-                        } finally {
-                            latch.countDown();
-                        }
-                    });
-                }
-
-                assertTrue(latch.await(2, TimeUnit.SECONDS));
-            }
-
-            assertEquals(1, counter.get());
-        }
-
-        @Test
-        void lazy_threadSafeWithMapUnderConcurrentAccess() throws InterruptedException {
-            var threadCount = 100;
-            var counter = new AtomicInteger(0);
-            var lazy = Lazy.lazy(() -> {
-                counter.incrementAndGet();
+                holdEvaluator();
                 return 21;
             });
             var mapped = lazy.map(n -> n * 2);
 
-            var latch = new CountDownLatch(threadCount);
+            var values = readConcurrently(threadCount, mapped::get);
+
+            assertEquals(Collections.nCopies(threadCount, 42), values);
+            assertEquals(1, counter.get());
+        }
+
+        // Holds the lock-owning evaluator long enough for the other readers to pile up behind it, without a sleep.
+        private static void holdEvaluator() {
+            var end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(20);
+
+            while (System.nanoTime() < end) {
+                Thread.onSpinWait();
+            }
+        }
+
+        private static <T> List<T> readConcurrently(int threadCount, Callable<T> reader) throws Exception {
+            var gate = new CountDownLatch(1);
+            var values = new ArrayList<T>();
+
             try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
+                var futures = new ArrayList<Future<T>>();
+
                 for (int i = 0; i < threadCount; i++) {
-                    executor.submit(() -> {
-                        try {
-                            assertEquals(42, mapped.get());
-                        } finally {
-                            latch.countDown();
-                        }
-                    });
+                    Callable<T> gated = () -> {
+                        gate.await();
+                        return reader.call();
+                    };
+                    futures.add(executor.submit(gated));
                 }
 
-                assertTrue(latch.await(2, TimeUnit.SECONDS));
-            }
+                gate.countDown();
 
-            assertEquals(1, counter.get());
+                for (var future : futures) {
+                    values.add(future.get(2, TimeUnit.SECONDS));
+                }
+            }
+            return values;
         }
     }
 

@@ -984,17 +984,6 @@ class ClusterEventAggregatorTest {
         assertThat(h.events().getFirst()).isInstanceOf(ClusterEvent.QuorumEstablished.class);
     }
 
-    /// #2306 — the lag warning closes when the lagging node shuts down.
-    @Test
-    void lagWarning_isClosed_whenTheNodeShutsDown() {
-        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER, () -> false, NOT_LEADER);
-        h.aggregator().bindSelfIsVoter(() -> false);
-        h.aggregator().onQuorumStateChange(ClusterStateNotification.passive());
-        h.aggregator().onSelfShutdown(TransportObservation.selfShutdown(SELF, TransportObservation.ObservationSource.SWIM));
-
-        assertThat(codes(h)).containsExactly("observer-consensus-lagging", "observer-consensus-resumed");
-    }
-
     /// #2306 — the lag warning closes when the lagging node is removed from the cluster; the removal of ANOTHER node does not close it.
     @Test
     void lagWarning_isClosed_whenTheNodeItselfIsRemoved_notWhenAnotherIs() {
@@ -1864,17 +1853,6 @@ class ClusterEventAggregatorTest {
         h.aggregator().redeliverDue();
 
         assertThat(codes(h)).containsExactly("storage-wal-fail-stopped", "storage-wal-retired");
-    }
-
-    /// A shutdown is not a departure: a whole-cluster restart reopens the log and closes the fail-stop with STORAGE_WAL_WRITABLE.
-    @Test
-    void walFailStop_isNotRetired_onShutdown() {
-        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER, () -> false, NOT_LEADER);
-        h.aggregator().onOperatorWarning(walFailStopped("orders[0]"));
-
-        h.aggregator().onSelfShutdown(TransportObservation.selfShutdown(SELF, TransportObservation.ObservationSource.SWIM));
-
-        assertThat(codes(h)).containsExactly("storage-wal-fail-stopped");
     }
 
     /// A crash: the crashed node publishes nothing, so its fail-stop gets no RETIRED; the NODE_FAILED its peers emit on the confirmed

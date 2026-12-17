@@ -86,7 +86,6 @@ import org.pragmatica.lang.concurrent.CancellableTask;
 import org.pragmatica.aether.http.HttpRoutePublisher;
 import org.pragmatica.aether.http.RouteTable;
 import org.pragmatica.aether.slice.SliceActionConfig;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.topology.BackoffConfig;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.CertificateProvider;
@@ -2060,7 +2059,6 @@ public final class EmberCluster {
         // membership-config override: raised split-timeout ONLY for the #491 pinned convergence variant
         // (via withRaisedSwimTimeouts); otherwise none — forge nodes use MembershipConfig defaults
                                           streamingConfigOf(nodeId),
-                                          ClusterFormationConfig.defaults(),
         // #298 — in-process nodes never pass through Main, so no cluster
         // name is stamped and the fleet cap stays inert here. Forge has no
         // cloud provider to cap in the first place.

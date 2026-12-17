@@ -106,13 +106,6 @@ public sealed interface TransportObservation extends Message.Local {
     /// transport-level disconnect event.
     record PeerObservedFaulty(NodeId nodeId, List<NodeId> topology, ObservationSource source) implements TransportObservation {}
 
-    /// THIS node observed itself shutting down. Self-emit only. Topology is empty because the
-    /// local view is collapsing.
-    /// No producer emits it: the QUIC stop path does not, and the node's router is quiesced before the
-    /// transport stops; the self-departure signal is `ClusterStateNotification.passive()`. The type and its
-    /// consumers remain until the deployment state machine sources self-departure from the stop path.
-    record SelfShutdown(NodeId nodeId, List<NodeId> topology, ObservationSource source) implements TransportObservation {}
-
     /// The transport layer that produced this observation.
     enum ObservationSource {
         /// QUIC transport (`QuicClusterNetwork`).
@@ -153,9 +146,5 @@ public sealed interface TransportObservation extends Message.Local {
 
     static PeerObservedFaulty peerObservedFaulty(NodeId nodeId, List<NodeId> view, ObservationSource source) {
         return new PeerObservedFaulty(nodeId, view, source);
-    }
-
-    static SelfShutdown selfShutdown(NodeId nodeId, ObservationSource source) {
-        return new SelfShutdown(nodeId, List.of(), source);
     }
 }

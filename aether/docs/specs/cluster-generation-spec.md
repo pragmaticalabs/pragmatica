@@ -492,7 +492,7 @@ Every node receives snapshots via ping and updates projections:
 | `TopologyObserver` | `coreMembers` | In-memory `nodeStatesById`, `coreNodeIds`, `readyNodes`, `tombstonedNodes` — **DELETED** |
 | `ClusterTopologyManagerRecord` | `coreMembers.size()`, `desiredCoreSize`, `pendingAdds/Rems` | Deficit detection from periodic timer → now snapshot-delta-driven |
 | `ClusterDeploymentManager` | `coreMembers`, `communities` for scheduling | Stale-cleanup timer → now snapshot-delta-driven (nodes that disappear → cleanup their artifacts in next reconcile triggered by snapshot change) |
-| `HttpRouteRegistry` | `coreMembers` + `communities` for route presence | `NodeRoutesKey` watch stays, but ACTIVE transition is epoch-fenced |
+| `HttpRouteRegistry` | `coreMembers` + `communities` for route presence | `NodeRoutesKey` watch stays; the registry applies no epoch or generation fence (the fence was deleted, `NodeRoutesValue.observedCoreEpoch` stays on the wire unread). Stale routes are handled by Rabia per-key order with replace-contribution, the publisher's unpublish `Remove`, `DepartureFlow` departure cleanup and the `StaleEntryCleaner` sweep; see `architecture/06-http-routing.md` "Stale route handling" |
 | `NodeDeploymentManager` | current `epoch` for ROUTING → ACTIVE gate | Timer-based ROUTING wait → epoch-fenced |
 | `QuicClusterNetwork` | informational only | No longer authoritative writer — emits only `TransportObservation` (local OBSERVATION stream); the cluster-canonical `MembershipDecision.NodeRemoved` comes exclusively from `TopologyObserver.publishMembershipDeltas`. See `membership-architecture-v2-spec.md` (typed-stream split). |
 | Dashboard / `/api/v1/cluster/topology` | core+communities+partitions | Single source |
@@ -679,7 +679,7 @@ leadership — a 1 Hz "event" nobody should subscribe to — while leader change
 - `TopologyObserver` rewritten as snapshot projection (delete tombstones, in-memory maps become views).
 - `ClusterTopologyManagerRecord` reads `desiredCoreSize` + `pendingAdds/Rems` from snapshot (delete deficit timers).
 - `ClusterDeploymentManager` cleanup methods driven by snapshot delta (delete timers + manual cleanups).
-- `HttpRouteRegistry` and `NodeDeploymentManager` use epoch for ACTIVE gate.
+- `NodeDeploymentManager` uses epoch for the ACTIVE gate. `HttpRouteRegistry` does not: it has no epoch gate (stale routes: `architecture/06-http-routing.md` "Stale route handling").
 - `QuicClusterNetwork` stops emitting authoritative topology events; emits health hints only.
 - `CoreSwimHealthDetector` emits `SwimHint` to HealthReconciler; stops emitting `RemoveNode`.
 - Tests: all existing unit tests pass against new projection path.

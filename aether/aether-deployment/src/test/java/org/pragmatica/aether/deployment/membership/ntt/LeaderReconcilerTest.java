@@ -38,7 +38,6 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyObserver;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -6251,10 +6250,6 @@ class LeaderReconcilerTest {
         @Override
         @Contract
         public void onMembershipDecision(MembershipDecision decision) {}
-
-        @Override
-        @Contract
-        public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {}
 
         @Override
         @Contract

@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -78,6 +79,17 @@ class AppHttpServerForwardByReferenceTest {
         assertThat(outcome.status()).as("%s", outcome).isEqualTo(503);
         assertThat(outcome.text()).as("%s", outcome).contains("nothing was applied");
         assertThat(outcome.catalogDelta()).as("the stored upload is deleted: %s", outcome).isZero();
+    }
+
+    /// #2791 site `answerForwardFailure`: the forward failure the ingress answers is a problem whose `type` is the URN derived from the
+    /// forward's own cause (here `ForwardError.NotSent`, the write to B was refused locally).
+    @Test
+    void upload_whoseForwardNeverLeftA_isAnsweredWithTheTypeDerivedFromTheForwardError() throws Exception {
+        var outcome = ForwardByReferenceScenario.run(2 * MIB, ForwardByReferenceScenario.Fault.PEER_UNREACHABLE);
+
+        assertThat(outcome.status()).as("%s", outcome).isEqualTo(503);
+        assertThat(outcome.text()).as("the problem `type` member: %s", outcome)
+                                  .containsPattern(Pattern.compile("\"type\"\\s*:\\s*\"urn:pragmatica:problem:forward-error\\.not-sent\""));
     }
 
     /// The 503 is answered only after the stored upload is gone: the storage takes 1.5 s per delete, and a client holding the

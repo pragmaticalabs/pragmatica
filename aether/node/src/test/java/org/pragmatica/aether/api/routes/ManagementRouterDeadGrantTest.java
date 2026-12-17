@@ -83,6 +83,8 @@ class ManagementRouterDeadGrantTest {
         assertThat(writer.body().toLowerCase()).as("the client body carries no grant or scope internals")
                                                .doesNotContain("admin grant", "adminGrant".toLowerCase(), "scope", "requestscope", "ended")
                                                .contains("internal error");
+        // RULING C-4031-1: the problem type is about:blank, not the derived security-error.grant-expired URN.
+        assertThat(writer.body()).as("a dead grant answers a generic problem type").contains("\"type\":\"about:blank\"");
     }
 
     private static Authenticated deadAuthenticated() {

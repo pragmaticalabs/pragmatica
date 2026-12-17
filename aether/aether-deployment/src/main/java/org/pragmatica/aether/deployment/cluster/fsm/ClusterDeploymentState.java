@@ -52,7 +52,6 @@ import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.Sche
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.SliceTargetPutReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.SliceTargetRemoveReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.MembershipDecisionReceived;
-import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.SelfShutdownReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.VersionRoutingPutReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.VersionRoutingRemoveReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.WorkerJoinReceived;
@@ -117,7 +116,6 @@ import org.pragmatica.consensus.topology.MembershipDecision.NodeFailedDrain;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeJoined;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeJoining;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeRemoved;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -290,8 +288,6 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
                 case WorkerJoinReceived(WorkerJoinDecision decision) -> handleWorkerJoin(decision, tx);
                 case WorkerLeaveReceived(WorkerLeaveDecision decision) -> handleWorkerLeave(decision, tx);
                 case NodeDrainingReported(NodeId drainingNode) -> tx.handle(() -> startDrainEviction(drainingNode));
-                case SelfShutdownReceived(TransportObservation.SelfShutdown selfShutdown) -> handleSelfShutdown(selfShutdown,
-                                                                                                                tx);
                 case ActivationDirectivePutReceived(ValuePut<ActivationDirectiveKey, ActivationDirectiveValue> valuePut) -> handleActivationDirectivePut(valuePut,
                                                                                                                                                          tx);
                 case ActivationDirectiveRemoveReceived(ValueRemove<ActivationDirectiveKey, ActivationDirectiveValue> valueRemove) -> handleActivationDirectiveRemove(valueRemove,
@@ -411,7 +407,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         }
 
         /// The non-core leave channel (#731), symmetric to [`#handleWorkerJoin`]. Routed straight
-        /// to the same [`#handleNodeRemoval`] a CORE `NodeRemoved`/`NodeDecommissioned`/self-shutdown
+        /// to the same [`#handleNodeRemoval`] a CORE `NodeRemoved`/`NodeDecommissioned`
         /// already uses — no new cleanup logic, because a worker's KV footprint
         /// (`SliceNodeKey`/`NodeArtifactKey`/`NodeRoutesKey`) and its `workerNodes` allocation-pool
         /// entry are written and keyed identically to a core node's. `reconcile()` afterward is what
@@ -424,11 +420,6 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         private void processWorkerLeave(WorkerLeaveDecision decision) {
             log.info("Received worker leave: {}", decision.nodeId());
             handleNodeRemoval(decision.nodeId()).onSuccess(_ -> reconcile());
-        }
-
-        private void handleSelfShutdown(TransportObservation.SelfShutdown selfShutdown,
-                                        TransitionRequest<ClusterDeploymentState, ClusterFsmEvent> tx) {
-            tx.handle(() -> processSelfShutdown(selfShutdown.nodeId()));
         }
 
         private void processMembershipDecision(MembershipDecision decision) {
@@ -494,11 +485,6 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
                 log.info("No allocatable nodes after NodeJoined (snapshot not yet ready); scheduling retry in 2s");
                 scheduleInTerm(this::reconcileIfActive, timeSpan(2).seconds());
             }
-        }
-
-        private void processSelfShutdown(NodeId downNode) {
-            log.warn("Self {} is shutting down, triggering immediate reconciliation", downNode);
-            handleNodeRemoval(downNode).onSuccess(_ -> reconcile());
         }
 
         private void handleActivationDirectivePut(ValuePut<ActivationDirectiveKey, ActivationDirectiveValue> valuePut,

@@ -1350,9 +1350,6 @@ class ScheduledTaskManagerTest {
         public void onNodeDecommissioned(org.pragmatica.consensus.topology.MembershipDecision.NodeDecommissioned event) {}
 
         @Override
-        public void onSelfShutdown(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown event) {}
-
-        @Override
         public Promise<Unit> stop() {
             return Promise.unitPromise();
         }
@@ -1424,9 +1421,6 @@ class ScheduledTaskManagerTest {
 
         @Override
         public void peerReconnected(org.pragmatica.consensus.topology.TransportObservation.PeerReconnected p) {}
-
-        @Override
-        public void selfShutdown(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown s) {}
 
         @Override
         public void watchClusterState(ClusterStateNotification q) {}
