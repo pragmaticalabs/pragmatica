@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -222,15 +223,24 @@ class LazyTest {
             var counter = new AtomicInteger(0);
             var lazy = Lazy.lazy(() -> {
                 counter.incrementAndGet();
+                holdEvaluator();
                 return 21;
             });
             var mapped = lazy.map(n -> n * 2);
 
             var values = readConcurrently(threadCount, mapped::get);
 
-            assertEquals(threadCount, values.size());
-            assertTrue(values.stream().allMatch(value -> value == 42), "Every reader must see the mapped value: " + values);
+            assertEquals(Collections.nCopies(threadCount, 42), values);
             assertEquals(1, counter.get());
+        }
+
+        // Holds the lock-owning evaluator long enough for the other readers to pile up behind it, without a sleep.
+        private static void holdEvaluator() {
+            var end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(20);
+
+            while (System.nanoTime() < end) {
+                Thread.onSpinWait();
+            }
         }
 
         private static <T> List<T> readConcurrently(int threadCount, Callable<T> reader) throws Exception {
