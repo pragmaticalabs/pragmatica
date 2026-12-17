@@ -21,7 +21,6 @@ import org.pragmatica.config.ConfigError;
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.MisplacedPoolScope;
 import org.pragmatica.aether.resource.db.RemovedDatasourceKeys;
-import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.aether.slice.ProvisioningContext;
@@ -200,14 +199,7 @@ public final class SpiResourceProvider implements ResourceProvider {
     }
 
     public static SpiResourceProvider spiResourceProvider() {
-        return new SpiResourceProvider(SpiResourceProvider::loadFromConfigService);
-    }
-
-    static Result<?> loadFromConfigService(String section, Class<?> configClass) {
-        return ConfigService.instance()
-                            .toResult(ResourceProvisioningError.ConfigServiceNotAvailable.INSTANCE)
-                            .flatMap(svc -> RemovedDatasourceKeys.refuseRemovedKeys(svc, section, configClass).flatMap(_ -> svc.config(section,
-                                                                                                                                       configClass)));
+        return new SpiResourceProvider(RemovedDatasourceKeys::loadFromConfigService);
     }
 
     public static SpiResourceProvider spiResourceProvider(Fn2<Result<?>, String, Class<?>> configLoader) {

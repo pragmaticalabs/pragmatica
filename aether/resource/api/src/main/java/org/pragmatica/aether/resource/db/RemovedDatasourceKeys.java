@@ -18,8 +18,8 @@ import static org.pragmatica.lang.Result.success;
 /// mean something must not be, because a section that still sets it would silently connect somewhere other than the
 /// operator wrote. The cause is [ResourceProvisioningError.RemovedConfigKey].
 ///
-/// Every datasource loader a node ships calls this before binding: the slice composite and the global
-/// [ConfigService] path of the resource provider, and the datasource connection provider's own global path. The
+/// Every datasource loader a node ships goes through this: the slice composite (one call) and the single global
+/// [ConfigService] loader [#loadFromConfigService]. The
 /// composite path reads the file-backed layers only ([ConfigurationProvider#staticKeys()], as [MisplacedPoolScope]
 /// does); the global path asks the service for the key.
 public final class RemovedDatasourceKeys {
@@ -35,7 +35,17 @@ public final class RemovedDatasourceKeys {
                               section);
     }
 
-    public static Result<Unit> refuseRemovedKeys(ConfigService service, String section, Class<?> configClass) {
+    /// The one loader that binds a section through the global [ConfigService]: refuses the removed keys, then binds.
+    /// Every global-path datasource binding (the resource provider, the datasource connection provider, the
+    /// notification listener) goes through here, so a new one cannot bind without the refusal.
+    public static Result<?> loadFromConfigService(String section, Class<?> configClass) {
+        return ConfigService.instance()
+                            .toResult(ResourceProvisioningError.ConfigServiceNotAvailable.INSTANCE)
+                            .flatMap(service -> refuseRemovedKeys(service, section, configClass).flatMap(_ -> service.config(section,
+                                                                                                                             configClass)));
+    }
+
+    private static Result<Unit> refuseRemovedKeys(ConfigService service, String section, Class<?> configClass) {
         return DatabaseConnectorConfig.class.equals(configClass)
                ? refuseR2dbcUrl(service.getString(section + "." + R2DBC_URL).isPresent(),
                                 section)

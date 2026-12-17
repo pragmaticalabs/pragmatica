@@ -11,6 +11,7 @@ import org.pragmatica.aether.resource.SharedPoolFixtures.FakeConnector;
 import org.pragmatica.aether.resource.SharedPoolFixtures.FakeShareableFactory;
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatasourceConnectionProvider;
+import org.pragmatica.aether.resource.db.RemovedDatasourceKeys;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
@@ -112,7 +113,7 @@ class RemovedR2dbcUrlRefusalTest {
     void globalConfigService_r2dbcUrl_isRefused_byName() {
         ConfigService.setInstance(ProviderBasedConfigService.providerBasedConfigService(provider(WITH_REMOVED_KEY)));
 
-        var result = SpiResourceProvider.loadFromConfigService("db", DatabaseConnectorConfig.class);
+        var result = RemovedDatasourceKeys.loadFromConfigService("db", DatabaseConnectorConfig.class);
 
         assertThat(result.isFailure()).as("r2dbc_url must not be accepted").isTrue();
         result.onFailure(cause -> assertRefusedByName(chain(cause)));
@@ -122,7 +123,7 @@ class RemovedR2dbcUrlRefusalTest {
     void globalConfigService_validConfigWithoutTheKey_binds() {
         ConfigService.setInstance(ProviderBasedConfigService.providerBasedConfigService(provider(DB)));
 
-        assertThat(SpiResourceProvider.loadFromConfigService("db", DatabaseConnectorConfig.class).isSuccess()).isTrue();
+        assertThat(RemovedDatasourceKeys.loadFromConfigService("db", DatabaseConnectorConfig.class).isSuccess()).isTrue();
     }
 
     @Test

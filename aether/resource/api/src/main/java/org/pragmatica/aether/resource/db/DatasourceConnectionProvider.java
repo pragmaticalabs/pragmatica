@@ -10,8 +10,6 @@ import java.util.ServiceLoader;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.pragmatica.aether.resource.ResourceFactory;
-import org.pragmatica.aether.resource.ResourceProvisioningError;
-import org.pragmatica.config.ConfigService;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
@@ -48,19 +46,13 @@ public interface DatasourceConnectionProvider {
     }
 
     static DatasourceConnectionProvider datasourceConnectionProvider() {
-        return new DatasourceConnectionProviderInstance(DatasourceConnectionProvider::loadFromConfigService);
+        return new DatasourceConnectionProviderInstance(RemovedDatasourceKeys::loadFromConfigService);
     }
 
     static DatasourceConnectionProvider datasourceConnectionProvider(Fn2<Result<?>, String, Class<?>> configLoader) {
         return new DatasourceConnectionProviderInstance(configLoader);
     }
 
-    private static Result<?> loadFromConfigService(String section, Class<?> configClass) {
-        return ConfigService.instance()
-                            .toResult(ResourceProvisioningError.ConfigServiceNotAvailable.INSTANCE)
-                            .flatMap(svc -> RemovedDatasourceKeys.refuseRemovedKeys(svc, section, configClass).flatMap(_ -> svc.config(section,
-                                                                                                                                       configClass)));
-    }
 }
 
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02"})
