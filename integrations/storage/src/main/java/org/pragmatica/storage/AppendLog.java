@@ -529,7 +529,11 @@ public final class AppendLog implements AutoCloseable {
 
     /// Replay records in file order, skipping `offset <= afterOffset` (and any discarded by a lazy
     /// truncate), invoking `consumer` for each remaining VALID record. Stops cleanly at a torn
-    /// final record or a CRC mismatch, returning the valid prefix consumed so far.
+    /// final record (a header or payload that runs past the end of the file), returning the valid prefix consumed so far.
+    /// A bad frame -- a CRC mismatch or a negative length -- that starts inside what this log has written (below the
+    /// `writePosition` seen at the start) is damage, not a tail: the records before it are delivered, nothing at or after it
+    /// is, and the replay fails with [WalError.LogDamaged] naming the byte position (C-A2-1: open leaves such damage in place
+    /// below its tail-index hint, so a replay must never return success with a prefix shorter than the log).
     ///
     /// The file is scanned in a fixed [#REPLAY_BUFFER_BYTES] buffer, never held whole (#2201 C-02): every record is
     /// CRC-checked chunk by chunk before any of it is materialized, and only a delivered record is, so a replay allocates
@@ -537,11 +541,14 @@ public final class AppendLog implements AutoCloseable {
     /// allocating what it claims (v-2520). A spilled seal replays its range this way; the whole-file read cost the file's
     /// size per seal and failed past 2 GiB. Time stays O(file); a delivered payload is read twice.
     public Result<Unit> replay(long afterOffset, Consumer<WalRecord> consumer) {
+        var written = writePosition;
+
         return closed
                ? WalError.General.WAL_CLOSED.result()
                : Result.lift(t -> new FileError.ReadFailed(file,
                                                            String.valueOf(t.getMessage())),
-                             () -> replayScan(Math.max(afterOffset, truncatedUpto), consumer));
+                             () -> replayScan(Math.max(afterOffset, truncatedUpto), written, consumer))
+                       .flatMap(scanned -> scanned);
     }
 
     /// The cut generation: it never decreases, it is odd while a [#truncateSuffix] is in progress, and it differs between two
@@ -1332,7 +1339,7 @@ public final class AppendLog implements AutoCloseable {
     /// fits the file but whose CRC is wrong (a flipped bit in a header) never allocates its payload. Imperative I/O leaf, as
     /// [#scanExtent].
     @SuppressWarnings("JBCT-EX-01")
-    private Unit replayScan(long afterOffset, Consumer<WalRecord> consumer) throws IOException {
+    private Result<Unit> replayScan(long afterOffset, long written, Consumer<WalRecord> consumer) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
@@ -1348,15 +1355,23 @@ public final class AppendLog implements AutoCloseable {
                 var timestampMillis = header.getLong();
                 var storedCrc = header.getInt();
 
-                if (payloadLen < 0 || payloadLen > size - position - HEADER_BYTES) {
+                if (payloadLen < 0) {
+                    return endOfScan(position, size, written);
+                }
+
+                if (payloadLen > size - position - HEADER_BYTES) {
                     break;
                 }
 
                 var crc = new CRC32();
 
                 crc.update(chunk, 4, CRC_HEADER_BYTES);
-                if (!crcOfPayloadAt(channel, window, position + HEADER_BYTES, payloadLen, crc) || (int) crc.getValue() != storedCrc) {
+                if (!crcOfPayloadAt(channel, window, position + HEADER_BYTES, payloadLen, crc)) {
                     break;
+                }
+
+                if ((int) crc.getValue() != storedCrc) {
+                    return endOfScan(position, size, written);
                 }
 
                 if (offset > afterOffset) {
@@ -1373,7 +1388,15 @@ public final class AppendLog implements AutoCloseable {
             }
         }
 
-        return unit();
+        return unitResult();
+    }
+
+    /// A bad frame at `position`: damage when it starts below `written` (the log's own bytes), else the unpublished tail of a
+    /// concurrent append, where the scan ends cleanly.
+    private Result<Unit> endOfScan(long position, long size, long written) {
+        return position < written
+               ? new WalError.LogDamaged(file, position, size).result()
+               : unitResult();
     }
 
     /// The scan of [#readRange]. Imperative I/O leaf, as [#replayScan]; its one refusal is returned, not thrown.
