@@ -16,6 +16,8 @@ import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.ObserverResumedNotification;
 import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.consensus.topology.TransportObservation;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 import org.junit.jupiter.api.AfterEach;
@@ -130,7 +132,11 @@ class EmberObserverQuorumLossWiringTest {
     /// voters are killed at once, leaving two voters of five plus the observer. The two survivors must detect the loss
     /// (their topology quorum bit drops, which pauses the engine) and must NOT commit. The observer is retired by the
     /// leader a few seconds after it joins, so the leader is killed first and the others follow at once; if the observer is
-    /// already gone the test reports that precondition instead of passing vacuously. The flows that decide it are pinned
+    /// already gone the test reports that precondition instead of passing vacuously. The three stops are issued together,
+    /// not one after another (#4118): serial stops took ~4 s each, and in that window the leader's auto-heal committed the
+    /// observer into the voter roster (3 of 5 voters then survived: a real quorum, and the test timed out on a false premise).
+    /// Issued together the window shrinks to the stop skew, not seconds; the roster precondition below
+    /// reports the promotion if it ever happens anyway. The flows that decide it are pinned
     /// deterministically by `TopologyObserverVoterQuorumTest` (the quorum numerator counts installed voters only);
     /// this test is the system-level check that no wired path lets an observer stand in for a missing voter.
     @Test
@@ -152,7 +158,7 @@ class EmberObserverQuorumLossWiringTest {
 
         killed.add(leaderId);
         voterIds.stream().filter(id -> !id.equals(leaderId)).limit(2).forEach(killed::add);
-        killed.forEach(id -> assertThat(cluster.killNode(id, false).await(STOP_BOUND).isSuccess()).as("%s stops", id).isTrue());
+        stopTogether(killed);
         var survivors = List.copyOf(cluster.allNodes());
         var survivingVoters = survivors.stream().filter(n -> voterIds.contains(n.self().id())).toList();
 
@@ -160,6 +166,9 @@ class EmberObserverQuorumLossWiringTest {
             .as("precondition: the observer is still alive beside the two surviving voters")
             .contains(observerId);
         assertThat(survivingVoters).as("two voters survive").hasSize(2);
+        assertThat(survivingVoters.stream().flatMap(n -> n.topologyManager().coreNodes().stream()).map(id -> id.id()).toList())
+            .as("precondition: the observer was not promoted into the voter roster before the kills (that would leave 3 of 5 voters, a real quorum)")
+            .doesNotContain(observerId);
         awaitCondition(() -> "both surviving voters report no quorum; states=" + survivingVoters.stream().map(n -> n.self().id() + "=" + inQuorum(n)).toList(),
                        90_000L,
                        () -> survivingVoters.stream().noneMatch(EmberObserverQuorumLossWiringTest::inQuorum));
@@ -167,6 +176,15 @@ class EmberObserverQuorumLossWiringTest {
         var committed = survivingVoters.getFirst().<Object>apply(List.of(new KVCommand.Noop<AetherKey>(key))).await(TimeSpan.timeSpan(20).seconds());
 
         assertThat(committed.isSuccess()).as("2 voters of 5 plus an observer must not commit; " + committed).isFalse();
+    }
+
+    private void stopTogether(List<String> ids) {
+        var stops = ids.stream().map(id -> cluster.killNode(id, false)).toList();
+
+        var stopped = Promise.allOf(stops).await(STOP_BOUND);
+
+        assertThat(stopped.isSuccess()).as("the stops complete within the bound; " + stopped).isTrue();
+        stopped.onSuccess(results -> assertThat(results).as("every node stops").allMatch(Result::isSuccess));
     }
 
     private static boolean inQuorum(AetherNode node) {
