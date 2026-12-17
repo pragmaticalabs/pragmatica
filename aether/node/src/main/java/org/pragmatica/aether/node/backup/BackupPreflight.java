@@ -34,6 +34,11 @@ public sealed interface BackupPreflight {
                                                                              + "The backup repository shells out to git: install git "
                                                                              + "in the node image or on the host, or set [backup] enabled = false",
                                                                               GitUnavailable::new);
+
+        @Override
+        public String clientMessage() {
+            return "[backup] is enabled but git cannot be run";
+        }
     }
 
     /// The probe did not answer within its bound: a `git` that hangs is refused, never accepted.

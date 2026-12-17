@@ -60,12 +60,22 @@ public record OwnRestoreWatchdog(Supplier<Option<Cause>> failure,
         record OwnRestoreUnreadable(String detail, String message) implements Fence {
             public static final Fn1<OwnRestoreUnreadable, String> FACTORY = Causes.forOneValue("%s",
                                                                                                OwnRestoreUnreadable::new);
+
+            @Override
+            public String clientMessage() {
+                return "The node's own persisted consensus history could not be restored";
+            }
         }
 
         /// The re-persist of a restored or adopted state failed (#1516).
         record StatePersistFailed(String detail, String message) implements Fence {
             public static final Fn1<StatePersistFailed, String> FACTORY = Causes.forOneValue("%s",
                                                                                              StatePersistFailed::new);
+
+            @Override
+            public String clientMessage() {
+                return "Persisting the restored state failed";
+            }
         }
     }
 
