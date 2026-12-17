@@ -1,0 +1,32 @@
+{
+ "mutants": [
+  {
+   "id": "m1-passive-arm-no-pause",
+   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/RabiaEngine.java",
+   "old_text": "            case PASSIVE -> pauseForQuorumLoss();",
+   "new_text": "            case PASSIVE -> log.trace(\"mutant: PASSIVE ignored\");",
+   "expect": ["QuorumSignalSourceTripwireTest#passiveClusterStateNotification_pausesTheEngine_pinsCurrentBehaviour"]
+  },
+  {
+   "id": "m3-drop-sticky-suppression",
+   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/RabiaEngine.java",
+   "old_text": "        if (voters.isEmpty() || phase.equals(repairRequests.get(peer))) {",
+   "new_text": "        if (voters.isEmpty()) {",
+   "expect": ["StickyRepairTripwireTest#secondRoundRequestToTheSamePeerForTheSamePhase_isSuppressedAcrossTicks_pinsCurrentBehaviour"]
+  },
+  {
+   "id": "m4a-apply-throw-stops-engine",
+   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/RabiaEngine.java",
+   "old_text": "                  .onFailure(cause -> log.error(\"Consensus apply boundary failed: {}\", cause));",
+   "new_text": "                  .onFailure(cause -> engineState.set(new EngineState.Stopped()));",
+   "expect": ["ApplyThrowableTripwireTest#throwFromApplyOfADecidedBatch_leavesTheEngineActive_pinsCurrentBehaviour"]
+  },
+  {
+   "id": "m4b-slot-not-marked-before-apply",
+   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/RabiaEngine.java",
+   "old_text": "        if (phaseData.tryMarkDecided()) {\n            recordDecisionMetrics(phaseData, decision, heldLocally);",
+   "new_text": "        if (!phaseData.isDecided()) {\n            recordDecisionMetrics(phaseData, decision, heldLocally);",
+   "expect": ["ApplyThrowableTripwireTest#throwFromApplyOfADecidedBatch_leavesTheEngineActive_pinsCurrentBehaviour"]
+  }
+ ]
+}
