@@ -78,8 +78,9 @@ fi
 # Compare k6's own http_req_duration P99 at hour 1 vs hour 4 (from the k6 CSV; the node emits no
 # request-latency histogram, so Prometheus has nothing to read here).
 
-p99_hour1_ms=$(k6_p99_ms "$SOAK_CSV" 1)
-p99_hour4_ms=$(k6_p99_ms "$SOAK_CSV" 4)
+k6_load_samples "$SOAK_CSV"
+p99_hour1_ms=$(k6_p99_ms 1)
+p99_hour4_ms=$(k6_p99_ms 4)
 
 if all_present "$p99_hour1_ms" "$p99_hour4_ms"; then
     p99_change=$(fmt_pct_change "$p99_hour1_ms" "$p99_hour4_ms")
@@ -128,7 +129,7 @@ down_targets=$(prom_query 'count(up{job=~"aether.*"} == 0) or vector(0)')
 if all_present "$non_members" "$total_targets" "$down_targets" && [ "$(echo "$total_targets > 0" | bc)" = "1" ]; then
     # Pass: every member in state Member currently and all targets up
     if [ "$non_members" = "0" ] && [ "$(echo "$down_targets == 0" | bc)" = "1" ]; then
-        record_result "SWIM FAULTY (0 after warmup)" "PASS" "0 events"
+        record_result "SWIM FAULTY (0 after warmup)" "PASS" "0 non-Member nodes, 0 targets down"
     else
         record_result "SWIM FAULTY (0 after warmup)" "FAIL" "non-Member nodes: ${non_members}, targets down: ${down_targets}"
     fi

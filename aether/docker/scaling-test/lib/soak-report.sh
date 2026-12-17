@@ -77,10 +77,11 @@ fi
 
 # P99 latency per hour: k6's own http_req_duration P99 (ms) from the k6 CSV; the node emits no
 # request-latency histogram.
-p99_h1_ms=$(k6_p99_ms "$SOAK_CSV" 1)
-p99_h2_ms=$(k6_p99_ms "$SOAK_CSV" 2)
-p99_h3_ms=$(k6_p99_ms "$SOAK_CSV" 3)
-p99_h4_ms=$(k6_p99_ms "$SOAK_CSV" 4)
+k6_load_samples "$SOAK_CSV"
+p99_h1_ms=$(k6_p99_ms 1)
+p99_h2_ms=$(k6_p99_ms 2)
+p99_h3_ms=$(k6_p99_ms 3)
+p99_h4_ms=$(k6_p99_ms 4)
 p99_change=$(fmt_pct_change "$p99_h1_ms" "$p99_h4_ms")
 p99_h1_ms=$(fmt_ms "$p99_h1_ms")
 p99_h2_ms=$(fmt_ms "$p99_h2_ms")

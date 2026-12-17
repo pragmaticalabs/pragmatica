@@ -39,18 +39,33 @@ prom_query_all() {
     normalize_number "$value"
 }
 
-# P99 of the k6 http_req_duration samples (milliseconds) in hour N (1-based) of the run, counted from the
-# first sample in the k6 CSV (run.sh writes it with `k6 run --out csv=...`). Nearest-rank percentile.
-# ABSENT when the CSV is missing/empty, holds no http_req_duration rows, or hour N has no samples.
+# k6 writes ~18 CSV rows per request, so a 4-hour soak CSV is tens of GB (a 3-minute 10-VU run was 5.2 GB, one awk pass
+# over it 127 s): read it ONCE. k6_load_samples extracts the http_req_duration rows (timestamp,value) into a temp file
+# with one grep pass; k6_p99_ms then works on that small file. Call k6_load_samples in the main shell (not in $(...)),
+# once per script. K6_SAMPLES stays empty when there is no CSV or it has no http_req_duration rows.
+K6_SAMPLES=""
+K6_TMP=""
+
+k6_load_samples() {
+    local csv="$1"
+    K6_SAMPLES=""
+    [ -n "$csv" ] && [ -s "$csv" ] || return 0
+    K6_TMP=$(mktemp -d)
+    trap 'rm -rf "$K6_TMP"' EXIT
+    grep -a '^http_req_duration,' "$csv" | cut -d, -f2,3 > "$K6_TMP/samples" || true
+    [ -s "$K6_TMP/samples" ] && K6_SAMPLES="$K6_TMP/samples"
+    return 0
+}
+
+# P99 (ms, nearest rank) of the k6 http_req_duration samples in hour N (1-based) of the run, counted from the first
+# sample. ABSENT when there are no samples at all or hour N has none.
 k6_p99_ms() {
-    local csv="$1" hour="$2" t0 count idx
-    [ -n "$csv" ] && [ -s "$csv" ] || { echo "$ABSENT"; return; }
-    t0=$(awk -F, '$1 == "http_req_duration" && $2 ~ /^[0-9]+$/ { if (m == "" || $2 + 0 < m + 0) m = $2 } END { print m }' "$csv")
+    local hour="$1" t0 count idx sorted
+    [ -n "$K6_SAMPLES" ] || { echo "$ABSENT"; return; }
+    t0=$(awk -F, '$1 ~ /^[0-9]+$/ { if (m == "" || $1 + 0 < m + 0) m = $1 } END { print m }' "$K6_SAMPLES")
     [ -n "$t0" ] || { echo "$ABSENT"; return; }
-    local sorted
     sorted=$(awk -F, -v t0="$t0" -v h="$hour" \
-        '$1 == "http_req_duration" && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+(\.[0-9]+)?$/ \
-         && int(($2 - t0) / 3600) + 1 == h { print $3 }' "$csv" | sort -g)
+        '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+(\.[0-9]+)?$/ && int(($1 - t0) / 3600) + 1 == h { print $2 }' "$K6_SAMPLES" | sort -g)
     [ -n "$sorted" ] || { echo "$ABSENT"; return; }
     count=$(echo "$sorted" | wc -l | tr -d ' ')
     idx=$(( (count * 99 + 99) / 100 ))
