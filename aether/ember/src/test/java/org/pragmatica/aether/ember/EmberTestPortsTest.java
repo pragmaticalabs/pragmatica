@@ -191,6 +191,7 @@ class EmberTestPortsTest {
 
         try (var swim = takeUdp(first + EmberTestPorts.SWIM_PORT_OFFSET)) {
             assertThat(EmberTestPorts.freeBase(BLOCK)).isNotEqualTo(first);
+            taken.add(takeTcp(first));
         }
         assertThat(EmberTestPorts.freeBase(BLOCK)).as("control: released, the block is free again").isEqualTo(first);
     }
@@ -209,6 +210,7 @@ class EmberTestPortsTest {
 
         taken.add(takeTcp(first + 30));
         assertThat(EmberTestPorts.freeBase(withDeadSeed)).isNotEqualTo(first);
+        taken.add(takeTcp(first));
         assertThat(EmberTestPorts.freeBase(BLOCK)).as("control: without the reservation the block is free")
                   .isEqualTo(first);
     }
