@@ -75,4 +75,3 @@ RabiaEpoch	paper_d2_np	-	C-TLA-1: pass row over the 25 min small budget; the ful
 RabiaEpoch	paper_d6	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 DHTDepartureDrain	nocodrain	N=4,RF=2	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
 DHTDepartureDrain	waves	N=4,RF=2	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
-DHTDepartureDrain	noview	N=4,RF=2,MaxDrain=1,MaxStale=1	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
