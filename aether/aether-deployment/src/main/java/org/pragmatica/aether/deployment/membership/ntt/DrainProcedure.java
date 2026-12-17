@@ -105,6 +105,11 @@ public final class DrainProcedure {
     /// Why this node is draining, set by the single winning [#initiate] BEFORE anything the drain triggers
     /// (the drainee's consensus going passive happens synchronously inside it). Null until initiated.
     private final AtomicReference<DrainReason> initiatedReason = new AtomicReference<>();
+
+    /// The push this drain episode runs, chosen by the single winning [#initiate] from its reason ([#pushFor]): the configured
+    /// `departurePush` for a COMMANDED drain, an already-settled no-op for every local halt. The one place a data push is decided.
+    private final AtomicReference<Function<DrainWindow, Promise<DepartureOutcome>>> episodePush = new AtomicReference<>(NO_DEPARTURE_PUSH);
+
     /// Two-condition exit gate (issue #427): [#performExit] via the quiesced fork runs only once BOTH
     /// the in-flight tracker has drained AND the graceful-departure push has settled (acks in, or its
     /// own bounded budget expired). The grace-deadline fork ([#onGraceExpired]) ignores both flags —
@@ -294,7 +299,9 @@ public final class DrainProcedure {
 
     /// Kick off the §8.2 procedure. Single-shot: re-entries while `DRAINING` or `EXITED`
     /// are no-ops by design (the cluster will not change its mind once a node has
-    /// decided to halt itself).
+    /// decided to halt itself). The reason decides whether data moves ([#pushFor]): only a
+    /// `COMMANDED` drain pushes departure data; every other reason is a local halt that stops
+    /// serving and exits with the node's copies intact.
     @Contract
     public void initiate(DrainReason reason) {
         if (!state.compareAndSet(DrainState.INACTIVE, DrainState.DRAINING)) {
@@ -304,6 +311,7 @@ public final class DrainProcedure {
         drainStartNanos = System.nanoTime();
         drainStartMillis = System.currentTimeMillis();
         initiatedReason.set(reason);
+        episodePush.set(pushFor(reason));
         log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, grace={}ms",
                  reason,
                  drainTimeout.millis());
@@ -311,6 +319,16 @@ public final class DrainProcedure {
         tracker.setAcceptingNewWork(false);
         tracker.onAllDrained(this::onTrackerDrained);
         SharedScheduler.schedule(this::onGraceExpired, drainTimeout);
+    }
+
+    /// M-A (membership.md section 7.2): a node pushes departure data only under a COMMANDED drain, where the committed authority
+    /// has placed the copies elsewhere. A local halt (`QUORUM_LOSS`, `CORE_ABSENCE`, `DIRECTIVE_RETIRED`, and any other reason) only
+    /// stops serving: it pushes nothing and narrows no replica set, so its copies stay intact (`NoLastCopyLoss`). The no-op push
+    /// settles [DepartureOutcome#COMPLETED] at once, so the quiesced-fork exit gate and the `SETTLED` report are unchanged.
+    private Function<DrainWindow, Promise<DepartureOutcome>> pushFor(DrainReason reason) {
+        return reason == DrainReason.COMMANDED
+               ? departurePush
+               : NO_DEPARTURE_PUSH;
     }
 
     /// Kick off the bounded graceful-departure push (issue #427, D1). Started ONLY from the
@@ -330,7 +348,8 @@ public final class DrainProcedure {
                                              () -> state.get() == DrainState.EXITED);
 
         return Result.lift(Causes::fromThrowable,
-                           () -> departurePush.apply(window))
+                           () -> episodePush.get()
+                                            .apply(window))
                      .fold(DrainProcedure::kickoffFailed, promise -> promise);
     }
 

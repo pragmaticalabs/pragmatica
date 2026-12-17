@@ -320,3 +320,21 @@ DirectiveReceipt	aether/aether-deployment/src/main/java	e7_composed_worker	pass	
 DirectiveReceipt	aether/aether-deployment/src/main/java	e7_composed_core	pass	-	heavy	COMPOSED liveness, CORE: Live1 and Live2 PASS with EVERY release authority on together (depart, infer, admit, retire, the termination retirement) beside the join and the operator removal, at the largest constants a liveness run finishes: ONE leader, H_max 4, MaxRet 1, no foreign put, no leader change, no process restart. It is the composed run beside the e7_* parts; what it leaves off is not covered by any composed liveness run
 # DirectiveReceipt (#3828): FACT receipt is the code at this commit (#3884; `receipt_composed` is the config nearest it); FACT none is the code before #3884, and every other FACT, and MUT, model a rejected round of the redesign (design-3828, fix rounds 1 and 2) or a defect probe, none of which is code.
 # The lanes that implement the redesign move the two fragments and keep these rows. The fixed rows model option (a) of ruling request R10 (no second arm); if (c) is chosen, arm2 becomes the design and its rows declared intervals.
+# CommittedMembership (#3944): the accepted membership model (Round 012, 0a4a0894), embedded in the committed package; lane L3a codes the
+# join/departure leader actions, the rest are marked PENDING-CODE / NO-CODE / ENVIRONMENT in its package-info. Every row is a clean pass.
+CommittedMembership	aether/aether-deployment/src/main/java	code_cancel	pass	-	-	queued non-head drain cancellation and CancelActiveHead
+CommittedMembership	aether/aether-deployment/src/main/java	code_crash	pass	-	-	NodeCrash plus PeerDeadNotice (INV-P F2 NeverCommandDeadLife), crashDroppedCopy, at-risk drain report, timeout
+CommittedMembership	aether/aether-deployment/src/main/java	code_drain	pass	-	-	single-ring INV-L1, addressed PushReq, timeout lease fence, NoLastCopyLoss, NoNodeLeaseStop and PromoteNoLeaseWait
+CommittedMembership	aether/aether-deployment/src/main/java	code_fences	pass	-	-	KV applier NodeLeaseKey (NoLeaseForDepartedNode) and persistent kvOwned (NoEffectOwnedByDeparted) fences
+CommittedMembership	aether/aether-deployment/src/main/java	code_genesis	pass	-	-	message-based genesis majority pruning and durable seed votes, static admit, StaleNodeReady
+CommittedMembership	aether/aether-deployment/src/main/java	code_leader	pass	-	-	3-term leader failover (L1->L2->L1), stagedTx term fence (StaleStagedCommit), INV-P re-projection (StalePinLeaderChange)
+CommittedMembership	aether/aether-deployment/src/main/java	code_leader_tx	pass	-	-	isolated 3-term stagedTx term fencing without drain interleaving
+CommittedMembership	aether/aether-deployment/src/main/java	code_lifecycle	pass	-	-	intent-before-RPC and idempotent retries (AtMostOneCreatePerNode), observed VM start/stop, EpochSkip, REPLACE
+CommittedMembership	aether/aether-deployment/src/main/java	code_multiring	pass	-	-	two disjoint rings, per-ring INV-L1 and INV-P isolation
+CommittedMembership	aether/aether-deployment/src/main/java	code_quorum_echo	pass	-	-	heartbeat-only NoServingWithoutQuorum across leader change
+CommittedMembership	aether/aether-deployment/src/main/java	code_rejoin	pass	-	-	observed termination and second-life rejoin (FREED->ADMITTED, MaxBoot=2); the code has no rejoin (A-2), a subset
+CommittedMembership	aether/aether-deployment/src/main/java	code_replace	pass	-	-	make-before-break REPLACE drain (ReplacementHasCopyBeforeDrain)
+CommittedMembership	aether/aether-deployment/src/main/java	code_two_unplanned	pass	-	-	two unplanned departures (crash plus timeout) with per-life NoLastCopyLoss
+CommittedMembership	aether/aether-deployment/src/main/java	live_drain	pass	-	-	GenesisEventuallyCommits, DrainEventuallyCompletes with head timeouts, lease expiry and replacement leader election
+CommittedMembership	aether/aether-deployment/src/main/java	live_quorum	pass	-	-	heartbeat-only NoServingWithoutQuorum plus non-vacuous MinorityEventuallyHalts
+CommittedMembership	aether/aether-deployment/src/main/java	live_safedrain	pass	-	-	SafeDrainEventuallySafeHalt at MaxDrainSeq=2 with addressed PushReq

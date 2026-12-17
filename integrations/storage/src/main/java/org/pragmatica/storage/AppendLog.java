@@ -229,6 +229,11 @@ public final class AppendLog implements AutoCloseable {
     /// so a raise that reads the bound under it never sees the head from before a cut it lost the race to.
     private final Object markerLock = new Object();
     private volatile Supplier<Result<Unit>> cutWindowProbe = Result::unitResult;  // test seam: runs between the marker lowering and the cut
+    /// Seqlock sequence of suffix cuts (streams I-7): odd from before the cut's first state change until after its last, even
+    /// otherwise, so it never decreases and a value that differs from a snapshot says a cut began or ended since. Written under
+    /// `writeLock`, read by any thread.
+    private final AtomicLong cutGeneration = new AtomicLong();
+    private volatile Supplier<Result<Unit>> readWindowProbe = Result::unitResult;  // test seam: runs between an instance read's scan and its generation compare
     private final TornTailSink sink;
 
     private AppendLog(Path file,
@@ -535,6 +540,41 @@ public final class AppendLog implements AutoCloseable {
                              () -> replayScan(Math.max(afterOffset, truncatedUpto), consumer));
     }
 
+    /// The cut generation: it never decreases, it is odd while a [#truncateSuffix] is in progress, and it differs between two
+    /// observations exactly when a suffix cut began or ended between them. Prefix [#truncate] does not move it.
+    public long cutGeneration() {
+        return cutGeneration.get();
+    }
+
+    /// [#readRange(Path, long, int, long)] of this log, fenced against a concurrent suffix cut (streams I-7): a read whose
+    /// scan overlaps any part of a [#truncateSuffix] -- from its first state change to its last -- answers
+    /// [WalError.CutRaced], never a record the cut removed and never a mix of bytes from before and after it. The caller retries.
+    /// A read that overlaps no cut answers exactly what the static read answers for the same arguments.
+    public Result<RangePage> readRange(long fromOffset, int maxRecords, long startPosition) {
+        var before = cutGeneration.get();
+
+        return cutInProgress(before)
+               ? new WalError.CutRaced(before, before).result()
+               : fenced(before, readRange(file, fromOffset, maxRecords, startPosition));
+    }
+
+    private Result<RangePage> fenced(long before, Result<RangePage> scanned) {
+        return readWindowProbe.get()
+                              .flatMap(_ -> checkCutGeneration(before, scanned));
+    }
+
+    private Result<RangePage> checkCutGeneration(long before, Result<RangePage> scanned) {
+        var after = cutGeneration.get();
+
+        return after == before
+               ? scanned
+               : new WalError.CutRaced(before, after).result();
+    }
+
+    private static boolean cutInProgress(long generation) {
+        return (generation & 1L) == 1L;
+    }
+
     /// Discard all records with `offset <= min(uptoOffset, sealedThrough())`; later records remain
     /// replayable. The seal bound is not the caller's to lift (see the class doc): a `uptoOffset` past
     /// it discards only up to it, and before any seal nothing is discarded. Threshold-lazy: O(1) watermark bump until the file grows past the compaction
@@ -592,9 +632,24 @@ public final class AppendLog implements AutoCloseable {
         }
 
         synchronized (markerLock) {
-            return lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
-                                   .flatMap(_ -> cutRecords(keepThrough));
+            return fencingReads(() -> lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
+                                                      .flatMap(_ -> cutRecords(keepThrough)));
         }
+    }
+
+    /// Runs under `writeLock`, `syncLock` and `markerLock`. The generation goes odd before the cut's first state change and even
+    /// after its last, on every outcome: a failed cut is over too, and an instance read must not be refused for good.
+    private Result<Unit> fencingReads(Supplier<Result<Unit>> cut) {
+        bumpCutGeneration();
+
+        return cut.get()
+                  .onResultRun(this::bumpCutGeneration);
+    }
+
+    private Unit bumpCutGeneration() {
+        cutGeneration.incrementAndGet();
+
+        return unit();
     }
 
     private Result<Unit> cutRecords(long keepThrough) {
@@ -613,6 +668,11 @@ public final class AppendLog implements AutoCloseable {
     @Contract
     void cutWindowProbe(Supplier<Result<Unit>> probe) {
         cutWindowProbe = probe;
+    }
+
+    @Contract
+    void readWindowProbe(Supplier<Result<Unit>> probe) {
+        readWindowProbe = probe;
     }
 
     /// The byte length of the leading run of records with `offset <= keepThrough`, and the last offset in it.
@@ -2033,6 +2093,15 @@ public final class AppendLog implements AutoCloseable {
                 return "WAL %s cannot be read past byte %d of %d: the frame there is torn or damaged".formatted(file,
                                                                                                                 position,
                                                                                                                 fileBytes);
+            }
+        }
+
+        /// An instance range read ([AppendLog#readRange(long, int, long)]) overlapped a suffix cut: the cut generation was `before`
+        /// when the read began and `after` when its scan ended (odd: a cut was in progress). Nothing was returned; retry.
+        record CutRaced(long before, long after) implements WalError {
+            @Override
+            public String message() {
+                return "WAL range read raced a suffix cut (cut generation %d then %d): retry".formatted(before, after);
             }
         }
 
