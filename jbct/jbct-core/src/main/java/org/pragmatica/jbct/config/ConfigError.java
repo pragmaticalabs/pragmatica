@@ -26,6 +26,11 @@ public sealed interface ConfigError extends Cause {
             return new LayersInvalid(List.copyOf(layers),
                                      layers.stream().map(Cause::message).collect(Collectors.joining("\n")));
         }
+
+        @Override
+        public String clientMessage() {
+            return "Configuration layers are invalid";
+        }
     }
 
     /// A `[lint] mode`, `--mode` or `-Djbct.mode` value that names no [JbctMode].
