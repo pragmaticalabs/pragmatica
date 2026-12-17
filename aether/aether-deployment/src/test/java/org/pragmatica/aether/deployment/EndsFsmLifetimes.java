@@ -7,6 +7,8 @@ package org.pragmatica.aether.deployment;
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
+import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentState;
+import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentState;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.Shutdown;
 import org.pragmatica.statemachine.FsmTestHarness;
@@ -21,8 +23,9 @@ import org.pragmatica.statemachine.FsmTestHarness;
 /// that ends the lifetime.
 ///
 /// Registered for the whole module by `META-INF/services` plus `junit-platform.properties` (autodetection), so a test class added
-/// later is covered without opting in. Every harness of this module carries [ClusterFsmEvent]; a harness of another event type must
-/// not be built here.
+/// later is covered without opting in. The membership FSM's harnesses are not ended: `MembershipState` arms no timer (it never
+/// touches a lifetime) and its event type has no `Shutdown`, so there is nothing to end. A new FSM state type that arms timers
+/// must be added to [#armsTimers].
 public final class EndsFsmLifetimes implements BeforeEachCallback, AfterEachCallback {
     @Override
     public void beforeEach(ExtensionContext context) {
@@ -33,6 +36,12 @@ public final class EndsFsmLifetimes implements BeforeEachCallback, AfterEachCall
     @SuppressWarnings("unchecked")
     public void afterEach(ExtensionContext context) {
         FsmTestHarness.endScope()
+                      .stream()
+                      .filter(EndsFsmLifetimes::armsTimers)
                       .forEach(harness -> ((FsmTestHarness<?, ClusterFsmEvent>) harness).dispatch(new Shutdown()));
+    }
+
+    private static boolean armsTimers(FsmTestHarness<?, ?> harness) {
+        return harness.state() instanceof ClusterDeploymentState || harness.state() instanceof NodeDeploymentState;
     }
 }
