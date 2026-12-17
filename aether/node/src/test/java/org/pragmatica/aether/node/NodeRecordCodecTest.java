@@ -38,11 +38,13 @@ class NodeRecordCodecTest {
     private static final NodeId NODE = NodeId.nodeId("member-7").unwrap();
     private static final NodeId REPLACEMENT = NodeId.nodeId("member-8").unwrap();
 
+    private static final String STORAGE_UUID = "3f2b8c1e-5a4d-4e7f-9b0a-1c2d3e4f5a6b";
+
     private static final List<Object> EVERY_PART = List.of(BootToken.bootToken(0L),
                                                            BootToken.bootToken(Long.MIN_VALUE),
                                                            BootToken.bootToken(Long.MAX_VALUE),
                                                            CommunityId.communityId("community-1"),
-                                                           StorageId.storageId("vol-0001"),
+                                                           StorageId.storageId(STORAGE_UUID).unwrap(),
                                                            NodePlacement.nodePlacement("hetzner-eu", Option.some("fsn1"), "i-42"),
                                                            NodePlacement.nodePlacement("bootstrap", Option.none(), ""),
                                                            RingId.Global.global(),
@@ -135,7 +137,7 @@ class NodeRecordCodecTest {
                                                   NodePhase.DRAINING,
                                                   NodeRecordRole.WORKER,
                                                   Option.some(CommunityId.communityId("community-1")),
-                                                  Option.some(StorageId.storageId("vol-0001")),
+                                                  Option.some(StorageId.storageId(STORAGE_UUID).unwrap()),
                                                   Option.some(NodePlacement.nodePlacement("hetzner-eu", Option.some("fsn1"), "i-42")),
                                                   Option.some(BootToken.bootToken(-5L)),
                                                   Option.some(DrainSpec.drainSpec(RingId.Community.community(CommunityId.communityId("community-1")),
