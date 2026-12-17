@@ -35,8 +35,16 @@ COMPOSE_FULL="$COMPOSE_BASE -f $SCRIPT_DIR/docker-compose.workers.yml"
 COMPOSE_MONITORING="$COMPOSE_BASE -f $SCRIPT_DIR/docker-compose.monitoring.yml"
 COMPOSE_ALL="$COMPOSE_FULL -f $SCRIPT_DIR/docker-compose.monitoring.yml"
 
-# Management API base (node-1)
-MGMT_URL="http://localhost:8080"
+# Management API base (node-1). It is TLS with an auto-generated self-signed certificate (hence -k, test stack only)
+# and fail-closed on X-API-Key: the key is the one the nodes and Prometheus read (soak-api-key.txt, see docker-compose.yml).
+# Exported: wait-healthy.sh, soak-verdict.sh, soak-report.sh and the k6 soak test read the same two variables.
+MGMT_URL="https://localhost:8080"
+AETHER_API_KEY="${AETHER_API_KEY:-$(cat "$SCRIPT_DIR/soak-api-key.txt")}"
+export MGMT_URL AETHER_API_KEY
+
+mgmt_curl() {
+    curl -sfk -H "X-API-Key: $AETHER_API_KEY" "$@"
+}
 
 upload_artifact() {
     local group_path="$1" artifact_id="$2" version="$3" filename="$4" filepath="$5"
@@ -45,7 +53,7 @@ upload_artifact() {
         exit 1
     fi
     echo "  Uploading $filename..."
-    curl -sf -X PUT "$MGMT_URL/repository/$group_path/$artifact_id/$version/$filename" \
+    mgmt_curl -X PUT "$MGMT_URL/repository/$group_path/$artifact_id/$version/$filename" \
         --data-binary "@$filepath" \
         || { echo "ERROR: Upload failed for $filename"; exit 1; }
 }
@@ -85,7 +93,7 @@ phase_deploy() {
 
     # Deploy via management API
     echo "Deploying blueprint..."
-    curl -sf -X POST "$MGMT_URL/api/blueprints/deploy" \
+    mgmt_curl -X POST "$MGMT_URL/api/v1/blueprints/deploy" \
         -H "Content-Type: application/json" \
         -d "{\"artifact\": \"$BLUEPRINT_COORDS\"}" \
         || { echo "ERROR: Deployment failed"; exit 1; }
@@ -96,7 +104,7 @@ phase_deploy() {
 
     # Verify slices
     echo "Cluster status:"
-    curl -sf "$MGMT_URL/api/nodes/status" | head -c 500
+    mgmt_curl "$MGMT_URL/api/v1/nodes/status" | head -c 500
     echo ""
     echo "Phase 2 complete: blueprint deployed."
 }
