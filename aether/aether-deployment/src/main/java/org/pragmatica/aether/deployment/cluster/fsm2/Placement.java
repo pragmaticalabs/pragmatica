@@ -68,7 +68,7 @@ public sealed interface Placement {
         // episode; the other targets are placed as usual. Guarantee: the failure is visible, never silent and never mistaken for a
         // default placement. Mechanism: the warning below (D.6 row 10: once, until the first pass that parses it raises
         // `placement-valid`, or the target is removed).
-        Result.lift(_ -> UNPARSABLE,
+        Result.lift(_ -> unparsable(),
                     () -> PlacementPolicy.valueOf(target.effectivePlacement()))
               .onFailure(cause -> invalid(m, ctx, artifact, target, cause))
               .onSuccess(policy -> reconcileWithPolicy(placementValid(m, ctx, base),
@@ -95,7 +95,9 @@ public sealed interface Placement {
 
     /// The cause of an unparsable placement: a fixed text, never the exception's message (#2108). The raw placement value is
     /// already in the warning (`Invalid placement <value>`), so the operator keeps the one thing the parse failure adds.
-    private static final Cause UNPARSABLE = Causes.cause("not a known placement policy");
+    private static Cause unparsable() {
+        return Causes.cause("not a known placement policy");
+    }
 
     /// D.6 row 10: the first pass that parses the placement of `base` closes every reported version of it: `placement-valid`.
     private static ClusterModel placementValid(ClusterModel m, Ctx ctx, ArtifactBase base) {
