@@ -5,8 +5,8 @@ package org.pragmatica.aether.resource.jwt;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.JwtConfig;
-import org.pragmatica.aether.http.security.JwtSigner;
 import org.pragmatica.aether.http.security.SecurityError;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;

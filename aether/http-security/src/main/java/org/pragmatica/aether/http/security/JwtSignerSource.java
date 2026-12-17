@@ -4,6 +4,7 @@
 package org.pragmatica.aether.http.security;
 
 import org.pragmatica.aether.config.JwtConfig;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.lang.Result;
 
 
@@ -17,6 +18,6 @@ public interface JwtSignerSource {
     Result<JwtSigner> signer();
 
     static JwtSignerSource jwtSignerSource(JwtConfig config) {
-        return () -> JwtSigner.jwtSigner(config);
+        return () -> JwtSigners.jwtSigner(config);
     }
 }

@@ -3,10 +3,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.jwt;
 
-import org.pragmatica.aether.http.security.JwtSigner;
 import org.pragmatica.aether.http.security.JwtSignerSource;
 import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.resource.ResourceFactory;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;

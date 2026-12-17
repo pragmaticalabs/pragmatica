@@ -13,9 +13,10 @@ import java.util.HexFormat;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.http.security.JwtClaims;
-import org.pragmatica.aether.http.security.JwtSigner;
 import org.pragmatica.aether.http.security.JwtSignerSource;
+import org.pragmatica.aether.http.security.JwtSigners;
+import org.pragmatica.aether.resource.token.JwtClaims;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -65,7 +66,7 @@ class JwtSignerSecretCustodyTest {
 
     @Test
     void signerBuiltFromTheConfig_exposesNoKeyMaterial() {
-        var signer = JwtSigner.jwtSigner(JwtFixtures.hs256(SECRET)).unwrap();
+        var signer = JwtSigners.jwtSigner(JwtFixtures.hs256(SECRET)).unwrap();
 
         assertCustody(signer);
         assertThat(keyReturningMethods(JwtSigner.class)).isEmpty();

@@ -4,7 +4,8 @@
 package org.pragmatica.aether.resource.jwt;
 
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.http.security.JwtSigner;
+import org.pragmatica.aether.http.security.JwtSigners;
+import org.pragmatica.aether.resource.token.JwtSigner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -36,8 +37,8 @@ class JwtSignerRoundTripTest {
     /// Control independent of the factory: the verifier discriminates secrets, so the refusal above is meaningful.
     @Test
     void verifier_refusesATokenSignedDirectlyWithAnotherSecret_andAcceptsOneSignedWithItsOwn() {
-        var other = JwtFixtures.token(JwtSigner.jwtSigner(JwtFixtures.hs256(OTHER_SECRET)).unwrap());
-        var own = JwtFixtures.token(JwtSigner.jwtSigner(JwtFixtures.hs256(SECRET)).unwrap());
+        var other = JwtFixtures.token(JwtSigners.jwtSigner(JwtFixtures.hs256(OTHER_SECRET)).unwrap());
+        var own = JwtFixtures.token(JwtSigners.jwtSigner(JwtFixtures.hs256(SECRET)).unwrap());
 
         assertThat(JwtFixtures.accepts(JwtFixtures.hs256(SECRET), other)).isFalse();
         assertThat(JwtFixtures.accepts(JwtFixtures.hs256(SECRET), own)).isTrue();

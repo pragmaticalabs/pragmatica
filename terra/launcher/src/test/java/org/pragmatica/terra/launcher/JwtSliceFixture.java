@@ -4,7 +4,7 @@
 package org.pragmatica.terra.launcher;
 
 import java.util.List;
-import org.pragmatica.aether.http.security.JwtSigner;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.terra.TerraContext;
 import org.pragmatica.terra.TerraFactory;

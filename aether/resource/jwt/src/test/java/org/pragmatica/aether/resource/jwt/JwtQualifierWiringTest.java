@@ -6,8 +6,9 @@ package org.pragmatica.aether.resource.jwt;
 import java.util.ServiceLoader;
 
 import org.junit.jupiter.api.Test;
-import org.pragmatica.aether.http.security.JwtSigner;
 import org.pragmatica.aether.resource.ResourceFactory;
+import org.pragmatica.aether.resource.token.Jwt;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.aether.slice.annotation.ResourceQualifier;
 
 import static org.assertj.core.api.Assertions.assertThat;

@@ -20,8 +20,9 @@ import org.pragmatica.aether.config.JwtSecret;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.http.security.HttpAuthenticator;
-import org.pragmatica.aether.http.security.JwtClaims;
-import org.pragmatica.aether.http.security.JwtSigner;
+import org.pragmatica.aether.http.security.JwtSigners;
+import org.pragmatica.aether.resource.token.JwtClaims;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -101,7 +102,7 @@ class TerraJwtSignerStampingTest {
                                                                            AuthSchemes.DEFAULT, JwtKeyMode.HS256,
                                                                            Option.some(JwtSecret.jwtSecret(OTHER_SECRET).unwrap()))
                                                            .unwrap();
-        var foreign = token(JwtSigner.jwtSigner(otherConfig).unwrap());
+        var foreign = token(JwtSigners.jwtSigner(otherConfig).unwrap());
 
         assertThat(accepts(runtimeAuthenticator(), foreign)).as("control: the verifier refuses a token signed with another secret").isFalse();
     }

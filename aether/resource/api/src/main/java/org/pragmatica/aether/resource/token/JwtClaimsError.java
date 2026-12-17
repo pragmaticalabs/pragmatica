@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.resource.token;
+
+import java.time.Duration;
+import java.util.Set;
+
+import org.pragmatica.lang.Cause;
+
+
+/// Why [JwtClaims#jwtClaims] refused its inputs. Lives beside [JwtClaims] in the slice-facing API, so it cannot be a
+/// `SecurityError` (that type belongs to the runtime's HTTP security module, which this API must not depend on). Every
+/// variant carries a FIXED `clientMessage()` naming its failure class (ruling C-2108-1); `message()` may add the
+/// offending claim names for the log.
+public sealed interface JwtClaimsError extends Cause {
+    JwtClaimsError BLANK_SUBJECT = new BlankSubject();
+    JwtClaimsError LIFETIME_OUT_OF_RANGE = new LifetimeOutOfRange();
+
+    /// The subject is blank.
+    record BlankSubject() implements JwtClaimsError {
+        @Override
+        public String message() {
+            return "JWT subject is blank";
+        }
+    }
+
+    /// The lifetime is not positive or exceeds [JwtClaims#MAX_LIFETIME].
+    record LifetimeOutOfRange() implements JwtClaimsError {
+        @Override
+        public String message() {
+            return "JWT lifetime must be positive and at most " + JwtClaims.MAX_LIFETIME;
+        }
+    }
+
+    /// An extra claim collides with a registered claim the signer owns.
+    record ReservedClaims(Set<String> registered, Set<String> offered) implements JwtClaimsError {
+        @Override
+        public String message() {
+            return "JWT extra claims may not set registered claims " + registered + ", got " + offered;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "JWT extra claims may not set registered claims";
+        }
+    }
+
+    /// More than one check failed; `causes` is the composite of the individual [JwtClaimsError]s.
+    record Several(Cause causes) implements JwtClaimsError {
+        @Override
+        public String message() {
+            return causes.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return causes.clientMessage();
+        }
+    }
+
+    static JwtClaimsError reservedClaims(Set<String> registered, Set<String> offered) {
+        return new ReservedClaims(registered, offered);
+    }
+
+    /// `Result.all` collects every failure into one composite cause; the caller gets it as a single [JwtClaimsError].
+    static JwtClaimsError asClaimsError(Cause cause) {
+        return cause instanceof JwtClaimsError error
+               ? error
+               : new Several(cause);
+    }
+}
