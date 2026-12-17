@@ -79,7 +79,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
 import org.pragmatica.consensus.topology.TopologyManagementMessage;
 import org.pragmatica.consensus.topology.TopologyManagementMessage.SetClusterSize;
 import org.pragmatica.consensus.topology.TopologyManager;
@@ -709,9 +708,7 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                                                                               route(PeerObservedFaulty.class,
                                                                                                     leaderManager::peerObservedFaulty),
                                                                                               route(PeerReconnected.class,
-                                                                                                    leaderManager::peerReconnected),
-                                                                                              route(SelfShutdown.class,
-                                                                                                    leaderManager::selfShutdown));
+                                                                                                    leaderManager::peerReconnected));
         var syncRoutes = SealedBuilder.from(Synchronous.class).route(route(Propose.class, consensus::processPropose),
                                                                      route(VoteRound1.class,
                                                                            consensus::processVoteRound1),

@@ -11,3 +11,5 @@ aether/aether-stream
 aether/aether-invoke
 # Outside the default reactor (with-e2e profile): a test harness that compile-depends on forge-core.
 aether/forge/forge-tests
+# Outside the default reactor (benchmark profile): the streams JMH harness, which compile-depends on aether-stream.
+aether/aether-stream-benchmark

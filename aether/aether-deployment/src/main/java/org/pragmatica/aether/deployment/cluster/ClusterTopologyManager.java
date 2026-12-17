@@ -29,7 +29,6 @@ import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.consensus.topology.TopologyManager;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -51,7 +50,6 @@ public interface ClusterTopologyManager extends TopologyManager {
     int configuredSize();
     void onNodeReady(NodeId nodeId);
     void onMembershipDecision(MembershipDecision decision);
-    void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown);
     void onClusterConfigChanged();
 
     /// RFC-0017 stage 5 — reconcile ACTUAL worker/spot cloud inventory toward the desired

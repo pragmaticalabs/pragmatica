@@ -422,6 +422,19 @@ class AppHttpServerIngestGateTest {
         }
     }
 
+    /// #2791 site `retryLater`: the 429 an admission cap answers carries the `type` of its cause. The admission causes are untyped
+    /// (`Causes.cause`), so the answer stays `about:blank`; the Retry-After header proves the answer came through `retryLater`.
+    @Test
+    void perPrincipalCapRefusal_answersAboutBlankType_untypedAdmissionCause_overHttp1() throws Exception {
+        start(Protocol.H1, defaults().withMaxConcurrentPerPrincipal(1), 10 * MIB);
+
+        var run = client(Protocol.H1).holdOne("/api/upload/", KEY_A, List.of(KEY_A));
+
+        assertThat(run.duringStatuses()).containsExactly(429);
+        assertThat(run.firstRefusalText()).containsIgnoringCase("retry-after: 5");
+        assertProblemType(run.firstRefusalText(), "about:blank");
+    }
+
     @Test
     void nodeCap_refusesAnyPrincipalsUploadPastIt_overHttp1() throws Exception {
         nodeCap_refusesAnyPrincipalsUploadPastIt(Protocol.H1);
@@ -600,6 +613,12 @@ class AppHttpServerIngestGateTest {
     }
 
     record Reply(int status, String text) {}
+
+    /// The problem `type` member the wire text carries (whitespace-tolerant), for the sites that answer a problem from a Cause (#2791).
+    static void assertProblemType(String wireText, String expectedType) {
+        assertThat(wireText).as("the problem `type` member of the answer")
+                            .containsPattern(Pattern.compile("\"type\"\\s*:\\s*\"" + Pattern.quote(expectedType) + "\""));
+    }
 
     private record Streamed(int status, long sent) {}
 
@@ -1118,6 +1137,27 @@ class AppHttpServerIngestGateTest {
         assertThat(served.get()).isEqualTo(1);
         assertThat(statusOf(protocol, "/api/files/", multipart(Part.file("a", 10), Part.file("b", 10), Part.file("c", 10)))).as("three files").isEqualTo(413);
         assertThat(served.get()).as("the refused request never reached the slice").isEqualTo(1);
+    }
+
+    /// The problem `type` the over-limit file count is answered with: the route's part-limit check names a [org.pragmatica.http.routing.MultipartError]
+    /// (site `dispatchWithinPartLimits`); the streaming subclass answers it from the ingest sink (site `refuseUpload`, an `UploadIngestError`).
+    String maxFilesRefusalType() {
+        return "urn:pragmatica:problem:multipart-error.limit-exceeded";
+    }
+
+    /// #2791: the 413 for a third file on a `max_files = 2` route is a problem whose `type` is derived from the Cause that refused it.
+    @Test
+    void maxFilesRefusal_answersTheTypeDerivedFromTheCause_overHttp1() throws Exception {
+        start(Protocol.H1, defaults(), 10 * MIB);
+
+        var reply = client(Protocol.H1).postBody("/api/files/",
+                                                 KEY_A,
+                                                 MULTIPART,
+                                                 multipart(Part.file("a", 10), Part.file("b", 10), Part.file("c", 10)));
+
+        assertThat(reply.status()).isEqualTo(413);
+        assertProblemType(reply.text(), maxFilesRefusalType());
+        assertThat(served.get()).as("the refused request never reached the slice").isZero();
     }
 
     @Test

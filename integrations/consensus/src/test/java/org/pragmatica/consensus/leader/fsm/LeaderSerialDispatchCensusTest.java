@@ -28,7 +28,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
@@ -83,8 +82,6 @@ class LeaderSerialDispatchCensusTest {
                                manager -> manager.peerObservedFaulty(new PeerObservedFaulty(PEER,
                                                                                             List.of(SELF),
                                                                                             ObservationSource.SWIM))),
-                         entry("selfShutdown",
-                               manager -> manager.selfShutdown(new SelfShutdown(SELF, VIEW, ObservationSource.QUIC))),
                          entry("watchClusterState",
                                manager -> manager.watchClusterState(ClusterStateNotification.passive())));
     }
