@@ -486,6 +486,16 @@ class OptionsConformanceTest {
                       item(",\"z\":[" + number + "]"),
                       fits,
                       JsonError.NumberTooLong.class);
+                agree("skipped decimal " + digits,
+                      options,
+                      item(",\"z\":[1." + "5".repeat(digits - 1) + "]"),
+                      fits,
+                      JsonError.NumberTooLong.class);
+                agree("skipped exponent " + digits,
+                      options,
+                      item(",\"z\":[1." + "5".repeat(digits - 3) + "e-12]"),
+                      fits,
+                      JsonError.NumberTooLong.class);
             }
         }
 
