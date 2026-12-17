@@ -9,6 +9,8 @@ import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeMirror;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -226,27 +228,35 @@ public final class ErrorTypeDiscovery {
         if (!conflicts.isEmpty()) {
             return formatConflictError(conflicts).result();
         }
-        // Sort children before parents for correct switch pattern dominance
+        // Total, input-order-independent order. Children before parents (switch pattern dominance): a type
+        // assignable to more of the other mapped types has strictly more ancestors than any of them, so it
+        // sorts first; ties break on the qualified name.
         var types = processingEnv.getTypeUtils();
+        var ancestorCounts = new HashMap<ErrorTypeMapping, Integer>();
 
-        mappings.sort((a, b) -> {
-            var aType = a.errorType()
-                         .asType();
-            var bType = b.errorType()
-                         .asType();
+        for (var mapping : mappings) {
+            ancestorCounts.put(mapping, ancestorCount(mapping, mappings, types));
+        }
 
-            if (types.isAssignable(aType, bType)) {
-                return -1;
-            }
-
-            if (types.isAssignable(bType, aType)) {
-                return 1;
-            }
-
-            return 0;
-        });
+        mappings.sort(Comparator.<ErrorTypeMapping, Integer>comparing(ancestorCounts::get)
+                                .reversed()
+                                .thenComparing(m -> m.errorType().getQualifiedName().toString()));
 
         return Result.success(List.copyOf(mappings));
+    }
+
+    private static int ancestorCount(ErrorTypeMapping mapping,
+                                     List<ErrorTypeMapping> all,
+                                     javax.lang.model.util.Types types) {
+        var count = 0;
+
+        for (var other : all) {
+            if (other != mapping && types.isAssignable(mapping.errorType().asType(), other.errorType().asType())) {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private Result<ErrorTypeMapping> resolveMapping(TypeElement errorType,
