@@ -39,6 +39,7 @@ import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
@@ -5479,4 +5480,71 @@ public sealed interface AetherValue {
     /// never deleted (I-O1). [LeaderAuthorized]: every write is a `LeaderTransaction` mutation expecting the WHOLE value the leader read, so a
     /// change to one facet cannot overwrite a concurrent change to the other (I-O4).
     record NodeLifecycleValue(Option<IdentityFacet> identity, Option<CapacityFacet> capacity) implements AetherValue, LeaderAuthorized {}
+
+    /// The active garbage-collection sweep of the global ring (DHT Wave 1 D2): the stamp the running sweep started under.
+    record GlobalGcSweepValue(GcStamp activeSweepStart) implements AetherValue {
+        public static GlobalGcSweepValue globalGcSweepValue(GcStamp activeSweepStart) {
+            return new GlobalGcSweepValue(activeSweepStart);
+        }
+    }
+
+    /// The delete log of one partition of the global ring (DHT Wave 1 D2, D-I2b): `entries` is ONE gap-free sequence,
+    /// ordered lexicographically by `(authInc, delIdx)`.
+    record GlobalDeleteLogValue(int partition, List<DeleteLogEntry> entries) implements AetherValue {
+        public GlobalDeleteLogValue {
+            entries = List.copyOf(entries);
+        }
+
+        public static GlobalDeleteLogValue globalDeleteLogValue(int partition, List<DeleteLogEntry> entries) {
+            return new GlobalDeleteLogValue(partition, entries);
+        }
+    }
+
+    /// The encryption marker of one storage namespace (DHT Wave 1 D2, U5): a tiny write-once boolean (well under 500 B) kept
+    /// in Core KV, so it is backed up and survives a cold restart.
+    record EncryptionMarkerValue(boolean encrypted) implements AetherValue {
+        public static EncryptionMarkerValue encryptionMarkerValue(boolean encrypted) {
+            return new EncryptionMarkerValue(encrypted);
+        }
+    }
+
+    /// The pointer to an artifact's block manifest (DHT Wave 1 D2, U2): `manifestBlockId` is the raw 32-byte SHA-256 of the
+    /// manifest block and `archivedAt` the epoch millis of the archive, absent while the version is live. The archived
+    /// state lives here, in the pointer, because the pointer is committed after the manifest.
+    ///
+    /// **Value equality (R-2).** The record holds a `byte[]`, so it overrides `equals`, `hashCode` and `toString` over the
+    /// array's contents and copies the array on construction and on access, as [ArtifactContentValue] does.
+    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue {
+        public ArtifactPointerValue {
+            manifestBlockId = manifestBlockId.clone();
+        }
+
+        public static ArtifactPointerValue artifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) {
+            return new ArtifactPointerValue(manifestBlockId, archivedAt);
+        }
+
+        @Override
+        public byte[] manifestBlockId() {
+            return manifestBlockId.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ArtifactPointerValue that
+                   && Arrays.equals(manifestBlockId, that.manifestBlockId)
+                   && archivedAt.equals(that.archivedAt);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * archivedAt.hashCode() + Arrays.hashCode(manifestBlockId);
+        }
+
+        @Override
+        public String toString() {
+            return "ArtifactPointerValue[manifestBlockId=" + HexFormat.of().formatHex(manifestBlockId)
+                 + ", archivedAt=" + archivedAt
+                 + "]";
+        }
+    }
 }
