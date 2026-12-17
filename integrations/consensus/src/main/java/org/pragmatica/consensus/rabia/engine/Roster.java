@@ -26,6 +26,8 @@ import org.pragmatica.lang.Verify;
 /// The voting seats of one VoterConfiguration, in canonical order.
 ///
 /// A final class with a private constructor: the factory is the only way to build one.
+/// The factory reads the caller's collection exactly once, into an immutable snapshot; the checks and the
+/// stored seats both come from that snapshot.
 public final class Roster {
     private final List<VoterId> seats;
 
@@ -34,7 +36,9 @@ public final class Roster {
     }
 
     public static Result<Roster> roster(Collection<VoterId> seats) {
-        return Verify.ensure(seats, Roster::hasSeats, Error.EMPTY_ROSTER)
+        return Verify.ensure(List.copyOf(seats),
+                             Roster::hasSeats,
+                             Error.EMPTY_ROSTER)
                      .filter(Error.DUPLICATE_NODE_ID, Roster::onePerNode)
                      .map(Roster::canonical)
                      .map(Roster::new);
