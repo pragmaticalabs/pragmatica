@@ -23,6 +23,8 @@ public record OwnerEpoch(long term, long seq) implements Comparable<OwnerEpoch> 
 
     /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (see the type).
     public OwnerEpoch {
+        term = checkedTerm(term).fold(OwnerEpoch::refuse, value -> value);
+        seq = checkedSeq(seq).fold(OwnerEpoch::refuse, value -> value);
     }
 
     public static Result<OwnerEpoch> ownerEpoch(long term, long seq) {

@@ -25,6 +25,7 @@ public record CommandId(String value) {
 
     /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (see the type).
     public CommandId {
+        value = checked(value).fold(CommandId::refuse, text -> text);
     }
 
     public static Result<CommandId> commandId(String value) {
