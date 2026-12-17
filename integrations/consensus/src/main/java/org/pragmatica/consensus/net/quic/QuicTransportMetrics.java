@@ -50,7 +50,7 @@ public final class QuicTransportMetrics {
     /// Frames held in the peers' offline buffers right now, read from the buffers themselves at every snapshot.
     /// Not a counter kept beside them: the buffers have three exits (flush on connect, oldest evicted when full,
     /// clear on peer removal), and a counter would drift with any exit it missed (D-W1C-06).
-    private final IntSupplier backpressureQueueDepth;
+    private volatile IntSupplier backpressureQueueDepth = () -> 0;
     /// Count of lazy lane (re)opens triggered by a write that found a CONNECTED peer with a missing
     /// data lane (the QUIC reconnect stream-zombie). One increment per write that took the lazy-open
     /// PRIMARY heal path, regardless of whether the open later succeeds.
@@ -148,18 +148,18 @@ public final class QuicTransportMetrics {
         }
     }
 
-    private QuicTransportMetrics(IntSupplier backpressureQueueDepth) {
-        this.backpressureQueueDepth = backpressureQueueDepth;
-    }
+    private QuicTransportMetrics() {}
 
-    /// Metrics with no offline buffers behind them: `quic_backpressure_queue_depth` reads zero.
     public static QuicTransportMetrics quicTransportMetrics() {
-        return new QuicTransportMetrics(() -> 0);
+        return new QuicTransportMetrics();
     }
 
-    /// Metrics whose `quic_backpressure_queue_depth` gauge is `backpressureQueueDepth`, read at every snapshot.
-    public static QuicTransportMetrics quicTransportMetrics(IntSupplier backpressureQueueDepth) {
-        return new QuicTransportMetrics(backpressureQueueDepth);
+    /// Names where `quic_backpressure_queue_depth` is read from, at every snapshot. Until a network binds its offline
+    /// buffers the gauge reads zero. Bound after construction, not passed to the factory, so a test that substitutes
+    /// the metrics object through the factory still gets the real gauge.
+    @Contract
+    public void bindBackpressureQueueDepth(IntSupplier source) {
+        backpressureQueueDepth = source;
     }
 
     // --- Recording methods ---
