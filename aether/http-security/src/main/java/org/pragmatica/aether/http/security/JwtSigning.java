@@ -101,7 +101,8 @@ final class JwtSigning {
     }
 
     static Cause payloadFailed(Throwable t) {
-        return new SecurityError.InvalidCredentials("JWT claims cannot form a payload: " + t.getMessage(), "Invalid JWT claims");
+        return new SecurityError.InvalidCredentials("JWT claims cannot form a payload: " + t.getMessage(),
+                                                    "Invalid JWT claims");
     }
 
     static Cause signingFailed(Throwable t) {
