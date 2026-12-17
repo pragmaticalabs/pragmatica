@@ -547,7 +547,9 @@ public final class AppendLog implements AutoCloseable {
                ? WalError.General.WAL_CLOSED.result()
                : Result.lift(t -> new FileError.ReadFailed(file,
                                                            String.valueOf(t.getMessage())),
-                             () -> replayScan(Math.max(afterOffset, truncatedUpto), written, consumer))
+                             () -> replayScan(Math.max(afterOffset, truncatedUpto),
+                                              written,
+                                              consumer))
                        .flatMap(scanned -> scanned);
     }
 
