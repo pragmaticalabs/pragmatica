@@ -44,6 +44,11 @@ public sealed interface JpaError extends Cause {
     /// Pessimistic locking timeout or failure.
     record PessimisticLock(String details) implements JpaError, Cause.Transient {
         @Override
+        public String clientMessage() {
+            return "Database lock could not be acquired";
+        }
+
+        @Override
         public String message() {
             return "Pessimistic lock failure: " + details;
         }
@@ -69,6 +74,11 @@ public sealed interface JpaError extends Cause {
     /// Entity already exists (duplicate insert).
     record EntityExists(String details) implements JpaError {
         @Override
+        public String clientMessage() {
+            return "Entity already exists";
+        }
+
+        @Override
         public String message() {
             return "Entity already exists: " + details;
         }
@@ -77,6 +87,11 @@ public sealed interface JpaError extends Cause {
     /// Query timeout exceeded.
     record QueryTimeout(String query) implements JpaError, Cause.Transient {
         @Override
+        public String clientMessage() {
+            return "Database query timed out";
+        }
+
+        @Override
         public String message() {
             return "Query timeout: " + query;
         }
@@ -84,6 +99,11 @@ public sealed interface JpaError extends Cause {
 
     /// General database failure (catch-all for unexpected errors).
     record DatabaseFailure(Throwable cause) implements JpaError {
+        @Override
+        public String clientMessage() {
+            return "Database operation failed";
+        }
+
         public static DatabaseFailure databaseFailure(Throwable cause) {
             return new DatabaseFailure(cause);
         }

@@ -1948,12 +1948,22 @@ public final class AppendLog implements AutoCloseable {
 
         record OpenFailed(Path file, String detail) implements WalError {
             @Override
+            public String clientMessage() {
+                return "Log open failed";
+            }
+
+            @Override
             public String message() {
                 return "WAL open failed for %s: %s".formatted(file, detail);
             }
         }
 
         record AppendFailed(String detail) implements WalError {
+            @Override
+            public String clientMessage() {
+                return "Log append failed";
+            }
+
             @Override
             public String message() {
                 return "WAL append failed: " + detail;
@@ -1992,12 +2002,22 @@ public final class AppendLog implements AutoCloseable {
 
         record TruncateFailed(String detail) implements WalError {
             @Override
+            public String clientMessage() {
+                return "Log truncate failed";
+            }
+
+            @Override
             public String message() {
                 return "WAL truncate failed: " + detail;
             }
         }
 
         record CloseFailed(String detail) implements WalError {
+            @Override
+            public String clientMessage() {
+                return "Log close failed";
+            }
+
             @Override
             public String message() {
                 return "WAL close failed: " + detail;

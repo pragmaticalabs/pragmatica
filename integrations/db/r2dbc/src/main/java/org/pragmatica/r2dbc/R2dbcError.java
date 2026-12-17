@@ -33,6 +33,11 @@ import static org.pragmatica.r2dbc.R2dbcError.DatabaseFailure.databaseFailure;
 public sealed interface R2dbcError extends Cause {
     /// Connection to database failed.
     record ConnectionFailed(String message, Option<String> sqlState) implements R2dbcError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database connection failed";
+        }
+
         public ConnectionFailed(String message) {
             this(message, Option.none());
         }
@@ -45,6 +50,11 @@ public sealed interface R2dbcError extends Cause {
 
     /// SQL query execution failed.
     record QueryFailed(String message, Option<String> sqlState) implements R2dbcError {
+        @Override
+        public String clientMessage() {
+            return "Database query failed";
+        }
+
         public QueryFailed(String message) {
             this(message, Option.none());
         }
@@ -61,6 +71,11 @@ public sealed interface R2dbcError extends Cause {
 
     /// Database constraint violation (unique, foreign key, etc).
     record ConstraintViolation(String constraint, Option<String> sqlState) implements R2dbcError {
+        @Override
+        public String clientMessage() {
+            return "Database constraint violated";
+        }
+
         public ConstraintViolation(String constraint) {
             this(constraint, Option.none());
         }
@@ -73,6 +88,11 @@ public sealed interface R2dbcError extends Cause {
 
     /// Operation timeout exceeded.
     record Timeout(String operation) implements R2dbcError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database operation timed out";
+        }
+
         @Override
         public String message() {
             return "Timeout: " + operation;
@@ -98,6 +118,11 @@ public sealed interface R2dbcError extends Cause {
 
     /// General database failure (catch-all for unexpected errors).
     record DatabaseFailure(Throwable cause) implements R2dbcError {
+        @Override
+        public String clientMessage() {
+            return "Database operation failed";
+        }
+
         public static DatabaseFailure databaseFailure(Throwable cause) {
             return new DatabaseFailure(cause);
         }

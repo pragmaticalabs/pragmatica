@@ -21,9 +21,19 @@ import org.pragmatica.lang.utils.Causes;
 
 
 public sealed interface CodecError extends Cause {
-    record SerializationFailed(String message, Option<Cause> source) implements CodecError {}
+    record SerializationFailed(String message, Option<Cause> source) implements CodecError {
+        @Override
+        public String clientMessage() {
+            return "Serialization failed";
+        }
+    }
 
-    record DeserializationFailed(String message, Option<Cause> source) implements CodecError {}
+    record DeserializationFailed(String message, Option<Cause> source) implements CodecError {
+        @Override
+        public String clientMessage() {
+            return "Deserialization failed";
+        }
+    }
 
     static CodecError serializationFailed(String message, Cause source) {
         return new SerializationFailed(message, Option.option(source));

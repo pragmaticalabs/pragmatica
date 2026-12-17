@@ -30,6 +30,11 @@ import org.pragmatica.lang.utils.SqlStates;
 public sealed interface JooqError extends Cause {
     /// Connection to database failed.
     record ConnectionFailed(String message, Option<Throwable> cause) implements JooqError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database connection failed";
+        }
+
         public static ConnectionFailed connectionFailed(String message) {
             return new ConnectionFailed(message, Option.none());
         }
@@ -46,6 +51,11 @@ public sealed interface JooqError extends Cause {
 
     /// SQL query execution failed.
     record QueryFailed(String sql, String message) implements JooqError {
+        @Override
+        public String clientMessage() {
+            return "Database query failed";
+        }
+
         @Override
         public String message() {
             return "Query failed: " + message + " [SQL: " + sql + "]";
@@ -70,6 +80,11 @@ public sealed interface JooqError extends Cause {
 
     /// Database constraint violation (unique, foreign key, etc).
     record ConstraintViolation(String constraint, String message) implements JooqError {
+        @Override
+        public String clientMessage() {
+            return "Database constraint violated";
+        }
+
         public static ConstraintViolation constraintViolation(String message) {
             return new ConstraintViolation("unknown", message);
         }
@@ -83,6 +98,11 @@ public sealed interface JooqError extends Cause {
     /// Operation timeout exceeded.
     record Timeout(String operation) implements JooqError, Cause.Transient {
         @Override
+        public String clientMessage() {
+            return "Database operation timed out";
+        }
+
+        @Override
         public String message() {
             return "Timeout: " + operation;
         }
@@ -90,6 +110,11 @@ public sealed interface JooqError extends Cause {
 
     /// Transaction rollback (deadlock, serialization failure, etc).
     record TransactionRollback(String message) implements JooqError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database transaction rolled back";
+        }
+
         @Override
         public String message() {
             return "Transaction rolled back: " + message;
@@ -107,6 +132,11 @@ public sealed interface JooqError extends Cause {
 
     /// General database failure (catch-all for unexpected errors).
     record DatabaseFailure(Throwable cause) implements JooqError {
+        @Override
+        public String clientMessage() {
+            return "Database operation failed";
+        }
+
         public static DatabaseFailure databaseFailure(Throwable cause) {
             return new DatabaseFailure(cause);
         }

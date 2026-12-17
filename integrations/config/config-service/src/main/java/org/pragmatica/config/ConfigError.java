@@ -56,6 +56,11 @@ public sealed interface ConfigError extends Cause {
 
     /// Failed to parse configuration section.
     record ParseFailed(String section, String reason, Option<Throwable> cause) implements ConfigError {
+        @Override
+        public String clientMessage() {
+            return "Configuration could not be parsed";
+        }
+
         public static Result<ParseFailed> parseFailed(String section, String reason) {
             return success(new ParseFailed(section, reason, none()));
         }
@@ -117,6 +122,11 @@ public sealed interface ConfigError extends Cause {
 
     /// Failed to read configuration file.
     record ReadFailed(String path, Throwable cause) implements ConfigError {
+        @Override
+        public String clientMessage() {
+            return "Configuration could not be read";
+        }
+
         public static Result<ReadFailed> readFailed(String path, Throwable cause) {
             return success(new ReadFailed(path, cause));
         }

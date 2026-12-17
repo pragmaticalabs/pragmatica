@@ -33,6 +33,11 @@ import tools.jackson.databind.exc.MismatchedInputException;
 public sealed interface JsonError extends Cause {
     /// Serialization failed (converting object to JSON).
     record SerializationFailed(String details, Option<Throwable> cause) implements JsonError {
+        @Override
+        public String clientMessage() {
+            return "JSON serialization failed";
+        }
+
         public static SerializationFailed serializationFailed(String details) {
             return new SerializationFailed(details, Option.none());
         }
@@ -49,6 +54,11 @@ public sealed interface JsonError extends Cause {
 
     /// Deserialization failed (converting JSON to object).
     record DeserializationFailed(String details, Option<Throwable> cause) implements JsonError {
+        @Override
+        public String clientMessage() {
+            return "JSON deserialization failed";
+        }
+
         public static DeserializationFailed deserializationFailed(String details) {
             return new DeserializationFailed(details, Option.none());
         }
@@ -65,6 +75,11 @@ public sealed interface JsonError extends Cause {
 
     /// Invalid JSON syntax (parse error).
     record InvalidJson(String details, Option<String> locationInfo) implements JsonError {
+        @Override
+        public String clientMessage() {
+            return "Invalid JSON";
+        }
+
         public static InvalidJson invalidJson(String details) {
             return new InvalidJson(details, Option.none());
         }

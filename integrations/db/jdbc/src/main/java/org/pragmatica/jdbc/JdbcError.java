@@ -52,6 +52,11 @@ public sealed interface JdbcError extends Cause {
     /// SQL query execution failed.
     record QueryFailed(String sql, String message) implements JdbcError {
         @Override
+        public String clientMessage() {
+            return "Database query failed";
+        }
+
+        @Override
         public String message() {
             return "Query failed: " + message + " [SQL: " + sql + "]";
         }
@@ -72,6 +77,11 @@ public sealed interface JdbcError extends Cause {
     /// Operation timeout exceeded.
     record Timeout(String operation) implements JdbcError, Cause.Transient {
         @Override
+        public String clientMessage() {
+            return "Database operation timed out";
+        }
+
+        @Override
         public String message() {
             return "Timeout: " + operation;
         }
@@ -79,6 +89,11 @@ public sealed interface JdbcError extends Cause {
 
     /// Transaction rollback (deadlock, serialization failure, etc).
     record TransactionRollback(String message) implements JdbcError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database transaction rolled back";
+        }
+
         @Override
         public String message() {
             return "Transaction rolled back: " + message;
@@ -96,6 +111,11 @@ public sealed interface JdbcError extends Cause {
 
     /// General database failure (catch-all for unexpected errors).
     record DatabaseFailure(Throwable cause) implements JdbcError {
+        @Override
+        public String clientMessage() {
+            return "Database operation failed";
+        }
+
         public static DatabaseFailure databaseFailure(Throwable cause) {
             return new DatabaseFailure(cause);
         }

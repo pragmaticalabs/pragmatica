@@ -25,6 +25,11 @@ public sealed interface HttpServerError extends Cause {
     /// not own reads as such, not as a bare port).
     record BindFailed(int port, Throwable cause, Option<String> bindHost) implements HttpServerError {
         @Override
+        public String clientMessage() {
+            return "HTTP server could not bind its port";
+        }
+
+        @Override
         public String message() {
             return "Failed to bind to " + bindHost.map(host -> host + ":" + port)
                                                   .or("port " + port)
