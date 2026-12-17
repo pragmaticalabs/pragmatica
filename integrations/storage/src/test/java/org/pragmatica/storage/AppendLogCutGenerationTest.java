@@ -87,11 +87,11 @@ class AppendLogCutGenerationTest {
         var instance = wal.readRange(2, 4, 0L).unwrap();
         var expected = AppendLog.readRange(file(), 2, 4, 0L).unwrap();
 
-        assertThat(instance).isEqualTo(expected);
+        assertThat(instance).usingRecursiveComparison().isEqualTo(expected);
         var nextInstance = wal.readRange(2, 100, instance.endPosition()).unwrap();
         var nextExpected = AppendLog.readRange(file(), 2, 100, expected.endPosition()).unwrap();
 
-        assertThat(nextInstance).isEqualTo(nextExpected);
+        assertThat(nextInstance).usingRecursiveComparison().isEqualTo(nextExpected);
         assertThat(offsets(nextInstance)).containsExactly(6L, 7L, 8L, 9L);
         wal.close();
     }
