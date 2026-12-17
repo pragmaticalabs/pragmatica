@@ -238,9 +238,11 @@ public final class ErrorTypeDiscovery {
             ancestorCounts.put(mapping, ancestorCount(mapping, mappings, types));
         }
 
-        mappings.sort(Comparator.<ErrorTypeMapping, Integer>comparing(ancestorCounts::get)
+        mappings.sort(Comparator.<ErrorTypeMapping, Integer> comparing(ancestorCounts::get)
                                 .reversed()
-                                .thenComparing(m -> m.errorType().getQualifiedName().toString()));
+                                .thenComparing(m -> m.errorType()
+                                                     .getQualifiedName()
+                                                     .toString()));
 
         return Result.success(List.copyOf(mappings));
     }
@@ -251,7 +253,8 @@ public final class ErrorTypeDiscovery {
         var count = 0;
 
         for (var other : all) {
-            if (other != mapping && types.isAssignable(mapping.errorType().asType(), other.errorType().asType())) {
+            if (other != mapping && types.isAssignable(mapping.errorType().asType(),
+                                                       other.errorType().asType())) {
                 count++;
             }
         }
