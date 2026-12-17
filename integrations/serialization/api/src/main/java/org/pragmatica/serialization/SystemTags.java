@@ -884,8 +884,8 @@ public interface SystemTags {
         pin(table, 3010, "org.pragmatica.aether.slice.StreamStorage");
         pin(table, 3014, "org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue");
         // #3458 M-1b: the named removal cause a refused read carries. Inside the 3010..3017 reservation of wire-tag-ranges.txt (stream-mem);
-        // 3011..3013 and 3016 are assigned to later stream-mem lanes, and 3015 is held (design ledger r12 snapshot, RQ-3/10 (b);
-        // not re-read against r24), so no tag of the block is free after M-1: the next stream-mem wire addition reserves a block first.
+        // RETIRED 2026-12-17 (streams redesign, C-STR-1 Q15): 3011..3013, 3015 and 3016 were held for later stream-mem lanes that
+        // will never come; they are tombstoned and never allocated (no pin). 3010, 3014 and 3017 retire at the Wave 2 deletion.
         pin(table, 3017, "org.pragmatica.aether.slice.stream.RemovalCause");
         // #3303 A3a: the entity seed-offer and arc-waiver keys. Inside the arc-3303 reservation 3018..3037 of wire-tag-ranges.txt (know f3033886ee).
         pin(table, 3018, "org.pragmatica.aether.slice.kvstore.AetherKey.EntitySeedOfferKey");
