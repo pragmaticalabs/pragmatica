@@ -292,7 +292,7 @@ result.onFailure(error -> switch (error) {
 
 ### Micrometer Metrics
 
-Monitor Promise operations:
+Monitor Result, Option, and Promise operations:
 
 ```xml
 <dependency>
@@ -303,6 +303,14 @@ Monitor Promise operations:
 ```
 
 ```java
+// Timer around a Result-returning operation: duration plus success/failure counts
+var fetchMetrics = ResultMetrics.timer("user.fetch")
+    .registry(registry)
+    .tags("service", "user-service")
+    .build();
+
+Supplier<Result<User>> fetchUser = fetchMetrics.around(() -> userRepository.fetch(userId));
+
 // Counter around a Promise-returning function: success/failure counts only
 var apiMetrics = PromiseMetrics.counter("api.call")
     .registry(registry)
