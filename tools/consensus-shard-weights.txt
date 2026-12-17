@@ -7,7 +7,6 @@ BatchTest 1  # measured at run 41371046891
 BootTokensLedgerTest 1  # measured at run 41371046891
 BootTokensTest 1  # measured at run 41371046891
 CertificateRotationTripwireTest 13  # measured at run 41371046891
-ClusterFormationConfigTest 1  # measured at run 41371046891
 ClusterFsmRouterReconnectTest 1  # measured at run 41371046891
 ClusterStateNotificationTest 1  # measured at run 41371046891
 CommittedBatchLedgerTest 1  # measured at run 41371046891

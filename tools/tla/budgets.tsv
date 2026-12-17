@@ -17,9 +17,8 @@
 *	*	18000	-	default: the per-config budget the full and heavy profiles had (plan-matrix.py BUDGET) and the default JVM heap
 @hosted	limit	18000	12g	the largest budget a hosted runner takes: a row over either number is SKIPPED-HOST
 Fsm2Leader	code_goals	10800	6g	measured 4,443 s, 20,050,283 distinct, 6 GB
-RabiaAdopt	rjT_resync_savefail	10800	6g	measured 4,811 s, 12,988,622 distinct, 6 GB
-RabiaSlot	live	18000	6g	measured 8,043 s, 16,453,616 distinct, 6 GB
 Fsm2Leader	code_nolate_close	21600	8g	measured 10,249 s, 13,734,978 distinct, 8 GB
 Fsm2Leader	code_nolate_show	21600	8g	measured 9,706 s, 13,734,978 distinct, 8 GB
 Fsm2Leader	code_nolate_persist	36000	8g	measured 16,765 s, 13,734,978 distinct, 8 GB
 SharedPools	live	28800	20g	measured 13,348 s, 101,374,939 distinct, 20 GB (out of memory at 6 GB); the time cap assumes TLC_WORKERS=6 (run-host.sh and check.sh default to 4: ~1.5x slower, ~20000 s, margin ~1.4x)
+CommittedMembership	code_drain	3600	-	measured 1,688 s on cloudbb-tla (16,522,772 distinct states); a 1,800 s cap left 6% margin

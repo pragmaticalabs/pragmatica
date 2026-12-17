@@ -61,6 +61,11 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         return true;
     }
 
+    @Override
+    String maxFilesRefusalType() {
+        return "urn:pragmatica:problem:upload-ingest-error.limit-exceeded";
+    }
+
     private static byte[] random(int size, long seed) {
         var bytes = new byte[size];
 
