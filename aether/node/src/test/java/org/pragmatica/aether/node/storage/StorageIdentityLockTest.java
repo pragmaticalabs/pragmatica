@@ -52,7 +52,7 @@ class StorageIdentityLockTest {
     }
 
     @Test
-    void holderIsAdmittedAfterTheFirstReleases() {
+    void acquire_afterTheFirstHolderReleases_admitsAnother() {
         StorageIdentityLock.acquire(volume, "node-1").unwrap().release();
 
         assertThat(StorageIdentityLock.acquire(volume, "node-2").isSuccess()).as("release gives the volume back").isTrue();

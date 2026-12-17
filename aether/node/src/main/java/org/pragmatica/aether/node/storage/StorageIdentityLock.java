@@ -10,14 +10,15 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-import org.pragmatica.aether.node.storage.StorageIdentityError.DataWithoutIdentity;
-import org.pragmatica.aether.node.storage.StorageIdentityError.Malformed;
 import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.storage.MountClaim;
+
+import static org.pragmatica.aether.node.storage.StorageIdentityError.DataWithoutIdentity.dataWithoutIdentity;
+import static org.pragmatica.aether.node.storage.StorageIdentityError.Malformed.malformed;
 
 
 /// The one stable id of a storage volume (I-2): every stream replica, owner and in-sync set is keyed by it, so a re-minted
@@ -66,7 +67,8 @@ public final class StorageIdentityLock {
 
     /// Takes `volume` for `holder` and returns its id, minting one on an empty volume. Creates the directory when it is missing.
     public static Result<StorageIdentityLock> acquire(Path volume, String holder) {
-        return MountClaim.claim(volume.resolve(CLAIM_DIR), holder)
+        return MountClaim.claim(volume.resolve(CLAIM_DIR),
+                                holder)
                          .flatMap(claim -> identify(volume, claim));
     }
 
@@ -83,7 +85,7 @@ public final class StorageIdentityLock {
     // BER: the claim taken above is released again when the identity is refused, so a refused acquire holds nothing.
     private static Result<StorageIdentityLock> identify(Path volume, MountClaim claim) {
         return identityOf(volume).map(id -> new StorageIdentityLock(id, claim))
-                                 .onFailure(_ -> claim.release());
+                         .onFailure(_ -> claim.release());
     }
 
     private static Result<StorageId> identityOf(Path volume) {
@@ -95,13 +97,11 @@ public final class StorageIdentityLock {
     }
 
     private static Result<StorageId> read(Path file) {
-        return FileOps.readBytes(file)
-                      .flatMap(bytes -> parse(file, bytes));
+        return FileOps.readBytes(file).flatMap(bytes -> parse(file, bytes));
     }
 
     private static Result<StorageId> parse(Path file, byte[] bytes) {
-        return StorageId.storageId(new String(bytes, StandardCharsets.UTF_8))
-                        .mapError(reason -> new Malformed(file, reason));
+        return StorageId.storageId(new String(bytes, StandardCharsets.UTF_8)).mapError(reason -> malformed(file, reason));
     }
 
     private static Result<StorageId> mint(Path volume, Path file) {
@@ -111,18 +111,33 @@ public final class StorageIdentityLock {
     }
 
     private static Result<Unit> refuseData(Path volume, List<Path> entries) {
+        return firstData(entries).fold(Result::unitResult, entry -> dataWithoutIdentity(volume, entry).<Unit> result());
+    }
+
+    private static Option<String> firstData(List<Path> entries) {
         return Option.from(entries.stream()
-                                  .map(entry -> entry.getFileName().toString())
-                                  .filter(name -> !NOT_DATA.contains(name))
+                                  .map(StorageIdentityLock::nameOf)
+                                  .filter(StorageIdentityLock::isData)
                                   .sorted()
-                                  .findFirst())
-                     .fold(Result::unitResult,
-                           entry -> new DataWithoutIdentity(volume, entry).<Unit> result());
+                                  .findFirst());
+    }
+
+    private static String nameOf(Path entry) {
+        return entry.getFileName()
+                    .toString();
+    }
+
+    private static boolean isData(String name) {
+        return ! NOT_DATA.contains(name);
     }
 
     private static Result<StorageId> writeFresh(Path file) {
-        return StorageId.storageId(UUID.randomUUID().toString())
-                        .flatMap(id -> FileOps.writeBytesDurable(file, id.value().getBytes(StandardCharsets.UTF_8))
-                                              .map(_ -> id));
+        return StorageId.storageId(UUID.randomUUID().toString()).flatMap(id -> persist(file, id));
+    }
+
+    private static Result<StorageId> persist(Path file, StorageId id) {
+        return FileOps.writeBytesDurable(file,
+                                         id.value().getBytes(StandardCharsets.UTF_8))
+                      .map(_ -> id);
     }
 }
