@@ -123,7 +123,10 @@ public final class ControllerRoutes implements RouteSource {
                                                  mergeDouble(option(req.callRateScaleUpThreshold()),
                                                              current.callRateScaleUpThreshold()),
                                                  mergeLong(option(req.evaluationIntervalMs()),
-                                                           current.evaluationInterval().millis()));
+                                                           current.evaluationInterval().millis()),
+                                                 current.warmUpPeriod().millis(),
+                                                 current.sliceCooldown().millis(),
+                                                 current.scalingConfig());
     }
 
     private static double mergeDouble(Option<Double> requested, double current) {
@@ -145,7 +148,7 @@ public final class ControllerRoutes implements RouteSource {
         var config = node.controlLoop().configuration();
 
         return new ControllerStatusResponse(true,
-                                            config.evaluationInterval().millis(),
+                                            config.scalingConfig().evaluationInterval().millis(),
                                             config);
     }
 }
