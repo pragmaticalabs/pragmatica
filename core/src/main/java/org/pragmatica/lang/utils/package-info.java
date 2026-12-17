@@ -22,8 +22,7 @@
 /// | Group | Classes |
 /// |-------|---------|
 /// | Failure vocabulary | [Causes][org.pragmatica.lang.utils.Causes] — factory variants of `Cause` (`cause(msg)`, `forOneValue(template)`, `fromThrowable(t)`, ...) |
-/// | Resilience | [Retry][org.pragmatica.lang.utils.Retry] (async retry policies), [CircuitBreaker][org.pragmatica.lang.utils.CircuitBreaker], [RateLimiter][org.pragmatica.lang.utils.RateLimiter] (lock-free token bucket), [Idempotency][org.pragmatica.lang.utils.Idempotency] (at-most-once per key within TTL), [ActionableThreshold][org.pragmatica.lang.utils.ActionableThreshold] / [ResultCollector][org.pragmatica.lang.utils.ResultCollector] (threshold-triggered one-shot actions) |
-/// | Memoization | [MemoResult][org.pragmatica.lang.utils.MemoResult], [MemoPromise][org.pragmatica.lang.utils.MemoPromise] (memoized fallible/async computations; see also `Lazy` and `Memo` in the parent package) |
+/// | Resilience | [Retry][org.pragmatica.lang.utils.Retry] (async retry policies), [CircuitBreaker][org.pragmatica.lang.utils.CircuitBreaker], [RateLimiter][org.pragmatica.lang.utils.RateLimiter] (lock-free token bucket), [ActionableThreshold][org.pragmatica.lang.utils.ActionableThreshold] / [ResultCollector][org.pragmatica.lang.utils.ResultCollector] (threshold-triggered one-shot actions) |
 /// | Time & scheduling | [TimeSource][org.pragmatica.lang.utils.TimeSource] (testable clock), [SharedScheduler][org.pragmatica.lang.utils.SharedScheduler] (runtime-wide periodic/one-shot work), [JitterUtil][org.pragmatica.lang.utils.JitterUtil] (retry/scheduling jitter) |
 /// | Predicates | [FluentPredicate][org.pragmatica.lang.utils.FluentPredicate] (fluent predicate API) |
 ///
