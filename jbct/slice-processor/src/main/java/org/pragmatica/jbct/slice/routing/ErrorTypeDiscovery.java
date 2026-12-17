@@ -207,7 +207,7 @@ public final class ErrorTypeDiscovery {
                         .or(false);
     }
 
-    private Result<List<ErrorTypeMapping>> mapErrorTypes(List<TypeElement> errorTypes, ErrorPatternConfig config) {
+    Result<List<ErrorTypeMapping>> mapErrorTypes(List<TypeElement> errorTypes, ErrorPatternConfig config) {
         var mappings = new ArrayList<ErrorTypeMapping>();
         var conflicts = new ArrayList<ErrorConflict>();
 
