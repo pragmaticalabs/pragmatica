@@ -89,6 +89,9 @@ import static org.pragmatica.lang.Promise.resolved;
 /// interface used by the HTTP/1.1 server.
 final class Http3Server {
     private static final Logger log = LoggerFactory.getLogger(Http3Server.class);
+    /// The QUIC idle timeout the server negotiates. The connection's keepalive interval while a response is owed derives
+    /// from it ([OwedResponses], #4072).
+    private static final TimeSpan QUIC_IDLE_TIMEOUT = TimeSpan.timeSpan(5).seconds();
 
     private final int port;
     private final Option<EventLoopGroup> workerGroup;
@@ -190,7 +193,8 @@ final class Http3Server {
         var codec = Http3.newQuicServerCodecBuilder()
                          .sslEngineProvider(quic -> liveTls.current()
                                                            .newEngine(quic.alloc()))
-                         .maxIdleTimeout(5000, TimeUnit.MILLISECONDS)
+                         .maxIdleTimeout(QUIC_IDLE_TIMEOUT.millis(),
+                                         TimeUnit.MILLISECONDS)
                          .initialMaxData(10_000_000)
                          .initialMaxStreamDataBidirectionalLocal(1_000_000)
                          .initialMaxStreamDataBidirectionalRemote(1_000_000)
@@ -279,7 +283,9 @@ final class Http3Server {
             ch.pipeline()
               .addLast(new Http3ServerConnectionHandler(new Http3StreamInitializer(handler,
                                                                                    config,
-                                                                                   streamWriteInterceptor)));
+                                                                                   streamWriteInterceptor,
+                                                                                   OwedResponses.owedResponses(ch,
+                                                                                                               QUIC_IDLE_TIMEOUT))));
         }
     }
 
@@ -291,13 +297,22 @@ final class Http3Server {
         private final BiConsumer<HttpRequest, ResponseWriter> handler;
         private final HttpServerConfig config;
         private final Option<Supplier<ChannelHandler>> streamWriteInterceptor;
+        private final OwedResponses owedResponses;
 
         Http3StreamInitializer(BiConsumer<HttpRequest, ResponseWriter> handler,
                                HttpServerConfig config,
                                Option<Supplier<ChannelHandler>> streamWriteInterceptor) {
+            this(handler, config, streamWriteInterceptor, OwedResponses.NONE);
+        }
+
+        Http3StreamInitializer(BiConsumer<HttpRequest, ResponseWriter> handler,
+                               HttpServerConfig config,
+                               Option<Supplier<ChannelHandler>> streamWriteInterceptor,
+                               OwedResponses owedResponses) {
             this.handler = handler;
             this.config = config;
             this.streamWriteInterceptor = streamWriteInterceptor;
+            this.owedResponses = owedResponses;
         }
 
         /// #2386: the frame-boundary guard goes first, ahead of Netty's frame codec, so it sees the stream's bytes.
@@ -310,7 +325,7 @@ final class Http3Server {
             ch.pipeline().addFirst(new Http3FrameBoundaryGuard());
             streamWriteInterceptor.onPresent(interceptor -> ch.pipeline()
                                                               .addLast(interceptor.get()));
-            ch.pipeline().addLast(Http3RequestHandler.http3RequestHandler(config, handler));
+            ch.pipeline().addLast(Http3RequestHandler.http3RequestHandler(config, handler, owedResponses));
         }
     }
 
@@ -355,6 +370,9 @@ final class Http3Server {
         private final RequestClassifier classifier;
         private final TimeSpan readTimeout;
         private final BodyRateLimit bodyRateLimit;
+        private final OwedResponses owedResponses;
+        /// The response this stream owes, from its HEADERS frame until it is answered, reset, cancelled or removed (#4072).
+        private OwedResponses.Owed owed = OwedResponses.Owed.NONE;
         private Http3HeadersFrame headersFrame;
         /// The request's method, parsed from `headersFrame` before the request is classified; no request is built without it.
         private HttpMethod method;
@@ -376,20 +394,37 @@ final class Http3Server {
                             RequestClassifier classifier,
                             TimeSpan readTimeout,
                             BodyRateLimit bodyRateLimit) {
+            this(handler, classifier, readTimeout, bodyRateLimit, OwedResponses.NONE);
+        }
+
+        Http3RequestHandler(BiConsumer<HttpRequest, ResponseWriter> handler,
+                            RequestClassifier classifier,
+                            TimeSpan readTimeout,
+                            BodyRateLimit bodyRateLimit,
+                            OwedResponses owedResponses) {
             this.handler = handler;
             this.classifier = classifier;
             this.readTimeout = readTimeout;
             this.bodyRateLimit = bodyRateLimit;
+            this.owedResponses = owedResponses;
         }
 
         /// The handler every request stream gets: the server's configured classifier, read timeout and minimum body
         /// rate. Package-private so a test can pin that the configured values, not defaults, reach the stream.
         static Http3RequestHandler http3RequestHandler(HttpServerConfig config,
                                                        BiConsumer<HttpRequest, ResponseWriter> handler) {
+            return http3RequestHandler(config, handler, OwedResponses.NONE);
+        }
+
+        /// The same, for a connection that keeps itself alive while a stream's response is owed (#4072).
+        static Http3RequestHandler http3RequestHandler(HttpServerConfig config,
+                                                       BiConsumer<HttpRequest, ResponseWriter> handler,
+                                                       OwedResponses owedResponses) {
             return new Http3RequestHandler(handler,
                                            config.effectiveClassifier(),
                                            config.readTimeout(),
-                                           config.bodyRateLimit());
+                                           config.bodyRateLimit(),
+                                           owedResponses);
         }
 
         /// #2310: the first HEADERS frame is the header section; one after it is the trailer section (RFC 9114
@@ -404,6 +439,7 @@ final class Http3Server {
         protected void channelRead(ChannelHandlerContext ctx, Http3HeadersFrame frame) {
             if (headersFrame == null) {
                 headersFrame = frame;
+                owed = owedResponses.owe();
                 methodOf(frame.headers()).onSuccess(parsed -> classify(ctx, parsed))
                         .onFailure(cause -> rejectMethod(ctx, cause));
             } else {
@@ -536,7 +572,7 @@ final class Http3Server {
                                     RequestTarget.lenientTarget(targetOf(headersFrame.headers())),
                                     new byte[0],
                                     trailers),
-                          new Http3ResponseWriter(ctx, requestId));
+                          new Http3ResponseWriter(ctx, requestId, owed));
         }
 
         private long declaredLength() {
@@ -607,11 +643,12 @@ final class Http3Server {
             stopTimers();
             releaseBody();
             endStream(BodySink.Ended.DISCONNECTED);
+            owed.release();
         }
 
         private void dispatch(ChannelHandlerContext ctx) {
             var requestId = IdGenerator.generate("req");
-            var responseWriter = new Http3ResponseWriter(ctx, requestId);
+            var responseWriter = new Http3ResponseWriter(ctx, requestId, owed);
             var target = RequestTarget.requestTarget(targetOf(headersFrame.headers()));
 
             if (target.isFailure()) {
@@ -693,7 +730,7 @@ final class Http3Server {
             rejected = true;
             stopTimers();
             releaseBody();
-            respond.accept(new Http3ResponseWriter(ctx, IdGenerator.generate("req")));
+            respond.accept(new Http3ResponseWriter(ctx, IdGenerator.generate("req"), owed));
             if (ctx.channel() instanceof QuicStreamChannel stream) {
                 stream.shutdownInput(Http3ErrorCode.H3_NO_ERROR.code());
             }
@@ -807,10 +844,13 @@ final class Http3Server {
         private final AtomicBoolean written = new AtomicBoolean(false);
         private final AtomicBoolean reset = new AtomicBoolean(false);
         private final Promise<Unit> flushed = Promise.promise();
+        /// The response the request owes (#4072): released when this writer commits or resets, which is when it is answered.
+        private final OwedResponses.Owed owed;
 
-        Http3ResponseWriter(ChannelHandlerContext ctx, String requestId) {
+        Http3ResponseWriter(ChannelHandlerContext ctx, String requestId, OwedResponses.Owed owed) {
             this.ctx = ctx;
             this.requestId = requestId;
+            this.owed = owed;
         }
 
         /// #2310: HTTP/3 field names are lowercase (RFC 9114 §4.2), and Netty refuses a HEADERS frame with an
@@ -896,6 +936,7 @@ final class Http3Server {
                        : QuicStreamFinisher.writeAndFinish(ctx, new DefaultHttp3HeadersFrame(headers));
 
             last.addListener(this::finishOrReset);
+            owed.release();
 
             return flushed;
         }
@@ -928,6 +969,7 @@ final class Http3Server {
                          requestId,
                          cause.toString());
                 ((QuicStreamChannel) ctx.channel()).shutdownOutput(Http3ErrorCode.H3_INTERNAL_ERROR.code());
+                owed.release();
                 flushed.fail(Causes.fromThrowable(cause));
             }
         }
