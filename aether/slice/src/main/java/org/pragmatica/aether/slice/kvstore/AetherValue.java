@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -5490,13 +5491,62 @@ public sealed interface AetherValue {
 
     /// The delete log of one partition of the global ring (DHT Wave 1 D2, D-I2b): `entries` is ONE gap-free sequence,
     /// ordered lexicographically by `(authInc, delIdx)`.
+    ///
+    /// D-I2b, enforced by the compact constructor so that no writer and no decoding replica can hold a log that breaks it
+    /// (the generated decoder builds the record through its canonical constructor): within an incarnation each `delIdx` is
+    /// the previous plus 1; an [DeleteLogEntry.IncarnationClose] that follows an entry of `prevInc` carries that entry's
+    /// `delIdx` as `lastRetainedIdx`, has `nextInc > prevInc`, and the next delete after it is `(nextInc, 1)`. A close that
+    /// follows another close names the earlier one's `nextInc` and index 0: an incarnation that logged nothing and was bumped
+    /// again. The FIRST entry is not constrained to index 1, because a compacted log starts mid-sequence. The constructor
+    /// throws on a violation, as [DrainLedger]'s does (a construction invariant of a value type).
     record GlobalDeleteLogValue(int partition, List<DeleteLogEntry> entries) implements AetherValue {
         public GlobalDeleteLogValue {
             entries = List.copyOf(entries);
+            requireGapFree(entries);
         }
 
         public static GlobalDeleteLogValue globalDeleteLogValue(int partition, List<DeleteLogEntry> entries) {
             return new GlobalDeleteLogValue(partition, entries);
+        }
+
+        @SuppressWarnings("JBCT-EX-01")
+        private static void requireGapFree(List<DeleteLogEntry> entries) {
+            var broken = IntStream.range(0, entries.size()).filter(index -> !continuesAt(entries, index)).findFirst();
+
+            if (broken.isPresent()) {
+                throw new IllegalArgumentException("a delete log is one gap-free sequence (D-I2b); entry " + broken.getAsInt()
+                                                  + " breaks it");
+            }
+        }
+
+        private static boolean continuesAt(List<DeleteLogEntry> entries, int index) {
+            return raisesIncarnation(entries.get(index)) && (index == 0 || follows(entries.get(index - 1),
+                                                                                   entries.get(index)));
+        }
+
+        private static boolean raisesIncarnation(DeleteLogEntry entry) {
+            return ! (entry instanceof DeleteLogEntry.IncarnationClose close) || close.nextInc() > close.prevInc();
+        }
+
+        private static boolean follows(DeleteLogEntry previous, DeleteLogEntry next) {
+            return switch (previous) {
+                case DeleteLogEntry.DeleteEvent before -> followsEvent(before, next);
+                case DeleteLogEntry.IncarnationClose before -> followsClose(before, next);
+            };
+        }
+
+        private static boolean followsEvent(DeleteLogEntry.DeleteEvent before, DeleteLogEntry next) {
+            return switch (next) {
+                case DeleteLogEntry.DeleteEvent event -> event.authInc() == before.authInc() && event.delIdx() == before.delIdx() + 1;
+                case DeleteLogEntry.IncarnationClose close -> close.prevInc() == before.authInc() && close.lastRetainedIdx() == before.delIdx();
+            };
+        }
+
+        private static boolean followsClose(DeleteLogEntry.IncarnationClose before, DeleteLogEntry next) {
+            return switch (next) {
+                case DeleteLogEntry.DeleteEvent event -> event.authInc() == before.nextInc() && event.delIdx() == 1;
+                case DeleteLogEntry.IncarnationClose close -> close.prevInc() == before.nextInc() && close.lastRetainedIdx() == 0;
+            };
         }
     }
 
