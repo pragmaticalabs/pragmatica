@@ -138,6 +138,9 @@ def record(line):
 def tlc(work, jar, bound, constants, final):
     """True when TLC finds the invariant violated, i.e. the first `bound` events were matched (and, for `final`, the
     run ended quiescent)."""
+    if os.environ.get('GITHUB_ACTIONS') != 'true' and not os.path.exists('/etc/pragmatica-tla-host'):
+        sys.exit('trace: REFUSED to launch TLC on host %s: neither GITHUB_ACTIONS=true nor /etc/pragmatica-tla-host; '
+                 'TLC runs only on the TLA host (Architect\'s tlc-q) or in CI' % os.uname().nodename)
     invariant = 'UnmatchedFinal' if final else 'Unmatched'
     with open(os.path.join(work, 'SharedPoolsTrace.cfg'), 'w') as f:
         f.write(constants + ''.join(f'CONSTANT {c}\n' for c in TRACE_CONSTANTS)
