@@ -83,6 +83,7 @@ class StuckSyncingVoterHealTest {
                                                        voters::size,
                                                        ready::get,
                                                        Map::of,
+                                                       Set::of,
                                                        FailedVoterEvidence.failedVoterEvidence(() -> Map.copyOf(reported),
                                                                                                members::get,
                                                                                                () -> Set.copyOf(installed.get()

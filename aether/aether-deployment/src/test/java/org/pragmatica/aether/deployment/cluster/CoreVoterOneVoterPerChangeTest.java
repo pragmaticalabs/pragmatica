@@ -78,12 +78,12 @@ class CoreVoterOneVoterPerChangeTest {
         boolean enforceOneVoter = false;
 
         World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, Map<NodeId, NodeId> swaps) {
-            this(self, roster, desired, ready, failed, () -> swaps);
+            this(self, roster, desired, ready, failed, () -> swaps, Set::of);
         }
 
         /// The pairings as production reads them: through the replacement index the planner's records are mirrored into.
         World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, NodeReplacementIndex index) {
-            this(self, roster, desired, ready, failed, index::voterSwaps);
+            this(self, roster, desired, ready, failed, index::voterSwaps, index::replacedOriginals);
         }
 
         private World(NodeId self,
@@ -91,7 +91,8 @@ class CoreVoterOneVoterPerChangeTest {
                       int desired,
                       Set<NodeId> ready,
                       Set<NodeId> failed,
-                      Supplier<Map<NodeId, NodeId>> swaps) {
+                      Supplier<Map<NodeId, NodeId>> swaps,
+                      Supplier<Set<NodeId>> replacedOriginals) {
             installed = new AtomicReference<>(new VoterConfiguration(0, new ClusterConfig(roster)));
             settled = new AtomicReference<>(Option.some(installed.get()));
             reconciler = CoreVoterReconciler.coreVoterReconciler(self,
@@ -101,6 +102,7 @@ class CoreVoterOneVoterPerChangeTest {
                                                                  () -> desired,
                                                                  () -> ready,
                                                                  swaps,
+                                                                 replacedOriginals,
                                                                  () -> failed,
                                                                  this::engine);
         }
