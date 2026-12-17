@@ -123,9 +123,10 @@ public interface CoreVoterReconciler {
     }
 
     /// The roster to request next, ONE voter away from `current`, or empty when there is nothing to do. In order:
-    /// - the remove step of a swap: a pairing whose original and replacement both hold a seat at an N+1 roster removes the
-    ///   original, the voter the add stood in for (the leader's own seat included, #1543 E). A replacement with evidence of
-    ///   failure does not complete its swap: the N+1 roster is then healed like any other, which removes the replacement;
+    /// - the remove step of a swap: a pairing whose original and replacement both hold a seat removes the original, the
+    ///   voter the add stood in for (the leader's own seat included, #1543 E), whatever the desired size (C-RV-3): a desired
+    ///   growth fills only after that removal. A replacement with evidence of failure does not complete its swap: the N+1
+    ///   roster is then healed like any other, which removes the replacement;
     /// - otherwise one step toward the selection: the best-ranked voter it adds, else the worst-ranked voter it drops.
     static List<NodeId> nextVoters(NodeId self,
                                    VoterConfiguration current,
@@ -134,7 +135,7 @@ public interface CoreVoterReconciler {
                                    Set<NodeId> down,
                                    int desired,
                                    Map<NodeId, NodeId> swaps) {
-        return standInLeaver(current, down, desired, swaps).map(leaver -> without(current, leaver))
+        return standInLeaver(current, down, swaps).map(leaver -> without(current, leaver))
                             .or(() -> oneStepToward(current,
                                                     selectVoters(self, current, ready, assumed, desired, swaps),
                                                     ranking(self, current, ready, assumed),
@@ -151,13 +152,7 @@ public interface CoreVoterReconciler {
 
     private static Option<NodeId> standInLeaver(VoterConfiguration current,
                                                 Set<NodeId> down,
-                                                int desired,
                                                 Map<NodeId, NodeId> swaps) {
-        if (current.members()
-                   .size() <= desired) {
-            return Option.none();
-        }
-
         return Option.from(swaps.entrySet()
                                 .stream()
                                 .filter(swap -> current.contains(swap.getKey()) && current.contains(swap.getValue())
