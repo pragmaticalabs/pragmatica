@@ -411,14 +411,9 @@ class StreamCrashDurabilityTest {
         return directoryName.equals(engineKey) || directoryName.startsWith(engineKey + "@");
     }
 
+    /// The node is live while this runs: an entry vanishing mid-walk is skipped (#4073), see [LiveDirectoryInspection].
     private static List<Path> walFiles(Path base) throws IOException {
-        try (var paths = Files.walk(base)) {
-            return paths.filter(Files::isRegularFile)
-                        .filter(p -> p.getFileName()
-                                      .toString()
-                                      .endsWith(".wal"))
-                        .toList();
-        }
+        return LiveDirectoryInspection.regularFiles(base, path -> path.getFileName().toString().endsWith(".wal"));
     }
 
     // --- assertions ---------------------------------------------------------
