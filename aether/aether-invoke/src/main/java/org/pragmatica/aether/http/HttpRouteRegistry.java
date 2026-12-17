@@ -318,7 +318,6 @@ public interface HttpRouteRegistry {
                 var key = valuePut.cause().key();
                 var value = valuePut.cause().value();
                 var nodeId = key.nodeId();
-
                 // #1678 (CodeRabbit C2): one publication can carry the same sibling shape more than once -- header-mode
                 // versions of one route. They are merged to the STRONGEST before registering, as the hosting node takes
                 // the strictest of them; entry by entry, the one listed last would silently win.

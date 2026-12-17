@@ -257,9 +257,7 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     private final Map<Artifact, List<HttpRouteDefinition>> pendingRoutes = new HashMap<>();
     private boolean held = false;
 
-    HttpRoutePublisherImpl(NodeId selfNodeId,
-                           ClusterNode<KVCommand<AetherKey>> cluster,
-                           RouteMountMode mountMode) {
+    HttpRoutePublisherImpl(NodeId selfNodeId, ClusterNode<KVCommand<AetherKey>> cluster, RouteMountMode mountMode) {
         this.selfNodeId = selfNodeId;
         this.cluster = cluster;
         this.mountMode = mountMode;
