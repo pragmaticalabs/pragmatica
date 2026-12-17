@@ -54,6 +54,12 @@
             <artifactId>test-logging</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- #2022: PollUntil, the shared bounded wait (the flake-pattern scan refuses fixed sleeps) -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>testing</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- #2386: the client against the real server, for the Host it puts on the wire -->
         <dependency>
             <groupId>org.pragmatica-lite</groupId>

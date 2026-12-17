@@ -13,6 +13,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.invoke.InvocationHandler;
@@ -52,7 +54,7 @@ class DrainAssemblyPushSettledWiringTest {
         var rebalancer = Mockito.mock(DHTRebalancer.class);
         var infrastructure = DrainAssembly.drainInfrastructure(inputs(holder, rebalancer, push, exits));
 
-        infrastructure.drainProcedure().initiate(DrainReason.OPERATOR_COMMAND);
+        infrastructure.drainProcedure().initiate(DrainReason.COMMANDED);
         Mockito.verify(rebalancer, Mockito.timeout(5000)).pushOnDeparture(any(), any(), any(), any());
         await().during(Duration.ofMillis(300)).atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(holder.current()).isNotEqualTo(NodeReportedState.SETTLED));
         assertThat(exits.get()).isZero();
@@ -61,6 +63,24 @@ class DrainAssemblyPushSettledWiringTest {
 
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(holder.current()).isEqualTo(NodeReportedState.SETTLED));
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+    }
+
+    /// M-A: through the production wiring, a local halt reaches the exit and the `SETTLED` report without the DHT push ever starting:
+    /// the rebalancer's `pushOnDeparture` is never called for QUORUM_LOSS, CORE_ABSENCE or DIRECTIVE_RETIRED. The COMMANDED test above is
+    /// the positive control (the same wiring does push).
+    @ParameterizedTest
+    @EnumSource(value = DrainReason.class, names = {"QUORUM_LOSS", "CORE_ABSENCE", "DIRECTIVE_RETIRED"})
+    void localHalt_exitsAndSettles_withoutStartingTheDhtPush(DrainReason reason) {
+        var holder = NodeReportedStateHolder.nodeReportedStateHolder(() -> true);
+        var exits = new AtomicInteger();
+        var rebalancer = Mockito.mock(DHTRebalancer.class);
+        var infrastructure = DrainAssembly.drainInfrastructure(inputs(holder, rebalancer, Promise.promise(), exits));
+
+        infrastructure.drainProcedure().initiate(reason);
+
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(holder.current()).isEqualTo(NodeReportedState.SETTLED));
+        Mockito.verify(rebalancer, Mockito.never()).pushOnDeparture(any(), any(), any(), any());
     }
 
     @SuppressWarnings("unchecked")

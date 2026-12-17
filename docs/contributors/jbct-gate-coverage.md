@@ -239,6 +239,7 @@ Statuses in the table:
 | aether/tests/blueprints/test-topic-tier-sub | test-topic-tier-sub | standalone | yes | - | GATED |  |
 | examples/url-shortener | url-shortener | standalone | yes | no | GATED |  |
 | examples/url-shortener-v2 | url-shortener | standalone | yes | no | GATED |  |
+| aether/aether-stream-benchmark | aether-stream-benchmark | benchmark | - | - | PROFILE-ONLY | JMH benchmark (5 main files), only the `benchmark` profile adds it, which CI never activates; the aether tree sets `jbct.skip=false`, so the profile run would gate it, and pre-push-check formats and lints it on a build host (5 files, clean at ebaa..51eb8f0959). Outside the default reactor by design: it is built on demand, not by CI. |
 | integrations/serialization/benchmark | serialization-benchmark | benchmark | - | - | PROFILE-ONLY | JMH benchmark (4 main files), only the `benchmark` profile adds it, which CI never activates; the integrations tree sets `jbct.skip=false`, so the profile run would gate it. Outside the default reactor by design: it is built on demand, not by CI. |
 | aether/cloud-tests | cloud-tests | with-cloud-tests | - | - | PROFILE-ONLY | Test-only (7 test files, no main) and only the `with-cloud-tests` profile adds it, which CI never activates: its tests provision Hetzner cloud servers. Even with the profile the gate would examine nothing without `includeTests`. |
 

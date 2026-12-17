@@ -260,8 +260,8 @@ public record Main(String[] args) {
     /// run silently. Logged at WARN so it surfaces in any standard log capture.
     private static final String INSECURE_DEV_MODE_BANNER = "============================================================================\n"
                                                          + "  AETHER_INSECURE_DEV_MODE=true — INSECURE TEST MODE IS ACTIVE.\n"
-                                                         + "  Test-injection backdoors are ENABLED: DHT inject, scheduled-task inject,\n"
-                                                         + "  metrics backfill, and short-validity certificate issuance.\n"
+                                                         + "  Test-injection backdoors are ENABLED: scheduled-task inject, metrics\n"
+                                                         + "  backfill, and short-validity certificate issuance.\n"
                                                          + "  DO NOT run this mode in production. It is for development and testing only,\n"
                                                          + "  and is refused outright when operator TLS certificates are configured.\n"
                                                          + "============================================================================";

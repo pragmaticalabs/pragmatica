@@ -880,9 +880,6 @@ Manage the cluster controller:
 # Show current configuration
 aether controller config
 
-# Update thresholds
-aether controller config --cpu-up 0.8 --cpu-down 0.3
-
 # Show controller status
 aether controller status
 
@@ -1585,161 +1582,6 @@ aether schema baseline orders_db -v 3
 
 ---
 
-## Stream Management
-
-> **`status`/`publish`/`read`/`delete` take an address, not just a name.** These now dispatch to
-> catalog-form `(namespace, stream, version)` routes (management-api-versioning-spec.md §3.2, #742).
-> A stream address must be the full `namespace:stream:version`. A bare name is REFUSED (#1044): it
-> names no namespace, and silently assuming `system:` returned an empty result for every application
-> stream once engine keys were qualified (#1040) — a well-formed empty answer indistinguishable from a
-> stream with no events. The error names the form to retype, including the `system:<name>:1.0.0`
-> spelling for a system stream. `aether streams list` shows the catalog address of every stream;
-> a `namespace:stream:version` triple addresses any stream. `list`, `consumers`, and `create` are
-> unaffected and remain on their existing flat addressing.
-
-### `aether streams list`
-
-List all event streams with metadata.
-
-```bash
-aether streams list
-```
-
-### `aether streams status <name-or-address>`
-
-Show detailed stream info including per-partition details. Takes the full
-`namespace:stream:version` address; a bare name is refused (spell a system stream
-`system:<name>:1.0.0`). Wraps `GET /api/v1/streams/{namespace}/{stream}/{version}/info`.
-
-```bash
-aether streams status system:my-events:1.0.0
-aether streams status orders:order-events:1.0.0
-```
-
-### `aether streams consumers`
-
-Show the declarative `[streams.X]` consumers this node knows about — slice methods the runtime invokes
-for every event on the partitions assigned to them.
-
-```bash
-aether streams consumers
-```
-
-Per-node: the declarations are cluster-wide, but `attachedSubscriptions` and `assignedPartitions`
-describe the node you asked. `partitionAssignments` names which node consumes each partition and which
-owns it — reads are forwarded to the owner whenever those differ — and is computed identically on every
-node, so one call answers "who consumes partition 3". `unassignedPartitions` is the gap worth alerting
-on: partitions no node can consume because the declaring slice is `ACTIVE` nowhere.
-
-`attachSkippedNoLocalSliceCount` (#1389) is the second gap: partitions committed to THIS node while the
-declaring slice is not loaded here, so nothing here consumes them. It counts state entries, not
-partitions, and the matching `diagnostic` names the group, stream, partitions, node and slice. Rising
-while `attachedSubscriptions` stays flat means the group is assigned and consumed nowhere — redeploy or
-unload the slice on this node so the leader stops naming it.
-
-A `diagnostic` naming more than one artifact for a single entry means two different artifacts declared
-the same stream and consumer group (#545) — neither is consuming until the group is renamed or one of
-the declarations is removed. This is unrelated to `aether blueprints status`: that command reports
-slice deployment health, not stream registrations, and shows nothing for a #545 collision — a slice can
-be fully deployed while its declarative consumer sits idle on one.
-
-See [Management API — Declarative Stream Consumers](management-api.md#declarative-stream-consumers).
-
-### `aether streams publish <name-or-address> <message> [--partition N]`
-
-Publish a text message to a stream. The message is base64-encoded automatically. Takes the full
-`namespace:stream:version` address; a bare name is refused (spell a system stream
-`system:<name>:1.0.0`). Wraps `POST /api/v1/streams/{namespace}/{stream}/{version}/publish`.
-
-`--partition N` targets a specific partition; omitted, it defaults to **partition 0** (unchanged
-behavior). This command does no key-based routing — Management-API publish writes untyped bytes
-with no event to extract an `@PartitionKey` from (unlike an app publish, #507), so `--partition`
-is a direct, deliberate target choice, not a routing key. Naming a partition outside the stream's
-declared range fails with `400 Bad Request` naming the valid range.
-
-```bash
-aether streams publish system:my-events:1.0.0 "Hello, world!"
-aether streams publish orders:order-events:1.0.0 "Hello, world!"
-aether streams publish orders:order-events:1.0.0 "Hello, world!" --partition 2
-```
-
-### `aether streams read <name-or-address> <partition>`
-
-Read events from a specific partition of a stream. Takes the full `namespace:stream:version`
-address; a bare name is refused (spell a system stream `system:<name>:1.0.0`). Optional `--since <offset>` selects the
-starting offset (maps to `?from=`), and `--limit <N>` caps the number of events returned (maps to
-`?max=`). Wraps `GET /api/v1/streams/{namespace}/{stream}/{version}/read/{partition}`.
-
-```bash
-aether streams read system:my-events:1.0.0 0
-aether streams read orders:order-events:1.0.0 0
-aether streams read orders:order-events:1.0.0 0 --since 100 --limit 50
-```
-
-### `aether streams create <name> [--partitions N]`
-
-Removed (#1224): the command refuses unconditionally, because the body-carried create never registered a
-catalog entry. Use [`aether stream create`](#aether-stream-create-namespacestreamversion---partitions-n).
-
-### `aether streams delete <name-or-address> [--force]`
-
-Delete an event stream. Prompts for confirmation unless `--force` (`-f`) is supplied. Takes the
-full `namespace:stream:version` address; a bare name is refused (spell a system stream
-`system:<name>:1.0.0`). Wraps `DELETE /api/v1/streams/{namespace}/{stream}/{version}`.
-
-```bash
-aether streams delete system:my-events:1.0.0
-aether streams delete orders:order-events:1.0.0 --force
-```
-
-### `aether streams consumer-group join <group> <stream> --consumer-id <id> [--partitions N]`
-
-Register a consumer in a consumer group on the given stream. `--consumer-id` is the unique
-identifier of the consumer within the group. `--partitions N` (default `1`) is the partition
-count the coordinator spreads its assignment records over. This records membership only: no stream read
-consults those records, so joining does not change which events a consumer receives (#2201).
-
-```bash
-aether streams consumer-group join orders-workers orders --consumer-id worker-1 --partitions 4
-```
-
-### `aether streams consumer-group leave <group> <stream> --consumer-id <id>`
-
-Remove a consumer from a consumer group on the given stream.
-
-```bash
-aether streams consumer-group leave orders-workers orders --consumer-id worker-1
-```
-
-### `aether streams consumer-group status <group> [<stream>]`
-
-Show the per-stream members of the given group (consumer id and node, no partitions). The optional `<stream>`
-positional is informational — the server-side `/api/v1/streams/groups/{id}` returns the full
-multi-stream group status.
-
-```bash
-aether streams consumer-group status orders-workers
-aether streams consumer-group status orders-workers orders
-```
-
-### Examples
-
-```bash
-# List all streams
-aether streams list
-
-# Check stream details
-aether streams status system:user-events:1.0.0
-
-# Publish a message
-aether streams publish system:user-events:1.0.0 "order_created:12345"
-
-# Read events from partition 0, starting at offset 100, max 50 events
-aether streams read system:user-events:1.0.0 0 --since 100 --limit 50
-```
-
----
-
 ## Durable Topics (`aether topics`)
 
 Operator surface for durable pub/sub consumer groups and the projections behind them (#1333). Both
@@ -1786,8 +1628,18 @@ See [Management API — Rebuild Projection](management-api.md#rebuild-projection
 
 The `aether stream` command group (singular) operates on **namespaced** streams addressed by a
 fully-qualified `namespace:stream:version` triple (version is `MAJOR.MINOR.PATCH`). It wraps the
-namespaced `/api/v1/streams/*` route surface. This is distinct from the legacy `aether streams`
-(plural) commands above, which use flat single-name addressing.
+namespaced `/api/v1/streams/*` route surface. It is the only stream command tree: the legacy plural
+(`streams`) tree was removed (streams Wave 0). Its `publish` and `read` live here; its `status` is
+`show`, its `create` is the catalog-addressed `create`, and its `consumers` and `consumer-group`
+commands have no replacement.
+
+> **`publish`/`read` take an address, not just a name.** They dispatch to catalog-form
+> `(namespace, stream, version)` routes (management-api-versioning-spec.md §3.2, #742). A stream address
+> must be the full `namespace:stream:version`. A bare name is REFUSED (#1044): it names no namespace,
+> and silently assuming `system:` returned an empty result for every application stream once engine
+> keys were qualified (#1040) — a well-formed empty answer indistinguishable from a stream with no
+> events. The error names the form to retype, including the `system:<name>:1.0.0` spelling for a
+> system stream. `aether stream list` shows the catalog address of every stream.
 
 Exit codes: `0` success, `1` error, `2` validation, `3` user-cancelled, `4` not-found,
 `5` conflict, `6` gone.
@@ -1901,6 +1753,37 @@ provisioning`, and exits non-zero. See the management API's *Reserved stream-nam
 ```bash
 aether stream create orders:order-events:1.0.0
 aether stream create orders:order-events:1.0.0 --partitions 8
+```
+
+### `aether stream publish <namespace:stream:version> <message> [--partition N]`
+
+Publish a text message to a stream. The message is base64-encoded automatically. Takes the full
+`namespace:stream:version` address; a bare name is refused (spell a system stream
+`system:<name>:1.0.0`). Wraps `POST /api/v1/streams/{namespace}/{stream}/{version}/publish`.
+
+`--partition N` targets a specific partition; omitted, it defaults to **partition 0** (unchanged
+behavior). This command does no key-based routing — Management-API publish writes untyped bytes
+with no event to extract an `@PartitionKey` from (unlike an app publish, #507), so `--partition`
+is a direct, deliberate target choice, not a routing key. Naming a partition outside the stream's
+declared range fails with `400 Bad Request` naming the valid range.
+
+```bash
+aether stream publish system:my-events:1.0.0 "Hello, world!"
+aether stream publish orders:order-events:1.0.0 "Hello, world!"
+aether stream publish orders:order-events:1.0.0 "Hello, world!" --partition 2
+```
+
+### `aether stream read <namespace:stream:version> <partition> [--since <offset>] [--limit <N>]`
+
+Read events from a specific partition of a stream. Takes the full `namespace:stream:version`
+address; a bare name is refused (spell a system stream `system:<name>:1.0.0`). Optional `--since <offset>` selects the
+starting offset (maps to `?from=`), and `--limit <N>` caps the number of events returned (maps to
+`?max=`). Wraps `GET /api/v1/streams/{namespace}/{stream}/{version}/read/{partition}`.
+
+```bash
+aether stream read system:my-events:1.0.0 0
+aether stream read orders:order-events:1.0.0 0
+aether stream read orders:order-events:1.0.0 0 --since 100 --limit 50
 ```
 
 ### `aether stream delete <namespace:stream:version> [--force]`

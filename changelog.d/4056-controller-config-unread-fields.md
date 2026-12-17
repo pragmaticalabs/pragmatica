@@ -1,0 +1,3 @@
+### Removed (2026-12-17 — #4056: the controller-config fields the control loop never read)
+- **`POST /api/controller/config` now refuses `cpuScaleUpThreshold`, `cpuScaleDownThreshold`, `callRateScaleUpThreshold` and `evaluationIntervalMs` with a 400** (#4056). The control loop read none of them, so the route reported a change that had no effect; the refusal names the field and the `scalingConfig` setting to use instead (`scaleUpThreshold`, `scaleDownThreshold`, `weights`, `evaluationInterval`). A request naming nothing now answers `unchanged`.
+- **`aether controller config` no longer takes `--cpu-up`, `--cpu-down`, `--call-rate` or `--interval`**; it only shows the configuration. Those flags sent the four refused fields.
