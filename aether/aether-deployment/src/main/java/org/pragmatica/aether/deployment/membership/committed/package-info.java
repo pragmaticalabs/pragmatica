@@ -17,7 +17,6 @@
 ///
 /// Markers on the actions without code here:
 /// - `PENDING-CODE L3b`: the leader's drain-path actions, the follow-up lane of this package.
-/// - `PENDING-CODE L4`: the node-side decisions (`NodeRecordApplier`, `NodeDrainGate`, `QuorumServingRule`).
 /// - `PENDING-CODE Wave 2`: provisioning, reap and termination, proposed by `TopologySlice` (plan Q2).
 /// - `PENDING-CODE Q4`: genesis.
 /// - `NO-CODE`: an action the implementation never takes (Q3, amendment A-2: NodeIds are never reused), or one an existing
