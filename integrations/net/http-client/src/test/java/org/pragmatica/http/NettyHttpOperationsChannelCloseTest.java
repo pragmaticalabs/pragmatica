@@ -25,7 +25,6 @@ import java.net.http.HttpResponse.BodyHandlers;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
@@ -59,6 +58,7 @@ import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.QuicSslContextFactory;
 import org.pragmatica.testing.PollUntil;
 
@@ -114,7 +114,6 @@ class NettyHttpOperationsChannelCloseTest {
     private final RecordingGroup clientGroup = new RecordingGroup();
     private final MultiThreadIoEventLoopGroup serverGroup = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
     private final List<QuicChannel> serverConnections = new CopyOnWriteArrayList<>();
-    private final ConcurrentHashMap<String, Boolean> silent = new ConcurrentHashMap<>();
     private HttpServer http1;
     private int port;
     private NettyHttpOperations client;
@@ -199,7 +198,7 @@ class NettyHttpOperationsChannelCloseTest {
     }
 
     // --- harness ---
-    private NettyHttpOperations http3Client(org.pragmatica.lang.io.TimeSpan idle) throws Exception {
+    private NettyHttpOperations http3Client(TimeSpan idle) throws Exception {
         var ssl = QuicSslContextBuilder.forClient()
                                        .trustManager(InsecureTrustManagerFactory.INSTANCE)
                                        .applicationProtocols(Http3.supportedApplicationProtocols())
