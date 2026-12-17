@@ -27,26 +27,31 @@ import static org.pragmatica.aether.stream.segment.StorageSegmentSink.storageSeg
 import static org.pragmatica.aether.stream.segment.TieredStreamReader.tieredStreamReader;
 
 /// #4107: a tier read at the first offset of a hole (sealed 0..4 and 10..19, 5..9 unsealed) while 5..9 is sealed under it.
-/// `TieredReader.read` decides from three index lookups made one after another (`contiguousSealedEnd`, `nextSealedOffset`,
+/// `TieredReader.read` decided from three index lookups made one after another (`contiguousSealedEnd`, `nextSealedOffset`,
 /// `lastSealedOffset`), and `SegmentIndex.addSegment` publishes a segment and then the watermark: a seal landing between the
-/// lookups leaves the offset held in the index yet answered as `CursorExpired` ("sealed and since reclaimed"), and the
-/// consumer resets its cursor forward past 5..9, which nothing ever reclaimed. The invariant: an offset the index holds is
+/// lookups left the offset held in the index yet answered as `CursorExpired` ("sealed and since reclaimed"), and the
+/// consumer reset its cursor forward past 5..9, which nothing ever reclaimed. The invariant: an offset the index holds is
 /// never answered `CursorExpired`; the read answers events or a retryable non-expiry, and the next read delivers 5..9.
-/// Each test seals 5..9 once, inside one lookup, after the lookup has computed its answer.
+/// The read now takes one `SegmentIndex.readSnapshot`, whose internal reads are those same three lookups (watermark first).
+/// Each test seals 5..9 once, inside one of them and INSIDE the snapshot, after the lookup has computed its answer: the fill
+/// lands between the snapshot's internal reads, and `fired()` is true only when it did.
 class TieredReaderHoleFillRaceTest {
     private static final String STREAM = "hole-fill-race";
     private static final int PARTITION = 0;
     private static final long ONE_GB = 1024 * 1024 * 1024L;
 
     private enum Window {
+        AFTER_WATERMARK_LOOKUP,
         AFTER_END_LOOKUP,
         AFTER_NEXT_SEALED_LOOKUP
     }
 
-    /// An index that fills the hole inside the chosen lookup, once, after that lookup computed its answer.
+    /// An index that fills the hole inside the chosen lookup, once, after that lookup computed its answer, and only while a
+    /// `readSnapshot` is being taken.
     private final class FillingIndex extends SegmentIndex {
         private final AtomicBoolean armed = new AtomicBoolean(false);
         private final AtomicBoolean fired = new AtomicBoolean(false);
+        private final AtomicBoolean inSnapshot = new AtomicBoolean(false);
         private Window window;
 
         void fillHoleAfter(Window target) {
@@ -56,6 +61,23 @@ class TieredReaderHoleFillRaceTest {
 
         boolean fired() {
             return fired.get();
+        }
+
+        @Override
+        public ReadSnapshot readSnapshot(String streamName, int partition, long fromOffset) {
+            inSnapshot.set(true);
+            var snapshot = super.readSnapshot(streamName, partition, fromOffset);
+
+            inSnapshot.set(false);
+            return snapshot;
+        }
+
+        @Override
+        public long lastSealedOffset(String streamName, int partition) {
+            var watermark = super.lastSealedOffset(streamName, partition);
+
+            fillIfArmedAt(Window.AFTER_WATERMARK_LOOKUP);
+            return watermark;
         }
 
         @Override
@@ -75,7 +97,7 @@ class TieredReaderHoleFillRaceTest {
         }
 
         private void fillIfArmedAt(Window current) {
-            if (window == current && armed.compareAndSet(true, false)) {
+            if (window == current && inSnapshot.get() && armed.compareAndSet(true, false)) {
                 fired.set(true);
                 seal(5, 9);
             }
@@ -95,6 +117,13 @@ class TieredReaderHoleFillRaceTest {
         reader = tieredStreamReader(index, storage);
         seal(0, 4);
         seal(10, 19);
+    }
+
+    @Test
+    void read_holeFilledAfterTheWatermarkLookup_isNeverAnsweredCursorExpired() {
+        index.fillHoleAfter(Window.AFTER_WATERMARK_LOOKUP);
+
+        assertNotExpiredAndNextReadDeliversTheHole();
     }
 
     @Test
@@ -125,7 +154,7 @@ class TieredReaderHoleFillRaceTest {
     private void assertNotExpiredAndNextReadDeliversTheHole() {
         var raced = reader.read(STREAM, PARTITION, 5, 5).await();
 
-        assertThat(index.fired()).as("the seal landed inside the lookup, so the race was driven").isTrue();
+        assertThat(index.fired()).as("the seal landed inside the snapshot's lookup, so the race was driven").isTrue();
         raced.onFailure(cause -> assertThat(cause).as("5..9 was sealed, never reclaimed").isNotInstanceOf(StreamError.CursorExpired.class));
         assertThat(offsetsOf(reader.read(STREAM, PARTITION, 5, 5).await())).containsExactly(5L, 6L, 7L, 8L, 9L);
     }

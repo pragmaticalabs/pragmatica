@@ -57,27 +57,40 @@ final class TieredReader implements TieredStreamReader {
     /// offset at or below the contiguous sealed watermark was sealed and then reclaimed by retention, so it
     /// fails as `CursorExpired` naming the next sealed offset instead. Only when nothing is sealed at or
     /// above `fromOffset` does it answer empty, leaving the range to the ring (and an in-flight seal to the
-    /// caller, which asks the sealer — see `SealedTierFallback`).
+    /// caller, which asks the sealer — see `SealedTierFallback`). Every one of these decisions is taken from ONE
+    /// [SegmentIndex.ReadSnapshot] (#4107, ruling C-4107-1): separate lookups around a concurrent seal could pair a hole
+    /// seen before the seal with the watermark it raised, answering a held offset as reclaimed.
     @Override
     public Promise<List<RawEvent>> read(String streamName, int partition, long fromOffset, int maxEvents) {
-        return index.contiguousSealedEnd(streamName, partition, fromOffset)
-                    .map(end -> readContiguous(streamName,
-                                               partition,
-                                               fromOffset,
-                                               boundedCount(fromOffset, end, maxEvents)))
-                    .or(() -> holeOrNothingSealed(streamName, partition, fromOffset));
+        return readFrom(streamName, partition, fromOffset, maxEvents, index.readSnapshot(streamName, partition, fromOffset));
+    }
+
+    private Promise<List<RawEvent>> readFrom(String streamName,
+                                             int partition,
+                                             long fromOffset,
+                                             int maxEvents,
+                                             SegmentIndex.ReadSnapshot snapshot) {
+        return snapshot.heldEnd()
+                       .map(end -> readContiguous(streamName,
+                                                  partition,
+                                                  fromOffset,
+                                                  boundedCount(fromOffset, end, maxEvents)))
+                       .or(() -> holeOrNothingSealed(streamName, partition, fromOffset, snapshot));
     }
 
     private Promise<List<RawEvent>> readContiguous(String streamName, int partition, long fromOffset, int maxEvents) {
         return reader.readEvents(streamName, partition, fromOffset, maxEvents)
-                     .flatMap(events -> startingAt(streamName, partition, fromOffset, events))
+                     .flatMap(events -> startingAt(streamName, partition, fromOffset, maxEvents, events))
                      .onSuccess(events -> triggerPrefetchIfNearEnd(streamName, partition, fromOffset, maxEvents, events));
     }
 
     /// #2224 (I-32): the index answered `contiguousSealedEnd` and `segmentRange` in two calls, and retention may remove segments
     /// between them. The answer is events starting at `fromOffset`, or the expiry:
-    ///   - nothing came back: the cursor's segment was removed under the read, so it is answered like any unheld offset
-    ///     ([#holeOrNothingSealed]: `CursorExpired` naming the next sealed offset);
+    ///   - nothing came back: the cursor's segment was removed under the read, so the read is decided again from a fresh
+    ///     snapshot, where it is answered like any unheld offset ([#holeOrNothingSealed]: `CursorExpired` naming the next
+    ///     sealed offset). Not from the first snapshot: that one held the offset, and a held offset is never answered
+    ///     `CursorExpired`. The second pass reads segments again only if a segment holding `fromOffset` was put back in
+    ///     between, and each further pass needs another removal and re-put racing it;
     ///   - the first event is above `fromOffset`: the cursor's segment was removed and the range started at the next one, so
     ///     `CursorExpired(fromOffset, firstOffset)`;
     ///   - otherwise the events [SegmentReader] returned, which stop at the first gap between segments (a segment removed
@@ -88,9 +101,10 @@ final class TieredReader implements TieredStreamReader {
     private Promise<List<RawEvent>> startingAt(String streamName,
                                                int partition,
                                                long fromOffset,
+                                               int maxEvents,
                                                List<RawEvent> events) {
         return events.isEmpty()
-               ? holeOrNothingSealed(streamName, partition, fromOffset)
+               ? read(streamName, partition, fromOffset, maxEvents)
                : startingAtFirst(fromOffset, events);
     }
 
@@ -106,18 +120,27 @@ final class TieredReader implements TieredStreamReader {
         return (int) Math.min(maxEvents, contiguousEnd - fromOffset + 1);
     }
 
-    private Promise<List<RawEvent>> holeOrNothingSealed(String streamName, int partition, long fromOffset) {
-        return index.nextSealedOffset(streamName, partition, fromOffset)
-                    .map(next -> unheld(streamName, partition, fromOffset, next))
-                    .or(() -> Promise.success(List.of()));
+    private static Promise<List<RawEvent>> holeOrNothingSealed(String streamName,
+                                                               int partition,
+                                                               long fromOffset,
+                                                               SegmentIndex.ReadSnapshot snapshot) {
+        return snapshot.nextSealed()
+                       .map(next -> unheld(streamName, partition, fromOffset, next, snapshot.sealedThrough()))
+                       .or(() -> Promise.success(List.of()));
     }
 
     /// The watermark is monotonic and never passes a hole, so an unheld offset at or below it was sealed and
     /// since reclaimed; above it, nothing ever sealed it. After a restart the watermark is anchored at the
     /// persisted reclaimed-through floor (#1278), so a reclaimed prefix still reads as reclaimed there, even
     /// with every ref of the partition reclaimed.
-    private Promise<List<RawEvent>> unheld(String streamName, int partition, long fromOffset, long nextSealed) {
-        return fromOffset <= index.lastSealedOffset(streamName, partition)
+    ///
+    /// `sealedThrough` is the watermark of the same snapshot that found `fromOffset` unheld, never a later read.
+    private static Promise<List<RawEvent>> unheld(String streamName,
+                                                  int partition,
+                                                  long fromOffset,
+                                                  long nextSealed,
+                                                  long sealedThrough) {
+        return fromOffset <= sealedThrough
                ? new StreamError.CursorExpired(fromOffset, nextSealed, RemovalCause.RETENTION).promise()
                : new SegmentError.SealedRangeMissing(streamName, partition, fromOffset, nextSealed).promise();
     }
