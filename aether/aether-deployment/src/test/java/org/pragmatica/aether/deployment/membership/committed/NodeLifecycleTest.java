@@ -134,6 +134,15 @@ class NodeLifecycleTest {
                                                                            .isEqualTo(Option.some(departed)));
     }
 
+    /// Every other conjunct holds (the record is the ADMITTED life the report names); only `LeaderReady` refuses.
+    @Test
+    void handleNodeReady_leaderNotReady_isRefused() {
+        var state = ledBy(Map.of(L1, record(NodePhase.DEPARTED, 3, BOOT), N, record(NodePhase.ADMITTED, 1, BOOT)));
+
+        assertThat(state.leaderReady()).as("control: the leader is not ready").isFalse();
+        assertThat(NodeLifecycle.step(state, Input.NodeReady.nodeReady(N, BOOT, 1))).isEqualTo(Transition.unchanged(state));
+    }
+
     // --- LeaderAdmittedJoinTimeout -----------------------------------------------------------------------------------
 
     @Test
@@ -162,6 +171,14 @@ class NodeLifecycleTest {
         assertThat(NodeLifecycle.step(state, Input.JoinTimeout.joinTimeout(N))).isEqualTo(Transition.unchanged(state));
     }
 
+    @Test
+    void admittedJoinTimeout_leaderNotReady_isRefused() {
+        var state = ledBy(Map.of(L1, record(NodePhase.DEPARTED, 3, BOOT), N, record(NodePhase.ADMITTED, 1, BOOT)));
+
+        assertThat(state.leaderReady()).as("control: the leader is not ready").isFalse();
+        assertThat(NodeLifecycle.step(state, Input.JoinTimeout.joinTimeout(N))).isEqualTo(Transition.unchanged(state));
+    }
+
     // --- LeaderCommitUnplannedDepart ---------------------------------------------------------------------------------
 
     @Test
@@ -187,6 +204,14 @@ class NodeLifecycleTest {
     void commitUnplannedDepart_admittedRecord_isRefused() {
         var state = ledBy(N, record(NodePhase.ADMITTED, 1, BOOT));
 
+        assertThat(NodeLifecycle.step(state, Input.UnplannedDepart.unplannedDepart(N))).isEqualTo(Transition.unchanged(state));
+    }
+
+    @Test
+    void commitUnplannedDepart_leaderNotReady_isRefused() {
+        var state = ledBy(Map.of(L1, record(NodePhase.DEPARTED, 3, BOOT), N, record(NodePhase.ACTIVE, 2, BOOT)));
+
+        assertThat(state.leaderReady()).as("control: the leader is not ready").isFalse();
         assertThat(NodeLifecycle.step(state, Input.UnplannedDepart.unplannedDepart(N))).isEqualTo(Transition.unchanged(state));
     }
 
@@ -263,6 +288,15 @@ class NodeLifecycleTest {
 
         assertThat(NodeLifecycle.step(state, Input.Failover.failover(L1))).isEqualTo(Transition.unchanged(state));
         assertThat(NodeLifecycle.step(state, Input.Failover.failover(N))).isEqualTo(Transition.unchanged(state));
+    }
+
+    /// The target is another committed voter (ACTIVE), so only `LeaderReady` refuses.
+    @Test
+    void failover_leaderNotReady_isRefused() {
+        var state = ledBy(Map.of(L1, record(NodePhase.DEPARTED, 3, BOOT), L2, record(NodePhase.ACTIVE, 2, BOOT)));
+
+        assertThat(state.leaderReady()).as("control: the leader is not ready").isFalse();
+        assertThat(NodeLifecycle.step(state, Input.Failover.failover(L2))).isEqualTo(Transition.unchanged(state));
     }
 
     // --- LeaderBroadcastHeartbeat ------------------------------------------------------------------------------------
