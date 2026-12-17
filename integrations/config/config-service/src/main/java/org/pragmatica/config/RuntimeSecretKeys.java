@@ -22,7 +22,10 @@ public final class RuntimeSecretKeys {
     /// What Aether reads as secrets from the node's provider (node.toml, `-Daether.*`, the `AETHER_*` environment):
     /// `ConfigLoader.jwtSecret` (`AETHER_JWT_SECRET`), `ClusterSecretSource` (`AETHER_CLUSTER_SECRET`, `AETHER_API_KEY`,
     /// `AETHER_API_KEYS`, each with its `_FILE` form), `ConfigLoader.tlsFromDocument`, `ConfigLoader.resolveApiKeys`,
-    /// `ConfigLoader.applyCloudConfig`, the storage keyring and shared tier, and the declared endpoints.
+    /// `ConfigLoader.applyCloudConfig`, the storage keyring and shared tier, and the declared endpoints. Also the `secret.`
+/// prefix: `AETHER_SECRET_<PATH>` is the backing store `EnvSecretsProvider` resolves every `${secrets:<path>}` from
+/// (`AETHER_SECRET_STORAGE_KEY1` backs `${secrets:storage/key1}`), and the node provider surfaces it as
+/// `secret.<path>`, so the material itself, not only the `storage.encryption.keys.` reference, must stay hidden.
     public static final RuntimeSecretKeys AETHER = runtimeSecretKeys(Set.of("jwt.secret",
                                                                             "jwt.secret.file",
                                                                             "cluster.secret",
@@ -34,7 +37,8 @@ public final class RuntimeSecretKeys {
                                                                             "tls.cluster_secret",
                                                                             "tls.key_path",
                                                                             "app-http.api_keys"),
-                                                                     List.of("app-http.api-keys.",
+                                                                     List.of("secret.",
+                                                                             "app-http.api-keys.",
                                                                              "cloud.credentials.",
                                                                              "cloud.secrets.",
                                                                              "storage.encryption.keys."),
