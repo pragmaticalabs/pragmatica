@@ -62,7 +62,11 @@ final class TieredReader implements TieredStreamReader {
     /// seen before the seal with the watermark it raised, answering a held offset as reclaimed.
     @Override
     public Promise<List<RawEvent>> read(String streamName, int partition, long fromOffset, int maxEvents) {
-        return readFrom(streamName, partition, fromOffset, maxEvents, index.readSnapshot(streamName, partition, fromOffset));
+        return readFrom(streamName,
+                        partition,
+                        fromOffset,
+                        maxEvents,
+                        index.readSnapshot(streamName, partition, fromOffset));
     }
 
     private Promise<List<RawEvent>> readFrom(String streamName,
@@ -125,7 +129,11 @@ final class TieredReader implements TieredStreamReader {
                                                                long fromOffset,
                                                                SegmentIndex.ReadSnapshot snapshot) {
         return snapshot.nextSealed()
-                       .map(next -> unheld(streamName, partition, fromOffset, next, snapshot.sealedThrough()))
+                       .map(next -> unheld(streamName,
+                                           partition,
+                                           fromOffset,
+                                           next,
+                                           snapshot.sealedThrough()))
                        .or(() -> Promise.success(List.of()));
     }
 
