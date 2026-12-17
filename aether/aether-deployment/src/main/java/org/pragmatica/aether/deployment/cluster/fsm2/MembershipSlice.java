@@ -4,8 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.membership.committed.DrainOutcome;
 import org.pragmatica.aether.deployment.membership.committed.MembershipState;
@@ -88,6 +91,51 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     /// The committed value of `node`'s record, verbatim.
     public Option<NodeRecordValue> committed(NodeId node) {
         return Option.option(committed.get(node));
+    }
+
+    /// The slice after `node`'s record committed as `value`: the value is kept verbatim and `state.records` is projected
+    /// again.
+    MembershipSlice withCommitted(NodeId node, NodeRecordValue value) {
+        var next = new HashMap<>(committed);
+
+        next.put(node, value);
+
+        return projectedFrom(state, next);
+    }
+
+    /// The slice after `node`'s record was removed from the KV. Membership never removes a record (A-2); the slice still
+    /// mirrors what the KV holds.
+    MembershipSlice withoutCommitted(NodeId node) {
+        var next = new HashMap<>(committed);
+
+        next.remove(node);
+
+        return projectedFrom(state, next);
+    }
+
+    private static MembershipSlice projectedFrom(MembershipState state, Map<NodeId, NodeRecordValue> committed) {
+        return membershipSlice(MembershipState.membershipState(projection(committed),
+                                                               state.deadLives(),
+                                                               state.leader(),
+                                                               state.leaderTerm(),
+                                                               state.commanded(),
+                                                               state.ringFenceHolder(),
+                                                               state.ringEpoch(),
+                                                               state.committedSlot()),
+                               committed);
+    }
+
+    /// `state.records` as the projection of `committed`: an unprojectable value has no entry.
+    private static Map<NodeId, NodeRecord> projection(Map<NodeId, NodeRecordValue> committed) {
+        return committed.entrySet()
+                        .stream()
+                        .flatMap(MembershipSlice::projectedEntry)
+                        .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    private static Stream<Map.Entry<NodeId, NodeRecord>> projectedEntry(Map.Entry<NodeId, NodeRecordValue> entry) {
+        return toRecord(entry.getValue()).map(record -> Map.entry(entry.getKey(), record))
+                                         .stream();
     }
 
     // -- the boundary pair -----------------------------------------------------------------------------------------
