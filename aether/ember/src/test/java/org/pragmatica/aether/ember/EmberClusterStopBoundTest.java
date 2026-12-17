@@ -6,6 +6,8 @@ package org.pragmatica.aether.ember;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.node.AetherNode;
@@ -213,14 +215,162 @@ class EmberClusterStopBoundTest {
         assertThat(cluster.exitCodeOf("sb-1")).isEqualTo(Option.some(AetherNode.EXIT_IDENTITY_REFUSED));
     }
 
-    /// The bound inside stopRemoved is what lets killNode return, and killNode swallows the expiry (behaviour kept from before
-    /// #3173): without the bound killNode would hang, without the recover it would fail.
+    /// #3791: killNode resolves successfully only when the node has stopped. A kill whose stop outlasts the bound is a node that may
+    /// still be running, so the result FAILS naming the node and the bound. The bound inside `killNode` is what lets it return; it no
+    /// longer swallows the expiry (the old test that pinned a success here is replaced by these). Forced and graceful kills get the same
+    /// node timeout: a forced kill used to get one second, which a real node's stop does not meet.
     @Test
     @Timeout(40)
-    void killNode_succeeds_whenTheStopNeverResolves() {
+    void killNode_forced_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
         var cluster = emberCluster(3, PORT, PORT + 100, "sb");
 
         adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
+
+        var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
+
+        assertThat(outcome.isFailure()).as("a stop that outlasted its bound is a node that may still run, got %s", outcome).isTrue();
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
+    }
+
+    /// The graceful kill: same invariant, same bound.
+    @Test
+    @Timeout(40)
+    void killNode_graceful_failsNamingTheNodeAndTheBound_whenTheStopOutlastsItsBound() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
+
+        var outcome = cluster.killNode("sb-1").await(PAST_THE_BOUND);
+
+        assertThat(outcome.isFailure()).as("a stop that outlasted its bound is a node that may still run, got %s", outcome).isTrue();
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
+    }
+
+    /// #3791 (C-3791-1), the other half of the bound: a kill that gave up on a stop does not forget it. The stop stays in flight, so
+    /// the cluster stop still awaits it. The stop is a gate the test holds, so the assertion is on the retention itself, not on timer
+    /// or callback ordering: while the gate is held the cluster stop has NOT resolved, and it resolves once the gate is released. The
+    /// kill's bound is `EmberCluster.NODE_TIMEOUT` (no injectable seam, no production knob added for a test), so the kill's own failure costs one
+    /// real wait; the cluster stop's assertions after it need none. The killed node is the only one, so a cluster stop that forgot the
+    /// in-flight stop has nothing to await and resolves synchronously: the not-resolved assertion is red then, never racy.
+    @Test
+    @Timeout(60)
+    void killNode_whoseStopOutlastedItsBound_leavesTheStopInFlightForTheClusterStopToAwait() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var gate = Promise.<Unit> promise();
+
+        adopt(cluster, "sb-2", PORT + 1, () -> gate);
+
+        var kill = cluster.killNode("sb-2").await(PAST_THE_BOUND);
+        var clusterStop = cluster.stop();
+
+        assertThat(kill.isFailure()).as("the kill gave up on a stop the gate holds, got %s", kill).isTrue();
+        assertThat(clusterStop.isResolved()).as("the gate is held: the cluster stop must still await the stop the kill gave up on").isFalse();
+        gate.succeed(unit());
+        var outcome = clusterStop.await(TimeSpan.timeSpan(5).seconds());
+
+        assertThat(outcome.isSuccess()).as("the gate is released: the awaited stop resolved inside the cluster stop's own bound, got %s", outcome).isTrue();
+    }
+
+    /// A stop that resolves after the old one-second forced bound but inside the node timeout is a stopped node: the kill succeeds.
+    @Test
+    @Timeout(40)
+    void killNode_forced_succeeds_whenTheStopResolvesAfterOneSecondInsideTheNodeTimeout() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var stop = Promise.<Unit> promise();
+
+        adopt(cluster, "sb-1", PORT, () -> stop);
+        var kill = cluster.killNode("sb-1", false);
+
+        Promise.<Unit> promise().await(TimeSpan.timeSpan(1500).millis());
+        assertThat(kill.isResolved()).as("the stop has not resolved, so neither has the kill").isFalse();
+        stop.succeed(unit());
+
+        assertThat(kill.await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
+    }
+
+    /// A stop that FAILS (the sequence could not complete) is a node that did not stop (#3565), so the kill fails too.
+    @Test
+    @Timeout(40)
+    void killNode_fails_whenTheStopFails() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, () -> Causes.cause("stop sequence could not complete").promise());
+
+        var outcome = cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds());
+
+        assertThat(outcome.isFailure()).as("a stop that failed is a node that did not stop, got %s", outcome).isTrue();
+    }
+
+    /// S2: the node is already out of the registry because a self-drain started its stop, and that stop outlasts the bound. A second
+    /// kill answers for THAT stop under the same bound; it never reports success while the stop is in flight.
+    @Test
+    @Timeout(40)
+    void killNode_ofANodeAnotherPathIsStopping_failsNamingTheNodeAndTheBound_whenThatStopOutlastsItsBound() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, Promise::<Unit> promise);
+        cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED);
+
+        var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
+
+        assertThat(outcome.isFailure()).as("the stop another path started is still in flight, got %s", outcome).isTrue();
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1").contains(TimeSpan.timeSpan(10).seconds().toString()));
+    }
+
+    /// S2, the other half: the kill resolves when that other stop resolves inside the bound.
+    @Test
+    @Timeout(40)
+    void killNode_ofANodeAnotherPathIsStopping_succeeds_whenThatStopResolvesInsideItsBound() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var stop = Promise.<Unit> promise();
+
+        adopt(cluster, "sb-1", PORT, () -> stop);
+        cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED);
+        var kill = cluster.killNode("sb-1", false);
+
+        assertThat(kill.isResolved()).as("the other path's stop has not resolved yet").isFalse();
+        stop.succeed(unit());
+
+        assertThat(kill.await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
+    }
+
+    /// S2 inside the stop's synchronous prologue (#929): the node is out of the registry while `stop()` has not returned its promise
+    /// yet. The in-flight stop is registered before the prologue runs, so the second kill still finds it.
+    @Test
+    @Timeout(40)
+    void killNode_ofANodeWhoseStopPrologueIsStillRunning_failsNamingTheNode_ratherThanSucceeding() throws InterruptedException {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+
+        adoptReporting(cluster, "sb-1", PORT, () -> prologueBlockedUntil(entered, release));
+        Thread.ofVirtual().start(() -> cluster.onNodeExit("sb-1", AetherNode.EXIT_DRAINED));
+        assertThat(entered.await(5, TimeUnit.SECONDS)).as("the prologue started").isTrue();
+
+        var outcome = cluster.killNode("sb-1", false).await(PAST_THE_BOUND);
+
+        release.countDown();
+        assertThat(outcome.isFailure()).as("the stop is still running its prologue, got %s", outcome).isTrue();
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("sb-1"));
+    }
+
+    /// S3: an id that is not in the registry has nothing to stop, so the kill succeeds (a repeated kill and a provisioner terminate are
+    /// idempotent). Marked guess: settles if a caller needs the failure.
+    @Test
+    @Timeout(40)
+    void killNode_ofAnIdNotInTheRegistry_succeeds_nothingToStop() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        assertThat(cluster.killNode("sb-9", false).await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
+    }
+
+    /// Positive control for the three tests above: a stop that resolves inside its bound still makes the kill succeed.
+    @Test
+    @Timeout(40)
+    void killNode_succeeds_whenTheStopResolvesInsideItsBound() {
+        var cluster = emberCluster(3, PORT, PORT + 100, "sb");
+
+        adopt(cluster, "sb-1", PORT, () -> Promise.success(unit()));
 
         assertThat(cluster.killNode("sb-1", false).await(TimeSpan.timeSpan(5).seconds()).isSuccess()).isTrue();
     }
@@ -247,6 +397,21 @@ class EmberClusterStopBoundTest {
 
         while (cluster.exitCodeOf(id).isEmpty() && System.nanoTime() < deadline) {
             Promise.<Unit> promise().await(BRIEFLY);
+        }
+    }
+
+    private static Promise<StopReport> prologueBlockedUntil(CountDownLatch entered, CountDownLatch release) {
+        entered.countDown();
+        awaitRelease(release);
+
+        return Promise.success(StopReport.clean());
+    }
+
+    private static void awaitRelease(CountDownLatch release) {
+        try {
+            release.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
