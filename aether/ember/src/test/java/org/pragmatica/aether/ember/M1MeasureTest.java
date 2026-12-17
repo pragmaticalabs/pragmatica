@@ -433,7 +433,7 @@ class M1MeasureTest {
     /// After a measured crash: stop the zombies, restore the node count, settle. Not part of any measured window.
     private void cleanupAndRestore(List<String> victims, int coresToAdd, int workersToAdd) {
         for (var victim : victims) {
-            cluster.killNode(victim, false).await(STOP_BOUND);
+            check(cluster.killNode(victim, false).await(STOP_BOUND).isSuccess(), "stop " + victim);
             coreIds.remove(victim);
         }
         for (int i = 0; i < coresToAdd; i++) {

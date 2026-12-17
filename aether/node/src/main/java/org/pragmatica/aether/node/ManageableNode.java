@@ -332,15 +332,12 @@ public interface ManageableNode {
     /// with the same clock, preserving causal ordering across the admission path.
     HlcClock hlcClock();
     /// P-NEW-B / P-NEW-F (RC1, 2026-05-21) — exposes the node's local DHT client so management
-    /// routes (`DhtRoutes`) can issue versioned puts with explicit HLC for deterministic
-    /// version-conflict tests, and surface the active replication map for operator inspection.
+    /// routes (`DhtRoutes`) can surface the active replication map for operator inspection.
     /// `Option.none()` only in tests that wire a `ManageableNode` proxy without DHT.
     Option<DHTClient> dhtClient();
     /// P-NEW-B / P-NEW-F (RC1, 2026-05-21) — exposes the local `DHTNode` for storage iteration
-    /// (`storage().keys()` powers the replication-map inspector) and direct versioned local
-    /// puts (`putLocalVersioned`, used by the dev-mode `/api/dht/inject` test hook to write a
-    /// value with an explicit HLC, bypassing the live-clock advancement the regular `put` path
-    /// performs). `Option.none()` only in tests that wire a `ManageableNode` proxy without DHT.
+    /// (`storage().keys()` powers the replication-map inspector).
+    /// `Option.none()` only in tests that wire a `ManageableNode` proxy without DHT.
     Option<DHTNode> dhtNode();
     /// H.1 (spec §H): derived cluster-membership view. Computed from the local SWIM
     /// `HealthSnapshot` — SWIM is authoritative for "alive". Reader-side replacement for

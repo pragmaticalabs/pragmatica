@@ -2362,57 +2362,6 @@ matching the supplied `prefix` (or full storage size when no prefix is
 given); `returned` is bounded by `limit`. See
 `aether/docs/.internal/production-readiness-followup-2026-05-21.md` P-NEW-F.
 
-### POST /api/v1/dht/inject
-
-**Dev-mode-only.** Writes a value into the local DHT storage tier with an
-operator-supplied HLC timestamp, bypassing the regular `DHTClient.put` path
-that always advances the node's clock to `now()`. Enables TC-10-G2 (DHT
-versioned writes) to build deterministic version-conflict scenarios without
-racing the live clock.
-
-Gated by `AETHER_INSECURE_DEV_MODE=true` — same gate pattern as
-`/api/v1/alerts/inject`, `/api/v1/scheduled-tasks/inject`, and
-`/api/v1/metrics/backfill`. Route target is `LOCAL` — tests POST directly to
-the node they wish to mutate (no leader forwarding). Precondition: a node with
-operator-provided TLS certificates refuses to start in dev-mode, so this route is never
-reachable on a node configured with real TLS.
-
-**Request body:**
-```json
-{
-  "key":   "user:1",
-  "value": "alice",
-  "hlc":   {"physical": 1716280000000000, "logical": 0}
-}
-```
-
-Fields:
-- `key` — DHT key (UTF-8); MUST be non-blank.
-- `value` — DHT value (UTF-8 string; serialized to bytes server-side).
-- `hlc.physical` — physical-microseconds component of the explicit timestamp.
-- `hlc.logical` — logical-counter component of the explicit timestamp.
-
-**Response:**
-```json
-{
-  "key":          "user:1",
-  "committedHlc": {"physical": 1716280000000000, "logical": 0},
-  "written":      true
-}
-```
-
-`committedHlc` is the timestamp actually recorded for the write. It MAY be
-advanced relative to the request when the node's local clock had already
-moved past the supplied timestamp (HLC merge rule guarantees monotonic
-advancement). `written` is `true` when the storage layer accepted the value
-as the newest version, `false` when a stale-version write was suppressed.
-
-**Error responses (all surface a structured cause message):**
-- Missing/blank `key` field → `key field is required`.
-- Missing/null `value` field → `value field is required`.
-- Missing/null `hlc` field → `hlc field is required`.
-- `AETHER_INSECURE_DEV_MODE` unset / `false` → `dht inject requires AETHER_INSECURE_DEV_MODE=true`.
-
 ---
 
 ## Storage (Hierarchical Storage Engine)
@@ -2508,7 +2457,8 @@ exists on the node.
   },
   "wal": null,
   "prefetch": {"active": true, "tracked": 12, "hintsSent": 40, "hintsReceived": 31, "started": 9, "warmed": 7,
-               "droppedCooldown": 3, "droppedInFlight": 0, "droppedUntracked": 0, "droppedDormant": 0},
+               "droppedCooldown": 3, "droppedInFlight": 0, "droppedUntracked": 0, "droppedDormant": 0,
+               "failed": 1, "notCopied": 1, "expired": 0},
   "gossip": {"sent": 120, "received": 98, "dropped": 4, "droppedUnknownInstance": 0, "droppedMalformed": 0, "trimmed": 1}
 }
 ```
@@ -2518,7 +2468,7 @@ exists on the node.
 - The same counters are on the Prometheus endpoint as `aether_storage_promotion_blocks`, `_bytes`, `_failed` and `_cycles`, tagged `instance` (instances that promote only).
 - **Operator event `storage-promotion-stalled`** (`OPERATOR_WARNING`, subject = the instance): three consecutive promotion cycles copied nothing while copy attempts failed, that is, the faster tier rejects the write or the source tier cannot be read. It detects failing copies only: a tier sitting above its promotion watermark is skipped without an attempt and raises nothing. Recovery: check both tiers' health and free space (`memory_max_bytes` / `disk_max_bytes` in `[storage.<name>]`), or set `[storage.<name>] promotion = false`. `storage-promotion-resumed` (INFO) closes it, and only a cycle that copied a block successfully does: a cycle with nothing to copy leaves it raised.
 - `wal`: same semantics as on `GET /api/v1/storage` — non-`null` only when `{name}` is `streams`.
-- `prefetch`: this node's cross-node block prefetching for the instance; `null` when the instance does not take part (`[storage.<name>] prefetch = false`, and always for `streams`). `active` is false until the node reports ready. `tracked` is the blocks with a live read counter; `hintsSent` / `hintsReceived` count hints handed to SWIM gossip and received from it; `started` is prefetches that got a slot and `warmed` the ones that copied a block into a local cache tier (the rest found it already local or absent). Hints are advisory and dropped, never queued: `droppedCooldown` (block tried less than 30 s ago), `droppedInFlight` (`prefetch_max_in_flight` prefetches already running, default 4), `droppedUntracked` (reads not counted because 10,000 blocks were already tracked), `droppedDormant` (hints that arrived before the node was ready, or while it stopped).
+- `prefetch`: this node's cross-node block prefetching for the instance; `null` when the instance does not take part (`[storage.<name>] prefetch = false`, and always for `streams`). `active` is false until the node reports ready. `tracked` is the blocks with a live read counter; `hintsSent` / `hintsReceived` count hints handed to SWIM gossip and received from it; `started` is prefetches that got a slot and `warmed` the ones that copied a block into a local cache tier. Every other started prefetch is counted: `notCopied` (the block was already local, absent, or could not be tracked) or `failed` (the fetch failed); `expired` is the part of `failed` that held its slot for the 30 s slot bound without finishing (the slot is then given back and the fetch is no longer awaited). A started prefetch is exactly one of `warmed`, `notCopied`, `failed` or still running. Hints are advisory and dropped, never queued: `droppedCooldown` (block tried less than 30 s ago), `droppedInFlight` (`prefetch_max_in_flight` prefetches already running, default 4), `droppedUntracked` (reads not counted because 10,000 blocks were already tracked), `droppedDormant` (hints that arrived before the node was ready, or while it stopped).
 - `gossip`: the node's prefetch gossip, the same numbers for every instance that prefetches (one SWIM channel carries them all); `null` for an instance that does not, and while SWIM is not running. `sent` / `received` count the datagrams SWIM sent and accepted on the prefetch channel; `dropped` counts those it refused to send (the hint list did not fit the datagram budget even trimmed) or to accept (unknown channel, sender not a member, more than 8 per second). `droppedUnknownInstance` is hints naming an instance this node does not have, `droppedMalformed` bytes that did not decode, `trimmed` hint lists cut to fit the budget (the hottest are kept). A rising `dropped` or `trimmed` means hints are being lost to the budget, not that anything is broken: they are advisory.
 
 ### POST /api/v1/storage/snapshot/{name}
@@ -4734,7 +4684,6 @@ separate, still in-flight consolidation effort (spec §3.2–§3.3) owns that su
 | POST | `/api/v1/observability/config` | Observability Config |
 | DELETE | `/api/v1/observability/config/{artifactBase}/{methodName}` | Observability Config |
 | GET | `/api/v1/dht/replication-map` | DHT |
-| POST | `/api/v1/dht/inject` | DHT (dev-mode only) |
 | GET | `/api/v1/storage` | Storage (per-node) |
 | GET | `/api/v1/storage/{name}` | Storage (per-node) |
 | GET | `/api/v1/storage/retention` | Storage (per-node) |
