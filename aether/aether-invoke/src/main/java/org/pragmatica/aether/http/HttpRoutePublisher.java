@@ -40,7 +40,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntr
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.http.routing.Handler;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
@@ -204,20 +203,13 @@ public interface HttpRoutePublisher {
     }
 
     static HttpRoutePublisher httpRoutePublisher(NodeId selfNodeId, ClusterNode<KVCommand<AetherKey>> cluster) {
-        return httpRoutePublisher(selfNodeId, cluster, GenerationSnapshotSource.noop());
+        return httpRoutePublisher(selfNodeId, cluster, RouteMountMode.pathMode());
     }
 
     static HttpRoutePublisher httpRoutePublisher(NodeId selfNodeId,
                                                  ClusterNode<KVCommand<AetherKey>> cluster,
-                                                 GenerationSnapshotSource snapshotSource) {
-        return httpRoutePublisher(selfNodeId, cluster, snapshotSource, RouteMountMode.pathMode());
-    }
-
-    static HttpRoutePublisher httpRoutePublisher(NodeId selfNodeId,
-                                                 ClusterNode<KVCommand<AetherKey>> cluster,
-                                                 GenerationSnapshotSource snapshotSource,
                                                  RouteMountMode mountMode) {
-        return new HttpRoutePublisherImpl(selfNodeId, cluster, snapshotSource, mountMode);
+        return new HttpRoutePublisherImpl(selfNodeId, cluster, mountMode);
     }
 }
 
@@ -238,7 +230,6 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
 
     private final NodeId selfNodeId;
     private final ClusterNode<KVCommand<AetherKey>> cluster;
-    private final GenerationSnapshotSource snapshotSource;
     private final RouteMountMode mountMode;
     private final Map<Artifact, SliceRouter> sliceRouters = new ConcurrentHashMap<>();
     private final Map<Artifact, List<HttpRouteDefinition>> publishedRoutes = new ConcurrentHashMap<>();
@@ -268,11 +259,9 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
 
     HttpRoutePublisherImpl(NodeId selfNodeId,
                            ClusterNode<KVCommand<AetherKey>> cluster,
-                           GenerationSnapshotSource snapshotSource,
                            RouteMountMode mountMode) {
         this.selfNodeId = selfNodeId;
         this.cluster = cluster;
-        this.snapshotSource = snapshotSource;
         this.mountMode = mountMode;
     }
 
@@ -509,16 +498,14 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
                                                                     routes.get(index)))
                                     .toList();
         var key = NodeRoutesKey.nodeRoutesKey(selfNodeId, artifact);
-        var stampedEpoch = Epoch.epoch(snapshotSource.observedEpochIncarnation(),
-                                       snapshotSource.observedEpochRabiaTerm(),
-                                       0L);
-        var value = NodeRoutesValue.nodeRoutesValue(routeEntries, stampedEpoch);
+        // The route value's epoch field stays on the wire but is never read (the stale fence that consumed it was
+        // deleted); Epoch.ZERO is what the noop snapshot source stamped in production.
+        var value = NodeRoutesValue.nodeRoutesValue(routeEntries, Epoch.ZERO);
         KVCommand<AetherKey> command = new KVCommand.Put<>(key, value);
 
-        return applyWithRetry(List.of(command), 0).onSuccess(_ -> log.debug("Published {} HTTP routes for slice {} stamped with epoch {}",
+        return applyWithRetry(List.of(command), 0).onSuccess(_ -> log.debug("Published {} HTTP routes for slice {}",
                                                                             routes.size(),
-                                                                            artifact,
-                                                                            stampedEpoch));
+                                                                            artifact));
     }
 
     /// #1659: the entry carries both the policy this node enforces and the declared one it was derived from, so
