@@ -88,4 +88,6 @@ sealed interface NodeSideFixture {
                                      && quorum.noProgressTicks() < TIMEOUT.ticks()
                                      && QuorumServingRule.isMajority(quorum.observedBallots(), quorum.observedVoters());
     }
+
+    record unused() implements NodeSideFixture {}
 }
