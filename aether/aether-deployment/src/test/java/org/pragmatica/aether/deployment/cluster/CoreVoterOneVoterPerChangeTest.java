@@ -41,6 +41,7 @@ class CoreVoterOneVoterPerChangeTest {
     private static final NodeId C = new NodeId("c");
     private static final NodeId D = new NodeId("d");
     private static final NodeId E = new NodeId("e");
+    private static final NodeId F = new NodeId("f");
     private static final int TICK_CAP = 10;
 
     /// One command as the engine saw it: the roster installed when it was issued and the target it carried.
@@ -349,6 +350,19 @@ class CoreVoterOneVoterPerChangeTest {
 
         assertThat(world.shapes()).as("the add, then the dead replacement removed").containsExactly("e0->{a,b,c,d}", "e1->{a,b,c}");
         assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, C);
+        assertOneVoterPerChange(world);
+    }
+
+    /// ENFORCER for C-RV-3 (CTO 2026-12-17): the desired size grows 3->5 at {a,b,c,d}, the swap c->d with its add committed.
+    /// The stand-in leaver c is removed first, whatever the desired size; growth then adds one voter per settled change and
+    /// never re-seats c.
+    @Test
+    void desiredGrowthDuringAPostAddSwap_removesTheStandInFirst_thenGrowsOneVoterPerChange() {
+        var world = new World(A, List.of(A, B, C, D), 5, Set.of(A, B, C, D, E, F), Set.of(), pairingCForDIn(NodeReplacementPhase.SWAPPING)).drive();
+
+        assertThat(world.shapes()).as("the stand-in leaves before growth fills")
+                                  .containsExactly("e0->{a,b,d}", "e1->{a,b,d,e}", "e2->{a,b,d,e,f}");
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, D, E, F);
         assertOneVoterPerChange(world);
     }
 
