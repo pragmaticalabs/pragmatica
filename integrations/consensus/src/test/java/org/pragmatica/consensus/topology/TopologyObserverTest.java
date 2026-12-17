@@ -180,7 +180,7 @@ class TopologyObserverTest {
                 @Override public Option<MembershipView> currentMembershipView() { return Option.some(view); }
                 @Override public long observedRabiaTerm() { return 0L; }
             };
-            var observer = TopologyObserver.topologyObserver(baseConfig(), quietRouter(), snapshot).unwrap();
+            var observer = TopologyObserver.topologyObserver(baseConfig(), quietRouter(), snapshot, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
             observer.start().await();
 
             assertThat(observer.topology())
@@ -211,7 +211,7 @@ class TopologyObserverTest {
             var notifications = new CopyOnWriteArrayList<ClusterStateNotification>();
             var router = routerCapturing(notifications);
 
-            var observer = TopologyObserver.topologyObserver(baseConfig(), router, fullQuorumSnapshotSource()).unwrap();
+            var observer = TopologyObserver.topologyObserver(baseConfig(), router, fullQuorumSnapshotSource(), TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
             observer.start().await();
 
             assertThat(notifications)
@@ -248,7 +248,7 @@ class TopologyObserverTest {
             var notifications = new CopyOnWriteArrayList<ClusterStateNotification>();
             var router = routerCapturing(notifications);
 
-            var observer = TopologyObserver.topologyObserver(baseConfig(), router, fullQuorumSnapshotSource()).unwrap();
+            var observer = TopologyObserver.topologyObserver(baseConfig(), router, fullQuorumSnapshotSource(), TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
 
             assertThat(notifications)
                 .as("construction-time evaluateQuorumState must be deferred until start()")
@@ -272,7 +272,7 @@ class TopologyObserverTest {
             var delegate = MessageRouter.DelegateRouter.delegate();
             var notifications = new CopyOnWriteArrayList<ClusterStateNotification>();
 
-            var observer = TopologyObserver.topologyObserver(baseConfig(), delegate, fullQuorumSnapshotSource()).unwrap();
+            var observer = TopologyObserver.topologyObserver(baseConfig(), delegate, fullQuorumSnapshotSource(), TopologyObserver.NEVER_DECOMMISSIONED, delegate).unwrap();
             assertThat(notifications)
                 .as("construction with partially-wired router must not NPE and must not publish")
                 .isEmpty();
@@ -324,7 +324,7 @@ class TopologyObserverTest {
 
         @Test
         void evaluateQuorumState_quorumReached_routesClusterStateNotificationOnlyToQuorumPresenceChannel() {
-            // Channel isolation: the new 6-arg overload delivers the quorum established/lost
+            // Channel isolation: the dedicated-channel factory delivers the quorum established/lost
             // ClusterStateNotification edge ONLY to the dedicated quorumPresenceRouter
             // (RabiaEngine stand-in) — never to a shared-bus public consumer. Conversely the
             // shared bus still carries a ClusterStateNotification routed on it directly
@@ -341,7 +341,6 @@ class TopologyObserverTest {
                                                              sharedRouter,
                                                              snapshot,
                                                              TopologyObserver.NEVER_DECOMMISSIONED,
-                                                             TopologyObserver.ZERO_HLC_SUPPLIER,
                                                              quorumPresenceRouter)
                                            .unwrap();
 
@@ -359,7 +358,7 @@ class TopologyObserverTest {
 
             // Drive the quorum-lost edge: shrink the view below quorum (1 < 2) and re-evaluate.
             snapshot.set(viewOf(Set.of(SELF)));
-            observer.handleSetClusterSize(new TopologyManagementMessage.SetClusterSize(3));
+            observer.handleDiscoveredNodes(new NetworkMessage.DiscoveredNodes(SELF, List.of(INFO_A)));
 
             assertThat(quorumChannel)
                 .as("quorum-lost edge must also reach ONLY the dedicated quorum-presence channel")
@@ -385,7 +384,7 @@ class TopologyObserverTest {
         void initReconcile_quorumRestoredWithoutStructuralEvent_reEmitsActiveEdge() {
             // Missed-quorum-presence-edge wedge (Hetzner gate 2026-06-13): a transient flap that
             // drops then RESTORES the snapshot healthy count with NO structural membership event
-            // (no add/remove/handleSetClusterSize/start) left nothing to re-emit the ACTIVE edge,
+            // (no add/remove/start) left nothing to re-emit the ACTIVE edge,
             // so Rabia stayed paused → permanent zero-leader wedge. The periodic initReconcile
             // tick now re-runs the CAS-edge-guarded evaluateQuorumState and recovers within one
             // reconcile interval. This test fails if that re-check is removed.
@@ -399,7 +398,7 @@ class TopologyObserverTest {
             var snapshot = new MutableSnapshotSource();
             snapshot.set(viewOf(Set.of(SELF, PEER_A, PEER_B)));
 
-            var observer = TopologyObserver.topologyObserver(config, router, snapshot).unwrap();
+            var observer = TopologyObserver.topologyObserver(config, router, snapshot, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
 
             observer.start().await();
             assertThat(notifications)
@@ -409,9 +408,9 @@ class TopologyObserverTest {
                 .isEqualTo(ClusterStateNotification.State.ACTIVE);
 
             // Deterministic PASSIVE via a structural event: drop the snapshot below quorum
-            // (healthyOnDuty 1 < quorum 2) and trigger evaluateQuorumState through handleSetClusterSize.
+            // (healthyOnDuty 1 < quorum 2) and trigger evaluateQuorumState through a structural addNode (a newly discovered peer).
             snapshot.set(viewOf(Set.of(SELF)));
-            observer.handleSetClusterSize(new TopologyManagementMessage.SetClusterSize(3));
+            observer.handleDiscoveredNodes(new NetworkMessage.DiscoveredNodes(SELF, List.of(INFO_A)));
             assertThat(notifications)
                 .as("below-quorum snapshot drives the PASSIVE edge")
                 .hasSize(2);
@@ -474,7 +473,12 @@ class TopologyObserverTest {
         @Test
         void pruneDeparted_discoveredPeer_leavesDialSetAndRoutesDisconnect() {
             var disconnects = new CopyOnWriteArrayList<NetworkServiceMessage.DisconnectNode>();
-            var observer = TopologyObserver.topologyObserver(baseConfig(), pruneRouter(disconnects), fullQuorumSnapshotSource())
+            var observerRouter = pruneRouter(disconnects);
+            var observer = TopologyObserver.topologyObserver(baseConfig(),
+                                                             observerRouter,
+                                                             fullQuorumSnapshotSource(),
+                                                             TopologyObserver.NEVER_DECOMMISSIONED,
+                                                             observerRouter)
                                            .unwrap();
             observer.start().await();
             observer.handleDiscoveredNodes(new NetworkMessage.DiscoveredNodes(SELF, List.of(INFO_A)));
@@ -494,7 +498,12 @@ class TopologyObserverTest {
         @Test
         void pruneDeparted_self_isRejected() {
             var disconnects = new CopyOnWriteArrayList<NetworkServiceMessage.DisconnectNode>();
-            var observer = TopologyObserver.topologyObserver(baseConfig(), pruneRouter(disconnects), fullQuorumSnapshotSource())
+            var observerRouter = pruneRouter(disconnects);
+            var observer = TopologyObserver.topologyObserver(baseConfig(),
+                                                             observerRouter,
+                                                             fullQuorumSnapshotSource(),
+                                                             TopologyObserver.NEVER_DECOMMISSIONED,
+                                                             observerRouter)
                                            .unwrap();
             observer.start().await();
 

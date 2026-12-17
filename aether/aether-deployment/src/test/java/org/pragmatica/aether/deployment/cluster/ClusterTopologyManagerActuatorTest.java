@@ -141,7 +141,7 @@ class ClusterTopologyManagerActuatorTest {
                                         timeSpan(60).seconds(),
                                         timeSpan(1).seconds(),
                                         List.of(INFO_SELF, INFO_A, INFO_B, INFO_C, INFO_D));
-        observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource).unwrap();
+        observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
         lifecycleManager = new RecordingLifecycleManager();
         clusterStore = new RecordingClusterStore();
         clusterStore.seed(5);
@@ -580,7 +580,9 @@ class ClusterTopologyManagerActuatorTest {
                                                                         timeSpan(1).seconds(),
                                                                         List.of(INFO_SELF, INFO_A, INFO_B, INFO_C, INFO_D)),
                                                      quietRouter(),
-                                                     snapshotSource).unwrap();
+                                                     snapshotSource,
+                                                     TopologyObserver.NEVER_DECOMMISSIONED,
+                                                     quietRouter()).unwrap();
         var nextLeader = ctmWithDrainGrace(AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT);
         nextLeader.setRetirementRefusal(_ -> Option.none());
         nextLeader.activate();

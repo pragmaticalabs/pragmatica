@@ -178,7 +178,7 @@ class TopologyAssemblyDrainSeamsFenceTest {
         var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(), NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
-        var observer = TopologyObserver.topologyObserver(config, DrainEntryOwnershipTest.quietRouter(), snapshots).unwrap();
+        var observer = TopologyObserver.topologyObserver(config, DrainEntryOwnershipTest.quietRouter(), snapshots, TopologyObserver.NEVER_DECOMMISSIONED, DrainEntryOwnershipTest.quietRouter()).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(counted::get, Set::of, _ -> false, _ -> false, Set::of, () -> 5, _ -> Option.none());
         var drains = h.topologyDrains();
         var built = ClusterTopologyManager.clusterTopologyManager(observer,

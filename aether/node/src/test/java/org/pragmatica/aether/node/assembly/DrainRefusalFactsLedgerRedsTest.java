@@ -316,7 +316,9 @@ class DrainRefusalFactsLedgerRedsTest {
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
         var observer = TopologyObserver.topologyObserver(config,
                                                          DrainEntryOwnershipTest.quietRouter(),
-                                                         snapshots)
+                                                         snapshots,
+                                                         TopologyObserver.NEVER_DECOMMISSIONED,
+                                                         DrainEntryOwnershipTest.quietRouter())
                                        .unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,

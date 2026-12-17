@@ -119,7 +119,7 @@ class ClusterTopologyManagerDockerImageTest {
                                         timeSpan(60).seconds(),
                                         timeSpan(1).seconds(),
                                         List.of(INFO_SELF, INFO_A, INFO_B));
-        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource).unwrap();
+        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
         lifecycleManager = new RecordingLifecycleManager();
         clusterStore = new RecordingClusterStore();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT).unwrap();

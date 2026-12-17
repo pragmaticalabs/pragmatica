@@ -727,7 +727,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var info = NodeInfo.nodeInfo(SELF,
                                      NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(SELF, 1, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(info));
-        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource).unwrap();
+        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, MessageRouter.mutable()).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(150).millis()).unwrap();
 
         return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,

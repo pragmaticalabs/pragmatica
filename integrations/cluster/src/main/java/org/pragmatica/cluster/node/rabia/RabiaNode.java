@@ -79,8 +79,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TopologyManagementMessage;
-import org.pragmatica.consensus.topology.TopologyManagementMessage.SetClusterSize;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn0;
@@ -386,7 +384,7 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                          isDecommissioned,
                          Option::none,
                          GenerationSnapshotSource.noop(),
-                         TopologyObserver.ZERO_HLC_SUPPLIER);
+                         () -> HlcTimestamp.ZERO);
     }
 
     /// Full-arity overload accepting a `currentLeaderFromKvSupplier` — pull-side complement
@@ -510,7 +508,6 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                                             delegateRouter,
                                                             snapshotSource,
                                                             isDecommissioned,
-                                                            hlcSupplier,
                                                             quorumPresenceRouter),
                           QuicTlsProvider.serverContext(tlsConfig),
                           QuicTlsProvider.clientContext(tlsConfig))
@@ -637,8 +634,6 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
             leaderManager.installTransportView(network::sequencedView);
         }
         // Collect sealed hierarchy entries
-        var topologyMgmtRoutes = SealedBuilder.from(TopologyManagementMessage.class).route(route(SetClusterSize.class,
-                                                                                                 topologyManager::handleSetClusterSize));
         var networkMsgRoutes = SealedBuilder.from(NetworkMessage.class).route(route(DiscoverNodes.class,
                                                                                     topologyManager::handleDiscoverNodes),
                                                                               route(DiscoveredNodes.class,
@@ -734,7 +729,6 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
         // Collect all entries
         var allEntries = new ArrayList<Entry<?>>();
 
-        allEntries.add(topologyMgmtRoutes);
         allEntries.add(networkMsgRoutes);
         allEntries.add(networkServiceRoutes);
         allEntries.add(transportObservationRoutes);

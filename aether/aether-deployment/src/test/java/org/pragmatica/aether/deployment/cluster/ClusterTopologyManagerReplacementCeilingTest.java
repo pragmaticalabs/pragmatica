@@ -110,7 +110,7 @@ class ClusterTopologyManagerReplacementCeilingTest {
         var snapshotSource = new StubSnapshotSource();
         var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("10.0.0.1", 6000).unwrap());
         var config = new TopologyConfig(SELF, 3, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self));
-        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource).unwrap();
+        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
         var registry = SourceComputeRegistry.sourceComputeRegistry(configRef::get,
                                                                    _ -> Result.success(EnvironmentIntegration.withCompute(unusedProvider())));
         var lifecycle = NodeLifecycleManager.nodeLifecycleManager(registry,

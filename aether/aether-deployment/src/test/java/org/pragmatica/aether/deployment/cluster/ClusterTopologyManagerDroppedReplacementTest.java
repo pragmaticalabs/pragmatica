@@ -99,7 +99,7 @@ class ClusterTopologyManagerDroppedReplacementTest {
         var snapshotSource = new StubSnapshotSource();
         var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(SELF, 3, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self));
-        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource).unwrap();
+        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, MessageRouter.mutable()).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(provisioningWindowMillis).millis()).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,

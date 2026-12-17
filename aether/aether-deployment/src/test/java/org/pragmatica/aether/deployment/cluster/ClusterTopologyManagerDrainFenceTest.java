@@ -380,7 +380,7 @@ class ClusterTopologyManagerDrainFenceTest {
     private ClusterTopologyManager newCtm(DrainSink sink, TimeSpan grace) {
         var snapshotSource = new StubSnapshotSource();
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(INFO_SELF));
-        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource).unwrap();
+        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), grace).unwrap();
         var manager = ClusterTopologyManager.clusterTopologyManager(observer,
                                                                     new RecordingLifecycleManager(terminated),

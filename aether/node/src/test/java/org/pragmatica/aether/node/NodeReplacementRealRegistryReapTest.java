@@ -238,7 +238,7 @@ class NodeReplacementRealRegistryReapTest {
         };
         var self = NodeInfo.nodeInfo(CORE, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(CORE, 3, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self));
-        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource).unwrap();
+        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, MessageRouter.mutable()).unwrap();
         var ctm = ClusterTopologyManager.clusterTopologyManager(observer,
                                                                 lifecycleManager,
                                                                 AutoHealConfig.DEFAULT.withProvisioningTimeout(timeSpan(provisioningMillis).millis()),

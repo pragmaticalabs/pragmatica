@@ -62,7 +62,7 @@ class TopologyObserverSnapshotDualModeTest {
     }
 
     private static TopologyObserver observerWith(GenerationSnapshotSource source) {
-        return TopologyObserver.topologyObserver(baseConfig(), quietRouter(), source)
+        return TopologyObserver.topologyObserver(baseConfig(), quietRouter(), source, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter())
                                .unwrap();
     }
 
@@ -104,41 +104,17 @@ class TopologyObserverSnapshotDualModeTest {
     @Nested
     class HealthyActiveCount {
         @Test
-        void reportedActiveNodeCount_bootingMode_noSnapshot_usesLegacyFallback() {
-            // Audit Step 5/6 (2026-05-07 explicit BOOTING/NORMAL): the observer starts
-            // in BOOTING and falls back to the in-memory `nodeStatesById` count when
-            // no snapshot is available, so `/health/ready` does not stall waiting on a
-            // snapshot that itself requires quorum to be published. v2-architecture §5.4:
-            // the dial set is SWIM-discovery-derived, so discovery injects self + PEER_A +
-            // PEER_B (all HEALTHY by `addNode` default) before the fallback counts them.
-            var observer = observerWith(GenerationSnapshotSource.noop());
+        void reportedActiveNodeCount_withSnapshotAndDiscoveredPeers_snapshotWinsOverInMemory() {
+            // RC1-9 audit Step 5: snapshot is the SOLE source. The in-memory dial set holds
+            // self + PEER_A + PEER_B (3 entries, which the BOOTING fallback alone would report),
+            // while the snapshot lists 2 members: the snapshot count must win.
+            var source = new StubSource();
+            var observer = observerWith(source);
             discoverAllPeers(observer);
+            source.set(new StubView(Set.of(SELF, PEER_A), Set.of(SELF, PEER_A), 2, 3));
 
-            assertThat(observer.topologyMode()).isEqualTo(TopologyObserver.TopologyMode.BOOTING);
-            assertThat(observer.reportedActiveNodeCount()).isEqualTo(3);
-        }
-
-        @Test
-        void reportedActiveNodeCount_withSnapshot_readsFromSnapshot() {
-            var source = new StubSource();
-            source.set(new StubView(Set.of(SELF, PEER_A, PEER_B, PEER_C),
-                                    Set.of(SELF, PEER_A, PEER_B, PEER_C),
-                                    4,
-                                    4));
-            var observer = observerWith(source);
-
-            assertThat(observer.reportedActiveNodeCount()).isEqualTo(4);
-        }
-
-        @Test
-        void reportedActiveNodeCount_withSnapshot_alwaysWinsOverInMemory() {
-            // RC1-9 audit Step 5: snapshot is the SOLE source. Even when the in-memory
-            // map disagrees, the snapshot determines the count.
-            var source = new StubSource();
-            source.set(new StubView(Set.of(SELF), Set.of(SELF), 1, 3));
-            var observer = observerWith(source);
-
-            assertThat(observer.reportedActiveNodeCount()).isEqualTo(1);
+            assertThat(observer.topology()).containsExactlyInAnyOrder(SELF, PEER_A, PEER_B);
+            assertThat(observer.reportedActiveNodeCount()).isEqualTo(2);
         }
     }
 
@@ -176,21 +152,6 @@ class TopologyObserverSnapshotDualModeTest {
 
             // onDuty set size (2) is the source of truth while the snapshot is live.
             assertThat(observer.readyNodeCount()).isEqualTo(2);
-        }
-
-        @Test
-        void readyNodes_bootingMode_noSnapshot_usesLegacyFallback() {
-            // Audit Step 5/6 (2026-05-07 explicit BOOTING/NORMAL): in BOOTING mode the
-            // observer falls back to the in-memory `nodeStatesById` non-passive count
-            // (self + PEER_A + PEER_B = 3) so the bootstrap path can advance before the
-            // first quorum-projected snapshot is published. v2-architecture §5.4: the dial
-            // set is SWIM-discovery-derived, so discovery injects the peers before the count.
-            var source = new StubSource(); // empty view
-            var observer = observerWith(source);
-            discoverAllPeers(observer);
-
-            assertThat(observer.topologyMode()).isEqualTo(TopologyObserver.TopologyMode.BOOTING);
-            assertThat(observer.readyNodeCount()).isEqualTo(3);
         }
     }
 

@@ -442,7 +442,7 @@ final class ProvisioningWorld {
             }
 
             var config = new TopologyConfig(self, TARGET, timeSpan(60).seconds(), timeSpan(1).seconds(), nodes);
-            var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource).unwrap();
+            var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, MessageRouter.mutable()).unwrap();
             var window = realTimeSweeps ? timeSpan(60).millis() : timeSpan(1).hours();
             var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), window).unwrap();
             var liveness = MembershipLiveness.membershipLiveness(fsm::coreCountedMembers,
