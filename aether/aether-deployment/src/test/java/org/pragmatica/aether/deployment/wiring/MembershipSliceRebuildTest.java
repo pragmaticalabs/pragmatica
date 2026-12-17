@@ -28,7 +28,7 @@ import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 
 /// Lane L5a item 2: the membership slice is rebuilt from the committed `NodeRecordKey` rows and kept current by the live puts and
-/// removes. Failing input: the Indexer arm removed, so `Rebuild` leaves the slice empty.
+/// removes. Failing input: the Indexer arm removed, or the real `KvSnapshotter` cut dropping `NodeRecordKey` rows, so `Rebuild` leaves the slice empty.
 class MembershipSliceRebuildTest {
     private static final NodeId N1 = NodeId.nodeId("member-1").unwrap();
     private static final NodeId N2 = NodeId.nodeId("member-2").unwrap();
