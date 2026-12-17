@@ -33,7 +33,8 @@ import static org.pragmatica.aether.node.storage.StorageIdentityError.Malformed.
 /// - Another holder has the volume: `MountClaim.Held`.
 /// - The id file is not exactly one canonical UUID (not a UUID, empty, trailing garbage, a torn mint): [Malformed]. The
 ///   file is never re-minted or overwritten; an operator repairs it.
-/// - There is no id file but the volume holds an entry other than the two claim files: [DataWithoutIdentity]. A fresh id
+/// - There is no id file but the volume holds an entry other than the two claim files and a root-level `lost+found`
+///   directory (a fresh ext4 mount root is empty): [DataWithoutIdentity]. A fresh id
 ///   would give existing data a second identity.
 ///
 /// **The mint writes in place.** `writeBytesDurable` is durable, not atomic: a crash between open and force can leave a
@@ -56,6 +57,9 @@ public final class StorageIdentityLock {
     /// Entries a volume may hold and still count as empty: the claim file of a tier mounted on the volume itself, and this
     /// lock's claim directory.
     private static final Set<String> NOT_DATA = Set.of(MountClaim.CLAIM_FILE, CLAIM_DIR);
+    /// The directory a filesystem such as ext4 creates at its root when it is made. A volume mounted exactly at the data
+    /// directory holds nothing else when fresh (ruling of mgr-str1), so a directory of this name does not make it data.
+    private static final String FILESYSTEM_RECOVERY_DIR = "lost+found";
 
     private final StorageId storageId;
     private final MountClaim claim;
@@ -116,8 +120,8 @@ public final class StorageIdentityLock {
 
     private static Option<String> firstData(List<Path> entries) {
         return Option.from(entries.stream()
-                                  .map(StorageIdentityLock::nameOf)
                                   .filter(StorageIdentityLock::isData)
+                                  .map(StorageIdentityLock::nameOf)
                                   .sorted()
                                   .findFirst());
     }
@@ -127,8 +131,12 @@ public final class StorageIdentityLock {
                     .toString();
     }
 
-    private static boolean isData(String name) {
-        return ! NOT_DATA.contains(name);
+    private static boolean isData(Path entry) {
+        return ! NOT_DATA.contains(nameOf(entry)) && !isFilesystemRecoveryDirectory(entry);
+    }
+
+    private static boolean isFilesystemRecoveryDirectory(Path entry) {
+        return FILESYSTEM_RECOVERY_DIR.equals(nameOf(entry)) && FileOps.isDirectory(entry);
     }
 
     private static Result<StorageId> writeFresh(Path file) {

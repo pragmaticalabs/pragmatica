@@ -23,8 +23,8 @@ import static org.assertj.core.api.Assertions.fail;
 /// I-2, one stable id per volume (streams W1 S): the enforcer is [StorageIdentityLock#acquire].
 ///
 /// `[guess]` rows are the manager's marked guesses, not rulings: "a volume holds data" is any entry other than the
-/// two claim files this lock and a tier keep (so a fresh ext4 `lost+found` counts as data), and a same-holder acquire
-/// takes over the earlier lock as [MountClaim] does.
+/// two claim files this lock and a tier keep and a root-level `lost+found` directory (ruling of mgr-str1: a fresh ext4
+/// mount root is empty), and a same-holder acquire takes over the earlier lock as [MountClaim] does.
 class StorageIdentityLockTest {
     private static final String ID_FILE = "storage-id";
 
@@ -110,6 +110,34 @@ class StorageIdentityLockTest {
         var lock = StorageIdentityLock.acquire(volume, "node-1");
 
         assertThat(lock.isSuccess()).as("a tier's claim file is not data: %s", lock).isTrue();
+    }
+
+    @Test
+    void volumeHoldingOnlyALostAndFoundDirectory_isMinted() throws Exception {
+        Files.createDirectories(volume.resolve("lost+found"));
+
+        var lock = StorageIdentityLock.acquire(volume, "node-1");
+
+        assertThat(lock.isSuccess()).as("a fresh ext4 mount root is an empty volume: %s", lock).isTrue();
+    }
+
+    @Test
+    void lostAndFoundBesideData_isStillRefused() throws Exception {
+        Files.createDirectories(volume.resolve("lost+found"));
+        Files.createDirectories(volume.resolve("stream-segments"));
+
+        var refused = StorageIdentityLock.acquire(volume, "node-1");
+
+        assertThat(failureOf(refused)).as("lost+found hides nothing else").isInstanceOf(DataWithoutIdentity.class);
+    }
+
+    @Test
+    void lostAndFoundThatIsARegularFile_isData() throws Exception {
+        Files.writeString(volume.resolve("lost+found"), "payload");
+
+        var refused = StorageIdentityLock.acquire(volume, "node-1");
+
+        assertThat(failureOf(refused)).as("only a directory is the filesystem's own").isInstanceOf(DataWithoutIdentity.class);
     }
 
     @Test
