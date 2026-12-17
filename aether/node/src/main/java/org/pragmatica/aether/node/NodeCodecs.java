@@ -58,6 +58,7 @@ public sealed interface NodeCodecs {
         all.addAll(org.pragmatica.aether.worker.health.HealthCodecsNode.CODECS);
         all.addAll(org.pragmatica.aether.worker.metadata.MetadataCodecsNode.CODECS);
         all.addAll(org.pragmatica.dht.DhtCodecs.CODECS);
+        all.addAll(org.pragmatica.dht.api.ApiCodecs.CODECS);
         all.addAll(org.pragmatica.aether.artifact.ArtifactCodecsSlice.CODECS);
         // SliceCodecs registry in org.pragmatica.aether.slice is contributed by four modules; reference each suffixed sub-registry to avoid shade collision.
         all.addAll(org.pragmatica.aether.slice.SliceCodecsSlice.CODECS);
