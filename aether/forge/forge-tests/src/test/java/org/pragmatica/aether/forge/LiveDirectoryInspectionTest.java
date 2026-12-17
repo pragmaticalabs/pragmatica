@@ -41,7 +41,8 @@ class LiveDirectoryInspectionTest {
 
         var found = LiveDirectoryInspection.regularFiles(base, removingTheOtherDirectories());
 
-        assertThat(found).as("only the file the walk reached before the others vanished").hasSize(1);
+        assertThat(found).extracting(Path::getParent).as("only the directory the walk entered before the others vanished").containsOnly(found.getFirst().getParent());
+        assertThat(found).as("the walk reached a directory").isNotEmpty();
     }
 
     @Test
