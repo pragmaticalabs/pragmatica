@@ -230,6 +230,16 @@ the verdicts, so a skipped row is never folded into a pass count. The `heavy` pr
 `full` pinned counts apply to it); the schedule and a manual dispatch (`profile=heavy`) run it. A known-red row is recorded as
 it is: `RabiaAdopt/ballotlossD5` is RED (Agreement violated, #3592) and stays RED in the rows until the defect is fixed.
 
+### Full tier (`full` in the `small` column, `full-tier.tsv`; ruling C-TLA-1)
+
+A model whose small job would not fit 30 min (Fsm2Leader, RabiaEpoch, RabiaAdopt) keeps in `small` every fail row plus the cheapest
+pass rows within 25 min of measured row time; every other pass row has `full` in its `small` column. `run.sh small` does not run it
+(it prints `SKIPPED-FULLTIER`, records a `SKIPPED-HEAVY` row, never a pass); `run.sh full` runs it as written. `full-tier.tsv`
+(module, variant, constants, why) lists each such row, and a row listed with constants (a twin: `DHTDepartureDrain` rows whose
+isolation was proven at N=4, cut to N=3 in small) is run by `full` at those constants. The `heavy` profile does not run it (the
+nightly heavy job is capped at 350 min). `plan-matrix.py` refuses a models.tsv row that is in no profile: a `full` row without its
+`full-tier.tsv` row, or a small cell that is not constants, `-`, `heavy`, `full` or `dropped:<reason>` (which runs nowhere).
+
 ### Per-row budgets (`budgets.tsv`; full and heavy profiles)
 
 Every row of the `full` and `heavy` profiles runs under its own time cap and heap. `budgets.tsv` (module, variant, `timeout_s`,

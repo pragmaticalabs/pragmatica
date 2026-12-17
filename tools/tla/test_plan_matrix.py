@@ -196,6 +196,62 @@ class PlanMatrix(unittest.TestCase):
             self.assertEqual(plan_skips(t, h), over, (t, h))
 
 
+class TierCheckTest(unittest.TestCase):
+    """C-TLA-1: every models.tsv row is in the small profile, the heavy profile or the full tier, or says `dropped:<reason>`."""
+
+    def run_plan(self, models, tier):
+        made = []
+        try:
+            for text in (models, BUDGETS, tier):
+                with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
+                    f.write(text)
+                made.append(f.name)
+            p = subprocess.run([sys.executable, SCRIPT, '--event', 'push', '--models', made[0], '--budgets', made[1], '--full-tier', made[2]],
+                               capture_output=True, text=True)
+        finally:
+            for name in made:
+                os.unlink(name)
+        return p.returncode, p.stderr
+
+    MODELS = ROWS + 'Alpha\trootA\tmoved\tpass\t-\tfull\tw\n'
+    TIER = '# c\nAlpha\tmoved\t-\twhy\n'
+
+    def test_a_full_row_listed_in_the_full_tier_passes(self):
+        self.assertEqual(self.run_plan(self.MODELS, self.TIER)[0], 0)
+
+    def test_a_full_row_missing_from_the_full_tier_is_in_neither_profile_and_fails(self):
+        rc, err = self.run_plan(self.MODELS, '# empty\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/moved: small column `full` but no full-tier.tsv row: in neither profile', err)
+
+    def test_a_dropped_row_needs_its_reason(self):
+        self.assertEqual(self.run_plan(ROWS + 'Alpha\trootA\tgone\tpass\t-\tdropped:superseded by code\tw\n', '')[0], 0)
+        rc, err = self.run_plan(ROWS + 'Alpha\trootA\tgone\tpass\t-\tdropped:\tw\n', '')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/gone', err)
+
+    def test_an_unknown_small_cell_is_in_no_profile(self):
+        rc, err = self.run_plan(ROWS + 'Alpha\trootA\toops\tpass\t-\tful\tw\n', '')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/oops: small column', err)
+
+    def test_a_full_tier_row_naming_no_models_row_or_twice_fails(self):
+        rc, err = self.run_plan(self.MODELS, self.TIER + 'Alpha\tnosuch\t-\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/nosuch: no such models.tsv row', err)
+        rc, err = self.run_plan(self.MODELS, self.TIER + self.TIER)
+        self.assertEqual(rc, 2)
+        self.assertIn('twice', err)
+
+    def test_a_twin_of_a_small_row_lists_constants_without_moving_the_row(self):
+        self.assertEqual(self.run_plan(ROWS, 'Beta\tcode\tK=4\ttwin\n')[0], 0)
+
+    def test_a_tier_row_without_a_why_is_refused(self):
+        rc, err = self.run_plan(self.MODELS, 'Alpha\tmoved\t-\t\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('needs module, variant, constants and a why', err)
+
+
 def plan_skips(t, h):
     import importlib.util
     spec = importlib.util.spec_from_file_location('plan_matrix', SCRIPT)

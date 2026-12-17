@@ -56,6 +56,46 @@ def read_rows(path):
     return rows
 
 
+def read_full_tier(path):
+    """[(module, variant, constants)] of full-tier.tsv (module, variant, constants, why); a missing file is an empty list."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            if line.strip() and not line.lstrip().startswith('#'):
+                c = line.rstrip('\n').split('\t')
+                if len(c) < 4 or not c[3].strip():
+                    raise ValueError(f'{path}: row needs module, variant, constants and a why: {line.strip()[:60]}')
+                out.append((c[0], c[1], c[2]))
+    return out
+
+
+SMALL_CELL = re.compile(r'-|heavy|full|dropped:\S.*|[A-Za-z][A-Za-z0-9_]*=[^,\s]+(,[A-Za-z][A-Za-z0-9_]*=[^,\s]+)*')
+
+
+def check_tiers(rows, full_tier):
+    """Every models.tsv row runs in some profile, or says why not. A row is in the small profile (constants or `-`), in the
+    heavy profile (`heavy`), in the full tier (small column `full`, which needs its full-tier.tsv row), or dropped (small column
+    `dropped:<reason>`). Anything else is a row in NEITHER profile: a silent loss of coverage. A full-tier.tsv row must name a models.tsv row,
+    once. Raises ValueError naming every offender."""
+    known = {(m, v): small for m, v, small in rows}
+    listed, bad = set(), []
+    for m, v, _ in full_tier:
+        if (m, v) not in known:
+            bad.append(f'full-tier.tsv names {m}/{v}: no such models.tsv row')
+        elif (m, v) in listed:
+            bad.append(f'full-tier.tsv names {m}/{v} twice')
+        listed.add((m, v))
+    for m, v, small in rows:
+        if not SMALL_CELL.fullmatch(small):
+            bad.append(f'{m}/{v}: small column {small!r} is neither constants, `-`, `heavy`, `full` nor `dropped:<reason>`: in no profile')
+        elif small == 'full' and (m, v) not in listed:
+            bad.append(f'{m}/{v}: small column `full` but no full-tier.tsv row: in neither profile (list it there, or write `dropped:<reason>`)')
+    if bad:
+        raise ValueError('; '.join(bad))
+
+
 def read_budgets(path, rows):
     """(default, hosted, {(module, variant): (timeout_s, heap_g)}) of budgets.tsv; heap_g is 0 for the JVM default.
     The table is validated like run.sh validates it: five columns, a positive timeout, heap <N>g or -, no repeated row, no row
@@ -153,6 +193,7 @@ def main():
     ap.add_argument('--profile', default='small')
     ap.add_argument('--modules', default='.*')
     ap.add_argument('--models', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models.tsv'))
+    ap.add_argument('--full-tier', default=None)
     ap.add_argument('--budgets', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'budgets.tsv'))
     a = ap.parse_args()
     if a.profile not in PROFILES:
@@ -161,6 +202,7 @@ def main():
     try:
         models = read_models(a.models)   # first: it refuses a short row, which read_rows would not
         rows = read_rows(a.models)
+        check_tiers(rows, read_full_tier(a.full_tier or os.path.join(os.path.dirname(os.path.abspath(a.models)), 'full-tier.tsv')))
         shards = plan(models, a.event, a.profile, a.modules, rows, read_budgets(a.budgets, rows))
     except (ValueError, OSError, re.error) as e:
         print(f'plan-matrix: ERROR {e}', file=sys.stderr)

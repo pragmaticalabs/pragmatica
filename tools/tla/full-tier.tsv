@@ -1,0 +1,78 @@
+# Full tier: rows the small profile does not run (models.tsv small column `full`) and twins of rows the small profile runs at cut constants.
+# Columns: module variant constants why.   constants: `-` = the config as written (the full profile always ran every row as written); otherwise TLC_CONST syntax, run only by the full profile.
+# plan-matrix.py refuses a models.tsv row whose small column is `full` and that is not listed here (a row in neither profile); a row may leave both only as `dropped:<reason>`.
+# Ruling C-TLA-1 (rc6 TLA small-profile cut): small keeps every fail row plus the cheapest pass rows within 25 min of measured row time (tlacut1 base run 49987754777); the rest of Fsm2Leader, RabiaEpoch and RabiaAdopt run here, no constant cut.
+Fsm2Leader	codeA_close	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_persist	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_resume_close	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_resume_persist	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_resume_show	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_show	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_goals_inv	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_inv	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_nolate_agree	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_nolate_notify	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_nolate_persist	-	C-TLA-1: was small MaxCond=2 (559/731 s); the full profile runs it as written, the superset it already ran and pins (13734978 states)
+Fsm2Leader	code_nolate_show	-	C-TLA-1: was small MaxCond=2 (559/731 s); the full profile runs it as written, the superset it already ran and pins (13734978 states)
+Fsm2Leader	late_cand_adopt	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_agree	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_mirror	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_notify	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_reopen	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_view	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_fixed_put	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_nostamp_put	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_old_agree	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	nolate_old_view	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	pre3085A_close	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	pre3085A_persist	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	pre3085A_show	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	adoptlossD5_nooneconfig	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	adoptlossD5_noselfvouch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	allfixes	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	allfixesD5q	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	allfixes_savefail	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	ctl_reachClaimed2	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	ctl_rjTAmnesiac	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	ctl_rjTAmnesiac1	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	ctl_rjTAmnesiac1_selfvouch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	ctl_rjTAny	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	ctl_rjTClaimed2	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	ctl_rjTWiped	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	faultyrespD5q	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	nooneconfig	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	noselfvouch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	noselfvouch_savefail	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	paperD4	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	paperD5	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	paperD5iso	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	resync	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	resync_noselfvouch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_allfixes	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_allfixes_savefail	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_nooneconfig	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_noselfvouch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_noselfvouch_savefail	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_paperD4	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_paperD5	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_resync	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaAdopt	rjT_resync_savefail	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	code	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	codesync_agree	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	codesync_agree_norelayepoch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	codesync_gov	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	codesync_live	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	ctl_oneroster	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	live	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	noexactepoch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	noprefixsafe	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	norelayepoch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	norelayepoch_noprefix	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	paper_d12	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	paper_d12_np	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	paper_d2	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	paper_d2_np	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+RabiaEpoch	paper_d6	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+DHTDepartureDrain	nocodrain	N=4,RF=2	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
+DHTDepartureDrain	waves	N=4,RF=2	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
+DHTDepartureDrain	noview	N=4,RF=2,MaxDrain=1,MaxStale=1	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
