@@ -32,7 +32,16 @@ class VoterIdTest {
     @Test
     void voterId_withANonZeroBootToken_isAccepted() {
         assertThat(refusal(seat("n1", 7))).isEqualTo(ACCEPTED);
-        assertThat(refusal(seat("n1", -7))).isEqualTo(ACCEPTED);
+    }
+
+    @Test
+    void voterId_withANegativeBootToken_isRefused() {
+        assertThat(refusal(seat("n1", -7))).isNotEqualTo(ACCEPTED);
+    }
+
+    @Test
+    void voterId_withMinusOneAsBootToken_isRefusedWithTheTokenError() {
+        assertThat(refusal(seat("n1", -1))).isEqualTo(VoterId.Error.ZERO_BOOT_TOKEN.message());
     }
 
     @Test
