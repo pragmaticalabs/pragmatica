@@ -6,70 +6,40 @@ package org.pragmatica.aether.api.routes;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
-import org.pragmatica.aether.api.ManagementApiResponses.DhtInjectRequest;
-import org.pragmatica.aether.api.ManagementApiResponses.DhtInjectResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.DhtReplicationEntry;
 import org.pragmatica.aether.api.ManagementApiResponses.DhtReplicationMapResponse;
-import org.pragmatica.aether.api.ManagementApiResponses.HlcShape;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.dht.DHTNode;
-import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.http.routing.QueryParameter;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Result;
 
 
-/// Management routes for the DHT subsystem. Two endpoints:
-///   - `POST /api/dht/inject` (dev-mode-only) — write a value with an explicit HLC
-///     timestamp so TC-10-G2 (DHT versioned writes) can build deterministic
-///     version-conflict scenarios. Local-only target — tests POST directly to the
-///     node they wish to mutate. Gated by `AETHER_INSECURE_DEV_MODE=true` (same gate
-///     as `/api/alerts/inject`, `/api/scheduled-tasks/inject`, `/api/metrics/backfill`).
+/// Management route for the DHT subsystem:
 ///   - `GET /api/dht/replication-map` — operator-facing inspection of the active
 ///     replication topology (which keys live on which nodes under the current
 ///     replication factor). Supports `?limit=N` and `?prefix=...` query params.
 ///
 /// See `aether/docs/internal/production-readiness-followup-2026-05-21.md` P-NEW-B / P-NEW-F.
 public final class DhtRoutes implements RouteSource {
-    private static final String DEV_MODE_ENV = "AETHER_INSECURE_DEV_MODE";
     private static final int DEFAULT_LIMIT = 100;
     private static final int MAX_LIMIT = 10_000;
 
     private final Supplier<ManageableNode> nodeSupplier;
-    private final BooleanSupplier devModeEnabled;
 
-    private DhtRoutes(Supplier<ManageableNode> nodeSupplier, BooleanSupplier devModeEnabled) {
+    private DhtRoutes(Supplier<ManageableNode> nodeSupplier) {
         this.nodeSupplier = nodeSupplier;
-        this.devModeEnabled = devModeEnabled;
     }
 
     public static DhtRoutes dhtRoutes(Supplier<ManageableNode> nodeSupplier) {
-        return new DhtRoutes(nodeSupplier, DhtRoutes::devModeFromEnv);
-    }
-
-    /// Test-friendly factory: callers (unit tests) inject the dev-mode flag directly
-    /// rather than mutating the JVM-wide environment.
-    public static DhtRoutes dhtRoutes(Supplier<ManageableNode> nodeSupplier, BooleanSupplier devModeEnabled) {
-        return new DhtRoutes(nodeSupplier, devModeEnabled);
-    }
-
-    private static boolean devModeFromEnv() {
-        return "true".equalsIgnoreCase(System.getenv(DEV_MODE_ENV));
-    }
-
-    /// Package-private accessor for unit tests that exercise the inject handler without
-    /// the HTTP layer.
-    Promise<DhtInjectResponse> handleInjectForTest(DhtInjectRequest req) {
-        return handleInject(req);
+        return new DhtRoutes(nodeSupplier);
     }
 
     /// Package-private accessor for unit tests that exercise the replication-map handler
@@ -80,83 +50,11 @@ public final class DhtRoutes implements RouteSource {
 
     @Override
     public Stream<Route<?>> routes() {
-        return Stream.of(ManagementRoutes.<DhtInjectResponse> route(ManagementRoute.DHT_INJECT)
-                                         .withBody(DhtInjectRequest.class)
-                                         .toJson(this::handleInject),
-                         ManagementRoutes.<DhtReplicationMapResponse> route(ManagementRoute.DHT_REPLICATION_MAP)
+        return Stream.of(ManagementRoutes.<DhtReplicationMapResponse> route(ManagementRoute.DHT_REPLICATION_MAP)
                                          .withQuery(QueryParameter.aString("limit"),
                                                     QueryParameter.aString("prefix"))
                                          .to(this::handleReplicationMap)
                                          .asJson());
-    }
-
-    // --- POST /api/dht/inject (dev-mode-only) ---
-    private Promise<DhtInjectResponse> handleInject(DhtInjectRequest req) {
-        if (!devModeEnabled.getAsBoolean()) {
-            return DhtError.DEV_MODE_DISABLED.promise();
-        }
-
-        return validateInject(req).async()
-                             .flatMap(this::executeInject);
-    }
-
-    // RET-06: `req` is the deserialized request body (null when absent); the null check IS the
-    // parse-don't-validate entry validation.
-    @SuppressWarnings("JBCT-RET-06")
-    private Result<DhtInjectRequest> validateInject(DhtInjectRequest req) {
-        if (req == null) {
-            return DhtError.MISSING_BODY.result();
-        }
-
-        if (req.key() == null || req.key().isBlank()) {
-            return DhtError.MISSING_KEY.result();
-        }
-
-        if (req.value() == null) {
-            return DhtError.MISSING_VALUE.result();
-        }
-
-        if (req.hlc() == null) {
-            return DhtError.MISSING_HLC.result();
-        }
-
-        return Result.success(req);
-    }
-
-    private Promise<DhtInjectResponse> executeInject(DhtInjectRequest req) {
-        return resolveDhtNode().flatMap(node -> writeVersioned(node, req));
-    }
-
-    private Promise<DhtInjectResponse> writeVersioned(DHTNode node, DhtInjectRequest req) {
-        return mergeHlc(node,
-                        req.hlc()).async()
-                       .flatMap(committed -> putAndWrap(node, req, committed));
-    }
-
-    private Result<HlcTimestamp> mergeHlc(DHTNode node, HlcShape requested) {
-        var remote = new HlcTimestamp(HlcTimestamp.pack(requested.physical(), requested.logical()),
-                                      node.nodeId());
-
-        return node.hlcClock()
-                   .update(remote);
-    }
-
-    private Promise<DhtInjectResponse> putAndWrap(DHTNode node, DhtInjectRequest req, HlcTimestamp committed) {
-        var keyBytes = req.key().getBytes(StandardCharsets.UTF_8);
-        var valueBytes = req.value().getBytes(StandardCharsets.UTF_8);
-
-        return node.putLocalVersioned(keyBytes,
-                                      valueBytes,
-                                      committed.packed())
-                   .map(written -> toInjectResponse(req.key(),
-                                                    committed,
-                                                    written));
-    }
-
-    private static DhtInjectResponse toInjectResponse(String key, HlcTimestamp committed, boolean written) {
-        return new DhtInjectResponse(key,
-                                     new HlcShape(committed.physicalMillis(), committed.counter()),
-                                     written);
     }
 
     // --- GET /api/dht/replication-map ---
@@ -238,12 +136,7 @@ public final class DhtRoutes implements RouteSource {
     }
 
     private enum DhtError implements Cause {
-        DEV_MODE_DISABLED("dht inject requires AETHER_INSECURE_DEV_MODE=true"),
-        DHT_UNAVAILABLE("DHT subsystem not available on this node"),
-        MISSING_BODY("Request body is required"),
-        MISSING_KEY("key field is required"),
-        MISSING_VALUE("value field is required"),
-        MISSING_HLC("hlc field is required");
+        DHT_UNAVAILABLE("DHT subsystem not available on this node");
         private final String message;
         DhtError(String message) {
             this.message = message;

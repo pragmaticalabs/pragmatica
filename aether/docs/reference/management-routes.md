@@ -213,5 +213,4 @@ Every registered management route: 204 entries. The narrative sections are in [m
 | `OBSERVABILITY_CONFIG_GET_ONE` | `GET /api/v1/observability/config/{artifact}/{method}` | VIEWER | `LEADER` |
 | `OBSERVABILITY_CONFIG_SET` | `POST /api/v1/observability/config` | ADMIN | `LEADER` |
 | `OBSERVABILITY_CONFIG_DELETE` | `DELETE /api/v1/observability/config/{artifact}/{method}` | ADMIN | `LEADER` |
-| `DHT_INJECT` | `POST /api/v1/dht/inject` | ADMIN | `LOCAL` |
 | `DHT_REPLICATION_MAP` | `GET /api/v1/dht/replication-map` | VIEWER | `LOCAL` |
