@@ -52,6 +52,19 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         CLEANUP_HOOK.set(hook);
     }
 
+    /// #4074 — the phase runner [#resumeBootstrap] hands the resumed context to, a seam like [#CLEANUP_HOOK] so a test
+    /// can drive a phase failure through the production resume entry point and observe that it reaches the cleanup.
+    AtomicReference<Function<BootstrapContext, Result<BootstrapResult>>> RESUMED_PHASE_CHAIN = new AtomicReference<>(ClusterBootstrapOrchestrator::runPhaseChain);
+
+    static Function<BootstrapContext, Result<BootstrapResult>> resumedPhaseChain() {
+        return RESUMED_PHASE_CHAIN.get();
+    }
+
+    @Contract
+    static void setResumedPhaseChain(Function<BootstrapContext, Result<BootstrapResult>> chain) {
+        RESUMED_PHASE_CHAIN.set(chain);
+    }
+
     static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config) {
         return bootstrap(config, false, false, List.of(), false, "");
     }
@@ -140,20 +153,40 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                                            sshPublicKeys,
                                                                            keepOnFailure,
                                                                            rawTomlContent,
-                                                                           ClusterBootstrapOrchestrator::runPhaseChain));
+                                                                           resumedPhaseChain()));
     }
 
     /// #4074 — every refusal of a resume is PRE-FLIGHT, so it runs OUTSIDE the cleanup fold of [#runResumedPhases]
     /// (the same arrangement as the existing-cluster guard of [#freshBootstrap]): an unreadable ledger, no stored
     /// state and a config-hash mismatch each refuse before any ledger write, cloud call or cleanup. The ledger a
     /// refusal leaves behind records the cluster that is still running, and the cleanup would reap it.
+    ///
+    /// C-4074-2 — every refusal names a next step that succeeds from the state it leaves behind.
     private static Result<BootstrapState> refuseUnresumable(ClusterBootstrapConfig config) {
         var clusterName = config.cluster().name();
 
         return BootstrapStatePersistence.read(clusterName)
+                                        .mapError(cause -> unreadableLedgerRefusal(clusterName, cause))
                                         .flatMap(state -> state.toResult(new BootstrapError.ProvisionFailed(clusterName.value(),
-                                                                                                            "No bootstrap state found for resume")))
+                                                                                                            "No bootstrap state found for resume; nothing was touched."
+                                                                                                           + " Nothing is recorded for this cluster on this machine:"
+                                                                                                           + " run bootstrap without --resume.")))
                                         .flatMap(state -> validateResumeState(state, config));
+    }
+
+    /// R1 — every CLI path refuses while an unreadable ledger exists (the existing-cluster guard, and destroy, which
+    /// cannot tell from it what is billing), so the exit has to leave this command: reap the cluster's labelled
+    /// resources with the reaper, which never reads the ledger, then remove the file.
+    private static Cause unreadableLedgerRefusal(ClusterName clusterName, Cause cause) {
+        var ledger = BootstrapStatePersistence.statePath(clusterName);
+
+        return new BootstrapError.ProvisionFailed(clusterName.value(),
+                                                  "the bootstrap state " + ledger
+                                                 + " exists but cannot be read (" + cause.message()
+                                                 + "); nothing was touched. Repair the file and"
+                                                 + " resume, or finish teardown with tools/cloud-reaper.sh --cluster " + clusterName.value()
+                                                 + " --destroy, then remove " + ledger
+                                                 + " and run bootstrap without --resume.");
     }
 
     /// The resumed phases have side effects, so their failure keeps its cleanup of what the ledger records.

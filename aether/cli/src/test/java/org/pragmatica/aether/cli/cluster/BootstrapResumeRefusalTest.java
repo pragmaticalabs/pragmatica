@@ -57,12 +57,15 @@ class BootstrapResumeRefusalTest {
 
     private Function<BootstrapState, Result<Unit>> originalHook;
 
+    private Function<ClusterBootstrapOrchestrator.BootstrapContext, Result<ClusterBootstrapOrchestrator.BootstrapResult>> originalChain;
+
     private final List<String> reaped = new ArrayList<>();
 
     @BeforeEach
     void captureCleanup() {
         name = randomName();
         originalHook = ClusterBootstrapOrchestrator.cleanupHook();
+        originalChain = ClusterBootstrapOrchestrator.resumedPhaseChain();
         ClusterBootstrapOrchestrator.setCleanupHook(state -> {
             reaped.add(state.clusterName().value());
             return Result.unitResult();
@@ -73,6 +76,7 @@ class BootstrapResumeRefusalTest {
     @SuppressWarnings("JBCT-EX-01")
     void restoreAndRemove() throws IOException {
         ClusterBootstrapOrchestrator.setCleanupHook(originalHook);
+        ClusterBootstrapOrchestrator.setResumedPhaseChain(originalChain);
         Files.deleteIfExists(BootstrapStatePersistence.statePath(name));
         Files.deleteIfExists(BootstrapStatePersistence.AETHER_DIR.resolve(name.value()));
     }
@@ -141,6 +145,26 @@ class BootstrapResumeRefusalTest {
 
         assertThat(cause.message()).contains("provision failed after the VM was created");
         assertThat(reaped).as("a failure after side effects reaps what the ledger records")
+                  .containsExactly(name.value());
+    }
+
+    /// R4 through the production entry point: a phase failure on `bootstrap(..., resume=true, ...)` over a
+    /// hash-matching ledger reaches the cleanup. Calling `runResumedPhases` directly cannot see an entry point that
+    /// bypasses it.
+    @Test
+    void bootstrap_resumePhaseFailureAfterSideEffects_reachesTheCleanup() {
+        var config = forgeConfig(name);
+
+        assertThat(BootstrapStatePersistence.save(recordedWithHash(ClusterBootstrapOrchestrator.computeConfigHash(config)))
+                                            .isSuccess()).isTrue();
+        ClusterBootstrapOrchestrator.setResumedPhaseChain(_ -> Causes.cause("provision failed after the VM was created")
+                                                                     .result());
+
+        var cause = ClusterBootstrapOrchestrator.bootstrap(config, true, false)
+                                                .fold(c -> c, _ -> Assertions.<Cause> fail("expected the phase failure"));
+
+        assertThat(cause.message()).contains("provision failed after the VM was created");
+        assertThat(reaped).as("a failure on the resume entry point reaps what the ledger records")
                   .containsExactly(name.value());
     }
 
