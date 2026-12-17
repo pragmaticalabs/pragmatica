@@ -72,6 +72,9 @@
                                     <packageName>org.pragmatica.jbct.parser.v6</packageName>
                                     <lexerClassName>Java25Lexer</lexerClassName>
                                     <parserClassName>Java25ParserV6</parserClassName>
+                                    <!-- peglib 0.7.5 cannot omit the visitor (GenerateMojo: visitorClassName defaults to
+                                         GVisitor and the visitor is always written). Nothing uses it: after regenerating,
+                                         delete the generated Java25Visitor.java; it is deliberately not committed. -->
                                     <visitorClassName>Java25Visitor</visitorClassName>
                                 </configuration>
                             </execution>
