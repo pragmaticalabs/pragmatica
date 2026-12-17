@@ -96,6 +96,77 @@ def check_tiers(rows, full_tier):
         raise ValueError('; '.join(bad))
 
 
+def read_expects(path):
+    """{(module, variant): expect} of models.tsv."""
+    out = {}
+    with open(path) as f:
+        for line in f:
+            if line.strip() and not line.lstrip().startswith('#'):
+                c = line.rstrip('\n').split('\t')
+                out[(c[0], c[2])] = c[3]
+    return out
+
+
+def read_times(path):
+    """[(module, variant, seconds, shard)] of small-times.tsv (module, variant, seconds, shard, why); a missing file is empty.
+    shard is `-` (the model's one job) or a label: the rows with one label run in one matrix job."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            if line.strip() and not line.lstrip().startswith('#'):
+                c = line.rstrip('\n').split('\t')
+                if len(c) < 4 or not re.fullmatch(r'[0-9]+', c[2]) or not re.fullmatch(r'-|[a-z0-9]+', c[3]):
+                    raise ValueError(f'{path}: row needs module, variant, whole seconds and shard (- or a-z0-9 label): {line.strip()[:60]}')
+                out.append((c[0], c[1], int(c[2]), c[3]))
+    return out
+
+
+JOB_BUDGET_SECONDS = 1500   # C-TLA-1: 25 min of summed measured row time per small job, so the job stays under 30 min with its setup
+
+
+def small_runs(small):
+    """True when the small profile runs a row with this small cell."""
+    return small not in ('full', 'heavy') and not small.startswith('dropped:')
+
+
+def check_small_jobs(rows, expects, times, budget=JOB_BUDGET_SECONDS):
+    """C-TLA-1 (amended): every model keeps at least one pass row in the small profile, and a model with measured times
+    (small-times.tsv) has a time for every row the small profile runs, none for another, and no matrix job (module, shard)
+    over `budget` seconds of summed row time. Raises ValueError naming every offender."""
+    bad = []
+    mods = {}
+    for m, v, small in rows:
+        if small_runs(small):
+            mods.setdefault(m, []).append(v)
+    for m, vs in mods.items():
+        if not any(expects[(m, v)] == 'pass' for v in vs):
+            bad.append(f'{m}: no pass row in the small profile (a spec edit that breaks the correct configuration would pass small)')
+    timed = {}
+    for m, v, sec, shard in times:
+        if (m, v) in timed:
+            bad.append(f'small-times.tsv names {m}/{v} twice')
+        timed[(m, v)] = (sec, shard)
+    for m in sorted({m for m, _ in timed}):
+        runs = set(mods.get(m, []))
+        for v in sorted(runs - {v for mm, v in timed if mm == m}):
+            bad.append(f'{m}/{v}: runs in small but has no row in small-times.tsv')
+        for v in sorted({v for mm, v in timed if mm == m} - runs):
+            bad.append(f'{m}/{v}: small-times.tsv names a row the small profile does not run')
+        jobs = {}
+        for (mm, v), (sec, shard) in timed.items():
+            if mm == m:
+                jobs[shard] = jobs.get(shard, 0) + sec
+        if len(jobs) > 1 and '-' in jobs:
+            bad.append(f'{m}: small-times.tsv mixes shard `-` with labelled shards')
+        for shard, total in sorted(jobs.items()):
+            if total > budget:
+                bad.append(f'{m} job {"" if shard == "-" else shard}: summed row time {total} s is over the {budget} s budget (split the rows across more shards)')
+    if bad:
+        raise ValueError('; '.join(bad))
+
+
 def read_budgets(path, rows):
     """(default, hosted, {(module, variant): (timeout_s, heap_g)}) of budgets.tsv; heap_g is 0 for the JVM default.
     The table is validated like run.sh validates it: five columns, a positive timeout, heap <N>g or -, no repeated row, no row
@@ -160,7 +231,7 @@ def skipped_host_rows(rows, budgets, module, profile):
     return out
 
 
-def plan(models, event, profile, regex, rows=(), budgets=None):
+def plan(models, event, profile, regex, rows=(), budgets=None, times=(), full_tier=()):
     chosen = {k: v for k, v in models.items() if re.fullmatch(regex, k)}
     shards = []
     if event == 'push':
@@ -175,8 +246,17 @@ def plan(models, event, profile, regex, rows=(), budgets=None):
         minutes, tlc = BUDGET[prof]
         # full and heavy: every row has its own cap (budgets.tsv); the matrix carries none, an empty TLC_TIMEOUT overrides nothing
         skipped = skipped_host_rows(rows, budgets, module, prof) if budgets else []
-        shards.append({'module': module, 'root': chosen[module][0], 'profile': prof, 'job_minutes': minutes,
-                       'tlc_timeout': '' if prof in ('full', 'heavy') else tlc, 'skipped_host': ', '.join(skipped)})
+        labels = sorted({sh for m, _, _, sh in times if m == module and sh != '-'}) if prof == 'small' else []
+        for i, label in enumerate(labels or ['']):
+            variants = '.*'
+            if label:   # the rows of this shard; the first one also names the rows the small profile skips, as an unsharded job does
+                names = [v for m, v, _, sh in times if m == module and sh == label]
+                if i == 0:
+                    names += [v for m, v, small in rows if m == module and not small_runs(small)]
+                variants = '|'.join(re.escape(v) for v in names)
+            shards.append({'module': module, 'root': chosen[module][0], 'profile': prof, 'job_minutes': minutes,
+                           'tlc_timeout': '' if prof in ('full', 'heavy') else tlc, 'skipped_host': ', '.join(skipped),
+                           'variants': variants, 'shard': label})
     return shards
 
 
@@ -194,6 +274,7 @@ def main():
     ap.add_argument('--modules', default='.*')
     ap.add_argument('--models', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models.tsv'))
     ap.add_argument('--full-tier', default=None)
+    ap.add_argument('--times', default=None)
     ap.add_argument('--budgets', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'budgets.tsv'))
     a = ap.parse_args()
     if a.profile not in PROFILES:
@@ -203,7 +284,10 @@ def main():
         models = read_models(a.models)   # first: it refuses a short row, which read_rows would not
         rows = read_rows(a.models)
         check_tiers(rows, read_full_tier(a.full_tier or os.path.join(os.path.dirname(os.path.abspath(a.models)), 'full-tier.tsv')))
-        shards = plan(models, a.event, a.profile, a.modules, rows, read_budgets(a.budgets, rows))
+        here = os.path.dirname(os.path.abspath(a.models))
+        times = read_times(a.times or os.path.join(here, 'small-times.tsv'))
+        check_small_jobs(rows, read_expects(a.models), times)
+        shards = plan(models, a.event, a.profile, a.modules, rows, read_budgets(a.budgets, rows), times)
     except (ValueError, OSError, re.error) as e:
         print(f'plan-matrix: ERROR {e}', file=sys.stderr)
         sys.exit(2)

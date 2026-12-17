@@ -70,7 +70,7 @@ class PlanMatrix(unittest.TestCase):
         rc, out, _ = plan(ROWS, '--event', 'schedule')
         by = {(s['module'], s['profile']): s for s in json.loads(out)['include']}
         self.assertEqual(by[('Beta', 'small')], {'module': 'Beta', 'root': 'rootB', 'profile': 'small', 'job_minutes': 150,
-                                                 'tlc_timeout': 1200, 'skipped_host': ''})
+                                                 'tlc_timeout': 1200, 'skipped_host': '', 'variants': '.*', 'shard': ''})
         # full and heavy: each row runs under its own budget (budgets.tsv), so the matrix carries no per-config cap
         self.assertEqual(by[('Beta', 'heavy')]['tlc_timeout'], '')
         self.assertEqual(by[('Beta', 'heavy')]['job_minutes'], 350)
@@ -162,7 +162,8 @@ class PlanMatrix(unittest.TestCase):
         heavy = [m for m in modules if any(c[0] == m and c[5] == 'heavy' for c in rows)]
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'schedule'], capture_output=True, text=True)
         got = [(s['module'], s['profile']) for s in json.loads(p.stdout)['include']]
-        self.assertEqual([m for m, pr in got if pr == 'small'], modules)
+        small = [m for m, pr in got if pr == 'small']
+        self.assertEqual([m for i, m in enumerate(small) if m not in small[:i]], modules)   # a sharded model plans one job per shard
         self.assertEqual([m for m, pr in got if pr == 'heavy'], heavy)
         self.assertTrue(heavy, 'models.tsv has no heavy row: the heavy shard path is untested against the real table')
 
@@ -250,6 +251,72 @@ class TierCheckTest(unittest.TestCase):
         rc, err = self.run_plan(self.MODELS, 'Alpha\tmoved\t-\t\n')
         self.assertEqual(rc, 2)
         self.assertIn('needs module, variant, constants and a why', err)
+
+
+class SmallJobTest(unittest.TestCase):
+    """C-TLA-1 amended: one pass row per model in small, and no matrix job over 1500 s of summed row time."""
+
+    # RabiaEpoch as the first cut left it: eleven fail rows and no pass row, 1955 s measured
+    EPOCH_FAILS = (('f1', 500), ('f2', 78), ('f3', 19), ('f4', 12), ('f5', 259), ('f6', 7), ('f7', 266), ('f8', 68), ('f9', 318), ('f10', 50), ('f11', 378))
+
+    def run_plan(self, models, times):
+        made = []
+        try:
+            for text in (models, BUDGETS, times):
+                with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
+                    f.write(text)
+                made.append(f.name)
+            p = subprocess.run([sys.executable, SCRIPT, '--event', 'push', '--models', made[0], '--budgets', made[1], '--times', made[2]],
+                               capture_output=True, text=True)
+        finally:
+            for name in made:
+                os.unlink(name)
+        return p.returncode, p.stdout, p.stderr
+
+    def models(self, with_pass):
+        text = ''.join(f'Epoch\troot\t{v}\tfail\tP\t-\tw\n' for v, _ in self.EPOCH_FAILS)
+        return text + ('Epoch\troot\tlive\tpass\t-\t-\tw\n' if with_pass else '')
+
+    def times(self, with_pass, split):
+        rows = [f'Epoch\t{v}\t{t}\t{("a" if v in ("f1", "f9", "f10", "f3", "f4", "f6") else "b") if split else "-"}\twhy\n' for v, t in self.EPOCH_FAILS]
+        if with_pass:
+            rows.append(f'Epoch\tlive\t12\t{"a" if split else "-"}\twhy\n')
+        return ''.join(rows)
+
+    def test_todays_rabiaepoch_set_is_red_no_pass_row_and_over_budget(self):
+        rc, _, err = self.run_plan(self.models(False), self.times(False, False))
+        self.assertEqual(rc, 2)
+        self.assertIn('Epoch: no pass row in the small profile', err)
+        self.assertIn('Epoch job : summed row time 1955 s is over the 1500 s budget', err)
+
+    def test_adding_the_pass_row_without_splitting_is_still_over_budget(self):
+        rc, _, err = self.run_plan(self.models(True), self.times(True, False))
+        self.assertEqual(rc, 2)
+        self.assertIn('summed row time 1967 s is over the 1500 s budget', err)
+        self.assertNotIn('no pass row', err)
+
+    def test_a_split_set_with_a_pass_row_plans_one_job_per_shard(self):
+        rc, out, err = self.run_plan(self.models(True), self.times(True, True))
+        self.assertEqual(rc, 0, err)
+        jobs = [s for s in json.loads(out)['include'] if s['module'] == 'Epoch']
+        self.assertEqual(sorted(s['shard'] for s in jobs), ['a', 'b'])
+        named = [set(s['variants'].split('|')) for s in jobs]
+        self.assertEqual(named[0] | named[1], {v for v, _ in self.EPOCH_FAILS} | {'live'})
+        self.assertFalse(named[0] & named[1])
+
+    def test_a_small_row_without_a_time_or_a_time_for_a_row_that_is_not_run_fails(self):
+        rc, _, err = self.run_plan(self.models(True), self.times(True, True).replace('Epoch\tf6\t7\ta\twhy\n', ''))
+        self.assertEqual(rc, 2)
+        self.assertIn('Epoch/f6: runs in small but has no row in small-times.tsv', err)
+        rc, _, err = self.run_plan(self.models(True), self.times(True, True) + 'Epoch\tnosuch\t5\ta\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Epoch/nosuch: small-times.tsv names a row the small profile does not run', err)
+
+    def test_the_real_tables_pass_and_every_model_keeps_a_pass_row(self):
+        p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        sharded = {(s['module'], s['shard']) for s in json.loads(p.stdout)['include'] if s['shard']}
+        self.assertEqual(sharded, {('RabiaEpoch', 'a'), ('RabiaEpoch', 'b')})
 
 
 def plan_skips(t, h):

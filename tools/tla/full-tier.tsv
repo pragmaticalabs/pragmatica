@@ -63,7 +63,6 @@ RabiaEpoch	codesync_agree_norelayepoch	-	C-TLA-1: pass row over the 25 min small
 RabiaEpoch	codesync_gov	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 RabiaEpoch	codesync_live	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 RabiaEpoch	ctl_oneroster	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
-RabiaEpoch	live	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 RabiaEpoch	noexactepoch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 RabiaEpoch	noprefixsafe	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 RabiaEpoch	norelayepoch	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written

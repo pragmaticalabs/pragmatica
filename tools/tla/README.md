@@ -237,7 +237,7 @@ pass rows within 25 min of measured row time; every other pass row has `full` in
 (it prints `SKIPPED-FULLTIER`, records a `SKIPPED-HEAVY` row, never a pass); `run.sh full` runs it as written. `full-tier.tsv`
 (module, variant, constants, why) lists each such row, and a row listed with constants (a twin: `DHTDepartureDrain` rows whose
 isolation was proven at N=4, cut to N=3 in small) is run by `full` at those constants. The `heavy` profile does not run it (the
-nightly heavy job is capped at 350 min). `plan-matrix.py` refuses a models.tsv row that is in no profile: a `full` row without its
+nightly heavy job is capped at 350 min). Every model keeps at least one pass row in small (C-TLA-1 amended); `small-times.tsv` holds the measured seconds of the cut models' small rows and their shard label, and `plan-matrix.py` refuses a job (model, shard) whose summed time is over 1500 s: the rows of a model split across matrix jobs (`RabiaEpoch` a and b), each job running its `variants` regex. `plan-matrix.py` refuses a models.tsv row that is in no profile: a `full` row without its
 `full-tier.tsv` row, or a small cell that is not constants, `-`, `heavy`, `full` or `dropped:<reason>` (which runs nowhere).
 
 ### Per-row budgets (`budgets.tsv`; full and heavy profiles)

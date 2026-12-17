@@ -44,7 +44,7 @@ RabiaSlot	integrations/consensus/src/main/java	ctl_byz_agree	fail	Agreement	-	ne
 RabiaSlot	integrations/consensus/src/main/java	ctl_byz_valid	fail	Validity	-	negative control: a Byzantine voter's forged Decision breaks Validity
 RabiaSlot	integrations/consensus/src/main/java	ctl_logprefix	fail	LogPrefix	-	negative control: current-slot gates dropped at two slots, a later slot is applied before an earlier one; CONSTRAINT NoBatches since #3627 (no client batch; restricts Init only, LogPrefix reads no value): 1,054,662 distinct, depth 30, 56 s on cloudbb-7 (without it 21,147,965 distinct, 977 s there, 1096 s to exit 124 at 1200 s in CI); flip with every fix on under the same constraint: no violation through depth 34 (22.4M distinct, stopped at 1500 s, incomplete)
 RabiaEpoch	integrations/consensus/src/main/java	code	pass	-	full	in-order commit (prefix) abstraction, not the code: one reconfiguration, 4 nodes, 2 slots (the code-shaped Jump is codesync_*)
-RabiaEpoch	integrations/consensus/src/main/java	live	pass	-	full	the code: progress under a reconfiguration
+RabiaEpoch	integrations/consensus/src/main/java	live	pass	-	-	the code: progress under a reconfiguration
 RabiaEpoch	integrations/consensus/src/main/java	codesync_live	pass	-	full	the code without prefix, LIVE responses only (applyRestoredState carries slot and roster together): GovernedVote holds; exhaustive, 15,710,785 distinct, depth 23
 RabiaEpoch	integrations/consensus/src/main/java	noexactepoch	pass	-	full	D6 exact-epoch counting dropped, in-order commit: stays green (redundant on the in-log path)
 RabiaEpoch	integrations/consensus/src/main/java	norelayepoch	pass	-	full	D2 relay epoch check dropped, in-order commit: stays green (redundant on the in-log path)

@@ -166,7 +166,7 @@ jobs:
         run: bash tools/tla/hostguard.selftest.sh
 
   model-check:
-    name: ${{ matrix.module }} (${{ matrix.profile }})
+    name: ${{ matrix.module }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (${{ matrix.profile }})
     needs: [plan, selftests]
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.job_minutes }}
@@ -213,15 +213,16 @@ jobs:
           TLC_TIMEOUT: ${{ matrix.tlc_timeout }}
           MODULE: ${{ matrix.module }}
           PROFILE: ${{ matrix.profile }}
+          VARIANTS: ${{ matrix.variants }}
         run: |
           set -euo pipefail
-          bash tools/tla/run.sh "$PROFILE" "$MODULE" | tee target-tla-summary.txt
+          bash tools/tla/run.sh "$PROFILE" "$MODULE" "$VARIANTS" | tee target-tla-summary.txt
 
       - name: Upload TLC output
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: tla-models-${{ matrix.module }}-${{ matrix.profile }}-${{ github.run_id }}
+          name: tla-models-${{ matrix.module }}${{ matrix.shard }}-${{ matrix.profile }}-${{ github.run_id }}
           path: |
             target/tla/
             target-tla-summary.txt
@@ -234,7 +235,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: tla-results-${{ matrix.module }}-${{ matrix.profile }}-${{ github.run_id }}
+          name: tla-results-${{ matrix.module }}${{ matrix.shard }}-${{ matrix.profile }}-${{ github.run_id }}
           path: target/tla/results.tsv
           if-no-files-found: warn
           retention-days: 90
