@@ -73,6 +73,25 @@ public sealed interface JsonError extends Cause {
         }
     }
 
+    /// A value object's factory refused the value it was read as. The refusal is the domain's own cause, carried typed
+    /// as `origin`: its `clientMessage()` is what the client reads, as it is on the generated codecs' path, never the
+    /// text of Jackson's exception that wrapped it (that stays in `details`, for logs).
+    record ValueObjectRefused(String details, Cause origin) implements JsonError, Cause.Wrapped {
+        public static ValueObjectRefused valueObjectRefused(String details, Cause origin) {
+            return new ValueObjectRefused(details, origin);
+        }
+
+        @Override
+        public String clientMessage() {
+            return origin.clientMessage();
+        }
+
+        @Override
+        public String message() {
+            return "Deserialization failed: " + details;
+        }
+    }
+
     /// Invalid JSON syntax (parse error).
     record InvalidJson(String details, Option<String> locationInfo) implements JsonError {
         @Override
@@ -110,6 +129,16 @@ public sealed interface JsonError extends Cause {
                                     Option.option(path).filter(p -> !p.isBlank()));
         }
 
+        /// The client reads the request's own diagnostics only: the expected type and the field path. `actualValue` is
+        /// cut from Jackson's exception text, so it stays in `message()`, for logs.
+        @Override
+        public String clientMessage() {
+            var base = "Type mismatch: expected " + expectedType;
+
+            return path.map(p -> base + " at " + p)
+                       .or(base);
+        }
+
         @Override
         public String message() {
             var base = "Type mismatch: expected " + expectedType + ", got " + actualValue;
@@ -137,6 +166,19 @@ public sealed interface JsonError extends Cause {
     ///
     /// @return Corresponding Cause (JsonError for known types, generic Cause otherwise)
     static Cause fromException(Throwable throwable) {
+        return refusalOf(throwable).<Cause> map(refusal -> ValueObjectRefused.valueObjectRefused(throwable.getMessage(),
+                                                                                                 refusal))
+                        .or(() -> mapped(throwable));
+    }
+
+    // A value object's refusal travels inside the exception Jackson wraps it in, as the deserializer threw it.
+    private static Option<Cause> refusalOf(Throwable throwable) {
+        return throwable instanceof ValueObjectRefusal refusal
+               ? Option.some(refusal.refusal())
+               : Option.option(throwable.getCause()).flatMap(JsonError::refusalOf);
+    }
+
+    private static Cause mapped(Throwable throwable) {
         return switch (throwable) {
             // Serialization failures (write-side)
             case StreamWriteException e -> SerializationFailed.serializationFailed(e.getMessage(), e);

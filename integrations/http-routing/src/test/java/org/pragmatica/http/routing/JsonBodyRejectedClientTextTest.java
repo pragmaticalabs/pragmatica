@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
-package org.pragmatica.aether.http.adapter;
+package org.pragmatica.http.routing;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.type.TypeToken;
 
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,4 +27,20 @@ class JsonBodyRejectedClientTextTest {
         assertThat(rejected.message()).contains("Order").contains("field 'id' is missing").doesNotContain(SENTINEL);
         assertThat(rejected.origin().message()).contains(SENTINEL);
     }
+
+    @Test
+    void clientMessage_keepsTheTypeName_whenTheDecoderHidesItsMessage() {
+        var rejected = JsonBodyRejected.jsonBodyRejected("Order", new Decoder(SENTINEL, "field 'id' is missing"));
+
+        assertThat(rejected.clientMessage()).isEqualTo("Invalid JSON body for Order: field 'id' is missing");
+    }
+
+    @Test
+    void jsonBodyRejected_namesTheElementType_ofACollectionBody() {
+        var rejected = JsonBodyRejected.jsonBodyRejected(new TypeToken<List<Order>>() {}, new Decoder(SENTINEL, "bad"));
+
+        assertThat(rejected.type()).isEqualTo("List<Order>");
+    }
+
+    record Order(String id) {}
 }

@@ -28,10 +28,17 @@ public sealed interface CodecError extends Cause {
         }
     }
 
+    /// A body the codec could not read. A typed source carries the request's own diagnostics (the target type, the field
+    /// path, a value object's refusal), so the client text is the source's `clientMessage()`, never its `message()`. A
+    /// source that is a caught throwable (or none) leaves the fixed text: a throwable's text is not the client's to read.
     record DeserializationFailed(String message, Option<Cause> source) implements CodecError {
+        private static final String CLIENT_TEXT = "Deserialization failed";
+
         @Override
         public String clientMessage() {
-            return "Deserialization failed";
+            return source.filter(held -> !(held instanceof Causes.ThrowableCause))
+                         .map(Cause::clientMessage)
+                         .or(CLIENT_TEXT);
         }
     }
 

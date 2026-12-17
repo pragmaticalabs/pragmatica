@@ -286,9 +286,7 @@ public class ValueObjectModule extends SimpleModule {
     // Jackson's own path for a refused construction, as for a throwing constructor: the failure names the type
     // and carries the factory's message ("Cannot construct instance of ..., problem: <factory message>").
     private static Object refuse(DeserializationContext context, Method factory, Object component, Cause cause) {
-        return context.handleInstantiationProblem(factory.getDeclaringClass(),
-                                                  component,
-                                                  new IllegalArgumentException(cause.message()));
+        return context.handleInstantiationProblem(factory.getDeclaringClass(), component, new ValueObjectRefusal(cause));
     }
 
     private static Object refuseWrite(SerializationContext context, Method accessor, Cause cause) {
