@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -72,10 +74,7 @@ class AppendLogCutGenerationTest {
         wal.cutWindowProbe(() -> readInside(wal, inside));
         wal.truncateSuffix(CUT).onFailure(c -> fail(c.message()));
         assertThat(inside.get()).as("control: the read ran inside the cut").isNotNull();
-        inside.get()
-              .onSuccess(page -> assertThat(offsets(page)).as("a page that was not refused holds nothing above the cut")
-                                           .allMatch(offset -> offset <= CUT))
-              .onFailure(cause -> assertThat(cause).isInstanceOf(AppendLog.WalError.CutRaced.class));
+        assertCutRaced(inside.get());
         assertThat(offsets(retried(wal))).containsExactly(0L, 1L, 2L, 3L, 4L, 5L);
         wal.close();
     }
@@ -161,8 +160,10 @@ class AppendLogCutGenerationTest {
         var stop = new AtomicBoolean();
         var mixed = new AtomicReference<String>();
         var successes = new AtomicInteger();
-        var reader = Thread.ofPlatform().start(() -> readUntil(wal, stop, mixed, successes));
+        var served = new CountDownLatch(1);
+        var reader = Thread.ofPlatform().start(() -> readUntil(wal, stop, mixed, successes, served));
 
+        assertThat(awaitFor(served, 30)).as("control: the reader served before the first cut").isTrue();
         for (var cycle = 0; cycle < 300; cycle++) {
             var tag = "c" + cycle;
 
@@ -186,23 +187,47 @@ class AppendLogCutGenerationTest {
     private static void readUntil(AppendLog wal,
                                   AtomicBoolean stop,
                                   AtomicReference<String> mixed,
-                                  AtomicInteger successes) {
+                                  AtomicInteger successes,
+                                  CountDownLatch served) {
         while (!stop.get()) {
-            wal.readRange(0, 100, 0L).onSuccess(page -> checkOneCycle(page, mixed, successes));
+            wal.readRange(0, 100, 0L).onSuccess(page -> checkOneCycle(page, mixed, successes, served));
         }
     }
 
-    private static void checkOneCycle(RangePage page, AtomicReference<String> mixed, AtomicInteger successes) {
+    private static void checkOneCycle(RangePage page,
+                                      AtomicReference<String> mixed,
+                                      AtomicInteger successes,
+                                      CountDownLatch served) {
         successes.incrementAndGet();
-        var tags = payloads(page).stream()
-                           .filter(p -> p.contains("-"))
-                           .map(p -> p.substring(0,
-                                                 p.indexOf('-')))
-                           .distinct()
-                           .toList();
+        served.countDown();
+        var tags = page.records()
+                       .stream()
+                       .filter(record -> record.offset() > CUT)
+                       .map(AppendLogCutGenerationTest::cycleTag)
+                       .distinct()
+                       .toList();
 
         if (tags.size() > 1) {
             mixed.set(String.join(",", payloads(page)));
+        }
+    }
+
+    /// The cycle a record above the cut belongs to: the `cN` prefix the owner wrote, or `init` for the records written before the first cut.
+    private static String cycleTag(WalRecord record) {
+        var text = new String(record.payload(), StandardCharsets.UTF_8);
+
+        return text.contains("-")
+               ? text.substring(0, text.indexOf('-'))
+               : "init";
+    }
+
+    private static boolean awaitFor(CountDownLatch latch, long seconds) {
+        try {
+            return latch.await(seconds, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+
+            return false;
         }
     }
 
