@@ -15,7 +15,8 @@ import org.pragmatica.serialization.Codec;
 ///
 /// The view sets are the members of the view, one set per ring (the model's view, DhtDataPlane.tla); the per-partition
 /// placement over them is not part of this type. Whether a view may replace the current one is decided by
-/// [RingViewStore#applyView], never here.
+/// [RingViewStore#applyView], never here. The view sets are copied immutably by the canonical constructor, so a view never
+/// changes after construction, whatever the caller does to the sets it passed in and whichever path built it.
 @Codec
 public record RingView(RingId ringId,
                        long authInc,
@@ -25,6 +26,11 @@ public record RingView(RingId ringId,
                        int cf,
                        Set<NodeId> writeView,
                        Set<NodeId> readView) {
+    public RingView {
+        writeView = Set.copyOf(writeView);
+        readView = Set.copyOf(readView);
+    }
+
     public static RingView ringView(RingId ringId,
                                     long authInc,
                                     long ringEpoch,
@@ -33,7 +39,7 @@ public record RingView(RingId ringId,
                                     int cf,
                                     Set<NodeId> writeView,
                                     Set<NodeId> readView) {
-        return new RingView(ringId, authInc, ringEpoch, gcEpoch, rf, cf, Set.copyOf(writeView), Set.copyOf(readView));
+        return new RingView(ringId, authInc, ringEpoch, gcEpoch, rf, cf, writeView, readView);
     }
 
     /// The membership version this view publishes.
