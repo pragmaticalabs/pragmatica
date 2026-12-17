@@ -144,7 +144,7 @@ class PassiveAdmissionInterleaveTest {
     private Worker passiveWorkerWithLeaderInView(AtomicReference<Option<LeaderCommitted>> kvLeader) {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, PassiveAdmissionInterleaveTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         var harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness("passive-admission-interleave",
                                                                                    fsm -> context(fsm,
                                                                                                   router,
@@ -160,8 +160,6 @@ class PassiveAdmissionInterleaveTest {
 
         return new Worker(manager, ctx);
     }
-
-    private static void ignoreChange(LeaderChange change) {}
 
     private static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
                                                  MessageRouter router,
