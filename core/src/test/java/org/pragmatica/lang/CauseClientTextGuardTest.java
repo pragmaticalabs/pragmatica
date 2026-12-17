@@ -22,14 +22,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// backed by scanner controls: a violating synthetic type is flagged, a compliant one is not, and the real scan must have
 /// reached a minimum number of types, bodies and construction sites, or an empty result proves nothing.
 ///
-/// A type may stay off the failure list only through [#ALLOWED], which carries a reason per entry. Each entry must still be
+/// A type may stay off the failure list only through [#ALLOWED], and a call site or client writer only through [#SITE_ROWS];
+/// each carries a reason that opens with its class (OPERATOR-LOCAL, FOLLOW-UP #4080, FOLLOW-UP #4081, FROZEN, NOT_A_CAUSE). Each entry must still be
 /// a real hit, so fixing a type obliges removing its entry.
 class CauseClientTextGuardTest {
     private static final Path REPOSITORY_ROOT = Path.of("..");
 
-    private static final String FROZEN_STREAMS = "FROZEN (#2108 plan): stream engine type; its message()/stored detail embeds a cause, fixed in the stream follow-up";
-    private static final String FROZEN_RABIA = "FROZEN (#2108 plan): Rabia persistence type; its message() embeds a cause, fixed in the consensus follow-up";
-    private static final String FROZEN_SWIM = "FROZEN (#2108 plan): SWIM membership type; its message() embeds a caught throwable, fixed in the membership follow-up";
+    private static final String STREAMS = "FOLLOW-UP #4080: stream engine type; its message()/stored detail embeds a cause, fixed with the stream follow-up";
+    private static final String SWIM = "FOLLOW-UP #4080: SWIM membership type; its message() embeds a caught throwable, fixed with the membership follow-up";
+    private static final String FROZEN_RABIA = "FROZEN: Rabia persistence type; its message() embeds a cause, and the consensus code is frozen until its redesign converges";
+    private static final String CLI = "OPERATOR-LOCAL: aether CLI failure; the command that read the local file prints the text on the operator's own terminal, no server returns it";
+    private static final String CODEGEN = "OPERATOR-LOCAL: pg-codegen build-time tool; the text reaches the build log of the developer who ran it, no server returns it";
+    private static final String EMBER = "OPERATOR-LOCAL: ember embedded development cluster; the failure is reported to the developer who started it, no client request reaches it";
+    private static final String JBCT = "OPERATOR-LOCAL: jbct build tooling (CLI, Maven plugin); the text reaches the developer's console or build log, no server returns it";
 
     /// Qualified type name to the reason it may embed a cause's text without a client text of its own.
     private static final Map<String, String> ALLOWED = allowed();
@@ -51,21 +56,44 @@ class CauseClientTextGuardTest {
                 "StreamConfigParser.RefusedSection",
                 "StreamDeclarationError.ReplicationRefused",
                 "EntityProvisioningError.ReplicationRefused",
-                "EntityProvisioningError.LogUnavailable").forEach(name -> allowed.put(name, FROZEN_STREAMS));
+                "EntityProvisioningError.LogUnavailable").forEach(name -> allowed.put(name, STREAMS));
         List.of("PersistenceError.IoFailure", "PersistenceError.DeserializationFailed")
             .forEach(name -> allowed.put(name, FROZEN_RABIA));
         List.of("GossipEncryptionError.EncryptionFailed",
                 "GossipEncryptionError.DecryptionFailed",
                 "SwimError.TransportFailure",
                 "SwimError.ShutdownFailed",
-                "SwimError.SerializationFailure").forEach(name -> allowed.put(name, FROZEN_SWIM));
+                "SwimError.SerializationFailure").forEach(name -> allowed.put(name, SWIM));
         List.of("DlqStreamSink.UndecodableDeadLetter",
                 "StorageFactory.StreamDiskTierUnavailable",
                 "StreamError.RepairPreserveFailed",
-                "StreamValidationFailure").forEach(name -> allowed.put(name, FROZEN_STREAMS));
+                "StreamValidationFailure",
+                "PgStreamError.DatabaseFailure",
+                "StreamError.RingIndexCorrupted").forEach(name -> allowed.put(name, STREAMS));
+        List.of("AetherCli.ArtifactCommand.PushArtifactCommand.ReadBlueprintFailed",
+                "ApplyLedger.SweepFailed",
+                "ApplyState.ParseError",
+                "ApplyState.PersistenceError",
+                "ApplyState.UnreadableFile",
+                "BootstrapPhaseSshKey.FingerprintFailed",
+                "BootstrapStateJson.ParseError",
+                "BootstrapStatePersistence.PersistenceError",
+                "ClusterRegistry.RegistryError.WriteError",
+                "ClusterTargetMixin.ClusterTargetError.ApiKeyReadFailed",
+                "SshKeyResolver.ReadFailed").forEach(name -> allowed.put(name, CLI));
+        List.of("CodegenError.IoError", "JooqXmlExportError.IoError", "JooqXmlExportError.MarshalFailed")
+            .forEach(name -> allowed.put(name, CODEGEN));
+        List.of("EmberH2Server.H2Error.InitScriptFailed", "EmberH2Server.H2Error.StartFailed", "EmberH2Server.H2Error.StopFailed")
+            .forEach(name -> allowed.put(name, EMBER));
+        List.of("FormattingError.IoFailed", "PackageSlicesMojo.SliceJarUnreadable", "SecurityError.UrlRejected")
+            .forEach(name -> allowed.put(name, JBCT));
 
         return allowed;
     }
+
+    /// Every allowlist reason opens with the class it belongs to: a type that never reaches a client, a follow-up that owns
+    /// the row, frozen code, or a hit that is not a Cause at all.
+    private static final String REASON_PREFIX = "^(OPERATOR-LOCAL|FOLLOW-UP #4080|FOLLOW-UP #4081|FROZEN|NOT_A_CAUSE)\\b.*";
 
     private static final String HEADER = "package demo;\nimport org.pragmatica.lang.Cause;\nimport org.pragmatica.lang.utils.Causes;\n";
 
@@ -237,6 +265,31 @@ class CauseClientTextGuardTest {
     }
 
     @Test
+    void scanner_flagsADefaultingConstructorFedACauseMessage_control() {
+        assertThat(flagged("""
+            record Defaulting(String detail, String clientDetail) implements Cause {
+                Defaulting(String detail) { this(detail, detail); }
+                public String message() { return "x: " + detail; }
+                public String clientMessage() { return "x: " + clientDetail; }
+                static Defaulting from(Cause cause) { return new Defaulting(cause.message()); }
+            }
+            """)).containsExactly("Defaulting");
+    }
+
+    @Test
+    void scanner_passesADefaultingConstructorGivenFixedTextOrTwoArguments_control() {
+        assertThat(flagged("""
+            record Defaulting(String detail, String clientDetail) implements Cause {
+                Defaulting(String detail) { this(detail, detail); }
+                public String message() { return "x: " + detail; }
+                public String clientMessage() { return "x: " + clientDetail; }
+                static Defaulting fixed() { return new Defaulting("fixed"); }
+                static Defaulting split(Cause cause) { return new Defaulting(cause.message(), cause.clientMessage()); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
     void scanner_flagsAStoredMessageBuiltThroughTheFactoryAndTheTypeNamedFactory_control() {
         assertThat(flagged("""
             record ViaFactory(String message) implements Cause {
@@ -337,7 +390,7 @@ class CauseClientTextGuardTest {
             """)).containsExactly("ByReference", "Generic", "Held", "Inferred");
     }
 
-    // ---- scanner controls: Throwable text (C-2108-2)
+    // ---- scanner controls: Throwable text (throwable text)
 
     private static Set<String> formsAt(String path, String source) {
         var forms = new TreeSet<String>();
@@ -387,6 +440,34 @@ class CauseClientTextGuardTest {
                 static Cause one(Exception e) { return new Detail("x: " + e.getMessage()); }
             }
             """)).containsExactly("C");
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToADefaultingConstructor_control() {
+        assertThat(formsOf("""
+            record Defaulting(String detail, String clientDetail) implements Cause {
+                Defaulting(String detail) { this(detail, detail); }
+                public String message() { return "x: " + detail; }
+                public String clientMessage() { return "x: " + clientDetail; }
+            }
+            final class Use {
+                static Cause one(Exception e) { return new Defaulting("read: " + e.getMessage()); }
+            }
+            """)).containsExactly("C");
+    }
+
+    @Test
+    void scanner_passesThrowableTextHandedToTheTwoArgumentFormOfADefaultingType_control() {
+        assertThat(formsOf("""
+            record Defaulting(String detail, String clientDetail) implements Cause {
+                Defaulting(String detail) { this(detail, detail); }
+                public String message() { return "x: " + detail; }
+                public String clientMessage() { return "x: " + clientDetail; }
+            }
+            final class Use {
+                static Cause one(Exception e) { return new Defaulting("read: " + e.getMessage(), "read failed"); }
+            }
+            """)).isEmpty();
     }
 
     @Test
@@ -520,26 +601,57 @@ class CauseClientTextGuardTest {
     void everyAllowlistEntry_statesAReasonFromTheClosedSet() {
         ALLOWED.forEach((name, reason) -> assertThat(reason).as(name)
                                                             .hasSizeGreaterThan(40)
-                                                            .matches("^(FROZEN|NOT_A_CAUSE)\\b.*"));
+                                                            .matches(REASON_PREFIX));
     }
 
-    // ---- Throwable text and client writers (C-2108-2)
+    // ---- Throwable text and client writers (throwable text)
 
-    /// Path prefix to the reason the sources under it never put Throwable text in front of a client. Every row names what
-    /// the text is for; a row for a type that reaches an HTTP response is a defect, and the fix is a client text.
-    private static final Map<String, String> NOT_REACHING_CLIENT = notReachingClient();
+    /// Path prefix to the reason the sources under it never put Throwable text in front of a client, optionally narrowed to the
+    /// hits whose evidence holds the text after `#`. Every row names what the text is for; a row for a site that reaches an
+    /// HTTP response is a defect, and the fix is a client text.
+    private static final Map<String, String> SITE_ROWS = siteRows();
 
-    private static Map<String, String> notReachingClient() {
-        return new TreeMap<>();
+    private static Map<String, String> siteRows() {
+        var rows = new TreeMap<String, String>();
+        var node = "aether/node/src/main/java/org/pragmatica/aether/";
+
+        rows.put("jbct/jbct-init/src/main/java/",
+                 "OPERATOR-LOCAL: jbct project initializer, updater and upgrader (CLI); failures print on the developer's console, the module has no server");
+        rows.put("jbct/slice-processor/src/main/java/",
+                 "OPERATOR-LOCAL: jbct annotation processor; the text becomes a compiler diagnostic in the developer's build log");
+        rows.put("jbct/jbct-core/src/main/java/org/pragmatica/jbct/shared/GitHubContentFetcher.java",
+                 "OPERATOR-LOCAL: jbct CLI download of a GitHub file; the failure prints on the developer's console, no server returns it");
+        rows.put("aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/DockerHostPorts.java",
+                 "OPERATOR-LOCAL: aether CLI docker port probe; the failure prints on the operator's own terminal, no server returns it");
+        rows.put("aether/pg-tools/pg-parser/src/main/java/org/pragmatica/aether/pg/parser/PostgresGrammar.java",
+                 "OPERATOR-LOCAL: PostgreSQL grammar loaded by the build-time codegen tool; the failure reaches the build log, no server returns it");
+        rows.put("aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamPartitionManager.java",
+                 "FOLLOW-UP #4080: stream partition manager; the Throwable text moves to a fixed client text with the stream follow-up");
+        rows.put(node + "api/AlertForwarder.java",
+                 "OPERATOR-LOCAL: outbound alert webhook transport failure; the text goes to the operator log and the forward promise, which no client response carries");
+        rows.put(node + "http/TlsRotation.java",
+                 "OPERATOR-LOCAL: TLS renewal refusal raised through OperatorWarnings to the log and the operator event sink, never a response body");
+        rows.put(node + "api/AlertManager.java#injection.message()",
+                 "NOT_A_CAUSE: `injection` is an AlertView (a value record) in a legacy path that returns no alerts; its message is alert text");
+        rows.put(node + "api/routes/SliceRoutes.java#warning.message()",
+                 "NOT_A_CAUSE: `warning` is a StreamValidationWarning (a value record), the deploy warning's own text, not another cause's");
+
+        return rows;
     }
 
-    /// The frozen allowlist is by type name, so it applies to the type forms; a call site or a writer has no type to freeze.
+    /// The type allowlist is by type name, so it applies to the type forms; a call site or a writer has no type, so only a site row excuses it.
     private static boolean isUnexcused(CauseClientTextScanner.Hit hit) {
         return hit.form().equals("S") || hit.form().equals("W") || !ALLOWED.containsKey(hit.qualifiedName());
     }
 
     private static boolean isAllowedPath(CauseClientTextScanner.Hit hit) {
-        return NOT_REACHING_CLIENT.keySet().stream().anyMatch(hit.file()::startsWith);
+        return SITE_ROWS.keySet().stream().anyMatch(row -> matchesRow(row, hit));
+    }
+
+    private static boolean matchesRow(String row, CauseClientTextScanner.Hit hit) {
+        var parts = row.split("#", 2);
+
+        return hit.file().startsWith(parts[0]) && (parts.length == 1 || hit.evidence().contains(parts[1]));
     }
 
     @Test
@@ -555,18 +667,18 @@ class CauseClientTextGuardTest {
                               .sorted()
                               .toList();
 
-        assertThat(offending).as("Throwable text in a Cause's client text, or a Cause message() read by a client writer (C-2108-2)")
+        assertThat(offending).as("Throwable text in a Cause's client text, or a Cause message() read by a client writer (throwable text)")
                              .isEmpty();
     }
 
     @Test
-    void everyNotReachingClientRow_isStillAHitAndStatesAReason() throws IOException {
+    void everySiteRow_isStillAHitAndStatesAReason() throws IOException {
         var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
 
-        NOT_REACHING_CLIENT.forEach((prefix, reason) -> {
-            assertThat(reason).as(prefix).hasSizeGreaterThan(40).matches("^NOT_REACHING_CLIENT\\b.*");
-            assertThat(result.hits()).as("row " + prefix + " no longer matches a hit: remove it")
-                                     .anyMatch(hit -> hit.file().startsWith(prefix));
+        SITE_ROWS.forEach((row, reason) -> {
+            assertThat(reason).as(row).hasSizeGreaterThan(40).matches(REASON_PREFIX);
+            assertThat(result.hits()).as("row " + row + " no longer matches a hit: remove it")
+                                     .anyMatch(hit -> matchesRow(row, hit));
         });
     }
 }

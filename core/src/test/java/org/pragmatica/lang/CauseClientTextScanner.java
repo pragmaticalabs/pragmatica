@@ -33,6 +33,8 @@ import org.pragmatica.testlogging.SourceWalk;
 /// - B-form: the type stores a message component, and a construction site (`new T(..)`, `T.FACTORY.apply(..)`, the
 ///   type-named factory `T.t(..)`) builds it from an argument that calls `.message()` or references `::message`. Only a
 ///   type with a `String` component is judged this way: that component is where the embedded text is stored.
+///   A type whose one-argument constructor defaults its client text to that argument (`this(detail, detail)`) is judged on its
+///   one-argument sites whatever client text it declares: the site hands the client the very text it passes.
 ///
 /// The scan works on source text only: comments and string/character literals are blanked first, types are found by
 /// keyword and brace matching, and supertypes are resolved by simple name. A simple name that several types share is
@@ -43,6 +45,7 @@ final class CauseClientTextScanner {
     private static final Pattern CLIENT_MESSAGE_METHOD = Pattern.compile("\\bString\\s+clientMessage\\s*\\(\\s*\\)");
     private static final Pattern CLIENT_MESSAGE_COMPONENT = Pattern.compile("\\bclientMessage\\b");
     private static final Pattern SELF_MESSAGE = Pattern.compile("\\b(?:this|super)\\s*\\.\\s*message\\s*\\(\\s*\\)");
+    private static final Pattern DEFAULTING_CONSTRUCTOR = Pattern.compile("\\bthis\\s*\\(\\s*(\\w+)\\s*,\\s*\\1\\s*\\)");
     private static final Pattern STRING_COMPONENT = Pattern.compile("\\bString\\s+\\w+");
     private static final Pattern RECEIVER_MESSAGE = Pattern.compile("([\\w$]+)\\s*(\\(\\s*\\))?\\s*\\.\\s*message\\s*\\(\\s*\\)");
     private static final Pattern TYPE_REFERENCE_MESSAGE = Pattern.compile("((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*::\\s*message\\b");
@@ -72,6 +75,7 @@ final class CauseClientTextScanner {
                     List<String> supertypes,
                     boolean declaresClientMessage,
                     boolean storesMessage,
+                    boolean defaultsClientText,
                     List<String> messageBodies,
                     String components,
                     String ownText) {}
@@ -151,7 +155,7 @@ final class CauseClientTextScanner {
                    .toList();
     }
 
-    // ---- throwable form (C-2108-2): a Cause type whose message() formats Throwable text and declares no client text
+    // ---- throwable form (throwable text): a Cause type whose message() formats Throwable text and declares no client text
 
     private static List<Hit> throwableForm(TypeDecl type) {
         return type.messageBodies()
@@ -161,7 +165,7 @@ final class CauseClientTextScanner {
                    .toList();
     }
 
-    // ---- cause-call form (C-2108-2): Causes.cause(..) built from Throwable text. The cause is the base Cause, so its client
+    // ---- cause-call form (throwable text): Causes.cause(..) built from Throwable text. The cause is the base Cause, so its client
     // text IS the throwable text; the fix is a fixed text, or fromThrowable (hidden client text), at the construction site.
 
     private static int causeCallForm(Map<String, String> stripped, List<Hit> hits) {
@@ -184,7 +188,7 @@ final class CauseClientTextScanner {
         return calls;
     }
 
-    // ---- writer form (C-2108-2): a class in a client-response package reads a Cause's message(), or Throwable text, outside a log call
+    // ---- writer form (throwable text): a class in a client-response package reads a Cause's message(), or Throwable text, outside a log call
 
     private static int writerForm(Map<String, String> stripped, Index index, List<Hit> hits) {
         var files = 0;
@@ -436,8 +440,9 @@ final class CauseClientTextScanner {
 
     private static void addStoredMessageHit(String file, String text, String arguments, List<TypeDecl> resolved, Index index, List<Hit> hits) {
         var violating = resolved.stream().filter(TypeDecl::storesMessage).toList();
+        var single = isSingleArgument(arguments);
 
-        if (violating.isEmpty() || violating.stream().anyMatch(index::isCompliant)) {
+        if (violating.isEmpty() || violating.stream().anyMatch(type -> index.isCompliant(type) && !(single && type.defaultsClientText()))) {
             return;
         }
 
@@ -459,7 +464,28 @@ final class CauseClientTextScanner {
         var componentOnly = CLIENT_MESSAGE_COMPONENT.matcher(type.components()).find() && !CLIENT_MESSAGE_METHOD.matcher(type.ownText()).find();
         var omitted = componentOnly && splitTopLevel(arguments).size() < splitTopLevel(type.components()).size();
 
-        return index.declaresClientText(type) && !omitted;
+        var defaulted = type.defaultsClientText() && isSingleArgument(arguments);
+
+        return index.declaresClientText(type) && !omitted && !defaulted;
+    }
+
+    /// True when `arguments` (the text between a call's parentheses) has no comma outside nested brackets: a one-argument call.
+    /// A type whose one-argument constructor defaults its client text to that argument (`this(detail, detail)`) hands the
+    /// client whatever such a site passes, whatever client text the type declares for the other forms.
+    private static boolean isSingleArgument(String arguments) {
+        var depth = 0;
+
+        for (var i = 0; i < arguments.length(); i++) {
+            var c = arguments.charAt(i);
+
+            depth += "([{".indexOf(c) >= 0 ? 1 : ")]}".indexOf(c) >= 0 ? -1 : 0;
+
+            if (c == ',' && depth == 0) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // ---- name resolution, cause closure and compliance
@@ -684,6 +710,7 @@ final class CauseClientTextScanner {
                                     || CLIENT_MESSAGE_COMPONENT.matcher(header.components()).find();
 
         var storesMessage = STRING_COMPONENT.matcher(header.components()).find();
+        var defaultsClientText = DEFAULTING_CONSTRUCTOR.matcher(own).find();
 
         return new TypeDecl(file,
                             qualified,
@@ -691,6 +718,7 @@ final class CauseClientTextScanner {
                             header.supertypes(),
                             declaresClientMessage,
                             storesMessage,
+                            defaultsClientText,
                             messageBodies,
                             header.components(),
                             own);
