@@ -7,7 +7,12 @@ import org.pragmatica.lang.Cause;
 
 
 public sealed interface HttpClientError extends Cause {
-    record SerializationFailed(String message) implements HttpClientError {}
+    record SerializationFailed(String message) implements HttpClientError {
+        @Override
+        public String clientMessage() {
+            return "Serialization failed";
+        }
+    }
 
     /// The request could not be built at all — a URI that does not parse, has no scheme, or a header
     /// name/value the JDK refuses. Terminal: the same arguments produce the same refusal (#270 R6).
@@ -22,6 +27,11 @@ public sealed interface HttpClientError extends Cause {
         @Override
         public String message() {
             return "Deserialization failed: " + detail;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Deserialization failed";
         }
     }
 
