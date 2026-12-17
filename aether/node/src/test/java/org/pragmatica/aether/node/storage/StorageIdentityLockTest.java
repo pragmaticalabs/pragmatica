@@ -186,6 +186,39 @@ class StorageIdentityLockTest {
         refusesAndLeavesAsFound(partial);
     }
 
+    // --- links: every file-type decision is about the entry itself, never a link target ---
+    @Test
+    void lostAndFoundThatIsASymlinkToADirectory_isData() throws Exception {
+        var elsewhere = Files.createDirectories(volume.resolve("..").resolve(volume.getFileName() + "-elsewhere"));
+        Files.createSymbolicLink(volume.resolve("lost+found"), elsewhere);
+
+        var refused = StorageIdentityLock.acquire(volume, "node-1");
+
+        assertThat(failureOf(refused)).as("a link is data, not the filesystem's own directory").isInstanceOf(DataWithoutIdentity.class);
+        assertThat(volume.resolve(ID_FILE)).as("nothing is minted").doesNotExist();
+    }
+
+    @Test
+    void danglingIdFileSymlink_isRefused_neverMintedThrough() throws Exception {
+        var target = volume.resolve("..").resolve(volume.getFileName() + "-target");
+        Files.createSymbolicLink(volume.resolve(ID_FILE), target);
+
+        var refused = StorageIdentityLock.acquire(volume, "node-1");
+
+        assertThat(failureOf(refused)).as("an id file that is a link is refused visibly").isInstanceOf(Malformed.class);
+        assertThat(target).as("nothing is written through the link").doesNotExist();
+    }
+
+    @Test
+    void idFileSymlinkToAValidIdFile_isRefused_neverReadThrough() throws Exception {
+        var target = Files.writeString(volume.resolve("..").resolve(volume.getFileName() + "-valid"), UUID.randomUUID().toString());
+        Files.createSymbolicLink(volume.resolve(ID_FILE), target);
+
+        var refused = StorageIdentityLock.acquire(volume, "node-1");
+
+        assertThat(failureOf(refused)).as("a link to a valid id is not this volume's id").isInstanceOf(Malformed.class);
+    }
+
     // --- the hazard: this lock and a tier's claim hold one volume at once ---
     @Test
     void holdingTheLockAndATiersClaimOfTheSameVolume_keepsBoth() {
