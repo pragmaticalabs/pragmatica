@@ -11,8 +11,6 @@ import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.N
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.pragmatica.aether.deployment.membership.committed.NodeSideFixture.A;
 import static org.pragmatica.aether.deployment.membership.committed.NodeSideFixture.B;
@@ -54,13 +52,16 @@ class NodeRecordApplierTest {
 
     /// NoServingWithoutQuorum's failing input: an ACTIVE (or DRAINING) record arrives and no heartbeat does. A
     /// `RecordUpdate` carries no quorum proof, so the node must not serve.
-    @ParameterizedTest
-    @EnumSource(value = NodePhase.class, names = {"ACTIVE", "DRAINING"})
-    void applyRecord_servePhaseRecordWithNoHeartbeat_neverServes(NodePhase phase) {
-        var node = NodeRecordApplier.applyRecord(applied(NodePhase.ADMITTED, 1), update(record(phase, 2, BOOT)));
+    @Test
+    void applyRecord_servePhaseRecordWithNoHeartbeat_neverServes() {
+        var active = NodeRecordApplier.applyRecord(applied(NodePhase.ADMITTED, 1), update(record(NodePhase.ACTIVE, 2, BOOT)));
+        var draining = NodeRecordApplier.applyRecord(applied(NodePhase.ADMITTED, 1),
+                                                     update(record(NodePhase.DRAINING, 2, BOOT)));
 
-        assertThat(node.applied().phase()).isEqualTo(Option.some(phase));
-        assertThat(node.quorum().serving()).isFalse();
+        assertThat(active.applied().phase()).isEqualTo(Option.some(NodePhase.ACTIVE));
+        assertThat(draining.applied().phase()).isEqualTo(Option.some(NodePhase.DRAINING));
+        assertThat(active.quorum().serving()).isFalse();
+        assertThat(draining.quorum().serving()).isFalse();
     }
 
     /// Latest-only's failing input: the ADMITTED record (ep 1) is delivered after the ACTIVE one (ep 2).
