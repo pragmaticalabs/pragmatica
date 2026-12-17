@@ -228,6 +228,8 @@ public class CstLinter {
         // JBCT-UTIL-01
                                   new CstVerifyPredicatesRule(),
         // JBCT-UTIL-02
+                                  new CstVerifyLambdaPredicateRule(),
+        // JBCT-UTIL-03
         // Nesting (JBCT-NEST-*)
                                   new CstNestedOperationsRule(),
         // JBCT-NEST-01

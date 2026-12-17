@@ -203,6 +203,13 @@ public final class ProcessorError {
              + ", JsonText> valueMapping()' for it and drop @Jsonb.";
     }
 
+    public static String jsonbTypeUnsupported(String type, String reason) {
+        return PREFIX
+             + "@Jsonb type '" + type
+             + "' cannot get a generated jOOQ converter: " + reason
+             + ". Write a jOOQ Converter for it by hand and drop @Jsonb.";
+    }
+
     public static String jsonColumnUnsupportedType(String target, String type, String reason) {
         return PREFIX
              + "'" + target

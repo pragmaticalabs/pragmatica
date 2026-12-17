@@ -405,6 +405,8 @@ cache. The TLA+ project's own release page is not used: its `v1.8.0` asset has a
 `TLA_JAR_URL` and `TLA_SHA256` together in the workflow and the two lines above in this README; `test_workflow.py` fails
 while any of the three disagrees or a job downloads from anywhere else. Re-run the build hosts' jars too (`sha256sum`).
 
+Host guard: `check.sh` (and `trace.py`) refuse to launch TLC, exit 2 (run.sh reads it as ERROR), unless `GITHUB_ACTIONS=true` or the root-owned file `/etc/pragmatica-tla-host` exists (the TLA host); no other env var counts. `hostguard.selftest.sh` covers it with a stub java.
+
 Environment: `TLA_JAR` (default `~/tools/tla/tla2tools.jar`), `TLC_WORKERS`, `TLC_OPTS`, `TLA_OUT` (default
 `target/tla/<Module>` for `check.sh`, `target/tla` for `run.sh`), `TLC_CONST` (`check.sh`: space-separated
 `Name=value` overrides of the config's constants, recorded in the log), `TLC_TIMEOUT` (`run.sh`: seconds per config; overrides `budgets.tsv`), `BUDGETS_TSV`, `TLA_HOST` (`run.sh`: another budget table; host mode, see Per-row budgets), `TLC_JAVA_OPTS` (`check.sh`: extra JVM options; TLC always runs with `-XX:+UseCompactObjectHeaders`, JDK 25+, measured on DHTDepartureDrain `strand`: heap after GC -21% at peak, RSS -8%, state counts unchanged), `TLA_DISK_MAX`, `TLA_MEM_MIN_MB`, `TLA_GUARD_SECS` (`check.sh`: the resource guard, below), `SIM_SECONDS`, `SIM_TRACES`, `SIM_DEPTH` (`run.sh sim`), `MODELS_TSV` (`run.sh`: a different table; the self-test uses it), `PINS_TSV` (`run.sh`: a different pinned-counts table). The deadlock check is off: bounded models end in terminal states by design. The full TLC log

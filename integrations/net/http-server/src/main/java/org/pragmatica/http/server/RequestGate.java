@@ -41,7 +41,6 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.HttpContent;
-import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
@@ -273,12 +272,10 @@ final class RequestGate extends ChannelInboundHandlerAdapter {
         return false;
     }
 
-    /// What the request handler answers 400 before any handler runs (#2419, #2386), checked here for a streamed request,
+    /// What the request handler answers 400 before any handler runs (#2419, #2386, #2406), checked here for a streamed request,
     /// which never reaches it.
     private static boolean isMalformed(io.netty.handler.codec.http.HttpRequest head) {
-        return RequestTarget.requestTarget(head.uri()).isFailure() || head.headers()
-                                                                          .getAll(HttpHeaderNames.HOST)
-                                                                          .size() > 1;
+        return RequestTarget.requestTarget(head.uri()).isFailure() || !HostField.admits(head);
     }
 
     /// A chunk of a streamed body: counted against the bounds, then handed to the body stream with its buffer.

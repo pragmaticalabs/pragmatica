@@ -90,6 +90,9 @@ class RequestGateStreamTest {
         for (int index = 0; index < extraHeaders.length; index += 2) {
             head.headers().add(extraHeaders[index], extraHeaders[index + 1]);
         }
+        if (!head.headers().contains(HttpHeaderNames.HOST)) {
+            head.headers().set(HttpHeaderNames.HOST, "x"); // RFC 9112 §3.2: an HTTP/1.1 head carries a Host (#2406)
+        }
 
         return head;
     }

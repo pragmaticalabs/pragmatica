@@ -8,8 +8,8 @@ Slice loading is triggered by KV-Store events and involves:
 1. Locating the slice JAR in repositories
 2. Reading manifest and dependency files
 3. Setting up ClassLoader hierarchy
-4. Resolving transitive slice dependencies
-5. Instantiating the slice via factory method
+4. Putting the jars of the `[slices]` dependencies on the slice's ClassLoader (API types only; a dependency is not instantiated here)
+5. Instantiating the requested slice, and only it, via its factory method
 
 ## Loading Flow
 
@@ -35,16 +35,15 @@ Slice loading is triggered by KV-Store events and involves:
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  • Check: already loaded? → return existing                                 │
 │  • Locate: search repositories for JAR                                      │
-│  • Delegate: DependencyResolver.resolve()                                   │
+│  • Delegate: DependencyResolver.resolveWithContext()                        │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Step 3: DependencyResolver.resolve()                                       │
+│  Step 3: DependencyResolver.resolveWithContext()                            │
 │  ─────────────────────────────────────────────────────────────────────────  │
-│  3a. Check registry for already-loaded slice                                │
-│  3b. Check for circular dependency                                          │
-│  3c. repository.locate(artifact) → get JAR URL                              │
+│  3a. Check registry for already-registered slice (an in-flight unload)      │
+│  3b. repository.locate(artifact) → get JAR URL                              │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
@@ -99,22 +98,25 @@ Slice loading is triggered by KV-Store events and involves:
                                       │
                                       ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Step 9: Resolve Slice Dependencies (Recursive)                             │
+│  Step 9: Add [slices] Dependency Jars (no instantiation)                    │
 │  ─────────────────────────────────────────────────────────────────────────  │
-│  • resolveSliceDependencies(sliceDeps)                                      │
-│  For each slice dependency:                                                 │
-│    • Check registry for compatible version                                  │
-│    • Not found → RECURSE to Step 3                                          │
-│    • Circular dependency detected → fail                                    │
+│  • addSliceDependencyJarsToClassLoader(sliceDeps)                           │
+│  For each [slices] dependency B:                                            │
+│    • Locate B's jar and add it to this slice's ClassLoader (B's API types)  │
+│    • B is NOT instantiated, registered or given resources on this node;     │
+│      it is loaded as its own artifact wherever the blueprint places it,     │
+│      and its own [shared]/[infra] are processed there                       │
+│  Cycles between slices are rejected at deploy time (BlueprintExpander),     │
+│  not at load                                                                │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  Step 10: Instantiate Slice via Factory Method                              │
 │  ─────────────────────────────────────────────────────────────────────────  │
-│  • SliceFactory.createSlice(sliceClass, dependencies, descriptors)          │
-│  • Find static factory: ClassName.className(deps...)                        │
-│  • Verify parameters match resolved dependencies                            │
+│  • SliceFactory.createSlice(sliceClass, creationContext)                    │
+│  • Find static factory: ClassName.className(SliceCreationContext)           │
+│  • Verify the single parameter is SliceCreationContext                      │
 │  • Invoke reflectively                                                       │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
@@ -123,7 +125,7 @@ Slice loading is triggered by KV-Store events and involves:
 │  Step 11: Register in SliceRegistry                                         │
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  • registry.register(artifact, slice)                                       │
-│  • Makes slice available for other slices' dependencies                     │
+│  • Records the instance under its artifact (one entry per load)             │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
@@ -225,7 +227,7 @@ org.pragmatica-lite.aether:infra-database:^0.7.0
 
 [slices]
 # Runtime slice dependencies (other slices this slice calls)
-# Resolved recursively
+# Jars go on this slice's ClassLoader; each is loaded on its own, never instantiated here
 org.example:inventory-service:^1.0.0
 org.example:pricing-service:^1.0.0
 ```
@@ -237,7 +239,9 @@ org.example:pricing-service:^1.0.0
 | `[api]` | Typed interfaces for generated proxies | SharedLibraryClassLoader |
 | `[shared]` | Libraries used by multiple slices | SharedLibraryClassLoader (or SliceClassLoader on conflict) |
 | `[infra]` | Infrastructure services with instance sharing | SharedLibraryClassLoader (instances via InfraStore) |
-| `[slices]` | Other slices this slice depends on | Resolved recursively, passed to factory |
+| `[slices]` | Other slices this slice depends on | This slice's ClassLoader (jar only); each dependency is loaded as its own artifact |
+
+`[shared]` and `[infra]` are processed for the slice being loaded, from that slice's own dependency file. A `[slices]` dependency's own `[shared]` and `[infra]` are processed on the node where that dependency is loaded, not on the consumer's node; the consumer's shared libraries come from its own `[shared]` section.
 
 ### Infrastructure Services
 
@@ -360,9 +364,8 @@ Slices are instantiated via static factory method:
 ```java
 public interface OrderService extends Slice {
     // Factory method: lowercase-first class name
-    static OrderService orderService(InventoryService inventory,
-                                     PricingService pricing) {
-        return OrderServiceImpl.orderServiceImpl(inventory, pricing);
+    static OrderService orderService(SliceCreationContext context) {
+        return OrderServiceImpl.orderServiceImpl(context);
     }
 }
 ```
@@ -371,7 +374,7 @@ public interface OrderService extends Slice {
 - Static method
 - Name: lowercase-first version of class name
 - Returns: instance of the slice class
-- Parameters: resolved dependency slices in declaration order
+- Parameters: the `SliceCreationContext`, and nothing else
 
 ## Key Components
 
@@ -401,9 +404,8 @@ Common failure scenarios:
 | `Artifact unavailable, not every repository answered` | At least one repository could not answer (timeout, network, write failure); the message lists each repository's outcome in lookup order | Not evidence of loss: read the per-repository outcomes, restore the unreachable repository, and expect the deployment to retry |
 | `Manifest not found` | Missing MANIFEST.MF | Ensure slice JAR is properly built |
 | `Missing Slice-Artifact` | Incomplete manifest | Add required manifest attributes |
-| `Circular dependency` | A→B→A | Restructure slice dependencies |
 | `Factory method not found` | No matching static method | Add `className()` factory method |
-| `Parameter count mismatch` | Dependencies don't match factory | Align dependency file with factory signature |
+| `Parameter count mismatch` | Factory does not take exactly one `SliceCreationContext` | Regenerate the slice with the current slice processor |
 
 ## State Transitions
 

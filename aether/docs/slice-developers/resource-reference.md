@@ -537,7 +537,8 @@ PostgreSQL is the document store for slices: keep a document in a `jsonb` column
   Binding a `String` to a column the schema knows is json/jsonb is a compile error, and so is an unpaired `String` in
   an `INSERT`, `UPDATE` or `DELETE` that references a table with json/jsonb columns; casts to json/jsonb in the SQL stay
   allowed, and a cast to any other type on a json/jsonb column is a compile error. See
-  [JSON Documents](persistence-guide.md#json-documents-json--jsonb).
+  [JSON Documents](persistence-guide.md#json-documents-json--jsonb). `@Jsonb` on a record or enum also generates a
+  jOOQ converter for `db-jooq-async` forced types ([jOOQ](persistence-guide.md#jooq)).
 - **Hand-written queries on the async transport (`async_url`):** bind a document as `JsonText`
   (`org.pragmatica.aether.resource.db.JsonText`) and read it with `row.getObject(column, JsonText.class)`. `JsonText`
   is sent as text with no declared type, so it fits `json` and `jsonb` columns and `jsonb` operators such as `@>`. A

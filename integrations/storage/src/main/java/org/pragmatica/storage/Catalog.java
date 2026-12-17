@@ -21,6 +21,14 @@ interface Catalog {
     Promise<ObjectInfo> insert(ObjectId id, ObjectEntry entry);
     /// The object, with the name that points at it, if any.
     Promise<Option<ObjectInfo>> stat(ObjectId id);
+
+    /// The manifest block of the object, if it exists: the one thing a delete must know before it removes the object. Reads the
+    /// entry alone, so a name binding that cannot be read does not hide it.
+    default Promise<Option<BlockId>> manifestOf(ObjectId id) {
+        return stat(id).map(info -> info.map(found -> found.ref()
+                                                           .manifest()));
+    }
+
     /// The object `name` points at, reported under that name.
     Promise<Option<ObjectInfo>> lookup(ObjectName name, Option<Long> minVersion);
     /// Binds `name` to `id`: the object loses the name it had, and the name's previous object loses the name.
@@ -30,7 +38,10 @@ interface Catalog {
     /// Patches the object's metadata, keeping its name. [ContentStoreError.ObjectNotFound] when it does not exist.
     Promise<ObjectInfo> update(ObjectId id, MetaPatch patch);
     /// Removes the object and the name bound to it. The object removed is reported to exactly one of any number of
-    /// concurrent callers; every other caller, and any caller after it, gets none.
+    /// concurrent callers; every other caller, and any caller after it, gets none. A record of the object that is corrupt (see
+    /// [ReadFailure]) is removed rather than consulted, and an entry that is corrupt is removed and reported as none, since what
+    /// it recorded cannot be known. A record that fails to read for any other reason fails the removal before anything was
+    /// changed, so it can be retried.
     Promise<Option<ObjectInfo>> remove(ObjectId id);
     /// Objects in order of (name, id), unnamed objects first; `after` continues a previous page.
     Promise<Page<ObjectInfo>> list(Option<String> namePrefix, Option<Cursor> after, int limit);
