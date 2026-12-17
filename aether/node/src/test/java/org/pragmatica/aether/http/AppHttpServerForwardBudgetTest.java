@@ -161,7 +161,10 @@ class AppHttpServerForwardBudgetTest {
         assertThat(new String(answered.body())).contains(AppHttpServerAdapter.RESPONSE_TOO_LARGE_DETAIL);
         // #2791: the 502 is a problem document.
         assertThat(answered.headers().get("Content-Type")).startsWith("application/problem+json");
-        assertThat(ProblemDetailJson.CODEC.decode(answered.body()).unwrap().status()).isEqualTo(502);
+        var problem = ProblemDetailJson.CODEC.decode(answered.body()).unwrap();
+
+        assertThat(problem.status()).isEqualTo(502);
+        assertThat(problem.type()).as("no cause behind it: about:blank").isEqualTo("about:blank");
     }
 
     @Test
