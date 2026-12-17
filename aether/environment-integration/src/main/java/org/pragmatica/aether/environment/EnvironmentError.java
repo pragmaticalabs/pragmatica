@@ -37,6 +37,11 @@ public sealed interface EnvironmentError extends Cause {
     /// and a baked-in catalogue is the very rot that produced the incident, so it points at the
     /// provider's live catalogue instead.
     record ProvisionFailed(Option<String> instanceType, Option<String> zone, Throwable cause) implements EnvironmentError {
+        @Override
+        public String clientMessage() {
+            return "Instance provisioning failed";
+        }
+
         public static Result<ProvisionFailed> provisionFailed(Throwable cause) {
             return provisionFailed(Option.empty(), Option.empty(), cause);
         }
@@ -71,6 +76,11 @@ public sealed interface EnvironmentError extends Cause {
     }
 
     record TerminateFailed(InstanceId instanceId, Throwable cause) implements EnvironmentError {
+        @Override
+        public String clientMessage() {
+            return "Instance termination failed";
+        }
+
         public static Result<TerminateFailed> terminateFailed(InstanceId instanceId, Throwable cause) {
             return success(new TerminateFailed(instanceId, cause));
         }
@@ -140,6 +150,11 @@ public sealed interface EnvironmentError extends Cause {
     /// `zone` records the location that was attempted (empty when the provider could not
     /// surface it).
     record CapacityUnavailable(String zone, Throwable cause) implements EnvironmentError {
+        @Override
+        public String clientMessage() {
+            return "Instance capacity is unavailable";
+        }
+
         public static Result<CapacityUnavailable> capacityUnavailable(String zone, Throwable cause) {
             return success(new CapacityUnavailable(zone, cause));
         }
@@ -151,6 +166,11 @@ public sealed interface EnvironmentError extends Cause {
     }
 
     record ListInstancesFailed(Throwable cause) implements EnvironmentError {
+        @Override
+        public String clientMessage() {
+            return "Instance listing failed";
+        }
+
         public static Result<ListInstancesFailed> listInstancesFailed(Throwable cause) {
             return success(new ListInstancesFailed(cause));
         }
@@ -162,6 +182,11 @@ public sealed interface EnvironmentError extends Cause {
     }
 
     record SecretResolutionFailed(String path, Throwable cause) implements EnvironmentError {
+        @Override
+        public String clientMessage() {
+            return "Secret resolution failed";
+        }
+
         public static Result<SecretResolutionFailed> secretResolutionFailed(String path, Throwable cause) {
             return success(new SecretResolutionFailed(path, cause));
         }
@@ -173,6 +198,11 @@ public sealed interface EnvironmentError extends Cause {
     }
 
     record DiscoveryFailed(String detail, Throwable cause) implements EnvironmentError {
+        @Override
+        public String clientMessage() {
+            return "Instance discovery failed";
+        }
+
         public static Result<DiscoveryFailed> discoveryFailed(String detail, Throwable cause) {
             return success(new DiscoveryFailed(detail, cause));
         }

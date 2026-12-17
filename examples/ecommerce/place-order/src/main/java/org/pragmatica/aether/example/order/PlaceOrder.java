@@ -214,6 +214,11 @@ public interface PlaceOrder {
 
         record ProcessingFailed(Throwable cause) implements OrderError {
             @Override
+            public String clientMessage() {
+                return "Order processing failed";
+            }
+
+            @Override
             public String message() {
                 return "Order processing failed: " + cause.getMessage();
             }

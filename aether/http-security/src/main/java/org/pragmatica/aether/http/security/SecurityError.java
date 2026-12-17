@@ -91,7 +91,12 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
 
     record TokenNotYetValid(String message) implements SecurityError {}
 
-    record SignatureInvalid(String message) implements SecurityError {}
+    record SignatureInvalid(String message) implements SecurityError {
+        @Override
+        public String clientMessage() {
+            return "Invalid token signature";
+        }
+    }
 
     record IssuerMismatch(String message) implements SecurityError {}
 
@@ -101,6 +106,11 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
 
     /// #2926 (CTO ruling): a key-fetch failure is the SERVER failing, not the credential -- 503, never a challenge.
     record JwksFetchFailed(String message) implements SecurityError {
+        @Override
+        public String clientMessage() {
+            return "Token verification keys are unavailable";
+        }
+
         @Override
         public Option<String> challengeError() {
             return Option.none();
