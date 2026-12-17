@@ -4,6 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.benchmark;
 
+import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.IntStream;
+
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.stream.RingGeometry;
 import org.pragmatica.aether.stream.EvictionListener;
@@ -17,11 +21,8 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.AppendLog.EpochKey;
 
-import java.nio.file.Path;
-import java.util.List;
-import java.util.stream.IntStream;
-
 import static org.pragmatica.lang.Option.none;
+
 
 /// One legacy partition as `StreamPartitionManager` composes it: an [OffHeapRingBuffer] sized as a user stream's default hot
 /// window plus the partition's [AppendLog], driven the way the publish path drives them (not through the manager).
@@ -49,7 +50,8 @@ final class LegacyPartition implements AutoCloseable {
 
     /// A fresh partition: an empty ring of the default user-stream hot window and a log created at `walFile`.
     static LegacyPartition legacyPartition(int partition, Path walFile) {
-        return new LegacyPartition(newRing(partition), AppendLog.open(walFile).unwrap());
+        return new LegacyPartition(newRing(partition),
+                                   AppendLog.open(walFile).unwrap());
     }
 
     /// A fresh ring of the default user-stream hot window (`RingGeometry`: 16384 entries, 4 MiB), as the manager builds it.
@@ -102,12 +104,14 @@ final class LegacyPartition implements AutoCloseable {
 
     private Result<Logged> writeFrame(long offset, byte[] payload, long timestamp) {
         return wal.write(offset, payload, timestamp, EPOCH, ProvenanceEntry.ORDER)
-                  .map(writeSeq -> new Logged(offset, wal.commit(writeSeq)));
+                  .map(writeSeq -> new Logged(offset,
+                                              wal.commit(writeSeq)));
     }
 
     private Result<Logged> writeRun(long lastOffset, List<byte[]> payloads, long timestamp) {
         var firstOffset = lastOffset - payloads.size() + 1;
-        var writes = IntStream.range(0, payloads.size())
+        var writes = IntStream.range(0,
+                                     payloads.size())
                               .mapToObj(i -> wal.write(firstOffset + i,
                                                        payloads.get(i),
                                                        timestamp,
@@ -133,7 +137,11 @@ final class LegacyPartition implements AutoCloseable {
     }
 
     private static EpochKey epoch() {
-        return ProvenanceEntry.provenanceEntry(Epoch.epoch(1L, 1L, 1L), none(), 0L).key().unwrap();
+        return ProvenanceEntry.provenanceEntry(Epoch.epoch(1L, 1L, 1L),
+                                               none(),
+                                               0L)
+                              .key()
+                              .unwrap();
     }
 
     /// The offset a publish took and the group commit that makes it durable.

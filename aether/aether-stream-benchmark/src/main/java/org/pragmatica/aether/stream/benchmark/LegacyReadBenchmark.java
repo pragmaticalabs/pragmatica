@@ -4,6 +4,14 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.benchmark;
 
+import java.nio.file.Path;
+import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+
+import org.pragmatica.lang.Contract;
+import org.pragmatica.storage.AppendLog;
+
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -17,13 +25,7 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
-import org.pragmatica.lang.Contract;
-import org.pragmatica.storage.AppendLog;
 
-import java.nio.file.Path;
-import java.util.Random;
-import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
 
 /// Legacy hot tail read (spec §10.2 item 1, second bullet): the latency of reading just-written events that are still in the page cache
 /// (the log) and still in the ring.
@@ -62,13 +64,13 @@ public class LegacyReadBenchmark {
         dir = BenchDir.create("legacy-read-");
         file = dir.resolve("wal.log");
         partition = LegacyPartition.legacyPartition(0, file);
-
         var payload = new byte[payloadBytes];
 
         new Random(7).nextBytes(payload);
         for (var i = 0; i < RECORDS; i++) {
             partition.append(payload, System.currentTimeMillis());
         }
+
         positions = positionsOf(file);
     }
 
@@ -81,14 +83,20 @@ public class LegacyReadBenchmark {
 
     @Benchmark
     public long ringReadSlice() {
-        return partition.ring().readSlice(ThreadLocalRandom.current().nextInt(RECORDS)).unwrap().byteSize();
+        return partition.ring()
+                        .readSlice(ThreadLocalRandom.current().nextInt(RECORDS))
+                        .unwrap()
+                        .byteSize();
     }
 
     @Benchmark
     public int logReadRange() {
         var from = ThreadLocalRandom.current().nextInt(RECORDS - pageRecords + 1);
 
-        return AppendLog.readRange(file, from, pageRecords, positions[from]).unwrap().records().size();
+        return AppendLog.readRange(file, from, pageRecords, positions[from])
+                        .unwrap()
+                        .records()
+                        .size();
     }
 
     /// The byte position at which each offset's frame starts, found by paging the log record by record.

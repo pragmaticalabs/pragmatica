@@ -4,6 +4,21 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.benchmark;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+
+import org.pragmatica.lang.Contract;
+import org.pragmatica.aether.stream.OffHeapRingBuffer;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.AppendLog;
+import org.pragmatica.storage.AppendLog.WalRecord;
+
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -17,20 +32,7 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
-import org.pragmatica.lang.Contract;
-import org.pragmatica.aether.stream.OffHeapRingBuffer;
-import org.pragmatica.lang.Result;
-import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.Causes;
-import org.pragmatica.storage.AppendLog;
-import org.pragmatica.storage.AppendLog.WalRecord;
 
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Random;
-import java.util.concurrent.TimeUnit;
 
 /// Legacy restart recovery (spec §10.2 item 1, third bullet): the time to bring one partition back from a `logMiB` MiB log.
 ///
@@ -69,7 +71,6 @@ public class LegacyRecoveryBenchmark {
         dir = BenchDir.create("legacy-recovery-");
         file = dir.resolve("wal.log");
         records = (long) logMiB * 1024 * 1024 / (PAYLOAD_BYTES + FRAME_HEADER_BYTES);
-
         var payload = new byte[PAYLOAD_BYTES];
 
         new Random(11).nextBytes(payload);
@@ -94,7 +95,6 @@ public class LegacyRecoveryBenchmark {
     public long recover() {
         wal = AppendLog.open(file).unwrap();
         ring = LegacyPartition.newRing(0);
-
         var replayed = new ArrayList<WalRecord>();
 
         wal.replay(-1L, replayed::add).unwrap();
@@ -119,8 +119,8 @@ public class LegacyRecoveryBenchmark {
         return contiguous(record, expected).flatMap(_ -> ring.appendOrdered(record.payload(),
                                                                             record.timestampMillis(),
                                                                             Result::success))
-                                           .onSuccess(ring::markDurable)
-                                           .mapToUnit();
+                         .onSuccess(ring::markDurable)
+                         .mapToUnit();
     }
 
     private static Result<WalRecord> contiguous(WalRecord record, long expected) {
@@ -136,6 +136,7 @@ public class LegacyRecoveryBenchmark {
         for (var offset = 0L; offset < records; offset++) {
             lastSeq = log.write(offset, payload, offset).unwrap();
         }
+
         log.commit(lastSeq).await().unwrap();
         log.close();
     }

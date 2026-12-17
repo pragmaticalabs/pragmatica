@@ -4,6 +4,16 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.benchmark;
 
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+
+import org.pragmatica.lang.Contract;
+
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -18,15 +28,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
-import org.pragmatica.lang.Contract;
 
-import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Random;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.IntStream;
 
 /// Legacy durable append (spec §10.2 item 1, first bullet): publishers append to `partitions` partitions and each call returns only once
 /// its WAL frame is fsync-durable (group commit), as the publish path does.
@@ -67,7 +69,8 @@ public class LegacyAppendBenchmark {
         dir = BenchDir.create("legacy-append-");
         open = IntStream.range(0, partitions)
                         .mapToObj(partition -> LegacyPartition.legacyPartition(partition,
-                                                                               dir.resolve("p" + partition).resolve("wal.log")))
+                                                                               dir.resolve("p" + partition)
+                                                                                  .resolve("wal.log")))
                         .toArray(LegacyPartition[]::new);
     }
 
