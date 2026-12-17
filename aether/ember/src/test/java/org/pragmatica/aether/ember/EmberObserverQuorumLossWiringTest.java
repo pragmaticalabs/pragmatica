@@ -133,10 +133,11 @@ class EmberObserverQuorumLossWiringTest {
     /// (their topology quorum bit drops, which pauses the engine) and must NOT commit. The observer is retired by the
     /// leader a few seconds after it joins, so the leader is killed first and the others follow at once; if the observer is
     /// already gone the test reports that precondition instead of passing vacuously. The three stops are issued together,
-    /// not one after another (#4118): serial stops took ~4 s each, and in that window the leader's auto-heal committed the
-    /// observer into the voter roster (3 of 5 voters then survived: a real quorum, and the test timed out on a false premise).
-    /// Issued together the window shrinks to the stop skew, not seconds; the roster precondition below
-    /// reports the promotion if it ever happens anyway. The flows that decide it are pinned
+    /// not one after another (#4118): serial stops took ~4 s each, and in that window CoreVoterReconciler (TopologyAssembly,
+    /// which auto-heal does not gate) committed the observer into the voter roster (3 of 5 voters then survived: a real
+    /// quorum, and the test timed out on a false premise). The enforcer is Rabia itself: a promotion is a reconfiguration
+    /// commit, which needs 3 of the 5 installed voters; once the three stops land together only 2 voters survive, so no
+    /// promotion can commit. The roster precondition below reports a promotion that landed before the stops anyway. The flows that decide it are pinned
     /// deterministically by `TopologyObserverVoterQuorumTest` (the quorum numerator counts installed voters only);
     /// this test is the system-level check that no wired path lets an observer stand in for a missing voter.
     @Test
@@ -167,7 +168,7 @@ class EmberObserverQuorumLossWiringTest {
             .contains(observerId);
         assertThat(survivingVoters).as("two voters survive").hasSize(2);
         assertThat(survivingVoters.stream().flatMap(n -> n.topologyManager().coreNodes().stream()).map(id -> id.id()).toList())
-            .as("precondition: the observer was not promoted into the voter roster before the kills (that would leave 3 of 5 voters, a real quorum)")
+            .as("observer promoted before the stops landed: it is in the voter roster (that would leave 3 of 5 voters, a real quorum)")
             .doesNotContain(observerId);
         awaitCondition(() -> "both surviving voters report no quorum; states=" + survivingVoters.stream().map(n -> n.self().id() + "=" + inQuorum(n)).toList(),
                        90_000L,
