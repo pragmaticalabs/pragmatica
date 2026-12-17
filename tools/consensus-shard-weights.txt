@@ -143,7 +143,6 @@ RankStaircaseTest 4  # measured at run 41371046891
 ReconcileBackoffSwimGateTest 29  # measured at run 41371046891
 ReconcileBackoffTripwireTest 5  # measured at run 41371046891
 ReplicaFeedEngineTripwireTest 1  # measured at run 41371046891
-SelfShutdownRemovalTest 5  # measured at run 41371046891
 StopDuringRotationTripwireTest 5  # measured at run 41371046891
 StreamTypeTest 1  # measured at run 41371046891
 SyncResponseResponderStateCodecTest 1  # measured at run 41371046891
