@@ -6,6 +6,8 @@ package org.pragmatica.aether.resource.token;
 import java.util.List;
 import java.util.Set;
 
+import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 
@@ -17,7 +19,14 @@ import static org.pragmatica.lang.Option.some;
 /// `SecurityError` (that type belongs to the runtime's HTTP security module, which this API must not depend on). Every
 /// variant carries a FIXED `clientMessage()` naming its failure class (ruling C-2108-1); `message()` may add the
 /// offending claim names for the log.
-public sealed interface JwtClaimsError extends Cause {
+public sealed interface JwtClaimsError extends Cause, HttpStatusAware {
+    /// 401, what the `SecurityError.InvalidCredentials` these refusals used to be answered (ruling C-4040-2): a slice route
+    /// that returns the refusal keeps its status. The problem `type` is `about:blank`, as for every answer today.
+    @Override
+    default HttpStatus httpStatus() {
+        return HttpStatus.UNAUTHORIZED;
+    }
+
     JwtClaimsError BLANK_SUBJECT = new BlankSubject();
     JwtClaimsError LIFETIME_OUT_OF_RANGE = new LifetimeOutOfRange();
 
