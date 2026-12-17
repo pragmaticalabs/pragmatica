@@ -18,8 +18,8 @@ import org.pragmatica.json.JsonMapper;
 
 import java.util.stream.Stream;
 import com.example.errpkg.shared.SharedError.QuotaExceeded;
-import com.example.errpkg.shared.SharedError;
 import com.example.errpkg.other.OtherError;
+import com.example.errpkg.shared.SharedError;
 
 /**
  * RouteSource and SliceRouterFactory implementation for ErrPkgSlice slice.
@@ -107,11 +107,11 @@ public final class ErrPkgSliceRoutes implements RouteSource, SliceRouterFactory<
      */
     public ErrorMapper errorMapper() {
         return cause -> switch (cause) {
-            case QuotaExceeded _ -> HttpError.httpError(HttpStatus.TOO_MANY_REQUESTS, cause);
-            case com.example.errpkg.shared.SharedError.NotAllowed _ -> HttpError.httpError(HttpStatus.FORBIDDEN, cause);
-            case SharedError _ -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
             case com.example.errpkg.other.OtherError.NotAllowed _ -> HttpError.httpError(HttpStatus.CONFLICT, cause);
+            case com.example.errpkg.shared.SharedError.NotAllowed _ -> HttpError.httpError(HttpStatus.FORBIDDEN, cause);
+            case QuotaExceeded _ -> HttpError.httpError(HttpStatus.TOO_MANY_REQUESTS, cause);
             case OtherError _ -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
+            case SharedError _ -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
             case HttpError he -> he;
             default -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
         };

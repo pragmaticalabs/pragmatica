@@ -105,8 +105,8 @@ public final class CollisionSliceRoutes implements RouteSource, SliceRouterFacto
     public ErrorMapper errorMapper() {
         return cause -> switch (cause) {
             case com.example.collisionslice.BuyError.StoreUnavailable _ -> HttpError.httpError(HttpStatus.SERVICE_UNAVAILABLE, cause);
-            case BuyError _ -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
             case com.example.collisionslice.CancelError.StoreUnavailable _ -> HttpError.httpError(HttpStatus.SERVICE_UNAVAILABLE, cause);
+            case BuyError _ -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
             case CancelError _ -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
             case HttpError he -> he;
             default -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);

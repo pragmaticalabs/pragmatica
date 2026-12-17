@@ -19,9 +19,9 @@ import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.json.JsonMapper;
 
 import java.util.stream.Stream;
-import com.example.testslice.TestSliceError.NotFound;
-import com.example.testslice.TestSliceError.InvalidInput;
 import com.example.testslice.TestSliceError.DuplicateEntry;
+import com.example.testslice.TestSliceError.InvalidInput;
+import com.example.testslice.TestSliceError.NotFound;
 import com.example.testslice.TestSliceError;
 
 /**
@@ -158,9 +158,9 @@ public final class TestSliceRoutes implements RouteSource, SliceRouterFactory<Te
      */
     public ErrorMapper errorMapper() {
         return cause -> switch (cause) {
-            case NotFound _ -> HttpError.httpError(HttpStatus.NOT_FOUND, cause);
-            case InvalidInput _ -> HttpError.httpError(HttpStatus.BAD_REQUEST, cause);
             case DuplicateEntry _ -> HttpError.httpError(HttpStatus.CONFLICT, cause);
+            case InvalidInput _ -> HttpError.httpError(HttpStatus.BAD_REQUEST, cause);
+            case NotFound _ -> HttpError.httpError(HttpStatus.NOT_FOUND, cause);
             case TestSliceError _ -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
             case HttpError he -> he;
             default -> HttpError.httpError(HttpStatus.INTERNAL_SERVER_ERROR, cause);
