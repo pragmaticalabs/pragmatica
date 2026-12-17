@@ -5,7 +5,6 @@ package org.pragmatica.aether.config.cluster;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 import org.pragmatica.aether.environment.ClusterSecretSource;
 import org.pragmatica.aether.environment.ClusterIdentityEnv;
@@ -41,7 +40,6 @@ import org.pragmatica.lang.Verify;
 public sealed interface NodeUserDataRenderer {
     record unused() implements NodeUserDataRenderer {}
 
-    Pattern PLAIN_SEMVER = Pattern.compile("^[0-9]+\\.[0-9]+\\.[0-9]+$");
     String JAR_REPO_PATH = "pragmaticalabs/pragmatica";
     /// #1021 — the JVM-mode launch surface. Shared with `BootstrapPhaseDeploy`, whose finalized-PEERS
     /// start rewrites [#JVM_ENV_FILE_PATH] and starts [#JVM_UNIT_NAME] rather than pattern-matching
@@ -60,18 +58,15 @@ public sealed interface NodeUserDataRenderer {
     String JVM_SECRET_FILE = ClusterSecretSource.jvmFile(ClusterSecretSource.SECRET_ENV);
     String JVM_LAUNCHER_PATH = "/opt/aether/run-node.sh";
 
-    /// A non-`X.Y.Z` version maps to its moving `-candidate` tag (what release.yml publishes while a release is under test); a RELEASED rc is tagged
-    /// without the suffix, so pin `jar_url = ".../v{version}/aether-node.jar"` for it (derivation vs release tagging is filed for rc5).
+    /// The release tag whose `aether-node.jar` a node of `version` downloads (#2093). The invariant: it equals the tag
+    /// release.yml publishes for that version. Every release, an rc included, is published under `v<version>`; a candidate
+    /// under `v<version>-candidate`, whose version string already ends in `-candidate`, so no suffix is ever appended. To follow
+    /// a candidate, set `[cluster] version` to the candidate version (or pin `jar_url`). The shell twin `derive_jar_tag` in
+    /// `tools/build-aether-vm-snapshot.sh` follows the same rule; `JarTagDerivationTest` runs both over one fixture list.
     static String deriveJarTag(String version) {
-        if (!Verify.Is.present(version)) {
-            return "vunknown";
-        }
-
-        if (PLAIN_SEMVER.matcher(version).matches()) {
-            return "v" + version;
-        }
-
-        return "v" + version + "-candidate";
+        return Verify.Is.present(version)
+               ? "v" + version
+               : "vunknown";
     }
 
     /// Placeholder a runtime profile's `image` / `jar_url` may carry to follow `[cluster] version` (#1543 part C).

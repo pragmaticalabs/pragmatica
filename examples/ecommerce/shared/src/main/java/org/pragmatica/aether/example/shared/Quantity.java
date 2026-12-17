@@ -28,7 +28,7 @@ public record Quantity(int value) {
 
     public static Result<Quantity> quantity(int value) {
         return Verify.ensure(value,
-                             v -> v >= 0,
+                             Verify.Is::nonNegative,
                              _ -> new QuantityError.Negative(value))
                      .filter(_ -> new QuantityError.ExceedsMax(value, MAX_QUANTITY),
                              v -> v <= MAX_QUANTITY)

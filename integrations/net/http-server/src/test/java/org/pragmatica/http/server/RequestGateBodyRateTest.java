@@ -22,6 +22,7 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultHttpContent;
 import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.DefaultLastHttpContent;
+import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.util.ReferenceCountUtil;
@@ -39,9 +40,18 @@ class RequestGateBodyRateTest {
                                                                  .withMaxContentLength(Integer.MAX_VALUE)));
 
         channel.freezeTime();
-        channel.writeInbound(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/up"));
+        channel.writeInbound(head());
 
         return channel;
+    }
+
+    /// An HTTP/1.1 head carries one `Host` (RFC 9112 §3.2, #2406); the gate refuses one without.
+    private static DefaultHttpRequest head() {
+        var head = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/up");
+
+        head.headers().set(HttpHeaderNames.HOST, "x");
+
+        return head;
     }
 
     private static DefaultHttpContent chunk(int size) {

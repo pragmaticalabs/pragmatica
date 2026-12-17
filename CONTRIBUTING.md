@@ -63,46 +63,23 @@ goal — it fails on formatting drift but does not fix it for you [mechanism:
 `process` goal, which reformats in place. Running `build.sh` locally first means you fix
 formatting issues once, locally, instead of round-tripping through a CI failure.
 
-**What the JBCT gate does and does not cover.** Two independent limits apply, and together they mean
-a green gate is not a statement about most of this repository.
+**What the JBCT gate does and does not cover.** The list is [`docs/contributors/jbct-gate-coverage.md`](docs/contributors/jbct-gate-coverage.md):
+every module, whether CI's gate examines its main sources, its test sources, or nothing, and the reason for each module
+it does not examine. The list is generated from the poms by `tools/jbct-gate-coverage.py`, and CI fails when it is stale
+or when a module is outside the gate without a reason [mechanism: `check-docs`, `tools/jbct-gate-exclusions.txt`]. Three
+facts decide coverage: the effective `jbct.skip` (the root pom defaults it to `true`; `aether/pom.xml` and
+`integrations/pom.xml` override it), whether the module has main sources (test sources are examined only with
+`jbct.includeTests=true`, set per module, never globally), and the root `jbct.toml` `[files]` excludes. A green gate is a
+statement about the modules the list marks GATED and about nothing else.
 
-*Scope inside a module that runs it.* The gate examines `src/main/java` only. Test sources are
-excluded from every JBCT goal by default (`jbct.includeTests=false`), so a **test-only** module —
-`aether/forge/forge-tests`, for instance — is not format- or lint-checked at all, and running
-`jbct:check` there is a no-op. That is deliberate policy, not an oversight (#624, #740); whether the
-gate should extend to test trees is an open question, not a settled yes. The goals now say so out
-loud rather than reporting a bare success: when files exist but were excluded, they warn that the
-module was **not** examined and name the reason, so a green result is never mistaken for coverage.
-Pass `-Djbct.includeTests=true` to check a test tree by hand.
-
-*Which modules run it at all.* The root `pom.xml` defaults the `jbct.skip` property to `true`. The
-comment there gives avoiding a reactor cycle as the reason — the linter is built out of this
-repository, so it cannot run during the bootstrap of the modules it is built from [mechanism: root
-`pom.xml`, `<jbct.skip>` in `<properties>`, and its comment; `build.sh` step 2, which excludes
-`jbct` for the same reason]. That default is then **inherited by every module that does not override
-it**, which reaches far beyond the modules the cycle actually concerns — that inheritance, not a
-decision about each tree, is what #813 reports. **CI does not override the default** [mechanism:
-`.github/workflows/ci.yml`, the "JBCT format + lint gate" step runs
-`mvn org.pragmatica-lite:jbct-maven-plugin:check -B -pl '!jbct'` — no `-Djbct.skip=false`]. The gate
-therefore runs only where a pom opts back in: `aether/pom.xml` sets `jbct.skip` to `false` for the
-whole Aether tree, and several `examples/` poms do the same for their own subtrees.
-
-The population that matters is the reactor modules that contain a `src/main/java` at all, since
-those are the only ones the gate could examine. There are roughly 120 of them, and **the gate examines roughly 73
-and skips 47** [counts approximate at rc4, from a walk of the root pom's `<modules>`; they drift as modules are added]. The skipped 47 are `core/`, every module under `integrations/`, every module under
-`jbct/`, `testing/`, and `examples/pragmatica-lite`. So the gate does not examine the Core library,
-and does not examine a single integration. **A green gate is not coverage for those trees**, and you
-should not read one as evidence that code you added there conforms. This gap is real, known and
-tracked in #813 and #880.
-
-If your change lands in a skipped module, check it by hand:
+If your change lands in a module the list does not mark GATED, check it by hand:
 
 ```bash
-mvn jbct:check -pl <module> -Djbct.skip=false
+mvn jbct:check -pl <module> -Djbct.skip=false [-Djbct.includeTests=true]
 ```
 
-Expect pre-existing findings in those trees — debt that has never been gated accumulates. Fix what
-your own change introduces; leave the rest, and say in the PR that you did.
+Expect pre-existing findings there: debt that has never been gated accumulates. Fix what your own change introduces;
+leave the rest, and say in the PR that you did.
 
 For quick iteration on a single module: `mvn test -pl <module>`. The full matrix CI actually runs
 is in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — format+lint check, `mvn install

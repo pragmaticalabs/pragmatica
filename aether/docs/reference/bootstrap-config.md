@@ -77,11 +77,11 @@ enabled          = true
 enabled       = true
 security_mode = "NONE"
 
-# --- Trap (b): pin jar_url explicitly whenever cluster.version isn't itself the exact
-# published release tag. See "Traps" below.
+# --- Trap (b): jar_url is auto-derived as the release tag v<cluster.version>; pin it explicitly
+# only to fetch a different jar (a mirror, a candidate under another version). See "Traps" below.
 [runtime.default]
 type    = "jvm"
-jar_url = "https://github.com/pragmaticalabs/pragmatica/releases/download/v1.0.0-rc3-candidate/aether-node.jar"
+jar_url = "https://github.com/pragmaticalabs/pragmatica/releases/download/v1.0.0-rc3-candidate/aether-node.jar"  # a candidate jar
 ```
 
 This is a **dev/eval** config (`security_mode = "NONE"`) — see Trap (a) for what changes in production.
@@ -564,13 +564,13 @@ default.
 ### (b) `jar_url` pinning
 
 For the `jvm` runtime, an unset `jar_url` is auto-derived from `cluster.version` as
-`https://github.com/pragmaticalabs/pragmatica/releases/download/v<version>{-candidate?}/aether-node.jar`
-(`NodeUserDataRenderer.deriveJarTag`/`resolveJarUrl`). The derivation only appends `-candidate` under
-specific version-string conditions; whenever `cluster.version` is a plain release-looking string (e.g.
-`"1.0.0-rc3"`) but the *only* jar actually published under that version lives at a `-candidate`-suffixed
-tag (the common case pre-GA — release candidates are tagged `vX.Y.Z-rcN-candidate`, not `vX.Y.Z-rcN`),
-the derived URL 404s. Pin `jar_url` explicitly in `[runtime.default]` whenever your `cluster.version`
-doesn't exactly match a published release tag, as the example above does.
+`https://github.com/pragmaticalabs/pragmatica/releases/download/v<version>/aether-node.jar`
+(`NodeUserDataRenderer.deriveJarTag`/`resolveJarUrl`; the same rule is in `tools/build-aether-vm-snapshot.sh`).
+The derived tag is the tag the release workflow publishes for that version: every release, a release candidate
+(`1.0.0-rc3`) included, is published under `v<version>`, and a candidate under `v<version>-candidate`. To follow a
+candidate, name it in the version (`version = "1.0.0-rc3-candidate"`; no second suffix is appended). Pin `jar_url`
+explicitly in `[runtime.default]` only to fetch a jar from somewhere else (a mirror, an internal build), as the
+example above does.
 
 ### (c) `databases.X` vs. flat `[database]`
 

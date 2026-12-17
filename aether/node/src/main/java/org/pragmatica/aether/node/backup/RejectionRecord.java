@@ -62,7 +62,7 @@ public record RejectionRecord(String lineageId, long incarnation, long revision,
     }
 
     private static Result<Long> unsigned(String field, long value) {
-        return Verify.ensure(value, number -> number >= 0, InvalidValue.FACTORY.apply(field));
+        return Verify.ensure(value, Is::nonNegative, InvalidValue.FACTORY.apply(field));
     }
 
     /// The file text: the version tag, then `key=value` per field, each line ending in a line feed.

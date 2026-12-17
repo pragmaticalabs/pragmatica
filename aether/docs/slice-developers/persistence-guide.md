@@ -402,6 +402,7 @@ An enum is written as its JSON string.
 | Record component | That column of a row record, read and written. `Option<T>`: `NULL` reads as empty and empty writes `NULL` |
 | Method | The single result column (`Promise<T>`, `Promise<Option<T>>`, `Promise<List<T>>`); needs `@Query`. `Option` means zero or one row: a missing row is empty, but a row whose column is `NULL` fails the read. Read a nullable document through a row record with an `Option<T>` component instead |
 | Parameter | The argument is bound as the document instead of being expanded into its components |
+| Record or enum declaration | The type is a document wherever it is a parameter or a record component (`Option` of it included), with no marker at the use site, and the processor emits a jOOQ converter for it (see "jOOQ" below) |
 
 - **Types.** A marked type must be a record or enum the codec generator supports. Anything else is a compile error that
   carries the generator's reason. The escape hatch is a hand-written value-object mapping to the document text:
@@ -424,7 +425,26 @@ An enum is written as its JSON string.
   component is safe: the old field becomes an unknown field, and unknown fields are skipped, which is also why older
   code reads documents written by newer code.
 - **Decode failures.** A document the codec refuses fails the row read. The failure names the column.
-- jOOQ (`db-jooq-async`) has no `@Jsonb` mapping yet.
+
+### jOOQ
+
+`@Jsonb` on a record or enum makes the annotation processor emit, beside the type, `<Type>JsonbConverter` (a nested type
+`Outer.Inner` is `Outer_InnerJsonbConverter`): a jOOQ `Converter<JSONB, T>` for a `jsonb` column, and its nested
+`<Type>JsonbConverter.Json`, a `Converter<JSON, T>` for a `json` column. Name it in the jOOQ code generation
+configuration with the type as `userType`:
+
+```xml
+<forcedType>
+    <userType>com.acme.Profile</userType>
+    <converter>com.acme.ProfileJsonbConverter</converter>
+    <includeExpression>.*\.profile</includeExpression>
+</forcedType>
+```
+
+The converter reads and writes through a codec generated with fixed defaults (the same generator as above), so no
+runtime JSON option changes a stored document, and the typed document works through `db-jooq-async` for reads, inserts
+and updates. A type the codec generator cannot handle fails the build with a message naming the type and the component.
+The type must be compiled before the jOOQ code generation runs, so declare it in a module the jOOQ module depends on.
 
 ## Multiple Datasources
 

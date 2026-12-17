@@ -129,6 +129,8 @@ public sealed interface RuleCategoryMapping permits RuleCategoryMapping.unused {
     // acronym naming
                                                        Map.entry("JBCT-UTIL-02", ScoreCategory.FACTORY_METHODS),
     // Verify.Is validation predicates
+                                                       Map.entry("JBCT-UTIL-03", ScoreCategory.FACTORY_METHODS),
+    // lambda duplicating a Verify.Is predicate
                                                        Map.entry("JBCT-UC-02", ScoreCategory.FACTORY_METHODS),
     // use-case interface structure
                                                        Map.entry("JBCT-VAL-01", ScoreCategory.FACTORY_METHODS),

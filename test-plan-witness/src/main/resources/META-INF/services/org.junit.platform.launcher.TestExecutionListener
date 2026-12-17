@@ -1,1 +1,2 @@
 org.pragmatica.witness.TestPlanWitness
+org.pragmatica.witness.UnsetPropertyPruner
