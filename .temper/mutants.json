@@ -1,0 +1,50 @@
+{
+ "mutants": [
+  {
+   "id": "m1-drop-global-quorum-check",
+   "file": "integrations/dht-api/src/main/java/org/pragmatica/dht/api/RingViewStore.java",
+   "old_text": "return ! (view.ringId() instanceof Global) || 2L * view.cf() > view.rf();",
+   "new_text": "return true;",
+   "expect": [
+    "RingViewStoreTest$GlobalQuorum#applyView_refuses_globalViewWithHalfQuorum",
+    "RingViewStoreTest$GlobalQuorum#applyView_refuses_globalViewWithMinorityQuorum"
+   ]
+  },
+  {
+   "id": "m2-order-ignores-gcEpoch",
+   "file": "integrations/dht-api/src/main/java/org/pragmatica/dht/api/RingViewStore.java",
+   "old_text": "Comparator.comparing(RingView::version).thenComparingLong(RingView::gcEpoch);",
+   "new_text": "Comparator.comparing(RingView::version);",
+   "expect": [
+    "RingViewStoreTest$Order#applyView_accepts_sameVersionAtHigherSweep"
+   ]
+  },
+  {
+   "id": "m3-accept-equal-version",
+   "file": "integrations/dht-api/src/main/java/org/pragmatica/dht/api/RingViewStore.java",
+   "old_text": "VIEW_ORDER.compare(offered, current) > 0",
+   "new_text": "VIEW_ORDER.compare(offered, current) >= 0",
+   "expect": [
+    "RingViewStoreTest$Order#applyView_refuses_sameVersionAndSweep"
+   ]
+  },
+  {
+   "id": "m4-read-then-write-replace",
+   "file": "integrations/dht-api/src/main/java/org/pragmatica/dht/api/RingViewStore.java",
+   "old_text": "views.replace(view.ringId(), current, view)",
+   "new_text": "views.put(view.ringId(), view) instanceof RingView",
+   "expect": [
+    "RingViewStoreTest$Concurrency#applyView_acceptsExactlyOne_whenAppliersRaceOnTheNextView"
+   ]
+  },
+  {
+   "id": "m4b-read-then-write-first-claim",
+   "file": "integrations/dht-api/src/main/java/org/pragmatica/dht/api/RingViewStore.java",
+   "old_text": "option(views.putIfAbsent(view.ringId(), view)).isEmpty()",
+   "new_text": "option(views.put(view.ringId(), view)).isEmpty() || true",
+   "expect": [
+    "RingViewStoreTest$Concurrency#applyView_acceptsExactlyOne_whenAppliersRaceOnTheFirstView"
+   ]
+  }
+ ]
+}
