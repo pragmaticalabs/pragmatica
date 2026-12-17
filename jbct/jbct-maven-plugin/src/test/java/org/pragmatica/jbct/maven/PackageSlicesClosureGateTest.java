@@ -185,6 +185,33 @@ class PackageSlicesClosureGateTest {
                            "a declared class found in a classpath jar is accounted for");
     }
 
+    /// Request and response types commonly come from the JDK (`java.time.Instant`, `java.math.BigDecimal`): the
+    /// platform provides them at runtime, no module output or classpath jar holds them, and the gate must pass.
+    @Test
+    void addBundleClasses_declaredJdkClass_isAccountedFor() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+        var manifest = MANIFEST_TEXT + "request.classes=java.time.Instant\nresponse.classes=java.math.BigDecimal\n";
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+
+        assertDoesNotThrow(() -> bundle(manifest, classesDir, List.of()),
+                           "a declared JDK class is provided by the platform, not by the bundle");
+    }
+
+    /// An array of a JDK class is a type whose element class is the JDK's.
+    @Test
+    void addBundleClasses_declaredArrayOfJdkClass_isAccountedFor() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+        var manifest = MANIFEST_TEXT + "response.classes=java.math.BigDecimal[]\n";
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+
+        assertDoesNotThrow(() -> bundle(manifest, classesDir, List.of()),
+                           "the element class of a JDK array is provided by the platform");
+    }
+
     /// `byte[]` is a declared payload type, not a class: its element type is primitive and has no file.
     @Test
     void addBundleClasses_declaredArrayOfPrimitive_isNotAClass() throws Exception {
