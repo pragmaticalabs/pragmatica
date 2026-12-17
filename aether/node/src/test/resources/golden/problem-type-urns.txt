@@ -27,7 +27,7 @@ org.pragmatica.aether.api.ManagementServerError$StreamInfoUnavailable=urn:pragma
 org.pragmatica.aether.api.ManagementServerError$StreamRefused=urn:pragmatica:problem:management-server-error.stream-refused
 org.pragmatica.aether.api.ManagementServerError$StreamUnavailable=urn:pragmatica:problem:management-server-error.stream-unavailable
 
-# root org.pragmatica.aether.config.cluster.ClusterConfigError (53 leaves)
+# root org.pragmatica.aether.config.cluster.ClusterConfigError (54 leaves)
 org.pragmatica.aether.config.cluster.ClusterConfigError$AmbiguousScaleSource=urn:pragmatica:problem:cluster-config-error.ambiguous-scale-source
 org.pragmatica.aether.config.cluster.ClusterConfigError$AutoHealChanged=urn:pragmatica:problem:cluster-config-error.auto-heal-changed
 org.pragmatica.aether.config.cluster.ClusterConfigError$BootstrapFailed=urn:pragmatica:problem:cluster-config-error.bootstrap-failed
@@ -36,6 +36,7 @@ org.pragmatica.aether.config.cluster.ClusterConfigError$ClusterAlreadyExists=urn
 org.pragmatica.aether.config.cluster.ClusterConfigError$ClusterNotFound=urn:pragmatica:problem:cluster-config-error.cluster-not-found
 org.pragmatica.aether.config.cluster.ClusterConfigError$ClusterTopologyManagerUnavailable=urn:pragmatica:problem:cluster-config-error.cluster-topology-manager-unavailable
 org.pragmatica.aether.config.cluster.ClusterConfigError$CoreFillRefused=urn:pragmatica:problem:cluster-config-error.core-fill-refused
+org.pragmatica.aether.config.cluster.ClusterConfigError$CredentialLocationConflict=urn:pragmatica:problem:cluster-config-error.credential-location-conflict
 org.pragmatica.aether.config.cluster.ClusterConfigError$CredentialsIncomplete=urn:pragmatica:problem:cluster-config-error.credentials-incomplete
 org.pragmatica.aether.config.cluster.ClusterConfigError$ImmutableFieldChange=urn:pragmatica:problem:cluster-config-error.immutable-field-change
 org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidClusterName=urn:pragmatica:problem:cluster-config-error.invalid-cluster-name
