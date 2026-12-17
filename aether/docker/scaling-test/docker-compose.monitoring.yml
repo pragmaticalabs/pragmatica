@@ -8,6 +8,8 @@ services:
     hostname: prometheus
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    secrets:
+      - soak-api-key
     ports:
       - "9090:9090"
     networks:
