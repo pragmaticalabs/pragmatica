@@ -31,8 +31,6 @@
             <artifactId>terra-pricing-engine</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
-            <type>zip</type>
-            <classifier>terra</classifier>
         </dependency>
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
@@ -51,8 +49,6 @@
             <artifactId>terra-url-shortener-v2</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
-            <type>zip</type>
-            <classifier>terra</classifier>
         </dependency>
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
