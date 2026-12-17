@@ -62,7 +62,6 @@ before calling `.build()`):
 | `timeouts` | `TimeoutsConfig.timeoutsConfig()` |
 | `workerConfig` | `Option.none()` |
 | `deploymentDefaults` | `DeploymentDefaults.DEFAULT` |
-| `clusterFormation` | `ClusterFormationConfig.defaults()` |
 
 Three fields have no builder stage at all — they're set on the built config, because their
 authoritative source is resolved outside the builder (see the `withAutoHeal`/`withClusterName`/
