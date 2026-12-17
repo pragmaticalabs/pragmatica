@@ -630,8 +630,6 @@ class CauseClientTextGuardTest {
                  "FOLLOW-UP #4080: stream partition manager; the Throwable text moves to a fixed client text with the stream follow-up");
         rows.put(node + "api/AlertForwarder.java",
                  "OPERATOR-LOCAL: outbound alert webhook transport failure; the text goes to the operator log and the forward promise, which no client response carries");
-        rows.put(node + "http/TlsRotation.java",
-                 "OPERATOR-LOCAL: TLS renewal refusal raised through OperatorWarnings to the log and the operator event sink, never a response body");
         rows.put(node + "api/AlertManager.java#injection.message()",
                  "NOT_A_CAUSE: `injection` is an AlertView (a value record) in a legacy path that returns no alerts; its message is alert text");
         rows.put(node + "api/routes/SliceRoutes.java#warning.message()",
