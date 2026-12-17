@@ -334,7 +334,8 @@ class AppendLogTailIndexTest {
         var log = AppendLog.open(wal, torn::add).unwrap();
         var offsets = new ArrayList<Long>();
 
-        log.replay(-1, record -> offsets.add(record.offset())).onFailure(c -> fail(c.message()));
+        // Damage that open left in place below the hint ends the replay with LogDamaged (C-A2-1) after the prefix before it; any other failure is a bug.
+        log.replay(-1, record -> offsets.add(record.offset())).onFailure(c -> assertThat(c).isInstanceOf(AppendLog.WalError.LogDamaged.class));
         var lastOffset = log.lastOffset();
 
         log.close();
