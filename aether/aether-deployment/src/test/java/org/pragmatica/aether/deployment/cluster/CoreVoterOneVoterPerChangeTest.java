@@ -334,6 +334,24 @@ class CoreVoterOneVoterPerChangeTest {
         assertOneVoterPerChange(world);
     }
 
+    /// Acceptance through `reconcile()`, tick by tick from {a,b,c}: the swap c->d adds d, then d dies before the removal
+    /// with the pairing still authorized. The N+1 roster heals d out and the final roster is the original {a,b,c}.
+    @Test
+    void swap_replacementDiesAfterTheAdd_isHealedFromNPlus1_toTheOriginalRoster() {
+        var ready = new HashSet<>(Set.of(A, B, C, D));
+        var failed = new HashSet<NodeId>();
+        var world = new World(A, List.of(A, B, C), 3, ready, failed, Map.of(C, D));
+
+        world.tick();
+        ready.remove(D);
+        failed.add(D);
+        world.drive();
+
+        assertThat(world.shapes()).as("the add, then the dead replacement removed").containsExactly("e0->{a,b,c,d}", "e1->{a,b,c}");
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, C);
+        assertOneVoterPerChange(world);
+    }
+
     // ---- F7 leader swap (#1543 E): the leader's own seat -----------------------------------------------------------------
 
     private static World leaderSwapAForD() {
