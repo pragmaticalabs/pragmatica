@@ -564,7 +564,11 @@ public final class AppendLog implements AutoCloseable {
     }
 
     private Result<RangePage> checkCutGeneration(long before, Result<RangePage> scanned) {
-        return scanned;
+        var after = cutGeneration.get();
+
+        return after == before
+               ? scanned
+               : new WalError.CutRaced(before, after).result();
     }
 
     private static boolean cutInProgress(long generation) {
@@ -628,9 +632,24 @@ public final class AppendLog implements AutoCloseable {
         }
 
         synchronized (markerLock) {
-            return lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
-                                   .flatMap(_ -> cutRecords(keepThrough));
+            return fencingReads(() -> lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
+                                                      .flatMap(_ -> cutRecords(keepThrough)));
         }
+    }
+
+    /// Runs under `writeLock`, `syncLock` and `markerLock`. The generation goes odd before the cut's first state change and even
+    /// after its last, on every outcome: a failed cut is over too, and an instance read must not be refused for good.
+    private Result<Unit> fencingReads(Supplier<Result<Unit>> cut) {
+        bumpCutGeneration();
+
+        return cut.get()
+                  .onResultRun(this::bumpCutGeneration);
+    }
+
+    private Unit bumpCutGeneration() {
+        cutGeneration.incrementAndGet();
+
+        return unit();
     }
 
     private Result<Unit> cutRecords(long keepThrough) {
