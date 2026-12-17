@@ -3,10 +3,14 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.token;
 
-import java.time.Duration;
+import java.util.List;
 import java.util.Set;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
+
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 
 
 /// Why [JwtClaims#jwtClaims] refused its inputs. Lives beside [JwtClaims] in the slice-facing API, so it cannot be a
@@ -63,10 +67,17 @@ public sealed interface JwtClaimsError extends Cause {
         return new ReservedClaims(registered, offered);
     }
 
-    /// `Result.all` collects every failure into one composite cause; the caller gets it as a single [JwtClaimsError].
+    /// `Result.all` collects every failure into one composite cause, even a single one; the caller gets one
+    /// [JwtClaimsError]: the lone member when exactly one check failed, [Several] otherwise.
     static JwtClaimsError asClaimsError(Cause cause) {
+        return some(cause.stream().toList()).filter(members -> members.size() == 1)
+                   .flatMap(members -> claimsError(members.getFirst()))
+                   .or(new Several(cause));
+    }
+
+    private static Option<JwtClaimsError> claimsError(Cause cause) {
         return cause instanceof JwtClaimsError error
-               ? error
-               : new Several(cause);
+               ? some(error)
+               : none();
     }
 }
