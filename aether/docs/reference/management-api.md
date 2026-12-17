@@ -2005,30 +2005,39 @@ Get current controller configuration.
 
 ### POST /api/v1/controller/config
 
-Update controller configuration. All fields are optional; only provided fields will be updated.
+Accepts only fields the control loop reads. The loop reads `warmUpPeriod`, `sliceCooldown` and `scalingConfig`, none of which the request
+carries, so a request that names nothing changes nothing.
+
+The four fields the loop never read are refused with `400`, naming the field and the scaling setting to use instead:
+
+| Field | Use instead |
+|-------|-------------|
+| `cpuScaleUpThreshold` | `scalingConfig.scaleUpThreshold` |
+| `cpuScaleDownThreshold` | `scalingConfig.scaleDownThreshold` |
+| `callRateScaleUpThreshold` | `scalingConfig.weights` |
+| `evaluationIntervalMs` | `scalingConfig.evaluationInterval` |
 
 **Request:**
 ```json
 {
-  "cpuScaleUpThreshold": 0.75,
-  "cpuScaleDownThreshold": 0.15,
-  "callRateScaleUpThreshold": 500.0,
-  "evaluationIntervalMs": 2000
+  "cpuScaleUpThreshold": 0.75
 }
 ```
 
-**Response:**
+**Response (400)**, `application/problem+json` (see [Error Responses](#error-responses)); one refusal per named field in `detail`,
+joined by `; `:
 ```json
 {
-  "status": "updated",
-  "config": {
-    "cpuScaleUpThreshold": 0.75,
-    "cpuScaleDownThreshold": 0.15,
-    "callRateScaleUpThreshold": 500.0,
-    "evaluationIntervalMs": 2000
-  }
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "cpuScaleUpThreshold is not read by the control loop; use scalingConfig.scaleUpThreshold in the scaling configuration",
+  "instance": "/api/v1/controller/config",
+  "requestId": "a1b2c3d4"
 }
 ```
+
+**Response to an empty request `{}`:** `{"status": "unchanged", "config": {...}}` with the live configuration.
 
 ### GET /api/v1/controller/status
 
@@ -2038,7 +2047,7 @@ Get controller status including whether it is enabled and its configuration.
 ```json
 {
   "enabled": true,
-  "evaluationIntervalMs": 1000,
+  "evaluationIntervalMs": 5000,
   "config": {
     "cpuScaleUpThreshold": 0.8,
     "cpuScaleDownThreshold": 0.2,
@@ -2361,57 +2370,6 @@ consistent-hash ring clockwise. `totalKeys` reflects the count of keys
 matching the supplied `prefix` (or full storage size when no prefix is
 given); `returned` is bounded by `limit`. See
 `aether/docs/.internal/production-readiness-followup-2026-05-21.md` P-NEW-F.
-
-### POST /api/v1/dht/inject
-
-**Dev-mode-only.** Writes a value into the local DHT storage tier with an
-operator-supplied HLC timestamp, bypassing the regular `DHTClient.put` path
-that always advances the node's clock to `now()`. Enables TC-10-G2 (DHT
-versioned writes) to build deterministic version-conflict scenarios without
-racing the live clock.
-
-Gated by `AETHER_INSECURE_DEV_MODE=true` — same gate pattern as
-`/api/v1/alerts/inject`, `/api/v1/scheduled-tasks/inject`, and
-`/api/v1/metrics/backfill`. Route target is `LOCAL` — tests POST directly to
-the node they wish to mutate (no leader forwarding). Precondition: a node with
-operator-provided TLS certificates refuses to start in dev-mode, so this route is never
-reachable on a node configured with real TLS.
-
-**Request body:**
-```json
-{
-  "key":   "user:1",
-  "value": "alice",
-  "hlc":   {"physical": 1716280000000000, "logical": 0}
-}
-```
-
-Fields:
-- `key` — DHT key (UTF-8); MUST be non-blank.
-- `value` — DHT value (UTF-8 string; serialized to bytes server-side).
-- `hlc.physical` — physical-microseconds component of the explicit timestamp.
-- `hlc.logical` — logical-counter component of the explicit timestamp.
-
-**Response:**
-```json
-{
-  "key":          "user:1",
-  "committedHlc": {"physical": 1716280000000000, "logical": 0},
-  "written":      true
-}
-```
-
-`committedHlc` is the timestamp actually recorded for the write. It MAY be
-advanced relative to the request when the node's local clock had already
-moved past the supplied timestamp (HLC merge rule guarantees monotonic
-advancement). `written` is `true` when the storage layer accepted the value
-as the newest version, `false` when a stale-version write was suppressed.
-
-**Error responses (all surface a structured cause message):**
-- Missing/blank `key` field → `key field is required`.
-- Missing/null `value` field → `value field is required`.
-- Missing/null `hlc` field → `hlc field is required`.
-- `AETHER_INSECURE_DEV_MODE` unset / `false` → `dht inject requires AETHER_INSECURE_DEV_MODE=true`.
 
 ---
 
@@ -4735,7 +4693,6 @@ separate, still in-flight consolidation effort (spec §3.2–§3.3) owns that su
 | POST | `/api/v1/observability/config` | Observability Config |
 | DELETE | `/api/v1/observability/config/{artifactBase}/{methodName}` | Observability Config |
 | GET | `/api/v1/dht/replication-map` | DHT |
-| POST | `/api/v1/dht/inject` | DHT (dev-mode only) |
 | GET | `/api/v1/storage` | Storage (per-node) |
 | GET | `/api/v1/storage/{name}` | Storage (per-node) |
 | GET | `/api/v1/storage/retention` | Storage (per-node) |

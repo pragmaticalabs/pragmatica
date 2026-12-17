@@ -142,16 +142,11 @@ ControllerConfig.controllerConfig(
 ```bash
 # View current config
 curl http://localhost:8080/api/v1/controller/config
-
-# Update config
-curl -X POST http://localhost:8080/api/v1/controller/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "cpuScaleUpThreshold": 0.75,
-    "cpuScaleDownThreshold": 0.15,
-    "evaluationIntervalMs": 2000
-  }'
 ```
+
+`POST /api/v1/controller/config` refuses `cpuScaleUpThreshold`, `cpuScaleDownThreshold`, `callRateScaleUpThreshold` and
+`evaluationIntervalMs` with a 400: the control loop reads none of them (it reads `warmUpPeriodMs`, `sliceCooldownMs` and the scaling
+configuration). The response names the `scalingConfig` setting to use instead.
 
 ## Topology Configuration
 
