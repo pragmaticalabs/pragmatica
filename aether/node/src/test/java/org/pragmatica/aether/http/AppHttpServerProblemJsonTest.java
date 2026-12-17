@@ -132,14 +132,14 @@ class AppHttpServerProblemJsonTest {
         assertProblem(answer(failing(new Conflicting("order already exists")), "/local/thing"), 409, "/local/thing");
     }
 
-    /// Ruling C-4040-2: an invalid [JwtClaims] keeps answering 401 `about:blank` over the real transport, as the
+    /// Ruling C-4040-2: an invalid [JwtClaims] keeps answering 401 and the invalid-credentials `type` over the real transport, as the
     /// `SecurityError.InvalidCredentials` it replaced did.
     @Test
     void invalidJwtClaims_is401ProblemJson_withTheFixedText() throws Exception {
         var failure = JwtClaims.jwtClaims(" ", Duration.ofMinutes(1), Map.of()).fold(c -> c, _ -> (Cause) null);
         var answer = answer(failing(failure), "/local/thing");
 
-        assertProblem(answer, 401, "/local/thing");
+        assertProblem(answer, 401, "/local/thing", "urn:pragmatica:problem:security-error.invalid-credentials");
         assertThat(answer.problem().detail().or("")).isEqualTo("JWT subject is blank");
     }
 

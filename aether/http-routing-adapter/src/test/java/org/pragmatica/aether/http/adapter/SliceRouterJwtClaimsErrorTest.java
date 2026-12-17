@@ -21,11 +21,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// Ruling C-4040-2: a slice route that fails with the cause of an invalid [JwtClaims] answers what the same refusal
-/// answered when it was a `SecurityError.InvalidCredentials`: 401, `application/problem+json`, `type` `about:blank`, and
+/// answered when it was a `SecurityError.InvalidCredentials`: 401, `application/problem+json`, the `type` `security-error.invalid-credentials` derived for it, and
 /// the refusal's fixed client text as `detail`. Failing input: the claims cause answering 500 (it was not
 /// `HttpStatusAware`). Every row builds the cause through the real [JwtClaims#jwtClaims], so the test names no
 /// `resource-api` cause type.
 class SliceRouterJwtClaimsErrorTest {
+    private static final String INVALID_CREDENTIALS_TYPE = "urn:pragmatica:problem:security-error.invalid-credentials";
     private static final Duration MINUTE = Duration.ofMinutes(1);
     private static final String LIFETIME_TEXT = "JWT lifetime must be positive and at most PT87600H";
     private static final String RESERVED_TEXT = "JWT extra claims may not set registered claims";
@@ -62,7 +63,7 @@ class SliceRouterJwtClaimsErrorTest {
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.headers().getOrDefault("Content-Type", "<none>")).startsWith("application/problem+json");
         assertThat(problem.status()).isEqualTo(401);
-        assertThat(problem.type()).isEqualTo("about:blank");
+        assertThat(problem.type()).as("the type InvalidCredentials derived, not a jwt-claims-error one").isEqualTo(INVALID_CREDENTIALS_TYPE);
         assertThat(problem.detail().or("")).isEqualTo(text).isEqualTo(HttpError.clientMessage(cause));
     }
 

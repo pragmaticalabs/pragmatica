@@ -174,11 +174,11 @@ class TerraProblemJsonTest {
         assertProblem(get("/conflict"), 409, "/conflict");
     }
 
-    /// Ruling C-4040-2: an invalid JwtClaims keeps answering 401 `about:blank`, as the InvalidCredentials it replaced did.
+    /// Ruling C-4040-2: an invalid JwtClaims keeps answering 401 and the invalid-credentials `type`, as the InvalidCredentials it replaced did.
     @Test void invalidJwtClaims_is401ProblemJson_withTheFixedText() throws Exception {
         var response = get("/claims");
 
-        assertProblem(response, 401, "/claims");
+        assertProblem(response, 401, "/claims", "urn:pragmatica:problem:security-error.invalid-credentials");
         assertThat(problem(response).detail().or("")).isEqualTo("JWT subject is blank");
     }
 

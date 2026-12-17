@@ -8,6 +8,8 @@ import java.util.Set;
 
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.http.ProblemType;
+import org.pragmatica.http.ProblemTypeAware;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 
@@ -19,12 +21,22 @@ import static org.pragmatica.lang.Option.some;
 /// `SecurityError` (that type belongs to the runtime's HTTP security module, which this API must not depend on). Every
 /// variant carries a FIXED `clientMessage()` naming its failure class (ruling C-2108-1); `message()` may add the
 /// offending claim names for the log.
-public sealed interface JwtClaimsError extends Cause, HttpStatusAware {
+public sealed interface JwtClaimsError extends Cause, HttpStatusAware, ProblemTypeAware {
+    /// The problem `type` the `SecurityError.InvalidCredentials` these refusals used to be derived (ruling C-4040-2). Written
+    /// from [ProblemType#PREFIX] so the GA rename of the namespace carries over; a golden test pins it equal to
+    /// `ProblemType.derivedFor(SecurityError.InvalidCredentials.class)`, which this module cannot name.
+    String PROBLEM_TYPE = ProblemType.PREFIX + "security-error.invalid-credentials";
+
     /// 401, what the `SecurityError.InvalidCredentials` these refusals used to be answered (ruling C-4040-2): a slice route
-    /// that returns the refusal keeps its status. The problem `type` is `about:blank`, as for every answer today.
+    /// that returns the refusal keeps its status.
     @Override
     default HttpStatus httpStatus() {
         return HttpStatus.UNAUTHORIZED;
+    }
+
+    @Override
+    default String problemType() {
+        return PROBLEM_TYPE;
     }
 
     JwtClaimsError BLANK_SUBJECT = new BlankSubject();
