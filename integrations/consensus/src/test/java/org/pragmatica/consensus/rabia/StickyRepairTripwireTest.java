@@ -15,9 +15,7 @@ import org.pragmatica.consensus.rabia.RabiaEngineApplyContainmentTest.TestComman
 import org.pragmatica.consensus.rabia.RabiaEngineApplyContainmentTest.TestTopologyManager;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.RoundRequest;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.Propose;
-import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.SyncResponse;
 import org.pragmatica.consensus.rabia.RabiaStalePhaseGuardsTest.RecordingNetwork;
-import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.serialization.SliceCodec;
 
@@ -40,9 +38,6 @@ class StickyRepairTripwireTest {
     private static final NodeId NODE_3 = nodeId("node-3").unwrap();
     private static final long NEWER_EPOCH = 1;
     private static final TimeSpan SETTLE = timeSpan(5).seconds();
-    /// 60 s timers: the quiet-slot probe (a RoundRequest to every voter on each sync-retry tick) never fires, so every
-    /// RoundRequest the test counts comes from `requestSlotRepair`.
-    private static final ProtocolConfig QUIET_CONFIG = ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds());
 
     private final RecordingNetwork network = new RecordingNetwork();
     private RabiaEngine<TestCommand> engine;
@@ -80,14 +75,14 @@ class StickyRepairTripwireTest {
         assertThat(roundRequestsToNode3()).as("a tick lifts the suppression: the repair request is sent again").isEqualTo(2);
     }
 
+    /// The engine is never activated, so it stays in the `Stopped` state it is constructed in (`RabiaEngine.java:1289`). The
+    /// only other `RoundRequest` source on a ballot-free engine is `probeQuietSlot`, and its first statement after the seat
+    /// check is `if (! (engineState.get() instanceof EngineState.Idle)) { return; }` (`RabiaEngine.java:4390`), so by construction
+    /// it sends nothing here, whatever the elapsed time. The other two `new RoundRequest` sites (`:4662`, `:4818`) answer a
+    /// vote, and this test delivers only a Propose. Every RoundRequest counted below therefore comes from `requestSlotRepair`.
     private void startEngine() {
-        engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, 3), network, new PoisonStateMachine(), QUIET_CONFIG);
-        engine.clusterState(ClusterStateNotification.active());
-        settle();
-        engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        settle();
-        network.sends.clear();
+        engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, 3), network, new PoisonStateMachine(), ProtocolConfig.testConfig());
+        assertThat(engine.isActive()).as("control: not Idle, so probeQuietSlot returns before it sends").isFalse();
     }
 
     private void deliverNewerEpochBallotFromNode3() {
