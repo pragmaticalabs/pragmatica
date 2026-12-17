@@ -2031,8 +2031,7 @@ public final class EmberCluster {
         var certificateProvider = SelfSignedCertificateProvider.selfSignedCertificateProvider(clusterSecret.get()).unwrap();
         var quicTls = buildForgeQuicTls(nodeId, certificateProvider);
         var config = new AetherNodeConfig(topology,
-                                          ProtocolConfig.testConfig(Option.none(),
-                                                                    identityLedgerFile(nodeId)),
+                                          ProtocolConfig.testConfig(Option.none(), identityLedgerFile(nodeId)),
                                           SliceActionConfig.sliceActionConfig(),
                                           sliceConfig.get(),
                                           mgmtPort,
