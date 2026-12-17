@@ -337,6 +337,7 @@ public sealed interface TopologyAssembly {
                                                                                                    .filter(coreAdmission::isAllowed)
                                                                                                    .collect(Collectors.toUnmodifiableSet()),
                                                                           nodeReplacements::voterSwaps,
+                                                                          nodeReplacements::replacedOriginals,
                                                                           FailedVoterEvidence.forNode(metricsCollector,
                                                                                                       membershipFsmRef::get,
                                                                                                       () -> clusterNode.voterConfiguration()
