@@ -558,8 +558,7 @@ public interface RabiaNode<C extends Command> extends ClusterNode<C> {
                                              deserializer,
                                              delegateRouter,
                                              serverSsl,
-                                             clientSsl,
-                                             config.clusterFormation());
+                                             clientSsl);
         var activationGated = config.activationGated();
         var consensusBridge = org.pragmatica.consensus.rabia.ConsensusBridge.consensusBridge(delegateRouter);
         var consensus = new RabiaEngine<>(topologyManager,
