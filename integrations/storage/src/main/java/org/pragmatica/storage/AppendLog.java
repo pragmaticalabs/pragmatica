@@ -529,9 +529,7 @@ public final class AppendLog implements AutoCloseable {
 
     /// Replay records in file order, skipping `offset <= afterOffset` (and any discarded by a lazy
     /// truncate), invoking `consumer` for each remaining VALID record. Stops cleanly at a torn
-    /// final record, returning the valid prefix consumed so far. A frame that fits in the file but fails validation (a CRC
-    /// mismatch, a negative length) is damage inside the log -- open leaves such damage in place below its tail-index hint --
-    /// and fails with [WalError.LogDamaged] after the records before it were delivered, as [#readRange] does.
+    /// final record or a CRC mismatch, returning the valid prefix consumed so far.
     ///
     /// The file is scanned in a fixed [#REPLAY_BUFFER_BYTES] buffer, never held whole (#2201 C-02): every record is
     /// CRC-checked chunk by chunk before any of it is materialized, and only a delivered record is, so a replay allocates
@@ -543,9 +541,7 @@ public final class AppendLog implements AutoCloseable {
                ? WalError.General.WAL_CLOSED.result()
                : Result.lift(t -> new FileError.ReadFailed(file,
                                                            String.valueOf(t.getMessage())),
-                             () -> replayScan(Math.max(afterOffset, truncatedUpto),
-                                              consumer))
-                       .flatMap(scanned -> scanned);
+                             () -> replayScan(Math.max(afterOffset, truncatedUpto), consumer));
     }
 
     /// The cut generation: it never decreases, it is odd while a [#truncateSuffix] is in progress, and it differs between two
@@ -1336,7 +1332,7 @@ public final class AppendLog implements AutoCloseable {
     /// fits the file but whose CRC is wrong (a flipped bit in a header) never allocates its payload. Imperative I/O leaf, as
     /// [#scanExtent].
     @SuppressWarnings("JBCT-EX-01")
-    private Result<Unit> replayScan(long afterOffset, Consumer<WalRecord> consumer) throws IOException {
+    private Unit replayScan(long afterOffset, Consumer<WalRecord> consumer) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
@@ -1352,23 +1348,15 @@ public final class AppendLog implements AutoCloseable {
                 var timestampMillis = header.getLong();
                 var storedCrc = header.getInt();
 
-                if (payloadLen < 0) {
-                    return new WalError.LogDamaged(file, position, size).result();
-                }
-
-                if (payloadLen > size - position - HEADER_BYTES) {
+                if (payloadLen < 0 || payloadLen > size - position - HEADER_BYTES) {
                     break;
                 }
 
                 var crc = new CRC32();
 
                 crc.update(chunk, 4, CRC_HEADER_BYTES);
-                if (!crcOfPayloadAt(channel, window, position + HEADER_BYTES, payloadLen, crc)) {
+                if (!crcOfPayloadAt(channel, window, position + HEADER_BYTES, payloadLen, crc) || (int) crc.getValue() != storedCrc) {
                     break;
-                }
-
-                if ((int) crc.getValue() != storedCrc) {
-                    return new WalError.LogDamaged(file, position, size).result();
                 }
 
                 if (offset > afterOffset) {
@@ -1385,7 +1373,7 @@ public final class AppendLog implements AutoCloseable {
             }
         }
 
-        return unitResult();
+        return unit();
     }
 
     /// The scan of [#readRange]. Imperative I/O leaf, as [#replayScan]; its one refusal is returned, not thrown.

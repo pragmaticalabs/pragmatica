@@ -45,7 +45,7 @@ class AppendLogTailIndexTest {
         var positions = framePositions(file());
         var entries = decodeValid(readIdx(file()));
 
-        assertThat(entries).as("12 frames of 32 KiB span three 64 KiB buckets: entries at the first frame of buckets 1 and 2").hasSize(2);
+        assertThat(entries).as("12 frames of 32 KiB fill six 64 KiB spans: an entry at the first frame to start in each of spans 1 to 5").hasSize(5);
         for (var entry : entries) {
             assertThat(positions).contains(entry.filePos());
             assertThat(entry.offset()).isEqualTo(positions.indexOf(entry.filePos()));
@@ -110,7 +110,7 @@ class AppendLogTailIndexTest {
         var wal = AppendLog.open(file()).unwrap();
 
         append(wal, 0, 12, SPAN_PAYLOAD, (byte) 1);
-        assertThat(decodeValid(readIdx(file()))).as("the two entries of the 12-frame log").hasSize(2);
+        assertThat(decodeValid(readIdx(file()))).as("the five entries of the 12-frame log").hasSize(5);
         wal.truncateSuffix(1).onFailure(c -> fail(c.message()));
 
         assertThat(sizeOf(file())).isEqualTo(2L * (HEADER_BYTES + SPAN_PAYLOAD));
@@ -129,7 +129,7 @@ class AppendLogTailIndexTest {
         var keptEnd = sizeOf(file());
         var after = decodeValid(readIdx(file()));
 
-        assertThat(before).hasSize(2);
+        assertThat(before).hasSize(5);
         assertThat(after).as("only entries below the kept end of %d remain".formatted(keptEnd))
                          .allSatisfy(entry -> assertThat(entry.filePos()).isLessThan(keptEnd))
                          .isNotEmpty();
