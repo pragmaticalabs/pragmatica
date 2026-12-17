@@ -77,6 +77,8 @@ public final class ClusterModel {
     long activationWrites;
     long tickCount;
     Seams seams = Seams.UNWIRED;
+    /// Lane L5a: the committed node records and the membership state projected from them (see [MembershipSlice]).
+    MembershipSlice membership = MembershipSlice.emptySlice();
     PSet<TimerId> timers = PSet.empty(scans);
     // -- blueprint-side fact indexes (CI-2) ------------------------------------------------------------------------
     PMap<BlueprintId, AppBlueprintValue> blueprints = PMap.empty(scans);
@@ -267,6 +269,7 @@ public final class ClusterModel {
         c.activationWrites = activationWrites;
         c.tickCount = tickCount;
         c.seams = seams;
+        c.membership = membership;
         c.timers = timers.rebound(meter);
         c.blueprints = blueprints.rebound(meter);
         c.blueprintsByArtifact = blueprintsByArtifact.rebound(meter);
@@ -387,6 +390,10 @@ public final class ClusterModel {
 
     public Seams seams() {
         return seams;
+    }
+
+    public MembershipSlice membership() {
+        return membership;
     }
 
     public Option<SliceDesiredValue> desired(SlicePair pair) {
