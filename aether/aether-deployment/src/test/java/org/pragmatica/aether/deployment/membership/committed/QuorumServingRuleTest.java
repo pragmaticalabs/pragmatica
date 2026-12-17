@@ -15,6 +15,7 @@ import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.Q
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.pragmatica.aether.deployment.membership.committed.NodeSideFixture.A;
@@ -160,6 +161,30 @@ class QuorumServingRuleTest {
     @ValueSource(ints = {0, -1})
     void quorumTimeout_belowOneTick_isRefused(int ticks) {
         assertThat(QuorumTimeout.quorumTimeout(ticks).isFailure()).isTrue();
+    }
+
+    // --- serves (S4) -------------------------------------------------------------------------------------------------
+    /// S4's failing input: a halted node refuses a verified immutable global DHT get. No write can have changed that
+    /// value, so the halted node answers it.
+    @Test
+    void serves_haltedNode_answersAVerifiedImmutableGlobalGet() {
+        var halted = ticks(serving(), TIMEOUT.ticks());
+
+        assertThat(QuorumServingRule.serves(halted, QuorumServingRule.RequestClass.VERIFIED_IMMUTABLE_GLOBAL_GET)).isTrue();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = QuorumServingRule.RequestClass.class, names = "VERIFIED_IMMUTABLE_GLOBAL_GET", mode = EnumSource.Mode.EXCLUDE)
+    void serves_haltedNode_refusesEveryOtherClass(QuorumServingRule.RequestClass requestClass) {
+        var halted = ticks(serving(), TIMEOUT.ticks());
+
+        assertThat(QuorumServingRule.serves(halted, requestClass)).isFalse();
+    }
+
+    @ParameterizedTest
+    @EnumSource(QuorumServingRule.RequestClass.class)
+    void serves_servingNode_answersEveryClass(QuorumServingRule.RequestClass requestClass) {
+        assertThat(QuorumServingRule.serves(serving(), requestClass)).isTrue();
     }
 
     // --- Bounded exhaustive check ------------------------------------------------------------------------------------

@@ -91,6 +91,14 @@ public sealed interface QuorumServingRule {
         }
     }
 
+    /// The class of a request a node is asked to serve (S4, a marked guess pending the CTO ruling). Only a DHT get of a
+    /// global key whose value is immutable and verified against its content address can be answered correctly without a
+    /// quorum: no write can have changed it.
+    enum RequestClass {
+        VERIFIED_IMMUTABLE_GLOBAL_GET,
+        ORDINARY
+    }
+
     /// Observe a heartbeat newer than the last observed slot. The ONE enforcer of NoServingWithoutQuorum: the node
     /// serves after this step exactly when the heartbeat's ballots are a majority of its voters and the node's applied
     /// phase is ACTIVE or DRAINING; a minority heartbeat halts a serving node at once. A majority heartbeat resets the
@@ -188,6 +196,13 @@ public sealed interface QuorumServingRule {
                              quorum.observedVoters(),
                              quorum.observedBallots(),
                              nextTicks);
+    }
+
+    /// Whether the node answers a request of `requestClass` (S4, not wired; lane L9 wires it): every class while
+    /// serving, and while halted only a verified immutable global DHT get. Every other class is refused while halted.
+    static boolean serves(NodeSide node, RequestClass requestClass) {
+        return node.quorum()
+                   .serving() || requestClass == RequestClass.VERIFIED_IMMUTABLE_GLOBAL_GET;
     }
 
     record unused() implements QuorumServingRule {}
