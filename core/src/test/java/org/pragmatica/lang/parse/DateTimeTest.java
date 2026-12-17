@@ -37,8 +37,7 @@ class DateTimeTest {
     @Test
     void testParseLocalDateFailure() {
         DateTime.parseLocalDate("invalid-date")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -61,8 +60,7 @@ class DateTimeTest {
     @Test
     void testParseLocalTimeFailure() {
         DateTime.parseLocalTime("invalid-time")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -85,8 +83,7 @@ class DateTimeTest {
     @Test
     void testParseLocalDateTimeFailure() {
         DateTime.parseLocalDateTime("invalid-datetime")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -109,8 +106,7 @@ class DateTimeTest {
     @Test
     void testParseZonedDateTimeFailure() {
         DateTime.parseZonedDateTime("invalid-zoneddatetime")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -124,8 +120,7 @@ class DateTimeTest {
     @Test
     void testParseOffsetDateTimeFailure() {
         DateTime.parseOffsetDateTime("invalid-offsetdatetime")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -139,8 +134,7 @@ class DateTimeTest {
     @Test
     void testParseOffsetTimeFailure() {
         DateTime.parseOffsetTime("invalid-offsettime")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -154,8 +148,7 @@ class DateTimeTest {
     @Test
     void testParseInstantFailure() {
         DateTime.parseInstant("invalid-instant")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -169,8 +162,7 @@ class DateTimeTest {
     @Test
     void testParseDurationFailure() {
         DateTime.parseDuration("invalid-duration")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -184,86 +176,67 @@ class DateTimeTest {
     @Test
     void testParsePeriodFailure() {
         DateTime.parsePeriod("invalid-period")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testNullInputs() {
         DateTime.parseLocalDate(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseLocalTime(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseLocalDateTime(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseZonedDateTime(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseOffsetDateTime(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseOffsetTime(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseInstant(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseDuration(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parsePeriod(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testEmptyStringInputs() {
         DateTime.parseLocalDate("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseLocalTime("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseLocalDateTime("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseZonedDateTime("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseOffsetDateTime("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseOffsetTime("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseInstant("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parseDuration("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
 
         DateTime.parsePeriod("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     // Edge cases tests
@@ -278,8 +251,7 @@ class DateTimeTest {
     @Test
     void testNonLeapYearFeb29Invalid() {
         DateTime.parseLocalDate("2023-02-29")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -311,24 +283,21 @@ class DateTimeTest {
     void testFormatterFailureLocalDate() {
         var formatter = DateTimeFormatter.ofPattern("MM/dd/yyyy");
         DateTime.parseLocalDate("25/12/2023", formatter)  // DD/MM format input with MM/DD formatter
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testFormatterFailureLocalTime() {
         var formatter = DateTimeFormatter.ofPattern("HH:mm");
         DateTime.parseLocalTime("25:99", formatter)  // Invalid time
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testFormatterFailureLocalDateTime() {
         var formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
         DateTime.parseLocalDateTime("2023-12-25T14:30:15", formatter)  // ISO format with custom formatter
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test

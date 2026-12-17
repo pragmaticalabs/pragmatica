@@ -227,46 +227,6 @@ public interface LeaderManager {
                      LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
     }
 
-    static LeaderManager leaderManager(NodeId self,
-                                       MessageRouter router,
-                                       LeaderProposalHandler proposalHandler,
-                                       List<NodeId> expectedCluster,
-                                       TimeSpan proposalRetryDelay,
-                                       TimeSpan baseElectionDelay,
-                                       TimeSpan perRankDelay) {
-        return build(self,
-                     router,
-                     Option.some(proposalHandler),
-                     expectedCluster,
-                     proposalRetryDelay,
-                     baseElectionDelay,
-                     perRankDelay,
-                     LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
-                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
-    }
-
-    /// Factory accepting the `rabiaTermSupplier` consumed by [`#currentLeaderEpoch`]. The
-    /// `consensusReadySupplier` defaults to `() -> false` — callers that want auto-advancement
-    /// from `QuorumWaiting` must use the [`#leaderManager(NodeId, MessageRouter,
-    /// LeaderProposalHandler, List, Supplier, Supplier)`] overload below.
-    static LeaderManager leaderManager(NodeId self,
-                                       MessageRouter router,
-                                       LeaderProposalHandler proposalHandler,
-                                       List<NodeId> expectedCluster,
-                                       Supplier<Long> rabiaTermSupplier) {
-        return build(self,
-                     router,
-                     Option.some(proposalHandler),
-                     expectedCluster,
-                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
-                     rabiaTermSupplier,
-                     LeaderElectionDefaults.DEFAULT_CONSENSUS_READY_SUPPLIER,
-                     LeaderElectionDefaults.DEFAULT_CURRENT_LEADER_FROM_KV_SUPPLIER);
-    }
-
     /// Factory accepting rabia-term + consensus-readiness suppliers; defaults the KV-leader
     /// supplier to `Option.none()`. Existing callers (and tests) that don't need the
     /// pull-from-KV path stay on this overload.
@@ -289,38 +249,21 @@ public interface LeaderManager {
     }
 
     /// Full-arity factory accepting all injectable suppliers including the cluster KV-Store
-    /// leader accessor. Production wiring (Aether's `RabiaNode`) plumbs:
+    /// leader accessor, and the leader-acting lease predicate. Production wiring (Aether's
+    /// `RabiaNode`) plumbs:
     ///   - `RabiaEngine::isActive` as `consensusReadySupplier` (push-side: ready-state poll)
     ///   - `LeaderKey` read as the committed `LeaderCommitted(leader, viewSequence)` as `currentLeaderFromKvSupplier`
     ///     (pull-side: cluster's source-of-truth leader read)
     /// The pull-side closes the gap where a rejoining node misses the
     /// `KVStoreNotification.ValuePut<LeaderKey>` notification (e.g. snapshot-restored state didn't
     /// include the LeaderKey, or the listener wired after the Decision was already applied).
-    static LeaderManager leaderManager(NodeId self,
-                                       MessageRouter router,
-                                       LeaderProposalHandler proposalHandler,
-                                       List<NodeId> expectedCluster,
-                                       Supplier<Long> rabiaTermSupplier,
-                                       Supplier<Boolean> consensusReadySupplier,
-                                       Supplier<Option<LeaderCommitted>> currentLeaderFromKvSupplier) {
-        return build(self,
-                     router,
-                     Option.some(proposalHandler),
-                     expectedCluster,
-                     LeaderElectionDefaults.DEFAULT_PROPOSAL_RETRY_DELAY,
-                     LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY,
-                     LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY,
-                     rabiaTermSupplier,
-                     consensusReadySupplier,
-                     currentLeaderFromKvSupplier);
-    }
-
-    /// Full-arity factory adding the leader-acting lease predicate. A node in `Led(X)` (X != self)
-    /// re-checks `leaderPingFreshFn.test(X)` once per lease interval; consecutive silent checks
-    /// trip a re-election (the recovery edge for a SWIM-alive but non-committing leader). Production
-    /// wiring (Aether's `RabiaNode` / `AetherNode`) backs the predicate with the follower's
-    /// observed leader-ping freshness (`ClusterSyncCollector::hasAuthoritativeReadiness`). Callers
-    /// that don't wire a freshness signal stay on the prior overloads (lease-neutral default).
+    ///
+    /// A node in `Led(X)` (X != self) re-checks `leaderPingFreshFn.test(X)` once per lease interval;
+    /// consecutive silent checks trip a re-election (the recovery edge for a SWIM-alive but
+    /// non-committing leader). Production wiring (Aether's `RabiaNode` / `AetherNode`) backs the
+    /// predicate with the follower's observed leader-ping freshness
+    /// (`ClusterSyncCollector::hasAuthoritativeReadiness`). The shorter overloads default it to the
+    /// lease-neutral `LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN`.
     static LeaderManager leaderManager(NodeId self,
                                        MessageRouter router,
                                        LeaderProposalHandler proposalHandler,

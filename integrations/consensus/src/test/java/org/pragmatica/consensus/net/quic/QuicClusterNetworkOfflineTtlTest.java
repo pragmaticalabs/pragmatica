@@ -245,6 +245,93 @@ class QuicClusterNetworkOfflineTtlTest {
         assertThat(routed).hasSize(1);
     }
 
+    /// D-W1C-06: `quic_backpressure_queue_depth` is the number of frames held in the peers' offline buffers right now, so
+    /// it falls at every exit of the buffer. One test per exit; each queues first and asserts the depth it rose to.
+    private static final String DEPTH_KEY = "quic_backpressure_queue_depth";
+
+    private static int depthOf(QuicClusterNetwork network) {
+        return network.transportMetrics().get(DEPTH_KEY).intValue();
+    }
+
+    @Test
+    void queueDepthGauge_fallsToZero_whenTheBufferIsFlushedToAConnection() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-depth-flush");
+        var state = connectingPeer(network, peerId);
+
+        network.send(peerId, request(peerId), LONG_WAIT);
+        network.send(peerId, request(peerId), LONG_WAIT);
+        network.send(peerId, request(peerId), LONG_WAIT);
+        assertThat(depthOf(network)).as("three frames are held").isEqualTo(3);
+
+        network.drainOfflineBufferForTests(state, connectionWith(peerId, writableStream()));
+
+        assertThat(depthOf(network)).as("the flush emptied the buffer").isZero();
+    }
+
+    @Test
+    void queueDepthGauge_fallsToZero_whenTheFlushDropsExpiredFrames() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-depth-expired");
+        var state = connectingPeer(network, peerId);
+
+        network.send(peerId, request(peerId), SHORT_WAIT);
+        network.send(peerId, request(peerId), SHORT_WAIT);
+        assertThat(depthOf(network)).as("two frames are held").isEqualTo(2);
+
+        parkPast(PAST_SHORT_WAIT_NANOS);
+        network.drainOfflineBufferForTests(state, connectionWith(peerId, writableStream()));
+
+        assertThat(depthOf(network)).as("expired frames left the buffer unsent").isZero();
+    }
+
+    @Test
+    void queueDepthGauge_fallsToZero_whenThePeerIsRemoved() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-depth-removed");
+
+        connectingPeer(network, peerId);
+        network.send(peerId, request(peerId), LONG_WAIT);
+        network.send(peerId, request(peerId), LONG_WAIT);
+        assertThat(depthOf(network)).as("two frames are held").isEqualTo(2);
+
+        network.departurePermanent(peerId);
+
+        assertThat(depthOf(network)).as("removal cleared the buffer").isZero();
+    }
+
+    @Test
+    void queueDepthGauge_staysAtTheBound_whenTheOldestFrameIsEvicted() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var peerId = new NodeId("peer-depth-full");
+
+        connectingPeer(network, peerId);
+        for (var i = 0; i <= PeerState.OFFLINE_BUFFER_MAX; i++) {
+            network.send(peerId, request(peerId), LONG_WAIT);
+        }
+
+        assertThat(depthOf(network)).as("one frame in, one oldest frame out: the buffer, not the offers, is counted")
+                                    .isEqualTo(PeerState.OFFLINE_BUFFER_MAX);
+    }
+
+    @Test
+    void queueDepthGauge_sumsEveryPeersBuffer_andFallsPerPeer() {
+        var network = network(new CopyOnWriteArrayList<>());
+        var first = new NodeId("peer-depth-a");
+        var second = new NodeId("peer-depth-b");
+        var firstState = connectingPeer(network, first);
+
+        connectingPeer(network, second);
+        network.send(first, request(first), LONG_WAIT);
+        network.send(first, request(first), LONG_WAIT);
+        network.send(second, request(second), LONG_WAIT);
+        assertThat(depthOf(network)).as("2 + 1 frames are held").isEqualTo(3);
+
+        network.drainOfflineBufferForTests(firstState, connectionWith(first, writableStream()));
+
+        assertThat(depthOf(network)).as("only the second peer's frame is still held").isEqualTo(1);
+    }
+
     private static LaneProbe request(NodeId peerId) {
         return LaneProbe.laneProbe(peerId, StreamType.CONSENSUS, "request");
     }

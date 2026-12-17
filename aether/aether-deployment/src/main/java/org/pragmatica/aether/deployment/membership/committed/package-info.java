@@ -17,7 +17,6 @@
 ///
 /// Markers on the actions without code here:
 /// - `PENDING-CODE L3b`: the leader's drain-path actions, the follow-up lane of this package.
-/// - `PENDING-CODE L4`: the node-side decisions (`NodeRecordApplier`, `NodeDrainGate`, `QuorumServingRule`).
 /// - `PENDING-CODE Wave 2`: provisioning, reap and termination, proposed by `TopologySlice` (plan Q2).
 /// - `PENDING-CODE Q4`: genesis.
 /// - `NO-CODE`: an action the implementation never takes (Q3, amendment A-2: NodeIds are never reused), or one an existing
@@ -1281,86 +1280,6 @@
 ///     /\ UNCHANGED leaderVars
 /// ```
 ///
-/// NodeApplyRecord: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeApplyRecord
-/// \* SIDE: node
-/// NodeApplyRecord(n, m) ==
-///     \* N-3: RecordUpdate carries NO quorum proof; NodeApplyRecord NEVER sets procServing := TRUE.
-///     \* N-1(b): an active old life with m.boot > procBoot[n] must halt via NodeHaltSupersededLife first.
-///     /\ ~procLinkCut[n]
-///     /\ m \in msgs
-///     /\ m.type = "RecordUpdate"
-///     /\ m.to = n
-///     /\ m.ep > procAppliedEp[n]
-///     /\ ~(procAlive[n] /\ procBoot[n] > 0 /\ m.boot > procBoot[n])
-///     /\ (~procCrashed[n] \/ (m.phase \in LivePhases /\ m.boot > procBoot[n]))
-///     /\ LET livePhase == m.phase \in LivePhases
-///            servePhase == m.phase \in {"ACTIVE", "DRAINING"}
-///            departed == m.phase \in {"DEPARTED", "TERMINATED", "FREED"}
-///            newLife == m.boot > procBoot[n]
-///        IN
-///        /\ procAppliedEp'  = [procAppliedEp EXCEPT ![n] = m.ep]
-///        /\ procPhase'      = [procPhase EXCEPT ![n] = m.phase]
-///        /\ procBoot'       = [procBoot EXCEPT ![n] = m.boot]
-///        /\ procDrainSeq'   = [procDrainSeq EXCEPT ![n] = m.drainSeq]
-///        /\ procCrashed'    = [procCrashed EXCEPT ![n] = IF newLife /\ livePhase THEN FALSE ELSE @]
-///        \* M-1(ii): activate process on first applied live phase (even if already DRAINING)
-///        /\ procAlive'      = [procAlive EXCEPT ![n] = IF livePhase THEN TRUE
-///                                                      ELSE IF departed THEN FALSE ELSE @]
-///        /\ procServing'    = [procServing EXCEPT ![n] = IF ~servePhase THEN FALSE ELSE @]
-///        /\ procPushing'    = [procPushing EXCEPT ![n] = IF departed \/ (newLife /\ livePhase) THEN FALSE ELSE @]
-///        /\ procExpiredSeq' = [procExpiredSeq EXCEPT ![n] = IF newLife /\ livePhase THEN 0 ELSE @]
-///        \* Only SAFE_HALT authorizes releasing local volume; AT_RISK retains volume until crash/reap
-///        /\ procHasCopy'    = [procHasCopy EXCEPT ![n] = IF departed /\ m.drainOutcome = "SAFE_HALT"
-///                                                        THEN FALSE ELSE @]
-///        /\ UNCHANGED <<genesisVotes, procLinkCut, procRingEpoch, procWriteView, procReadView,
-///                       procAcceptedSeq, ringHadCopy, crashDroppedCopy,
-///                       procLastBallotSlot, procObservedVoters, procObservedBallots,
-///                       procNoProgressTicks, msgs>>
-///        /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeApplyRingView: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeApplyRingView
-/// \* SIDE: node
-/// NodeApplyRingView(n, m) ==
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ ~procLinkCut[n]              \* L-1: partition guard on ring view apply
-///     /\ m \in msgs
-///     /\ m.type = "RingViewUpdate"
-///     /\ m.ring = RingOf(n)
-///     /\ m.ringEp > procRingEpoch[n]  \* Monotonic catch-up jump
-///     /\ procRingEpoch' = [procRingEpoch EXCEPT ![n] = m.ringEp]
-///     /\ procWriteView' = [procWriteView EXCEPT ![n] = m.writeView]
-///     /\ procReadView'  = [procReadView EXCEPT ![n] = m.readView]
-///     /\ UNCHANGED <<genesisVotes, procAlive, procCrashed, procServing, procLinkCut, procBoot,
-///                    procAppliedEp, procPhase, procDrainSeq, procPushing, procExpiredSeq,
-///                    procAcceptedSeq, procHasCopy, ringHadCopy, crashDroppedCopy,
-///                    procLastBallotSlot, procObservedVoters, procObservedBallots,
-///                    procNoProgressTicks, msgs>>
-///     /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeSendNodeReady: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeSendNodeReady
-/// \* SIDE: node
-/// NodeSendNodeReady(n) ==
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ ~procLinkCut[n]
-///     /\ procPhase[n] = "ADMITTED"
-///     /\ LET req == [type |-> "NodeReady", from |-> n, boot |-> procBoot[n], ep |-> procAppliedEp[n]]
-///        IN
-///        /\ req \notin msgs
-///        /\ msgs' = msgs \cup {req}
-///        /\ UNCHANGED nodeVars
-///        /\ UNCHANGED leaderVars
-/// ```
-///
 /// NodeSeedCopy: ENVIRONMENT: the world the code reacts to (failures, the network, data movement, node requests); no code.
 ///
 /// ```tla CommittedMembership:NodeSeedCopy
@@ -1436,61 +1355,6 @@
 ///        /\ UNCHANGED leaderVars
 /// ```
 ///
-/// NodeStartDrainPush: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeStartDrainPush
-/// \* SIDE: node
-/// NodeStartDrainPush(n, cmd) ==
-///     \* N-2: emits one addressed PushReq (with `to |-> dst`) per target in procWriteView[n] \ {n}
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ ~procLinkCut[n]
-///     /\ ~procPushing[n]
-///     /\ procPhase[n] = "DRAINING"
-///     /\ cmd \in msgs
-///     /\ cmd.type = "DrainCommand"
-///     /\ cmd.to = n
-///     /\ cmd.boot = procBoot[n]
-///     /\ cmd.ep = procAppliedEp[n]
-///     /\ cmd.drainSeq = procDrainSeq[n]
-///     /\ cmd.drainSeq > procExpiredSeq[n]         \* Local push-lease expiry fence
-///     /\ procRingEpoch[n] >= cmd.ringEp           \* M-1(i): apply committed ring view first
-///     /\ LET pushMsgs == IF procHasCopy[n]
-///                        THEN {[type |-> "PushReq", from |-> n, to |-> dst, ring |-> RingOf(n),
-///                               boot |-> procBoot[n], drainSeq |-> cmd.drainSeq,
-///                               ringEp |-> procRingEpoch[n]] : dst \in (procWriteView[n] \ {n})}
-///                        ELSE {}
-///        IN
-///        /\ procPushing' = [procPushing EXCEPT ![n] = TRUE]
-///        /\ msgs'        = (msgs \ {cmd}) \cup pushMsgs
-///        /\ UNCHANGED <<genesisVotes, procAlive, procCrashed, procServing, procLinkCut, procBoot,
-///                       procAppliedEp, procPhase, procDrainSeq, procRingEpoch,
-///                       procWriteView, procReadView, procExpiredSeq, procAcceptedSeq,
-///                       procHasCopy, ringHadCopy, crashDroppedCopy, procLastBallotSlot,
-///                       procObservedVoters, procObservedBallots, procNoProgressTicks>>
-///        /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeDropStaleDrainCommand: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeDropStaleDrainCommand
-/// \* SIDE: node
-/// NodeDropStaleDrainCommand(n, cmd) ==
-///     \* H-2: addressee consumes and drops stale DrainCommand on receipt (never recalled by sender)
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ ~procLinkCut[n]
-///     /\ cmd \in msgs
-///     /\ cmd.type = "DrainCommand"
-///     /\ cmd.to = n
-///     /\ \/ cmd.boot < procBoot[n]
-///        \/ cmd.drainSeq <= procExpiredSeq[n]
-///        \/ (cmd.ep < procAppliedEp[n] /\ procPhase[n] # "DRAINING")
-///     /\ msgs' = msgs \ {cmd}
-///     /\ UNCHANGED nodeVars
-///     /\ UNCHANGED leaderVars
-/// ```
-///
 /// NodeReceiveDrainPush: ENVIRONMENT: the world the code reacts to (failures, the network, data movement, node requests); no code.
 ///
 /// ```tla CommittedMembership:NodeReceiveDrainPush
@@ -1528,111 +1392,6 @@
 ///                           crashDroppedCopy, procLastBallotSlot,
 ///                           procObservedVoters, procObservedBallots, procNoProgressTicks>>
 ///            /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeSendDrainReportSafe: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeSendDrainReportSafe
-/// \* SIDE: node
-/// NodeSendDrainReportSafe(n) ==
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ ~procLinkCut[n]
-///     /\ procPushing[n]
-///     /\ procPhase[n] = "DRAINING"
-///     /\ LET acks == {m \in msgs : m.type = "PushAck" /\ m.to = n /\ m.drainSeq = procDrainSeq[n]}
-///        IN
-///        /\ (~procHasCopy[n]) \/ (acks # {})
-///        /\ LET rep == [type |-> "DrainReport", from |-> n, boot |-> procBoot[n],
-///                       ep |-> procAppliedEp[n], drainSeq |-> procDrainSeq[n],
-///                       outcome |-> "SAFE_HALT"]
-///               newExp == IF procDrainSeq[n] > procExpiredSeq[n] THEN procDrainSeq[n] ELSE procExpiredSeq[n]
-///           IN
-///           \* Stop pushing BEFORE emitting DrainReport; consume ONLY PushAcks addressed to n.
-///           \* M-3: remove <<n, boot>> from ringHadCopy ONLY when a receiver actually acked the copy!
-///           /\ procPushing'    = [procPushing EXCEPT ![n] = FALSE]
-///           /\ procExpiredSeq' = [procExpiredSeq EXCEPT ![n] = newExp]
-///           /\ ringHadCopy'    = [ringHadCopy EXCEPT ![RingOf(n)] = IF acks # {} THEN @ \ {<<n, procBoot[n]>>} ELSE @]
-///           /\ msgs'           = (msgs \ acks) \cup {rep}
-///           /\ UNCHANGED <<genesisVotes, procAlive, procCrashed, procServing, procLinkCut, procBoot,
-///                          procAppliedEp, procPhase, procDrainSeq, procRingEpoch,
-///                          procWriteView, procReadView, procAcceptedSeq, procHasCopy,
-///                          crashDroppedCopy, procLastBallotSlot,
-///                          procObservedVoters, procObservedBallots, procNoProgressTicks>>
-///           /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeSendDrainReportAtRisk: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeSendDrainReportAtRisk
-/// \* SIDE: node
-/// NodeSendDrainReportAtRisk(n) ==
-///     \* H-2: NEVER recalls previously sent PushReq from msgs
-///     /\ AllowAtRiskReport
-///     /\ AllowTimeout
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ ~procLinkCut[n]
-///     /\ procPushing[n]
-///     /\ procPhase[n] = "DRAINING"
-///     /\ procHasCopy[n]
-///     /\ LET acks == {m \in msgs : m.type = "PushAck" /\ m.to = n /\ m.drainSeq = procDrainSeq[n]}
-///        IN
-///        /\ acks = {}
-///        /\ LET rep == [type |-> "DrainReport", from |-> n, boot |-> procBoot[n],
-///                       ep |-> procAppliedEp[n], drainSeq |-> procDrainSeq[n],
-///                       outcome |-> "AT_RISK"]
-///               newExp == IF procDrainSeq[n] > procExpiredSeq[n] THEN procDrainSeq[n] ELSE procExpiredSeq[n]
-///           IN
-///           /\ procPushing'    = [procPushing EXCEPT ![n] = FALSE]
-///           /\ procExpiredSeq' = [procExpiredSeq EXCEPT ![n] = newExp]
-///           /\ msgs'           = msgs \cup {rep}
-///           /\ UNCHANGED <<genesisVotes, procAlive, procCrashed, procServing, procLinkCut, procBoot,
-///                          procAppliedEp, procPhase, procDrainSeq, procRingEpoch,
-///                          procWriteView, procReadView, procAcceptedSeq, procHasCopy,
-///                          ringHadCopy, crashDroppedCopy, procLastBallotSlot,
-///                          procObservedVoters, procObservedBallots, procNoProgressTicks>>
-///           /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeDropStalePushAck: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeDropStalePushAck
-/// \* SIDE: node
-/// NodeDropStalePushAck(n, m) ==
-///     \* H-2: addressee consumes stale PushAck on receipt (never recalled by sender)
-///     /\ m \in msgs
-///     /\ m.type = "PushAck"
-///     /\ m.to = n
-///     /\ (~procPushing[n] \/ m.drainSeq # procDrainSeq[n])
-///     /\ msgs' = msgs \ {m}
-///     /\ UNCHANGED nodeVars
-///     /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeExpireDrainLease: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeExpireDrainLease
-/// \* SIDE: node
-/// NodeExpireDrainLease(n, m) ==
-///     \* Local push-lease expiry (wall-clock expiry bound).
-///     \* H-2: consumes ONLY FenceRequest m addressed to n; NEVER recalls DrainCommand/PushReq/PushAck!
-///     /\ m \in msgs
-///     /\ m.type = "FenceRequest"
-///     /\ m.node = n
-///     /\ LET newExp == IF m.drainSeq > procExpiredSeq[n] THEN m.drainSeq ELSE procExpiredSeq[n]
-///            doneMsg == [type |-> "LeaseWindowElapsed", ring |-> m.ring,
-///                        node |-> n, boot |-> m.boot, drainSeq |-> m.drainSeq]
-///        IN
-///        /\ procPushing'    = [procPushing EXCEPT ![n] = FALSE]
-///        /\ procExpiredSeq' = [procExpiredSeq EXCEPT ![n] = newExp]
-///        /\ msgs'           = (msgs \ {m}) \cup {doneMsg}
-///        /\ UNCHANGED <<genesisVotes, procAlive, procCrashed, procServing, procLinkCut, procBoot,
-///                       procAppliedEp, procPhase, procDrainSeq, procRingEpoch,
-///                       procWriteView, procReadView, procAcceptedSeq, procHasCopy,
-///                       ringHadCopy, crashDroppedCopy, procLastBallotSlot,
-///                       procObservedVoters, procObservedBallots, procNoProgressTicks>>
-///        /\ UNCHANGED leaderVars
 /// ```
 ///
 /// NodeCrash: ENVIRONMENT: the world the code reacts to (failures, the network, data movement, node requests); no code.
@@ -1694,57 +1453,6 @@
 ///        /\ req \notin msgs
 ///        /\ msgs' = msgs \cup {req}
 ///        /\ UNCHANGED nodeVars
-///        /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeReceiveHeartbeat: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeReceiveHeartbeat
-/// \* --- Node-Side Quorum Monitor (H-2 & N-3: SOLE writer setting procServing := TRUE) ---
-///
-/// \* SIDE: node
-/// NodeReceiveHeartbeat(n, m) ==
-///     /\ AllowLinkCut
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ ~procLinkCut[n]
-///     /\ m \in msgs
-///     /\ m.type \in {"Heartbeat", "MinorityHeartbeat"}
-///     /\ m.slot > procLastBallotSlot[n]
-///     /\ LET majOk == IsMajority(m.ballots, m.voters)
-///            servePhase == procPhase[n] \in {"ACTIVE", "DRAINING"}
-///        IN
-///        /\ procLastBallotSlot'  = [procLastBallotSlot EXCEPT ![n] = m.slot]
-///        /\ procObservedVoters'  = [procObservedVoters EXCEPT ![n] = m.voters]
-///        /\ procObservedBallots' = [procObservedBallots EXCEPT ![n] = m.ballots]
-///        /\ procNoProgressTicks' = IF majOk THEN [procNoProgressTicks EXCEPT ![n] = 0] ELSE procNoProgressTicks
-///        /\ procServing'         = [procServing EXCEPT ![n] = IF majOk /\ servePhase THEN TRUE ELSE FALSE]
-///        /\ UNCHANGED <<genesisVotes, procAlive, procCrashed, procLinkCut, procBoot, procAppliedEp,
-///                       procPhase, procDrainSeq, procRingEpoch, procWriteView, procReadView,
-///                       procPushing, procExpiredSeq, procAcceptedSeq, procHasCopy,
-///                       ringHadCopy, crashDroppedCopy, msgs>>
-///        /\ UNCHANGED leaderVars
-/// ```
-///
-/// NodeQuorumTick: PENDING-CODE L4: a node-side decision (`NodeRecordApplier`, `NodeDrainGate` or `QuorumServingRule`).
-///
-/// ```tla CommittedMembership:NodeQuorumTick
-/// \* SIDE: node
-/// NodeQuorumTick(n) ==
-///     /\ AllowLinkCut
-///     /\ procAlive[n]
-///     /\ ~procCrashed[n]
-///     /\ procLinkCut[n]
-///     /\ procNoProgressTicks[n] < QuorumTimeout
-///     /\ LET nextTicks == procNoProgressTicks[n] + 1
-///        IN
-///        /\ procNoProgressTicks' = [procNoProgressTicks EXCEPT ![n] = nextTicks]
-///        /\ procServing'         = [procServing EXCEPT ![n] = IF nextTicks >= QuorumTimeout THEN FALSE ELSE @]
-///        /\ UNCHANGED <<genesisVotes, procAlive, procCrashed, procLinkCut, procBoot, procAppliedEp,
-///                       procPhase, procDrainSeq, procRingEpoch, procWriteView, procReadView,
-///                       procPushing, procExpiredSeq, procAcceptedSeq, procHasCopy,
-///                       ringHadCopy, crashDroppedCopy, procLastBallotSlot,
-///                       procObservedVoters, procObservedBallots, msgs>>
 ///        /\ UNCHANGED leaderVars
 /// ```
 ///

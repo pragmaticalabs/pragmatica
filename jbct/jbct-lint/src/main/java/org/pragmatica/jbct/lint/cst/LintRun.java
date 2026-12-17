@@ -6,10 +6,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.jbct.format.FormatterConfig;
+import org.pragmatica.jbct.format.JbctFormatter;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
@@ -42,6 +45,7 @@ import org.pragmatica.jbct.lint.cst.RunOutcome.WriteFailed;
 import org.pragmatica.jbct.parser.Cursor;
 import org.pragmatica.jbct.parser.Java25Parser;
 import org.pragmatica.jbct.score.ScoreResult;
+import org.pragmatica.jbct.shared.SourceFile;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -66,12 +70,17 @@ public final class LintRun {
 
     private final List<Group> groups;
     private final Function<String, Result<Cursor>> parser;
+    private final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters;
     private final AtomicBoolean finished = new AtomicBoolean();
     private final int uncollectedTestFiles;
 
-    private LintRun(List<Group> groups, Function<String, Result<Cursor>> parser, int uncollectedTestFiles) {
+    private LintRun(List<Group> groups,
+                    Function<String, Result<Cursor>> parser,
+                    Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters,
+                    int uncollectedTestFiles) {
         this.groups = groups;
         this.parser = parser;
+        this.formatters = formatters;
         this.uncollectedTestFiles = uncollectedTestFiles;
     }
 
@@ -89,8 +98,16 @@ public final class LintRun {
 
     /// A run over a plan with the given parser: the seam through which a test counts the parses of [#perform].
     static LintRun lintRun(RootPlan plan, Function<String, Result<Cursor>> parser) {
+        return lintRun(plan, parser, config -> JbctFormatter.jbctFormatter(config)::formatParsed);
+    }
+
+    /// A run over a plan with the given parser and formatter: the seam through which a test makes the formatter refuse a file.
+    static LintRun lintRun(RootPlan plan,
+                           Function<String, Result<Cursor>> parser,
+                           Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
         return new LintRun(ordered(plan.roots().stream().map(root -> Group.group(root, Detail.detail(root, plan)))),
                            parser,
+                           formatters,
                            plan.uncollectedTestFiles());
     }
 
@@ -190,7 +207,8 @@ public final class LintRun {
         var actions = groups.stream()
                             .map(group -> FileAction.fileAction(group.detail().root(),
                                                                 activities,
-                                                                parser))
+                                                                parser,
+                                                                formatters))
                             .toList();
         var owners = actions.stream()
                             .flatMap(action -> action.root()
