@@ -56,6 +56,7 @@ final class CauseClientTextScanner {
     private static final Pattern NEW_SITE = Pattern.compile("\\bnew\\s+((?:[\\w$]+\\s*\\.\\s*)*[\\w$]+)\\s*(?:<[^>()]*>)?\\s*\\(");
     private static final Pattern FACTORY_SITE = Pattern.compile("\\b((?:[\\w$]+\\s*\\.\\s*)*[\\w$]+)\\s*\\.\\s*FACTORY\\s*\\.\\s*apply\\s*\\(");
     private static final Pattern STATIC_SITE = Pattern.compile("\\b((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*\\.\\s*([a-z][\\w$]*)\\s*\\(");
+    private static final Pattern STATIC_ANY_SITE = Pattern.compile("\\b((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*\\.\\s*[a-z][\\w$]*\\s*\\(");
     private static final Pattern PACKAGE = Pattern.compile("\\bpackage\\s+([\\w.\\s]+?)\\s*;");
     private static final Pattern IMPORT = Pattern.compile("\\bimport\\s+(?:static\\s+)?([\\w.\\s*]+?)\\s*;");
     private static final Pattern PERMITS = Pattern.compile("\\bpermits\\b.*", Pattern.DOTALL);
@@ -190,6 +191,11 @@ final class CauseClientTextScanner {
         for (var entry : stripped.entrySet()) {
             if (WRITER_SCOPE.matcher(entry.getKey()).find()) {
                 files++;
+
+                if (index.fileDecidesClientText(entry.getKey())) {
+                    continue;
+                }
+
                 writerHits(entry.getKey(), entry.getValue(), causeBodiesBlanked(entry.getKey(), entry.getValue(), index), index, hits);
             }
         }
@@ -217,7 +223,7 @@ final class CauseClientTextScanner {
     }
 
     private static void writerHits(String file, String text, String blanked, Index index, List<Hit> hits) {
-        var visible = blankLogCalls(blanked);
+        var visible = blankClientTextedSites(blankLogCalls(blanked), file, index);
         var embed = EMBED_TEXT.matcher(visible);
 
         while (embed.find()) {
@@ -261,6 +267,26 @@ final class CauseClientTextScanner {
         }
 
         return last;
+    }
+
+    /// The text with the arguments blanked of every call that builds a Cause type declaring a client text of its own (a
+    /// constructor, or a static method of the type): such a type decides what the client reads, whatever it is handed.
+    private static String blankClientTextedSites(String text, String file, Index index) {
+        var out = text.toCharArray();
+
+        for (var pattern : List.of(NEW_SITE, STATIC_ANY_SITE)) {
+            var matcher = pattern.matcher(text);
+
+            while (matcher.find()) {
+                var resolved = index.resolveSite(typePath(matcher.group(1)), file);
+
+                if (!resolved.isEmpty() && resolved.stream().allMatch(type -> coversSite(type, balancedParentheses(text, matcher.end() - 1), index))) {
+                    blankTo(out, matcher.end() - 1, matching(text, matcher.end() - 1, text.length(), '(', ')'));
+                }
+            }
+        }
+
+        return new String(out);
     }
 
     /// The text with the arguments of every logging call blanked: log text is for the operator, `message()` is its right text.
@@ -421,9 +447,18 @@ final class CauseClientTextScanner {
 
     /// C-form: Throwable text handed to a Cause constructor or factory; only a declared client text keeps it from the client.
     private static void addThrowableHit(String file, String arguments, List<TypeDecl> resolved, Index index, List<Hit> hits) {
-        if (THROWABLE_TEXT.matcher(arguments).find() && resolved.stream().noneMatch(index::declaresClientText)) {
+        if (THROWABLE_TEXT.matcher(arguments).find() && !resolved.stream().allMatch(type -> coversSite(type, arguments, index))) {
             resolved.forEach(type -> hits.add(new Hit(type.qualifiedName(), file, "C", squeeze(arguments))));
         }
+    }
+
+    /// The type decides the client text of what this site builds. A type that has its client text only as a record component
+    /// does not decide it when the site omits that component: a secondary constructor then fills it from the message.
+    private static boolean coversSite(TypeDecl type, String arguments, Index index) {
+        var componentOnly = CLIENT_MESSAGE_COMPONENT.matcher(type.components()).find() && !CLIENT_MESSAGE_METHOD.matcher(type.ownText()).find();
+        var omitted = componentOnly && splitTopLevel(arguments).size() < splitTopLevel(type.components()).size();
+
+        return index.declaresClientText(type) && !omitted;
     }
 
     // ---- name resolution, cause closure and compliance
@@ -520,6 +555,27 @@ final class CauseClientTextScanner {
             return result;
         }
 
+        /// A sealed family named by its parent (`CodecError.codecFailure(..)`) has a client text when every member declares one.
+        private boolean everyMemberDeclaresClientText(TypeDecl type) {
+            var members = byName.values()
+                                .stream()
+                                .flatMap(List::stream)
+                                .filter(candidate -> candidate.file().equals(type.file())
+                                                     && candidate.qualifiedName().startsWith(type.qualifiedName() + ".")
+                                                     && isCause(candidate))
+                                .toList();
+
+            return !members.isEmpty() && members.stream().allMatch(this::declaresClientText);
+        }
+
+        /// A file whose top-level types are Cause families that all declare a client text: they decide what the client
+        /// reads, so the text they format for message() (and for the log) is not what reaches it.
+        boolean fileDecidesClientText(String file) {
+            var tops = causeTypesOf(file).stream().filter(type -> !type.qualifiedName().contains(".")).toList();
+
+            return !tops.isEmpty() && tops.stream().allMatch(this::declaresClientText);
+        }
+
         List<TypeDecl> causeTypesOf(String file) {
             return byName.values()
                          .stream()
@@ -543,7 +599,8 @@ final class CauseClientTextScanner {
                          || type.supertypes()
                                 .stream()
                                 .filter(name -> !name.equals(CAUSE))
-                                .anyMatch(name -> resolveSupertype(name, type.file()).stream().anyMatch(this::declaresClientText));
+                                .anyMatch(name -> resolveSupertype(name, type.file()).stream().anyMatch(this::declaresClientText))
+                         || everyMemberDeclaresClientText(type);
 
             clientTextMemo.put(type, result);
 
