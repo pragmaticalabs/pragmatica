@@ -358,6 +358,19 @@ class SmallJobTest(unittest.TestCase):
         rc, _, err = self.run_plan(rows, times.replace('\t11\t', '\t0\t'))
         self.assertEqual(rc, 0, err)
 
+    ADOPT_ROWS = ''.join(f'Adopt\troot\tf{i}\tfail\tP\t-\tw\n' for i in range(3)) + 'Adopt\troot\tp\tpass\t-\t-\tw\n'
+
+    def test_a_labelled_shard_over_the_budget_fails_with_its_label(self):   # v4055c F1: mutant `and shard == '-'` was green
+        times = 'Adopt\tf0\t500\ta\tx\nAdopt\tf1\t500\ta\tx\nAdopt\tf2\t500\ta\tx\nAdopt\tp\t11\ta\tx\n'
+        rc, _, err = self.run_plan(self.ADOPT_ROWS, times)
+        self.assertEqual(rc, 2)
+        self.assertIn('Adopt job a: summed row time 1511 s is over the 1500 s budget', err)
+
+    def test_a_labelled_shard_under_the_budget_passes(self):
+        times = 'Adopt\tf0\t500\ta\tx\nAdopt\tf1\t500\ta\tx\nAdopt\tf2\t500\ta\tx\nAdopt\tp\t0\ta\tx\n'
+        rc, _, err = self.run_plan(self.ADOPT_ROWS, times)
+        self.assertEqual(rc, 0, err)
+
     def test_the_real_tables_pass_and_every_model_keeps_a_pass_row(self):
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
