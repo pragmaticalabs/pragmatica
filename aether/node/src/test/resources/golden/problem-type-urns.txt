@@ -101,9 +101,11 @@ org.pragmatica.aether.deployment.schema.SchemaError$RepublishWouldReapply=urn:pr
 org.pragmatica.aether.deployment.schema.SchemaError$UndoNotAvailable=urn:pragmatica:problem:schema-error.undo-not-available
 org.pragmatica.aether.deployment.schema.SchemaError$UndoTimedOut=urn:pragmatica:problem:schema-error.undo-timed-out
 
-# root org.pragmatica.aether.http.security.SecurityError (11 leaves)
+# root org.pragmatica.aether.http.security.SecurityError (12 leaves)
 org.pragmatica.aether.http.security.SecurityError$AccessDenied=urn:pragmatica:problem:security-error.access-denied
 org.pragmatica.aether.http.security.SecurityError$AudienceMismatch=urn:pragmatica:problem:security-error.audience-mismatch
+# GrantExpired declares ProblemTypeAware -> about:blank (ruling C-4031-1): server defect (C-3907-2): generic problem, no grant internals
+org.pragmatica.aether.http.security.SecurityError$GrantExpired=about:blank
 org.pragmatica.aether.http.security.SecurityError$InsufficientRole=urn:pragmatica:problem:security-error.insufficient-role
 org.pragmatica.aether.http.security.SecurityError$InvalidCredentials=urn:pragmatica:problem:security-error.invalid-credentials
 org.pragmatica.aether.http.security.SecurityError$IssuerMismatch=urn:pragmatica:problem:security-error.issuer-mismatch

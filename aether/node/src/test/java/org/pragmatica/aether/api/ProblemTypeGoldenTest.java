@@ -33,6 +33,7 @@ import org.pragmatica.aether.slice.RateGuardError;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.ProblemDetail;
 import org.pragmatica.http.ProblemType;
+import org.pragmatica.http.ProblemTypeAware;
 import org.pragmatica.http.routing.ParameterError;
 import org.pragmatica.http.routing.VersionSelectionError;
 import org.pragmatica.lang.Cause;
@@ -70,6 +71,8 @@ class ProblemTypeGoldenTest {
                        new Row(new SecurityError.KeyNotFound("m"), P + "security-error.key-not-found"),
                        new Row(new SecurityError.JwksFetchFailed("m"), P + "security-error.jwks-fetch-failed"),
                        new Row(new SecurityError.InsufficientRole("m"), P + "security-error.insufficient-role"),
+                       // RULING C-4031-1: a dead grant declares about:blank (ProblemTypeAware), no grant internals on the wire.
+                       new Row(new SecurityError.GrantExpired("m"), "about:blank"),
                        new Row(new ParameterError.MissingParameter("id"), P + "parameter-error.missing-parameter"),
                        new Row(new ParameterError.InvalidParameter("d"), P + "parameter-error.invalid-parameter"),
                        new Row(new ParameterError.PathMismatch("a", "b"), P + "parameter-error.path-mismatch"),
@@ -275,8 +278,12 @@ class ProblemTypeGoldenTest {
         }
     }
 
+    /// A class implementing [ProblemTypeAware] names its own type per instance, so it has no class-level derived URN: its
+    /// row is `about:blank` (the instance pin in [#table()] holds its wire type), and dropping the declaration turns it red.
     private static String derived(Class<?> type) {
-        return ProblemType.derivedFor(type.asSubclass(Cause.class));
+        return ProblemTypeAware.class.isAssignableFrom(type)
+               ? ProblemType.ABOUT_BLANK
+               : ProblemType.derivedFor(type.asSubclass(Cause.class));
     }
 
     /// (a) The enumerated leaf set equals the golden's key set: a new variant, a rename or a removal fails naming the class.
