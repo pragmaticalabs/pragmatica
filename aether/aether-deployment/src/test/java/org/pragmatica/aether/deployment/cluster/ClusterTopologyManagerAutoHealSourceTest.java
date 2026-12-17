@@ -140,7 +140,8 @@ class ClusterTopologyManagerAutoHealSourceTest {
                                         List.of(NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("10.0.0.1", 6000).unwrap()),
                                                 NodeInfo.nodeInfo(PEER_A, NodeAddress.nodeAddress("10.0.0.2", 6000).unwrap()),
                                                 NodeInfo.nodeInfo(PEER_B, NodeAddress.nodeAddress("10.0.0.3", 6000).unwrap())));
-        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
+        var observerRouter = quietRouter();
+        var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
         var configValue = Option.some(new ClusterConfigValue(Option.some(TWO_CLOUD_SOURCES_TOML),
                                                              "prod-cluster",
                                                              "1.0.0",

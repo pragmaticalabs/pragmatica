@@ -93,7 +93,8 @@ class ClusterTopologyManagerClearUnconfirmedFenceTest {
     private ClusterTopologyManager newCtm() {
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(INFO_SELF));
         var snapshotSource = new StubSnapshotSource();
-        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
+        var observerRouter = quietRouter();
+        var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT).unwrap();
         var manager = ClusterTopologyManager.clusterTopologyManager(observer,
                                                                     new ExternalLifecycleManager(),

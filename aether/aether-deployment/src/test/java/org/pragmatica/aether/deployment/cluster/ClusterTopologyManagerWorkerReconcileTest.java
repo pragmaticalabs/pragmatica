@@ -156,7 +156,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                         timeSpan(60).seconds(),
                                         timeSpan(1).seconds(),
                                         List.of(INFO_SELF, INFO_A, INFO_B));
-        observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, MessageRouter.mutable()).unwrap();
+        var router = MessageRouter.mutable();
+        observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
         lifecycleManager = new WorkerRecordingLifecycleManager();
         configRef = new AtomicReference<>(Option.none());
         ctm = buildCtm(MembershipLiveness.UNWIRED);
@@ -1284,7 +1285,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                         List.of(labelled(INFO_SELF, selfLabels),
                                                 labelled(INFO_A, peerALabels),
                                                 labelled(INFO_B, peerBLabels)));
-        observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, MessageRouter.mutable()).unwrap();
+        var router = MessageRouter.mutable();
+        observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
         // The observer holds only SELF until SWIM discovers the peers; configured peers are not in its topology.
         observer.handleDiscoveredNodes(new NetworkMessage.DiscoveredNodes(SELF,
                                                                           List.of(labelled(INFO_A, peerALabels),

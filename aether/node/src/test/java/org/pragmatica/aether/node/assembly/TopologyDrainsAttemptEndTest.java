@@ -172,7 +172,8 @@ class TopologyDrainsAttemptEndTest {
                                      NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new EmptySnapshotSource();
-        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshots, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
+        var observerRouter = quietRouter();
+        var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshots, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,
                                                              _ -> false,

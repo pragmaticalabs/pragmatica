@@ -193,7 +193,8 @@ class DrainLeaderChangeRedsTest {
         var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(), NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
-        var observer = TopologyObserver.topologyObserver(config, DrainEntryOwnershipTest.quietRouter(), snapshots, TopologyObserver.NEVER_DECOMMISSIONED, DrainEntryOwnershipTest.quietRouter()).unwrap();
+        var router = DrainEntryOwnershipTest.quietRouter();
+        var observer = TopologyObserver.topologyObserver(config, router, snapshots, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of, Set::of, _ -> false, _ -> false, Set::of, () -> 5, _ -> Option.none());
 
         return ClusterTopologyManager.clusterTopologyManager(observer,

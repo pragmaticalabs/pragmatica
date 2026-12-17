@@ -62,7 +62,8 @@ class TopologyObserverSnapshotDualModeTest {
     }
 
     private static TopologyObserver observerWith(GenerationSnapshotSource source) {
-        return TopologyObserver.topologyObserver(baseConfig(), quietRouter(), source, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter())
+        var observerRouter = quietRouter();
+        return TopologyObserver.topologyObserver(baseConfig(), observerRouter, source, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter)
                                .unwrap();
     }
 

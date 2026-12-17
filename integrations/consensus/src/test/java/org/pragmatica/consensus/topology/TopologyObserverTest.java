@@ -180,7 +180,8 @@ class TopologyObserverTest {
                 @Override public Option<MembershipView> currentMembershipView() { return Option.some(view); }
                 @Override public long observedRabiaTerm() { return 0L; }
             };
-            var observer = TopologyObserver.topologyObserver(baseConfig(), quietRouter(), snapshot, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter()).unwrap();
+            var topologyRouter = quietRouter();
+            var observer = TopologyObserver.topologyObserver(baseConfig(), topologyRouter, snapshot, TopologyObserver.NEVER_DECOMMISSIONED, topologyRouter).unwrap();
             observer.start().await();
 
             assertThat(observer.topology())

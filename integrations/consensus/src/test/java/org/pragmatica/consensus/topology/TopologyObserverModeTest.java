@@ -67,7 +67,8 @@ class TopologyObserverModeTest {
     }
 
     private static TopologyObserver observerWith(TopologyConfig config, GenerationSnapshotSource source) {
-        return TopologyObserver.topologyObserver(config, quietRouter(), source, TopologyObserver.NEVER_DECOMMISSIONED, quietRouter())
+        var observerRouter = quietRouter();
+        return TopologyObserver.topologyObserver(config, observerRouter, source, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter)
                                .unwrap();
     }
 

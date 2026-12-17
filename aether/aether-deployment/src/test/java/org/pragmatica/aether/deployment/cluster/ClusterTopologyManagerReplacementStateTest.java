@@ -90,7 +90,8 @@ class ClusterTopologyManagerReplacementStateTest {
         var snapshotSource = new StubSnapshotSource();
         var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(SELF, 3, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self));
-        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, MessageRouter.mutable()).unwrap();
+        var router = MessageRouter.mutable();
+        var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
 
         return ClusterTopologyManager.clusterTopologyManager(observer,
                                                             lifecycleManager,

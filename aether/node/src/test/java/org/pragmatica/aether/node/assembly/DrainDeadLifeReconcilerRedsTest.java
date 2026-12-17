@@ -612,11 +612,12 @@ class DrainDeadLifeReconcilerRedsTest {
                                      NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
+        var router = DrainEntryOwnershipTest.quietRouter();
         var observer = TopologyObserver.topologyObserver(config,
-                                                         DrainEntryOwnershipTest.quietRouter(),
+                                                         router,
                                                          snapshots,
                                                          TopologyObserver.NEVER_DECOMMISSIONED,
-                                                         DrainEntryOwnershipTest.quietRouter())
+                                                         router)
                                        .unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,
