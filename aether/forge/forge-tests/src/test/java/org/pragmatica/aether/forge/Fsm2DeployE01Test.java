@@ -110,9 +110,12 @@ class Fsm2DeployE01Test {
     @AfterAll
     void tearDown() {
         sensors.close();
-        ledger.close();
         if (cluster != null) {
             LifecycleAwait.bestEffort("cluster stop in tearDown()", cluster, cluster.stop());
+        }
+
+        if (ledger != null) {
+            ledger.close();
         }
     }
 
