@@ -178,9 +178,70 @@ class ClusterDestroyCommand implements Callable<Integer> {
             return Result.success(ExitCode.ERROR);
         }
 
-        var endpoint = installTargetOverrides(entry);
+        return unregisteredLedger(registry, clusterName).fold(() -> performDestruction(registry,
+                                                                                       clusterName,
+                                                                                       installTargetOverrides(entry)),
+                                                              state -> Result.success(reapUnregisteredLedger(state)));
+    }
 
-        return performDestruction(registry, clusterName, endpoint);
+    /// C-4074-2 — a cluster whose bootstrap never reached `BootstrapPhasePost.registerAndActivate` has no registry
+    /// entry, so it has no endpoint to enumerate and nothing to drain or deregister; what it has is this machine's
+    /// readable ledger. That is the state a refused `--resume` leaves, and the refusal advises this destroy. Without
+    /// this branch the synthesized blank-endpoint entry failed enumeration and destroy refused, so the advice led
+    /// into a second refusal.
+    ///
+    /// The explicit flags keep their own meaning: `--keep-resources` reaps nothing, and `--force-undrained` asks for
+    /// the undrained teardown with its sweeps. An unreadable ledger reads as absent here and takes the existing
+    /// path, which refuses: it cannot say what is billing.
+    private org.pragmatica.lang.Option<BootstrapState> unregisteredLedger(ClusterRegistry registry,
+                                                                          ClusterName clusterName) {
+        if (keepResources || forceUndrained || isRegistered(registry, clusterName)) {
+            return org.pragmatica.lang.Option.none();
+        }
+
+        return recordedState(clusterName);
+    }
+
+    private static boolean isRegistered(ClusterRegistry registry, ClusterName clusterName) {
+        return registry.entries()
+                       .stream()
+                       .anyMatch(entry -> entry.name()
+                                               .equals(clusterName.value()));
+    }
+
+    /// Reaps exactly the resources the ledger records, through the same cleanup a failed bootstrap runs
+    /// ([ClusterBootstrapOrchestrator#cleanupHook], `BootstrapCleanup::cleanup`): the old implicit reap, now an
+    /// explicit operator choice. It deletes the ledger only on full success and never falls back to the
+    /// cluster-labelled VM or SSH-key sweeps, which select by name and could reach resources this machine never
+    /// recorded.
+    private static int reapUnregisteredLedger(BootstrapState state) {
+        System.out.printf("Cluster '%s' has no registry entry (its bootstrap never registered it), so there is nothing"
+                         + " to drain or deregister. Reaping the %d resource(s) its bootstrap state records.%n",
+                          state.clusterName(),
+                          state.createdResources().size());
+
+        return ClusterBootstrapOrchestrator.cleanupHook()
+                                           .apply(state)
+                                           .fold(cause -> reportLedgerKept(state, cause),
+                                                 _ -> reportLedgerReaped(state));
+    }
+
+    private static int reportLedgerReaped(BootstrapState state) {
+        System.out.printf("Cluster '%s' destroyed: every recorded resource is gone and its bootstrap state is"
+                         + " removed. It can be bootstrapped again.%n",
+                          state.clusterName());
+
+        return ExitCode.SUCCESS;
+    }
+
+    private static int reportLedgerKept(BootstrapState state, Cause cause) {
+        System.err.printf("  Cleanup of cluster '%s' failed: %s%n  Its bootstrap state is kept as the record of what"
+                         + " may still be billing; re-run: aether cluster destroy --cluster %s --yes%n",
+                          state.clusterName(),
+                          cause.message(),
+                          state.clusterName());
+
+        return ExitCode.CLEANUP_FAILED;
     }
 
     /// #998 — points EVERY management call this destroy makes at the cluster being destroyed, and returns
