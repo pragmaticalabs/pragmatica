@@ -12,9 +12,12 @@ import org.pragmatica.aether.controller.ScalingConfig;
 import org.pragmatica.aether.controller.ScalingMetric;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.http.HttpError;
+import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.json.JsonMapper;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.type.TypeToken;
 
@@ -25,13 +28,15 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #4056 part 1: `POST /controller/config` changes exactly the fields the request names and every other field of the
-/// live configuration, including the three the request cannot carry, keeps its live value; `GET /controller/status`
-/// reports the interval the control loop is scheduled with (the scaling evaluation interval), not the unread
-/// `ControllerConfig.evaluationInterval`.
+/// #4056 (C-4056-2): `POST /controller/config` accepts only fields the control loop reads, and the four it does not read
+/// (`cpuScaleUpThreshold`, `cpuScaleDownThreshold`, `callRateScaleUpThreshold`, `evaluationIntervalMs`) are refused with a 400 naming
+/// the field and the scaling setting to use instead; `GET /controller/status` reports the interval the control loop is scheduled
+/// with (the scaling evaluation interval), not the unread `ControllerConfig.evaluationInterval`.
 class ControllerConfigRouteTest {
     private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     private static final long WARM_UP_MS = 45_000L;
@@ -55,54 +60,36 @@ class ControllerConfigRouteTest {
                                                           .unwrap();
     private final AtomicReference<ControllerConfig> loopConfig = new AtomicReference<>(live);
 
-    @Test
-    void update_namingOneThreshold_keepsWarmUpCooldownAndScalingConfig() {
-        var response = post("{\"cpuScaleUpThreshold\":0.9}").unwrap();
-        var updated = loopConfig.get();
+    @ParameterizedTest
+    @CsvSource({"cpuScaleUpThreshold,0.9,scalingConfig.scaleUpThreshold",
+                "cpuScaleDownThreshold,0.1,scalingConfig.scaleDownThreshold",
+                "callRateScaleUpThreshold,500,scalingConfig.weights",
+                "evaluationIntervalMs,2500,scalingConfig.evaluationInterval"})
+    void update_namingAnUnreadField_refusedBadRequest_namingTheFieldAndTheSettingToUse(String field,
+                                                                                         String value,
+                                                                                         String setting) {
+        var outcome = post("{\"" + field + "\":" + value + "}");
 
-        assertThat(response.status()).isEqualTo("updated");
-        assertThat(updated.cpuScaleUpThreshold()).isEqualTo(0.9);
-        assertThat(updated.warmUpPeriod()
-                          .millis()).as("warmUpPeriod keeps its live value").isEqualTo(WARM_UP_MS);
-        assertThat(updated.sliceCooldown()
-                          .millis()).as("sliceCooldown keeps its live value").isEqualTo(COOLDOWN_MS);
-        assertThat(updated.scalingConfig()).as("scalingConfig keeps its live value").isEqualTo(liveScaling);
+        assertThat(outcome.isFailure()).as(field + " is not read by the control loop").isTrue();
+        outcome.onFailure(cause -> assertRefusal(cause, field, setting));
+        assertThat(loopConfig.get()).as("a refused request changes nothing").isSameAs(live);
     }
 
     @Test
-    void update_namingOneThreshold_leavesTheOtherNamedFieldsAtTheirLiveValues() {
-        post("{\"cpuScaleUpThreshold\":0.9}").unwrap();
+    void update_namingSeveralUnreadFields_refusalNamesEachOfThem() {
+        var outcome = post("{\"cpuScaleUpThreshold\":0.9,\"evaluationIntervalMs\":2500}");
 
-        var updated = loopConfig.get();
-
-        assertThat(updated.cpuScaleDownThreshold()).isEqualTo(live.cpuScaleDownThreshold());
-        assertThat(updated.callRateScaleUpThreshold()).isEqualTo(live.callRateScaleUpThreshold());
-        assertThat(updated.evaluationInterval()).isEqualTo(live.evaluationInterval());
+        outcome.onFailure(cause -> assertThat(cause.message()).contains("cpuScaleUpThreshold").contains("evaluationIntervalMs"));
+        assertThat(outcome.isFailure()).isTrue();
     }
 
     @Test
-    void update_namingEveryAcceptedField_stillKeepsWarmUpCooldownAndScalingConfig() {
-        post("{\"cpuScaleUpThreshold\":0.7,\"cpuScaleDownThreshold\":0.1,\"callRateScaleUpThreshold\":500,\"evaluationIntervalMs\":2500}").unwrap();
+    void update_namingNothing_changesNothingAndSaysSo() {
+        var response = post("{}").unwrap();
 
-        var updated = loopConfig.get();
-
-        assertThat(updated.cpuScaleUpThreshold()).isEqualTo(0.7);
-        assertThat(updated.cpuScaleDownThreshold()).isEqualTo(0.1);
-        assertThat(updated.callRateScaleUpThreshold()).isEqualTo(500.0);
-        assertThat(updated.evaluationInterval()
-                          .millis()).isEqualTo(2500L);
-        assertThat(updated.warmUpPeriod()
-                          .millis()).isEqualTo(WARM_UP_MS);
-        assertThat(updated.sliceCooldown()
-                          .millis()).isEqualTo(COOLDOWN_MS);
-        assertThat(updated.scalingConfig()).isEqualTo(liveScaling);
-    }
-
-    @Test
-    void update_echoesTheConfigurationItApplied() {
-        var response = post("{\"cpuScaleUpThreshold\":0.9}").unwrap();
-
-        assertThat(response.config()).isEqualTo(loopConfig.get());
+        assertThat(response.status()).isEqualTo("unchanged");
+        assertThat(response.config()).isEqualTo(live);
+        assertThat(loopConfig.get()).isSameAs(live);
     }
 
     @Test
@@ -116,6 +103,12 @@ class ControllerConfigRouteTest {
                                                  .isEqualTo(LOOP_INTERVAL_MS);
         assertThat(status.evaluationIntervalMs()).isNotEqualTo(live.evaluationInterval()
                                                                    .millis());
+    }
+
+    private static void assertRefusal(Cause cause, String field, String setting) {
+        assertThat(cause).isInstanceOfSatisfying(HttpError.class,
+                                                 error -> assertThat(error.status()).isEqualTo(HttpStatus.BAD_REQUEST));
+        assertThat(cause.message()).contains(field).contains(setting);
     }
 
     private Result<ControllerConfigUpdatedResponse> post(String body) {
