@@ -3,13 +3,13 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.stream;
 
+import java.util.regex.Pattern;
+
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Codec;
-
-import java.util.regex.Pattern;
 
 
 /// The caller-chosen idempotency key of a stream command (streams spec 3.1): non-blank, at most 128 characters, all of

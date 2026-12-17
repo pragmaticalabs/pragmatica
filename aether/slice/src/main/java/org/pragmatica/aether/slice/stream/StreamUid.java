@@ -3,10 +3,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.stream;
 
-import org.pragmatica.serialization.Codec;
-
 import java.time.Clock;
 import java.util.random.RandomGenerator;
+
+import org.pragmatica.serialization.Codec;
 
 
 /// A stream's identity, a 128-bit value ordered as an unsigned number (streams spec 3.1). [#mint] builds a UUIDv7: the

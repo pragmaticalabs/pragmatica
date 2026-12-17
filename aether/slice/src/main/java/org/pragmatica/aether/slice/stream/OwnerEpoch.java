@@ -28,9 +28,7 @@ public record OwnerEpoch(long term, long seq) implements Comparable<OwnerEpoch> 
     }
 
     public static Result<OwnerEpoch> ownerEpoch(long term, long seq) {
-        return Result.all(checkedTerm(term),
-                          checkedSeq(seq))
-                     .map(OwnerEpoch::new);
+        return Result.all(checkedTerm(term), checkedSeq(seq)).map(OwnerEpoch::new);
     }
 
     @Override
