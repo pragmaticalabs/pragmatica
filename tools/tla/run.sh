@@ -168,7 +168,7 @@ while IFS=$'\t' read -r module root variant expect property small _; do
     echo "SKIPPED-HEAVY $module/$variant expect=$expect (over the small budget: not run, not a pass; profile heavy, full and sim run it)"
     skipped=$((skipped + 1)); continue
   fi
-  if [[ $small == dropped:* ]]; then   # models.tsv small column `dropped:<reason>`: in no profile, by name; plan-matrix.py --check-tiers demands the reason
+  if [[ $small == dropped:* ]]; then   # models.tsv small column `dropped:<reason>`: in no profile, by name; plan-matrix.py (every run, plan job) refuses a small cell that is not constants, `-`, `heavy`, `full` or `dropped:<reason>`
     if [[ $profile == small ]]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$commit" "$dirty" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$profile" "$module" "$variant" \
         "$expect" skipped "" "" "" SKIPPED-HEAVY "" >> "$results"

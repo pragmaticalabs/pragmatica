@@ -16,6 +16,7 @@ ROWS = (
     'Beta\trootB\tcode\tpass\t-\tK=2\tw\n'
     'Beta\trootB\tbig\tpass\t-\theavy\tw\n'
     'Gamma\trootC\tbig\tpass\t-\theavy\tw\n'
+    'Gamma\trootC\tcode\tpass\t-\t-\tw\n'
 )
 
 
@@ -25,14 +26,24 @@ BUDGETS = (
 )
 
 
+def derived_times(models_text):
+    """One second for every row the small profile runs: the check wants a time for each; these tests are not about times."""
+    out = []
+    for line in models_text.split('\n'):
+        c = line.split('\t')
+        if len(c) >= 7 and not line.startswith('#') and c[5] not in ('full', 'heavy') and not c[5].startswith('dropped:'):
+            out.append(f'{c[0]}\t{c[2]}\t1\t-\tt\n')
+    return ''.join(out)
+
+
 def plan(models_text, *args, budgets=BUDGETS):
     made = []
     try:
-        for text in (models_text, budgets):
+        for text in (models_text, budgets, derived_times(models_text)):
             with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
                 f.write(text)
             made.append(f.name)
-        p = subprocess.run([sys.executable, SCRIPT, '--models', made[0], '--budgets', made[1]] + list(args), capture_output=True, text=True)
+        p = subprocess.run([sys.executable, SCRIPT, '--models', made[0], '--budgets', made[1], '--times', made[2]] + list(args), capture_output=True, text=True)
     finally:
         for name in made:
             os.unlink(name)
@@ -109,7 +120,7 @@ class PlanMatrix(unittest.TestCase):
     def test_the_default_row_applies_to_a_row_without_its_own(self):
         slow_default = '*\t*\t30000\t-\tdefault over the limit\n@hosted\tlimit\t18000\t12g\tlimit\n'
         by, _ = self.skipped('--event', 'workflow_dispatch', '--profile', 'full', '--modules', 'Gamma', budgets=slow_default)
-        self.assertEqual(by[('Gamma', 'full')], 'Gamma/big budget 30000s/0g')
+        self.assertEqual(by[('Gamma', 'full')], 'Gamma/big budget 30000s/0g, Gamma/code budget 30000s/0g')
 
     def test_a_budget_table_that_names_a_missing_row_or_lacks_a_required_row_is_an_error(self):
         for bad, why in ((BUDGETS + 'Nope\tcode\t600\t-\tx\n', 'no such row in models.tsv'),
@@ -203,11 +214,12 @@ class TierCheckTest(unittest.TestCase):
     def run_plan(self, models, tier):
         made = []
         try:
-            for text in (models, BUDGETS, tier):
+            for text in (models, BUDGETS, tier, derived_times(models)):
                 with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
                     f.write(text)
                 made.append(f.name)
-            p = subprocess.run([sys.executable, SCRIPT, '--event', 'push', '--models', made[0], '--budgets', made[1], '--full-tier', made[2]],
+            p = subprocess.run([sys.executable, SCRIPT, '--event', 'push', '--models', made[0], '--budgets', made[1], '--full-tier', made[2],
+                                '--times', made[3]],
                                capture_output=True, text=True)
         finally:
             for name in made:
@@ -244,8 +256,26 @@ class TierCheckTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn('twice', err)
 
-    def test_a_twin_of_a_small_row_lists_constants_without_moving_the_row(self):
-        self.assertEqual(self.run_plan(ROWS, 'Beta\tcode\tK=4\ttwin\n')[0], 0)
+    def test_a_twin_is_a_full_row_of_its_own_with_constants_and_the_small_row_stays(self):
+        models = ROWS + 'Alpha\trootA\tbad_n4\tfail\tP\tfull\ttwin of bad\n'
+        self.assertEqual(self.run_plan(models, 'Alpha\tbad_n4\tK=4\ttwin\n')[0], 0)
+
+    def test_constants_on_a_row_small_runs_would_replace_its_as_written_full_run_and_fail(self):   # 4055a 1c
+        rc, err = self.run_plan(ROWS, 'Beta\tcode\tK=4\ttwin\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Beta/code: full-tier.tsv gives constants to a row small runs', err)
+
+    def test_a_fail_row_moved_to_the_full_tier_without_constants_fails(self):   # 4055a 2a probe C
+        models = ROWS + 'Alpha\trootA\tmovedbad\tfail\tP\tfull\tw\n'
+        rc, err = self.run_plan(models, 'Alpha\tmovedbad\t-\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/movedbad: a fail row moved out of the small profile', err)
+
+    def test_a_model_with_no_small_row_fails(self):   # 4055a 2a probe A
+        models = ROWS + 'Delta\trootD\tonly\tpass\t-\tfull\tw\n'
+        rc, err = self.run_plan(models, 'Delta\tonly\t-\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Delta: no row in the small profile', err)
 
     def test_a_tier_row_without_a_why_is_refused(self):
         rc, err = self.run_plan(self.MODELS, 'Alpha\tmoved\t-\t\n')
@@ -311,6 +341,22 @@ class SmallJobTest(unittest.TestCase):
         rc, _, err = self.run_plan(self.models(True), self.times(True, True) + 'Epoch\tnosuch\t5\ta\twhy\n')
         self.assertEqual(rc, 2)
         self.assertIn('Epoch/nosuch: small-times.tsv names a row the small profile does not run', err)
+
+    def test_a_model_without_times_is_refused_not_skipped(self):   # 4055a 2b probe B
+        models = self.models(True) + 'Other\troot\tcode\tpass\t-\t-\tw\nOther\troot\tb\tfail\tP\t-\tw\nOther\troot\tc\tfail\tP\t-\tw\n'
+        rc, _, err = self.run_plan(models, self.times(True, True))
+        self.assertEqual(rc, 2)
+        for v in ('code', 'b', 'c'):
+            self.assertIn(f'Other/{v}: runs in small but has no row in small-times.tsv', err)
+
+    def test_a_job_eleven_seconds_over_the_budget_fails_like_rabiaadopt_in_ci(self):   # 4055a 4a: 1511 s measured, 1497 s declared
+        rows = ''.join(f'Adopt\troot\tf{i}\tfail\tP\t-\tw\n' for i in range(3)) + 'Adopt\troot\tp\tpass\t-\t-\tw\n'
+        times = 'Adopt\tf0\t500\t-\tx\nAdopt\tf1\t500\t-\tx\nAdopt\tf2\t500\t-\tx\nAdopt\tp\t11\t-\tx\n'
+        rc, _, err = self.run_plan(rows, times)
+        self.assertEqual(rc, 2)
+        self.assertIn('Adopt job : summed row time 1511 s is over the 1500 s budget', err)
+        rc, _, err = self.run_plan(rows, times.replace('\t11\t', '\t0\t'))
+        self.assertEqual(rc, 0, err)
 
     def test_the_real_tables_pass_and_every_model_keeps_a_pass_row(self):
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)

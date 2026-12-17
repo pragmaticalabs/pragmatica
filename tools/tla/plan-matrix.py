@@ -81,6 +81,7 @@ def check_tiers(rows, full_tier):
     once. Raises ValueError naming every offender."""
     known = {(m, v): small for m, v, small in rows}
     listed, bad = set(), []
+    constants = {(m, v): c for m, v, c in full_tier}
     for m, v, _ in full_tier:
         if (m, v) not in known:
             bad.append(f'full-tier.tsv names {m}/{v}: no such models.tsv row')
@@ -90,6 +91,8 @@ def check_tiers(rows, full_tier):
     for m, v, small in rows:
         if not SMALL_CELL.fullmatch(small):
             bad.append(f'{m}/{v}: small column {small!r} is neither constants, `-`, `heavy`, `full` nor `dropped:<reason>`: in no profile')
+        elif small != 'full' and (m, v) in constants and constants[(m, v)] != '-':
+            bad.append(f'{m}/{v}: full-tier.tsv gives constants to a row small runs: the full run would no longer be as written (add a `full` twin row instead)')
         elif small == 'full' and (m, v) not in listed:
             bad.append(f'{m}/{v}: small column `full` but no full-tier.tsv row: in neither profile (list it there, or write `dropped:<reason>`)')
     if bad:
@@ -131,28 +134,36 @@ def small_runs(small):
     return small not in ('full', 'heavy') and not small.startswith('dropped:')
 
 
-def check_small_jobs(rows, expects, times, budget=JOB_BUDGET_SECONDS):
-    """C-TLA-1 (amended): every model keeps at least one pass row in the small profile, and a model with measured times
-    (small-times.tsv) has a time for every row the small profile runs, none for another, and no matrix job (module, shard)
-    over `budget` seconds of summed row time. Raises ValueError naming every offender."""
+def check_small_jobs(rows, expects, times, full_tier=(), budget=JOB_BUDGET_SECONDS):
+    """C-TLA-1 (amended), for EVERY model of models.tsv: at least one pass row in the small profile, every fail row in it (a fail
+    row in the full tier is allowed only as a twin: its full-tier.tsv row carries constants and the fail row it twins stays in
+    small), a time in small-times.tsv for every row small runs and none for another, and no matrix job (module, shard) over
+    `budget` seconds of summed row time. Raises ValueError naming every offender."""
     bad = []
     mods = {}
     for m, v, small in rows:
+        mods.setdefault(m, [])
         if small_runs(small):
-            mods.setdefault(m, []).append(v)
+            mods[m].append(v)
+    twins = {(m, v) for m, v, c in full_tier if c != '-'}
+    for m, v, small in rows:
+        if expects[(m, v)] == 'fail' and small == 'full' and (m, v) not in twins:
+            bad.append(f'{m}/{v}: a fail row moved out of the small profile (only a twin with its own constants may be)')
     for m, vs in mods.items():
-        if not any(expects[(m, v)] == 'pass' for v in vs):
+        if not vs:
+            bad.append(f'{m}: no row in the small profile (its small job would run nothing)')
+        elif not any(expects[(m, v)] == 'pass' for v in vs):
             bad.append(f'{m}: no pass row in the small profile (a spec edit that breaks the correct configuration would pass small)')
     timed = {}
     for m, v, sec, shard in times:
         if (m, v) in timed:
             bad.append(f'small-times.tsv names {m}/{v} twice')
         timed[(m, v)] = (sec, shard)
-    for m in sorted({m for m, _ in timed}):
-        runs = set(mods.get(m, []))
-        for v in sorted(runs - {v for mm, v in timed if mm == m}):
+    for m, vs in mods.items():
+        named = {v for mm, v in timed if mm == m}
+        for v in sorted(set(vs) - named):
             bad.append(f'{m}/{v}: runs in small but has no row in small-times.tsv')
-        for v in sorted({v for mm, v in timed if mm == m} - runs):
+        for v in sorted(named - set(vs)):
             bad.append(f'{m}/{v}: small-times.tsv names a row the small profile does not run')
         jobs = {}
         for (mm, v), (sec, shard) in timed.items():
@@ -163,8 +174,11 @@ def check_small_jobs(rows, expects, times, budget=JOB_BUDGET_SECONDS):
         for shard, total in sorted(jobs.items()):
             if total > budget:
                 bad.append(f'{m} job {"" if shard == "-" else shard}: summed row time {total} s is over the {budget} s budget (split the rows across more shards)')
+    for m, _ in timed:
+        if m not in mods:
+            bad.append(f'small-times.tsv names model {m}, which models.tsv does not have')
     if bad:
-        raise ValueError('; '.join(bad))
+        raise ValueError('; '.join(dict.fromkeys(bad)))
 
 
 def read_budgets(path, rows):
@@ -286,7 +300,7 @@ def main():
         check_tiers(rows, read_full_tier(a.full_tier or os.path.join(os.path.dirname(os.path.abspath(a.models)), 'full-tier.tsv')))
         here = os.path.dirname(os.path.abspath(a.models))
         times = read_times(a.times or os.path.join(here, 'small-times.tsv'))
-        check_small_jobs(rows, read_expects(a.models), times)
+        check_small_jobs(rows, read_expects(a.models), times, read_full_tier(a.full_tier or os.path.join(here, 'full-tier.tsv')))
         shards = plan(models, a.event, a.profile, a.modules, rows, read_budgets(a.budgets, rows), times)
     except (ValueError, OSError, re.error) as e:
         print(f'plan-matrix: ERROR {e}', file=sys.stderr)

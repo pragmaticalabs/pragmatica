@@ -72,5 +72,6 @@ RabiaEpoch	paper_d12_np	-	C-TLA-1: pass row over the 25 min small budget; the fu
 RabiaEpoch	paper_d2	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 RabiaEpoch	paper_d2_np	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
 RabiaEpoch	paper_d6	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
-DHTDepartureDrain	nocodrain	N=4,RF=2	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
-DHTDepartureDrain	waves	N=4,RF=2	C-TLA-1: twin at the old small constants N=4 where the isolation (flip passes) was proven; small runs it at N=3
+RabiaAdopt	adoptlossD5	-	C-TLA-1 retimed (4055a 4a): 1511 s measured in CI with it in small, over the 1500 s job budget; the full profile runs it as written
+DHTDepartureDrain	nocodrain_n4	N=4,RF=2	C-TLA-1: the N=4 twin of nocodrain (isolation proven at N=4), an extra row beside nocodrain, which the full profile still runs as written
+DHTDepartureDrain	waves_n4	N=4,RF=2	C-TLA-1: the N=4 twin of waves (isolation proven at N=4), an extra row beside waves, which the full profile still runs as written
