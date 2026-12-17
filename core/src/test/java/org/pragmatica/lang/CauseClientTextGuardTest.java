@@ -574,6 +574,7 @@ class CauseClientTextGuardTest {
         var offending = result.hits()
                               .stream()
                               .filter(hit -> !ALLOWED.containsKey(hit.qualifiedName()))
+                              .filter(hit -> !isSiteForm(hit) || !isAllowedPath(hit))
                               .map(hit -> hit.qualifiedName() + " [" + hit.form() + "] " + hit.file())
                               .distinct()
                               .sorted()
@@ -641,7 +642,11 @@ class CauseClientTextGuardTest {
 
     /// The type allowlist is by type name, so it applies to the type forms; a call site or a writer has no type, so only a site row excuses it.
     private static boolean isUnexcused(CauseClientTextScanner.Hit hit) {
-        return hit.form().equals("S") || hit.form().equals("W") || !ALLOWED.containsKey(hit.qualifiedName());
+        return isSiteForm(hit) || !ALLOWED.containsKey(hit.qualifiedName());
+    }
+
+    private static boolean isSiteForm(CauseClientTextScanner.Hit hit) {
+        return hit.form().equals("S") || hit.form().equals("W");
     }
 
     private static boolean isAllowedPath(CauseClientTextScanner.Hit hit) {
