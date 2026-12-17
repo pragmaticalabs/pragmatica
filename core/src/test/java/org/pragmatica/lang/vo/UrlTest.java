@@ -21,9 +21,17 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 class UrlTest {
+    // Texts of the two refusal causes Url defines; null and malformed input fail earlier, in URI parsing.
+    private static final String MISSING_SCHEME = "URL must have a scheme";
+    private static final String MISSING_HOST = "URL must have a host";
+
+    private static void assertParseFailure(String message) {
+        assertNotEquals(MISSING_SCHEME, message);
+        assertNotEquals(MISSING_HOST, message);
+    }
 
     @Nested
     class ValidUrls {
@@ -85,35 +93,35 @@ class UrlTest {
         void url_failure_noScheme() {
             Url.url("example.com")
                .onSuccessRun(Assertions::fail)
-               .onFailure(cause -> assertNotNull(cause.message()));
+               .onFailure(cause -> assertEquals(MISSING_SCHEME, cause.message()));
         }
 
         @Test
         void url_failure_noHost() {
             Url.url("file:///path")
                .onSuccessRun(Assertions::fail)
-               .onFailure(cause -> assertNotNull(cause.message()));
+               .onFailure(cause -> assertEquals(MISSING_HOST, cause.message()));
         }
 
         @Test
         void url_failure_null() {
             Url.url(null)
                .onSuccessRun(Assertions::fail)
-               .onFailure(cause -> assertNotNull(cause.message()));
+               .onFailure(cause -> assertParseFailure(cause.message()));
         }
 
         @Test
         void url_failure_empty() {
             Url.url("")
                .onSuccessRun(Assertions::fail)
-               .onFailure(cause -> assertNotNull(cause.message()));
+               .onFailure(cause -> assertEquals(MISSING_SCHEME, cause.message()));
         }
 
         @Test
         void url_failure_malformed() {
             Url.url("http://[invalid")
                .onSuccessRun(Assertions::fail)
-               .onFailure(cause -> assertNotNull(cause.message()));
+               .onFailure(cause -> assertParseFailure(cause.message()));
         }
     }
 }
