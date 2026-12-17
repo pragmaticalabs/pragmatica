@@ -29,7 +29,18 @@ final class HookedCell implements ActivationTenure.TenureCell {
         AFTER
     }
 
-    private record Trigger(Set<String> methods, When when, Runnable hook) {}
+    /// Whose reads can fire the hook: any thread's, or only the thread that armed it. A chain driven synchronously from the arming thread ([Scope#ARMING_THREAD])
+    /// must not have its hook fired by the read of another chain on a timer thread (a retry of an earlier reap, #4054).
+    enum Scope {
+        ANY_THREAD,
+        ARMING_THREAD
+    }
+
+    private record Trigger(Set<String> methods, When when, Runnable hook, Scope scope, Thread armedBy) {
+        boolean admits(Thread reader) {
+            return scope == Scope.ANY_THREAD || armedBy == reader;
+        }
+    }
 
     private static final String MANAGER = ClusterTopologyManagerRecord.class.getName();
     private static final Pattern LAMBDA = Pattern.compile("lambda\\$(.+)\\$\\d+");
@@ -43,11 +54,16 @@ final class HookedCell implements ActivationTenure.TenureCell {
         return new HookedCell();
     }
 
-    /// Arms the one-shot hook: it runs on the first read made inside any of `methods`.
+    /// Arms the one-shot hook: it runs on the first read made inside any of `methods`, by any thread.
     void arm(When when, Runnable hook, String... methods) {
+        arm(Scope.ANY_THREAD, when, hook, methods);
+    }
+
+    /// Arms the one-shot hook for `scope`: with [Scope#ARMING_THREAD] only reads by the thread that armed it can fire it.
+    void arm(Scope scope, When when, Runnable hook, String... methods) {
         fired.set(false);
         firedBy.set(null);
-        armed.set(new Trigger(Set.of(methods), when, hook));
+        armed.set(new Trigger(Set.of(methods), when, hook, scope, Thread.currentThread()));
     }
 
     boolean fired() {
@@ -62,7 +78,7 @@ final class HookedCell implements ActivationTenure.TenureCell {
     @Override
     public long get() {
         var trigger = armed.get();
-        var due = trigger != null && trigger.methods().contains(nearestManagerMethod());
+        var due = trigger != null && trigger.admits(Thread.currentThread()) && trigger.methods().contains(nearestManagerMethod());
 
         if (due && trigger.when() == When.BEFORE) {
             fire(trigger);

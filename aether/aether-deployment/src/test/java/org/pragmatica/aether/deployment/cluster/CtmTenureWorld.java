@@ -233,6 +233,7 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of());
 
         return actsAfterReplacement(node,
+                                    HookedCell.Scope.ARMING_THREAD,
                                     this::reactivate,
                                     () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                     "confirmedReap");
@@ -246,6 +247,7 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of());
 
         return actsAfterReplacement(node,
+                                    HookedCell.Scope.ARMING_THREAD,
                                     this::reactivate,
                                     () -> rivalReadsFenceThenChainRuns(node, rival),
                                     "confirmedReap");
@@ -596,10 +598,16 @@ final class CtmTenureWorld implements AutoCloseable {
     /// Arms the one-shot hook at `methods`, runs `trigger`, and returns the lifecycle calls recorded for `node` once the hook has fired and the world
     /// settled. Asserts, before returning, that the tenure was replaced (the hook cannot fire without a read, and cannot replace without the change).
     private long actsAfterReplacement(NodeId node, Runnable hook, Runnable trigger, String... methods) {
+        return actsAfterReplacement(node, HookedCell.Scope.ANY_THREAD, hook, trigger, methods);
+    }
+
+    /// As above, with the hook fired only by reads of `scope`: a chain the arming thread runs itself ([HookedCell.Scope#ARMING_THREAD]) is not interleaved by
+    /// the read of another chain's retry on a timer thread (#4054), which the control of the chain leaves behind.
+    private long actsAfterReplacement(NodeId node, HookedCell.Scope scope, Runnable hook, Runnable trigger, String... methods) {
         var tenureBefore = ctm.drainTenure();
 
         hookDone.set(false);
-        cell.arm(HookedCell.When.AFTER, () -> runThenMark(hook), methods);
+        cell.arm(scope, HookedCell.When.AFTER, () -> runThenMark(hook), methods);
         trigger.run();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
         settle();
