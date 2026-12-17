@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
@@ -194,7 +195,6 @@ class EmberTestPortsTest {
 
         try (var swim = takeUdp(first + EmberTestPorts.SWIM_PORT_OFFSET)) {
             assertThat(EmberTestPorts.freeBase(BLOCK)).isNotEqualTo(first);
-            taken.add(takeTcp(first));
         }
         assertFreeUnlessAnotherProcessTookIt(first, "control: released, the block is free again");
     }
@@ -211,9 +211,9 @@ class EmberTestPortsTest {
                                                     List.of(30));
         var first = EmberTestPorts.freeBase(withDeadSeed);
 
-        taken.add(takeTcp(first + 30));
-        assertThat(EmberTestPorts.freeBase(withDeadSeed)).isNotEqualTo(first);
-        taken.add(takeTcp(first));
+        try (var deadSeed = takeTcp(first + 30)) {
+            assertThat(EmberTestPorts.freeBase(withDeadSeed)).isNotEqualTo(first);
+        }
         assertFreeUnlessAnotherProcessTookIt(first, "control: without the reservation the block is free");
     }
 
@@ -337,16 +337,21 @@ class EmberTestPortsTest {
         return holds;
     }
 
-    /// The control of a skip test: with the port the test held released, the block at `first` is chosen again. The scan
-    /// starts AT `first`, so a block another process freed earlier cannot be chosen instead. If the scan moves past
-    /// `first`, `first` must be busy now (the test itself holds a port of it, or another process took one): a result past
-    /// a block that is free would be the reservation leaking into the unreserved block. Nothing here rests on a port the
-    /// test does not hold (#4121).
+    /// The control of a skip test, run with the port the test held RELEASED and nothing else of the test's held: the
+    /// block at `first` is chosen again. The scan starts AT `first`, so a block another process freed earlier cannot be
+    /// chosen instead. If the scan moves past `first`, a port of `first` must be taken by another process now, which the
+    /// slot probe (independent of the reservation logic under test) confirms; a result past a block whose every slot is
+    /// free means the skip outlived the held port. Nothing here rests on a port the test does not hold, except that a
+    /// busy `first` is accepted as another process's doing (#4121).
     private static void assertFreeUnlessAnotherProcessTookIt(int first, String description) {
         var fromFirst = new EmberTestPorts.Block(first, BLOCK.last(), BLOCK.step(), BLOCK.slots(), BLOCK.mgmtOffset(), BLOCK.appOffset());
         var chosen = EmberTestPorts.freeBase(fromFirst);
 
-        assertThat(chosen == first || !EmberTestPorts.isFree(BLOCK, first)).as(description).isTrue();
+        assertThat(chosen == first || !everySlotFree(first)).as(description).isTrue();
+    }
+
+    private static boolean everySlotFree(int base) {
+        return IntStream.range(0, BLOCK.slots()).allMatch(slot -> EmberTestPorts.slotFree(BLOCK, base, slot));
     }
 
     private static DatagramSocket takeUdp(int port) {
