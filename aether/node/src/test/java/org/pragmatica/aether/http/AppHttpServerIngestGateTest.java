@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import io.netty.buffer.Unpooled;
@@ -60,6 +61,7 @@ import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.storage.LocalDiskTier;
 import org.pragmatica.storage.StorageInstance;
+import org.pragmatica.storage.StorageTier;
 import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.slice.ObservabilityCellRegistrar;
@@ -135,6 +137,9 @@ class AppHttpServerIngestGateTest {
     /// decides whether upload routes write to it. Bound with the flag off too, so the U1 tests here also pin that the flag,
     /// not the binding, selects the streaming path.
     StorageInstance contentStorage;
+    /// What the content storage's one tier is made of: the local disk itself, unless a test wraps it (#4072: a disk whose
+    /// writes stall). Read when the storage is created, on the test's first start.
+    UnaryOperator<StorageTier> contentTier = UnaryOperator.identity();
     private Path contentDir;
     /// The last request a slice was handed.
     final AtomicReference<HttpRequestContext> lastServed = new AtomicReference<>();
@@ -161,7 +166,7 @@ class AppHttpServerIngestGateTest {
         if (contentStorage == null) {
             contentDir = Files.createTempDirectory("u2-content");
             contentStorage = StorageInstance.storageInstance("content",
-                                                             List.of(LocalDiskTier.localDiskTier(contentDir, 8L * 1024 * MIB).unwrap()));
+                                                             List.of(contentTier.apply(LocalDiskTier.localDiskTier(contentDir, 8L * 1024 * MIB).unwrap())));
         }
         return contentStorage;
     }
@@ -1215,7 +1220,7 @@ class AppHttpServerIngestGateTest {
         assertThat(served.get()).isEqualTo(1);
     }
 
-    private static Part[] filesOf(int count) {
+    static Part[] filesOf(int count) {
         var parts = new Part[count];
 
         for (int index = 0; index < count; index++) {
