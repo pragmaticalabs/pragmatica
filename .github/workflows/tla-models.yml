@@ -162,6 +162,9 @@ jobs:
       - name: Runner self-test
         run: bash tools/tla/runselftest.sh
 
+      - name: Host-guard self-test
+        run: bash tools/tla/hostguard.selftest.sh
+
   model-check:
     name: ${{ matrix.module }} (${{ matrix.profile }})
     needs: [plan, selftests]

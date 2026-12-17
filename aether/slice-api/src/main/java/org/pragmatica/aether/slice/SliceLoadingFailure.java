@@ -65,13 +65,6 @@ public sealed interface SliceLoadingFailure extends Cause permits SliceLoadingFa
             }
         }
 
-        record CircularDependency(String artifactKey) implements Fatal {
-            @Override
-            public String message() {
-                return "Circular dependency detected during resolution: " + artifactKey;
-            }
-        }
-
         record ConfigurationFailed(String section, Cause configError) implements Fatal {
             @Override
             public String message() {
