@@ -7,6 +7,7 @@ package org.pragmatica.aether.cli.cluster;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
@@ -20,15 +21,23 @@ import org.pragmatica.aether.config.cluster.RoleSubTable;
 import org.pragmatica.aether.config.cluster.SourceProfile;
 import org.pragmatica.aether.config.cluster.SourceType;
 import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.http.HttpOperations;
+import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse.BodyHandler;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -236,6 +245,154 @@ class BootstrapResumeRefusalTest {
         assertThat(Files.exists(BootstrapStatePersistence.statePath(name))).as("the ledger is gone").isFalse();
         assertThat(BootstrapExistingClusterGuard.refuseExisting(config).isSuccess()).as("a fresh bootstrap passes the guard")
                   .isTrue();
+    }
+
+    /// C-4074-2 verifier round 3 (M1-M3) — what pins the three lines of `ClusterDestroyCommand` that route and
+    /// fold the unregistered-ledger reap: a failed reap is not reported as success (`reapUnregisteredLedger`'s
+    /// fold), a REGISTERED cluster never takes the ledger-only reap (`isRegistered`), and `--keep-resources` is
+    /// honoured on a cluster with a readable ledger and no registry entry (`keepResources ||`). Each drives
+    /// `call()` through the real entry point and observes the cleanup hook, the ledger file and the output.
+    ///
+    /// `--force-undrained` has no twin here: it routes to the existing undrained teardown, which reaps through the
+    /// resource cleaner and is meant to reap, so "zero hook calls" is not its contract.
+    @Nested
+    class UnregisteredLedgerRouting {
+        private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+        private PrintStream originalOut;
+
+        private PrintStream originalErr;
+
+        private HttpOperations originalHttpOps;
+
+        private String originalEndpoint;
+
+        private boolean registryExisted;
+
+        private byte[] registryBytes = new byte[0];
+
+        @BeforeEach
+        @SuppressWarnings("JBCT-EX-01")
+        void isolateOutputHttpAndRegistry() throws IOException {
+            originalOut = System.out;
+            originalErr = System.err;
+            originalHttpOps = ClusterHttpClient.HTTP_OPS_REF.get();
+            originalEndpoint = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
+            registryExisted = Files.exists(registryPath());
+            registryBytes = registryExisted ? Files.readAllBytes(registryPath()) : registryBytes;
+            System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+            System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+            ClusterHttpClient.HTTP_OPS_REF.set(RequestCountingFailure.requestCountingFailure(requests));
+        }
+
+        @AfterEach
+        @SuppressWarnings("JBCT-EX-01")
+        void restoreOutputHttpAndRegistry() throws IOException {
+            System.setOut(originalOut);
+            System.setErr(originalErr);
+            ClusterHttpClient.HTTP_OPS_REF.set(originalHttpOps);
+            ClusterHttpClient.ENDPOINT_OVERRIDE.set(originalEndpoint);
+            if (registryExisted) {
+                Files.write(registryPath(), registryBytes);
+            } else {
+                Files.deleteIfExists(registryPath());
+            }
+        }
+
+        private final List<String> requests = new ArrayList<>();
+
+        /// va — the cleanup hook fails, so the reap is partial. The ledger is the only record of what may still be
+        /// billing: destroy exits CLEANUP_FAILED, keeps the ledger and never claims the cluster is gone.
+        @Test
+        void destroy_ofAnUnregisteredLedger_whoseReapFails_exitsCleanupFailedAndKeepsTheLedger() {
+            assertThat(BootstrapStatePersistence.save(recordedWithHash("some-other-config-hash")).isSuccess()).isTrue();
+            ClusterBootstrapOrchestrator.setCleanupHook(this::failingReap);
+
+            var exitCode = destroy("--cluster", name.value(), "--yes");
+
+            assertThat(reaped).as("the ledger reap ran the cleanup hook once").containsExactly(name.value());
+            assertThat(exitCode).as("a failed reap is not a success").isEqualTo(ExitCode.CLEANUP_FAILED);
+            assertThat(Files.exists(BootstrapStatePersistence.statePath(name))).as("the ledger survives a failed reap")
+                      .isTrue();
+            assertThat(out.toString(StandardCharsets.UTF_8)).doesNotContain("destroyed")
+                                                             .doesNotContain("every recorded resource");
+            assertThat(err.toString(StandardCharsets.UTF_8)).contains("reap failed").contains("is kept");
+        }
+
+        /// vb — a REGISTERED cluster with a readable ledger is not reaped from the ledger alone: it takes the
+        /// enumeration path (drain, shutdown, deregistration) and, here, is refused because enumeration fails.
+        /// The cleanup hook is never reached, and the HTTP request proves the enumeration path is what ran.
+        @Test
+        @SuppressWarnings("JBCT-EX-01")
+        void destroy_ofARegisteredCluster_takesTheEnumerationPath_notTheLedgerOnlyReap() throws IOException {
+            assertThat(BootstrapStatePersistence.save(recordedWithHash("some-other-config-hash")).isSuccess()).isTrue();
+            register(name, "http://10.255.255.1:8080");
+
+            var exitCode = destroy("--cluster", name.value(), "--yes");
+
+            assertThat(reaped).as("a registered cluster never takes the ledger-only reap").isEmpty();
+            assertThat(requests).as("the enumeration path issued its node-list request").isNotEmpty();
+            assertThat(exitCode).as("enumeration failed, so the undrained destroy is refused").isEqualTo(ExitCode.ERROR);
+            assertThat(err.toString(StandardCharsets.UTF_8)).contains("REFUSING to destroy '" + name.value() + "'");
+            assertThat(out.toString(StandardCharsets.UTF_8)).doesNotContain("has no registry entry");
+            assertThat(Files.exists(BootstrapStatePersistence.statePath(name))).as("the ledger is untouched").isTrue();
+        }
+
+        /// vc — `--keep-resources` is a safety flag: over a readable ledger with no registry entry it reaps nothing,
+        /// instead of being routed to the ledger reap and ignored.
+        @Test
+        void destroy_withKeepResources_overAnUnregisteredLedger_reapsNothingAndKeepsTheLedger() {
+            assertThat(BootstrapStatePersistence.save(recordedWithHash("some-other-config-hash")).isSuccess()).isTrue();
+
+            destroy("--cluster", name.value(), "--yes", "--keep-resources");
+
+            assertThat(reaped).as("--keep-resources must reach no cleanup").isEmpty();
+            assertThat(Files.exists(BootstrapStatePersistence.statePath(name))).as("the ledger is kept").isTrue();
+            assertThat(out.toString(StandardCharsets.UTF_8)).doesNotContain("has no registry entry")
+                                                             .doesNotContain("Reaping the");
+        }
+
+        private int destroy(String... args) {
+            var command = new ClusterDestroyCommand();
+
+            new CommandLine(command).parseArgs(args);
+
+            return command.call();
+        }
+
+        private Result<Unit> failingReap(BootstrapState state) {
+            reaped.add(state.clusterName().value());
+
+            return Causes.cause("reap failed: the provider refused the termination").result();
+        }
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private static void register(ClusterName cluster, String endpoint) throws IOException {
+        var registry = ClusterRegistry.load().unwrap().add(cluster.value(), endpoint, Option.none());
+
+        Files.createDirectories(registry.registryPath().getParent());
+        assertThat(registry.save().isSuccess()).as("the isolated registry is written").isTrue();
+    }
+
+    private static Path registryPath() {
+        return ClusterRegistry.load().unwrap().registryPath();
+    }
+
+    /// Fails every management request immediately and records that it was issued.
+    private record RequestCountingFailure(List<String> requests) implements HttpOperations {
+        static RequestCountingFailure requestCountingFailure(List<String> requests) {
+            return new RequestCountingFailure(requests);
+        }
+
+        @Override
+        public <T> Promise<HttpResult<T>> send(HttpRequest request, BodyHandler<T> handler) {
+            requests.add(request.uri().toString());
+
+            return Causes.cause("connection refused").promise();
+        }
     }
 
     private BootstrapState recordedWithHash(String storedHash) {
