@@ -11,7 +11,9 @@ import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
@@ -95,6 +97,16 @@ final class LeaderFsmFixtures {
     }
 
     static void ignoreChange(LeaderChange change) {}
+
+    /// A KV read that answers none on its first call and `source` on every later one: the first read is the one an
+    /// earlier entry (`QuorumWaiting`) makes, so the second is `AwaitingKvSync.onEntered`'s own pull, the read under test.
+    static <T> Supplier<Option<T>> noneOnFirstCall(Supplier<Option<T>> source) {
+        var calls = new AtomicInteger();
+
+        return () -> calls.incrementAndGet() == 1
+                     ? Option.<T>none()
+                     : source.get();
+    }
 
     /// `core-0` in a two-node cluster-mode election whose proposal never settles; every delay is 60 s.
     static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm, MessageRouter router) {
