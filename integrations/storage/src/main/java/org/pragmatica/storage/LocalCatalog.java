@@ -4,10 +4,14 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
@@ -27,6 +31,7 @@ import static org.pragmatica.storage.ContentStoreError.General.ENTRY_PARSE_FAILE
 /// swaps, not one transaction: concurrent writers to the same object or name are last-writer-wins on each step, and a
 /// rename is never unnamed but may briefly carry both names (see [#bind]).
 final class LocalCatalog implements Catalog {
+    private static final Logger log = LoggerFactory.getLogger(LocalCatalog.class);
     private static final String ENTRY_PREFIX = "o/";
     private static final String NAME_PREFIX = "n/";
 
@@ -87,6 +92,12 @@ final class LocalCatalog implements Catalog {
                                                                : entry.named(none(),
                                                                              entry.alsoBound())
                                                                       .withVersion(entry.catalogVersion())));
+    }
+
+    /// Reads the entry alone, never a name binding: a delete must find the manifest of an object whose name binding is unreadable.
+    @Override
+    public Promise<Option<BlockId>> manifestOf(ObjectId id) {
+        return readEntry(id).map(entry -> entry.map(ObjectEntry::manifest));
     }
 
     /// The object a name points at, resolved through that name's own binding: during a rename both the old and the new
@@ -207,11 +218,32 @@ final class LocalCatalog implements Catalog {
     }
 
     private Promise<Unit> dropNameIfBoundTo(ObjectName name, ObjectId id) {
-        return holderOf(name).flatMap(holder -> holder.filter(id::equals)
-                                                      .isPresent()
-                                                ? storage.dropRef(nameRef(name))
-                                                         .map(_ -> unit())
-                                                : Promise.success(unit()));
+        return heldByOrCorrupt(name, id).flatMap(held -> held
+                                                         ? dropName(name)
+                                                         : Promise.success(unit()));
+    }
+
+    /// Whether `name` is bound to `id`. A binding that is corrupt is held by no one that can be known and fails every reader of
+    /// the name, so it counts as held: it is dropped, and the drop is logged. Any other failure to read the binding fails the
+    /// question: whose it is stays unknown, and a name that may be another object's live name is never dropped on a guess.
+    private Promise<Boolean> heldByOrCorrupt(ObjectName name, ObjectId id) {
+        return ReadFailure.whenCorrupt(holderOf(name).map(holder -> holder.filter(id::equals)
+                                                                          .isPresent()),
+                                       cause -> corruptBinding(name, id, cause));
+    }
+
+    private Promise<Boolean> corruptBinding(ObjectName name, ObjectId id, Cause cause) {
+        return Promise.success(true).withSuccess(_ -> log.warn("Namespace '{}': the binding of name '{}' cannot be read ({}) and is dropped, "
+                                                              + "with object {}; whose it was cannot be known",
+                                                               namespace.value(),
+                                                               name.value(),
+                                                               cause.message(),
+                                                               id.asString()));
+    }
+
+    private Promise<Unit> dropName(ObjectName name) {
+        return storage.dropRef(nameRef(name))
+                      .map(_ -> unit());
     }
 
     @Override
@@ -237,28 +269,63 @@ final class LocalCatalog implements Catalog {
                                               .flatMap(_ -> ContentStoreError.ObjectNotFound.objectNotFound(id.asString()).<ObjectInfo> promise()));
     }
 
-    /// The entry is dropped (its own credit given back), then the names it records, if they still point at the object.
+    /// Everything that can fail to be read is read first: the entry, then the bindings of the names it records. Only then is
+    /// the entry dropped (its own credit given back), then the names that point at the object. A read that fails for any
+    /// reason but corruption fails the removal before anything was changed, so it can be retried whole.
     /// [StorageInstance#dropRef] reports what it removed exactly once, so of two removals of one object only one reports it.
+    /// An entry that is corrupt is dropped without it: the names and blocks it recorded cannot be known, so nothing is
+    /// reported (the name bindings it left hold no name once their entry is gone, see [#liveHolderOf]), and the drop is logged.
     @Override
     public Promise<Option<ObjectInfo>> remove(ObjectId id) {
-        return readEntry(id).flatMap(entry -> entry.fold(() -> Promise.success(Option.<ObjectInfo> none()),
-                                                         found -> removeEntry(id, found)));
+        return ReadFailure.whenCorrupt(readEntry(id), cause -> dropCorruptEntry(id, cause)).flatMap(entry -> entry.fold(() -> Promise.success(Option.<ObjectInfo> none()),
+                                                                                                                        found -> removeEntry(id,
+                                                                                                                                             found)));
+    }
+
+    private Promise<Option<ObjectEntry>> dropCorruptEntry(ObjectId id, Cause cause) {
+        return storage.dropRef(entryRef(id))
+                      .withSuccess(dropped -> log.warn("Namespace '{}': the entry of object {} (block {}) cannot be read ({}); it is dropped "
+                                                      + "unread. The names and blocks it recorded cannot be known and stay credited",
+                                                       namespace.value(),
+                                                       id.asString(),
+                                                       dropped.map(BlockId::hexString).or("none"),
+                                                       cause.message()))
+                      .map(_ -> Option.<ObjectEntry> none());
     }
 
     private Promise<Option<ObjectInfo>> removeEntry(ObjectId id, ObjectEntry entry) {
-        return storage.dropRef(entryRef(id))
-                      .flatMap(displaced -> displaced.fold(() -> Promise.success(Option.<ObjectInfo> none()),
-                                                           _ -> dropNames(id, entry).map(_ -> some(entry.info(namespace.value(),
-                                                                                                              id)))));
+        return heldNames(id, entry).flatMap(names -> commitRemoval(id, entry, names));
     }
 
-    private Promise<Unit> dropNames(ObjectId id, ObjectEntry entry) {
-        return entry.name()
-                    .fold(() -> Promise.success(unit()),
-                          name -> dropNameIfBoundTo(name, id))
-                    .flatMap(_ -> entry.alsoBound()
-                                       .fold(() -> Promise.success(unit()),
-                                             other -> dropNameIfBoundTo(other, id)));
+    /// The two names are asked in turn, so a failure to read either reaches the caller as the read's own cause.
+    private Promise<List<ObjectName>> heldNames(ObjectId id, ObjectEntry entry) {
+        return heldName(entry.name(), id).flatMap(first -> heldNamesWith(first, id, entry));
+    }
+
+    private Promise<List<ObjectName>> heldNamesWith(Option<ObjectName> first, ObjectId id, ObjectEntry entry) {
+        return heldName(entry.alsoBound(), id).map(second -> Stream.of(first, second)
+                                                                   .flatMap(held -> held.fold(Stream::<ObjectName> empty,
+                                                                                              Stream::of))
+                                                                   .toList());
+    }
+
+    private Promise<Option<ObjectName>> heldName(Option<ObjectName> recorded, ObjectId id) {
+        return recorded.fold(() -> Promise.success(Option.<ObjectName> none()),
+                             name -> heldByOrCorrupt(name, id).map(held -> held
+                                                                           ? some(name)
+                                                                           : Option.<ObjectName> none()));
+    }
+
+    /// The commit point: the entry's drop. No read follows it.
+    private Promise<Option<ObjectInfo>> commitRemoval(ObjectId id, ObjectEntry entry, List<ObjectName> names) {
+        return storage.dropRef(entryRef(id))
+                      .flatMap(displaced -> displaced.fold(() -> Promise.success(Option.<ObjectInfo> none()),
+                                                           _ -> dropAll(names).map(_ -> some(entry.info(namespace.value(),
+                                                                                                        id)))));
+    }
+
+    private Promise<Unit> dropAll(List<ObjectName> names) {
+        return LocalContentStore.gather(names.stream().map(this::dropName).toList()).map(_ -> unit());
     }
 
     /// Local mode reads every entry of the namespace to order and filter them, found by filtering every ref of the

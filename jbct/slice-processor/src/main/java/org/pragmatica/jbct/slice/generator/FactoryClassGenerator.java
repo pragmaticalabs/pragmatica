@@ -2658,7 +2658,7 @@ public class FactoryClassGenerator {
     /// This is the check moved as early as it can go. The registry itself rejects the collision at
     /// slice LOAD (`SliceCodec#validateAndSetTag`), which is correct but late: the developer learns
     /// about it from a deploy, not from `mvn install`. The collision domain is one slice's registry —
-    /// each slice layers directly over the shared system parent (`DependencyResolver#resolveBridge`),
+    /// each slice layers directly over the shared system parent (`DependencyResolver#resolveWithContext`),
     /// so two slices in a blueprint never see each other's types, and a slice type can never reach a
     /// system tag because the two ranges are disjoint. That leaves this list, which the processor
     /// already holds in full.

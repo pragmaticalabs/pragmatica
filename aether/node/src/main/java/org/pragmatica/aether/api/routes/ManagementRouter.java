@@ -214,9 +214,28 @@ public final class ManagementRouter {
 
     private static Promise<?> invoke(Handler<?> handler, RequestContext routingCtx, Authenticated authenticated) {
         return switch (handler) {
-            case GrantedHandler<?> granted -> granted.handle(routingCtx, authenticated);
+            case GrantedHandler<?> granted -> handleGranted(granted, routingCtx, authenticated);
             default -> handler.handle(routingCtx);
         };
+    }
+
+    /// The one place a grant reaches route code: a dead grant is refused here with `SecurityError.DEAD_GRANT` before the
+    /// route body runs (#3907, RULING C-3907-1). The route reads the grant through [Authenticated#liveGrant()], which
+    /// refuses the same way if the route holds the `Authenticated` past this call.
+    private static <T> Promise<T> handleGranted(GrantedHandler<T> granted,
+                                                RequestContext routingCtx,
+                                                Authenticated authenticated) {
+        return authenticated.liveGrant()
+                            .fold(ManagementRouter::refuseDeadGrant,
+                                  _ -> granted.handle(routingCtx, authenticated));
+    }
+
+    /// A dead grant reaching a route is a server defect (the grant leaked out of its request): the details go to the
+    /// server log, the client body stays generic (RULING C-3907-2).
+    private static <T> Promise<T> refuseDeadGrant(Cause cause) {
+        log.error("Refused a granted route: {}", cause.message());
+
+        return cause.promise();
     }
 
     private void writeError(ResponseWriter response, org.pragmatica.lang.Cause cause, HttpRequest serverCtx) {

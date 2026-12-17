@@ -242,6 +242,13 @@ jobs:
           python3 -B -m unittest discover -s tools -p test_check_quarantine.py
           python3 -B tools/check-quarantine.py check
 
+      # JBCT gate coverage (#880): docs/contributors/jbct-gate-coverage.md is generated from the poms, and every module the gate
+      # skips or examines nothing in needs a reason line in tools/jbct-gate-exclusions.txt. Stale list or missing reason fails here.
+      - name: JBCT gate coverage list
+        run: |
+          python3 -B -m unittest discover -s tools -p test_jbct_gate_coverage.py
+          python3 -B tools/jbct-gate-coverage.py check-docs
+
       - name: Set up Java 25
         uses: actions/setup-java@v5
         with:

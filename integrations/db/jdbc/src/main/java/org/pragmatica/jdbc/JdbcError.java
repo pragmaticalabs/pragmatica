@@ -23,6 +23,7 @@ import java.sql.SQLTransactionRollbackException;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.SqlStates;
 
 import static org.pragmatica.jdbc.JdbcError.ConnectionFailed.connectionFailed;
 import static org.pragmatica.jdbc.JdbcError.ConstraintViolation.constraintViolation;
@@ -116,8 +117,7 @@ public sealed interface JdbcError extends Cause {
             case SQLTimeoutException e -> new Timeout(e.getMessage());
             case SQLIntegrityConstraintViolationException e -> constraintViolation(e.getMessage());
             case SQLTransactionRollbackException e -> new TransactionRollback(e.getMessage());
-            case SQLException e -> Option.option(e.getSQLState()).filter(s -> s.startsWith("08")).map(_ -> (JdbcError) connectionFailed(e.getMessage(),
-                                                                                                                                        e)).or(() -> databaseFailure(e));
+            case SQLException e -> sqlFailure(e, databaseFailure(e));
             default -> databaseFailure(throwable);
         };
     }
@@ -133,10 +133,29 @@ public sealed interface JdbcError extends Cause {
             case SQLTimeoutException e -> new Timeout(e.getMessage());
             case SQLIntegrityConstraintViolationException e -> constraintViolation(e.getMessage());
             case SQLTransactionRollbackException e -> new TransactionRollback(e.getMessage());
-            case SQLException e -> Option.option(e.getSQLState()).filter(s -> s.startsWith("08")).map(_ -> (JdbcError) connectionFailed(e.getMessage(),
-                                                                                                                                        e)).or(() -> new QueryFailed(sql,
-                                                                                                                                                                     e.getMessage()));
+            case SQLException e -> sqlFailure(e, new QueryFailed(sql, e.getMessage()));
             default -> databaseFailure(throwable);
+        };
+    }
+
+    /// Maps a SQLException by the meaning of its SQLSTATE, decided by [SqlStates] and nowhere else.
+    ///
+    /// @param e exception to map
+    /// @param other mapping for a SQLSTATE that means nothing special, or an exception that reports none
+    ///
+    /// @return Corresponding JdbcError
+    private static JdbcError sqlFailure(SQLException e, JdbcError other) {
+        return Option.option(e.getSQLState())
+                     .map(state -> classified(state, e, other))
+                     .or(other);
+    }
+
+    private static JdbcError classified(String state, SQLException e, JdbcError other) {
+        return switch (SqlStates.classify(state)) {
+            case CONSTRAINT_VIOLATION -> constraintViolation(e.getMessage());
+            case ROLLBACK -> new TransactionRollback(e.getMessage());
+            case TRANSIENT_CONNECTION -> connectionFailed(e.getMessage(), e);
+            case OTHER -> other;
         };
     }
 }

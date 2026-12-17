@@ -180,12 +180,12 @@ phase_soak() {
     echo ""
     echo "=== Running Soak Verdict ==="
     local VERDICT_EXIT=0
-    "$LIB_DIR/soak-verdict.sh" || VERDICT_EXIT=$?
+    SOAK_CSV="$REPORT_DIR/soak-$TIMESTAMP.csv" "$LIB_DIR/soak-verdict.sh" || VERDICT_EXIT=$?
 
     echo ""
     echo "=== Generating Soak Report ==="
     local REPORT_FILE="$REPORT_DIR/soak-report-$TIMESTAMP.md"
-    "$LIB_DIR/soak-report.sh" "$REPORT_FILE"
+    SOAK_CSV="$REPORT_DIR/soak-$TIMESTAMP.csv" "$LIB_DIR/soak-report.sh" "$REPORT_FILE"
     echo "Report written to: $REPORT_FILE"
 
     if [ "$K6_EXIT" -ne 0 ]; then

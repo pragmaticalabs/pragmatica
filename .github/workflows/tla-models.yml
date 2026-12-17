@@ -37,6 +37,8 @@ on:
       - 'aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/RetirementUnit.java'
       - 'aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/Warnings.java'
       - 'aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/fsm2/package-info.java'
+      - 'aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/NodeLifecycle.java'
+      - 'aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/membership/committed/package-info.java'
       - 'aether/aether-stream/src/main/java/org/pragmatica/aether/stream/replication/PartitionBackfill.java'
       - 'aether/aether-stream/src/main/java/org/pragmatica/aether/stream/replication/package-info.java'
       - 'aether/resource/api/src/main/java/org/pragmatica/aether/resource/SharedPools.java'
@@ -161,6 +163,9 @@ jobs:
 
       - name: Runner self-test
         run: bash tools/tla/runselftest.sh
+
+      - name: Host-guard self-test
+        run: bash tools/tla/hostguard.selftest.sh
 
   model-check:
     name: ${{ matrix.module }} (${{ matrix.profile }})

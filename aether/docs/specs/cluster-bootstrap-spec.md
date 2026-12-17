@@ -267,6 +267,8 @@ Variable resolution is **two-phase**. The CLI produces two artifacts stored in t
 
 **REQ-4.2.7** (cloud credential propagation): For sources of `type = "cloud"`, the CLI-resolved value of `credentials` MUST be written into each node's per-node TOML overlay under `[cloud.credentials].api_token` so the consensus leader can authenticate with the cloud provider when auto-provisioning nodes during runtime `/api/v1/cluster/scale` operations. The literal token (not the `${env:...}` placeholder) is distributed to every cluster node, because any core node may become the consensus leader after failover and the leader is the sole caller of `ComputeProvider.provision()`. Operators MUST treat the cluster's per-node TOML files as containing the cloud project's full-access credential and protect them accordingly (see [`reference/cloud-integration.md` § Credential Propagation to Nodes](../reference/cloud-integration.md#credential-propagation-to-nodes)). For deployments that cannot accept this propagation model, defer cloud auto-scaling and use external orchestration to call `/api/v1/cluster/scale` only after manually provisioning nodes — or wait for the secrets-provider runtime resolution path (RC2; see issue tracking the investigation).
 
+**REQ-4.2.8** (multi-line values, #2066): a `${env:...}` / `${secrets:...}` value is substituted into the TOML text before it is parsed, so it MUST be a single line without a double quote. A multi-line value (a PEM private key) is written on one line with each newline as the two characters `\n` (`-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----`); the TOML parser turns the escape back into the newline. A value holding a real newline, carriage return or quote is refused at resolution, naming the reference and the TOML key it sits under.
+
 ### 4.3 Resolution Pipeline
 
 ```
@@ -1148,6 +1150,8 @@ The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifica
 
 ### 12.1 Per-Source Checks
 
+The ids below are the registry `PreflightRule` (`aether-config`): an id is defined once here and there, never reused or renumbered. PF-29..PF-33 were never assigned. A spec that plans new checks takes ids above the highest one in this table.
+
 | ID     | Check                                                                 | Source Type | Severity |
 |--------|-----------------------------------------------------------------------|-------------|----------|
 | PF-01  | Source type valid; `inherit` resolves                                 | All         | Error    |
@@ -1174,7 +1178,15 @@ The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifica
 | PF-22  | SSH sub-tables: `runtime` must be `"container"` (the only runtime launched over SSH — #1090) | SSH | Error |
 | PF-23  | Provider implements ingress management when `allow_ingress` declared  | Cloud       | Error    |
 | PF-24  | Management port not open to `0.0.0.0/0` while the management plane's effective `security_mode` is `"none"` (its own `[management] security_mode`, else inherited from `[app-http]`) ; also refuses a `security_mode` no node can honour (`[management]` `jwt`, or an unrecognised value in either section) | Cloud       | Error    |
+| PF-25  | `[operations.auto_heal] enabled = false` refused: the flag has no runtime effect, so accepting it would silently do nothing (#575/#675) | All | Error |
+| PF-26  | A key the runtime never reads is refused instead of silently ignored: `[operations.auto_heal]` tunables (#675) and `replacement_ceiling` on a non-cloud source (#1049) | All | Error |
 | PF-27  | A host is declared by at most one SSH source (PF-09 is intra-source)   | SSH         | Error    |
+| PF-28  | A cloud source carries every credential key its provider requires (`CloudCredentialSchema`), and its `node_config` `[cloud.credentials]` location (region/zone/location) does not disagree with the source's own (#2059, #2066) | Cloud | Error |
+| PF-34  | A source whose `[app-http] security_mode` is `"jwt"` carries a usable `jwks_url` (#909) | All | Error |
+| PF-35  | The composed node config loads under the node's own loader: no wrong-typed value, invalid enumerated token, boolean, duration or size, or removed key (#1455) | All | Error |
+| PF-36  | The cluster name fits the provider's server-name budget (`<cluster>-<nodeId>`, at most 63 characters on Hetzner) | Cloud | Error |
+| PF-37  | `cost_class = "spot"` only where a `spot` role is allowed: on a cloud source whose provider supports preemptible instances | All | Error |
+| PF-38  | The fleet cap is the cluster-level `[cluster] max_nodes`; `node_config.cluster.max_nodes` on a source is refused | All | Error |
 
 ### 12.2 Cluster-Level Checks
 
@@ -1394,10 +1406,13 @@ databases.default = "${env:HETZNER_DB_URL}"
 [template.aws-base]
 type = "cloud"
 provider = "aws"
-credentials = "${env:AWS_ACCESS_KEY}"
 # EXAMPLE region — the region decides where your data resides; choose it deliberately.
 region = "us-east-1"
 databases.default = "${env:AWS_DB_URL}"
+
+[template.aws-base.node_config.cloud.credentials]
+access_key_id     = "${env:AWS_ACCESS_KEY_ID}"
+secret_access_key = "${env:AWS_SECRET_ACCESS_KEY}"
 
 [source.hetzner-eu-fsn1-dc14]
 inherit = "hetzner-base"
@@ -1548,8 +1563,11 @@ databases.analytics = "postgresql://user@analytics.example.com:5432/analytics"
 [template.aws-base]
 type = "cloud"
 provider = "aws"
-credentials = "${env:AWS_ACCESS_KEY}"
 databases.default = "postgresql://user@us-rds.example.com:5432/app"
+
+[template.aws-base.node_config.cloud.credentials]
+access_key_id     = "${env:AWS_ACCESS_KEY_ID}"
+secret_access_key = "${env:AWS_SECRET_ACCESS_KEY}"
 
 [source.hetzner-eu-fsn1-dc14]
 inherit = "hetzner-base"

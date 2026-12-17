@@ -47,9 +47,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /// #774: a slice whose factory subscribed and then FAILED was never registered, so no unload will ever release
-/// it: the failed `createSliceFromClass` promise is the release seam, at both creation sites (no `[slices]`
-/// dependencies, and with them). Every slice - the one asked for and each dependency - subscribes under its OWN
-/// artifact.
+/// it: the failed factory promise is the release seam, with and without `[slices]` dependencies. The slice
+/// asked for subscribes under its OWN artifact; a `[slices]` dependency is not created on its consumer's node
+/// (#3926), so it never subscribes.
 class DependencyResolverConfigWatchTest {
     private static final String FAILING = "org.example:failing:1.0.0";
     private static final String DEP = "org.example:dep:1.0.0";
@@ -88,7 +88,7 @@ class DependencyResolverConfigWatchTest {
     }
 
     @Test
-    void creationFailure_withSliceDependencies_releasesOnlyTheFailedSlice_notItsRegisteredDependency() throws Exception {
+    void creationFailure_withSliceDependencies_subscribesAndReleasesOnlyTheFailedSlice_neverTheDependency() throws Exception {
         var repository = repository(Map.of(FAILING, jar(FAILING, FAILING_CLASS, "[slices]\n" + DEP + "\n"),
                                            DEP, jar(DEP, DEP_CLASS, "")));
 
@@ -96,9 +96,9 @@ class DependencyResolverConfigWatchTest {
 
         assertThat(result.isFailure()).isTrue();
         await().atMost(Duration.ofSeconds(5)).until(() -> log.contains("release " + FAILING));
-        assertThat(log).as("each slice subscribed under its own artifact; only the failed one was released")
-                       .containsExactly("subscribe " + DEP, "subscribe " + FAILING, "release " + FAILING);
-        assertThat(registry.lookup(artifact(DEP)).isPresent()).as("the dependency is registered and live").isTrue();
+        assertThat(log).as("only the failed slice subscribed, under its own artifact, and it was released; the dependency was never created")
+                       .containsExactly("subscribe " + FAILING, "release " + FAILING);
+        assertThat(registry.lookup(artifact(DEP)).isPresent()).as("the dependency is not registered on the consumer's node (#3926)").isFalse();
         assertThat(registry.lookup(artifact(FAILING)).isPresent()).isFalse();
     }
 
