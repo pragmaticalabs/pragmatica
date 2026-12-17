@@ -469,8 +469,9 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     /// completion of the request's promise (success, failure at any stage, idle expiry) releases them all, once.
     /// Registration after the release (a stage that opened its channel after the request had already completed) closes
     /// the channel at once. Releasing is closing in reverse order of opening; closing a closed channel is a no-op, so the
-    /// handlers' own closes on their paths do not conflict with it.
-    private static final class RequestChannels {
+    /// handlers' own closes on their paths do not conflict with it. Package-private for `NettyHttpOperationsRequestChannelsTest`,
+    /// which reaches the late-registration branch deterministically: a promise completed before a stage opens its channel.
+    static final class RequestChannels {
         private final ConcurrentLinkedDeque<Channel> opened = new ConcurrentLinkedDeque<>();
         private final AtomicBoolean released = new AtomicBoolean();
 
@@ -499,7 +500,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
         }
     }
 
-    private static RequestChannels requestChannels(Promise<?> promise) {
+    static RequestChannels requestChannels(Promise<?> promise) {
         var channels = new RequestChannels();
 
         promise.onResultRun(channels::release);
