@@ -537,11 +537,11 @@ class ResultTest {
 
     @Test
     void failureResultCanBeReplacedWithOrElse2() {
-        Result.success(321)
+        Result.ok(321)
               .orElse(() -> Result.success(123))
               .onFailureRun(Assertions::fail)
               .onSuccess(value -> assertEquals(321, value));
-        Result.<Integer>failure(Causes.cause("Some error"))
+        Result.<Integer>err(Causes.cause("Some error"))
               .orElse(() -> Result.success(123))
               .onFailureRun(Assertions::fail)
               .onSuccess(value -> assertEquals(123, value));
@@ -1375,6 +1375,28 @@ class ResultTest {
     }
 
     // Tests for Result aliases
+
+    @Test
+    void onErrIsAliasForOnFailure() {
+        var flag = new AtomicBoolean(false);
+        Result.failure(Causes.cause("error"))
+              .onErr(cause -> {
+                  assertEquals("error", cause.message());
+                  flag.set(true);
+              });
+        assertTrue(flag.get());
+    }
+
+    @Test
+    void onOkIsAliasForOnSuccess() {
+        var flag = new AtomicBoolean(false);
+        Result.success(123)
+              .onOk(value -> {
+                  assertEquals(123, value);
+                  flag.set(true);
+              });
+        assertTrue(flag.get());
+    }
 
     @Test
     void runIsAliasForApply() {

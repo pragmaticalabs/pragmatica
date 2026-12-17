@@ -134,7 +134,7 @@ public class Example {
     public static Result<Double> safeDivide(double a, double b) {
         return b == 0.0
                ? MathError.divisionByZero().result()
-               : Result.success(a / b);
+               : Result.ok(a / b);
     }
 
     // Chaining operations. JBCT-RET-01 requires business methods to return one of

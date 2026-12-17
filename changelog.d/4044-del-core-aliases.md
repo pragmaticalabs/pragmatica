@@ -1,2 +1,0 @@
-### Removed (2026-12-17 — #4044: pre-GA deletions in core and utility, item alias methods)
-- **Six alias methods are removed from the public core API**, each a one-line forward to an existing method: `Result.onErr(Consumer)` (use `onFailure`), `Result.onOk(Consumer)` (use `onSuccess`), `Result.ok(U)` (use `Result.success`), `Result.err(Cause)` (use `cause.result()`), `Promise.ok(T)` (use `Promise.success`), `Promise.err(Cause)` (use `cause.promise()`). `Result.tryOf` and `Result.run` are unchanged. The `core/README.md` safe-division example now uses `Result.success`.

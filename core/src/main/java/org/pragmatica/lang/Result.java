@@ -481,6 +481,29 @@ public sealed interface Result<T> permits Success, Failure {
         return onResult(_ -> runnable.run());
     }
 
+    //------------------------------------------------------------------------------------------------------------------
+    // Instance method aliases
+    //------------------------------------------------------------------------------------------------------------------
+    /// **[Side Effect]**
+    /// Alias for {@link #onFailure(Consumer)}.
+    ///
+    /// @param consumer Consumer to pass failure cause to
+    ///
+    /// @return current instance for fluent call chaining
+    default Result<T> onErr(Consumer<? super Cause> consumer) {
+        return onFailure(consumer);
+    }
+
+    /// **[Side Effect]**
+    /// Alias for {@link #onSuccess(Consumer)}.
+    ///
+    /// @param consumer Consumer to pass value to
+    ///
+    /// @return current instance for fluent call chaining
+    default Result<T> onOk(Consumer<T> consumer) {
+        return onSuccess(consumer);
+    }
+
     /// **[Side Effect]**
     /// Alias for {@link #apply(Consumer, Consumer)}.
     ///
@@ -1015,6 +1038,16 @@ public sealed interface Result<T> permits Success, Failure {
         return new Success<>(value);
     }
 
+    /// **[Factory]**
+    /// Create an instance of a successful operation result. This is an alias for [#success(Object)].
+    ///
+    /// @param value Operation result value
+    ///
+    /// @return created success instance
+    static <U> Result<U> ok(U value) {
+        return success(value);
+    }
+
     record Success<T>(T value) implements Result<T> {
         @Override
         public <U> U fold(Fn1<? extends U, ? super Cause> failureMapper, Fn1<? extends U, ? super T> successMapper) {
@@ -1039,6 +1072,16 @@ public sealed interface Result<T> permits Success, Failure {
     ///
     /// @return created instance
     static <U> Result<U> failure(Cause value) {
+        return new Failure<>(value);
+    }
+
+    /// **[Factory]**
+    /// Create an instance of a failure result. This is an alias for [#failure(Cause)].
+    ///
+    /// @param value Operation error cause
+    ///
+    /// @return created failure instance
+    static <U> Result<U> err(Cause value) {
         return new Failure<>(value);
     }
 
