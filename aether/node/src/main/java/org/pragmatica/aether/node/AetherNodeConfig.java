@@ -777,7 +777,7 @@ public record AetherNodeConfig(TopologyConfig topology,
         AetherNodeConfig deploymentDefaults(DeploymentDefaults defaults);
 
         default AetherNodeConfig build() {
-            return deploymentDefaults(DeploymentDefaults.DEFAULT).build();
+            return deploymentDefaults(DeploymentDefaults.DEFAULT);
         }
     }
 
