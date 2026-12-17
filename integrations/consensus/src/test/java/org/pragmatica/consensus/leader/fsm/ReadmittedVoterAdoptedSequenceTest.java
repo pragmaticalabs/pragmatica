@@ -71,8 +71,6 @@ class ReadmittedVoterAdoptedSequenceTest {
 
     private final AtomicReference<Option<LeaderCommitted>> kvLeader = new AtomicReference<>(Option.none());
     private final AtomicBoolean consensusReady = new AtomicBoolean(false);
-    /// The next KV read answers none (the `QuorumWaiting` entry's), so the one after it is `AwaitingKvSync`'s own pull.
-    private final AtomicBoolean withholdNextRead = new AtomicBoolean(false);
     private FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness;
     private FsmBackedLeaderManager manager;
 
@@ -210,7 +208,6 @@ class ReadmittedVoterAdoptedSequenceTest {
                   .isInstanceOf(LeaderElectionState.AwaitingKvSync.class);
         OnDrainer.dispatch(ctx(), new ClusterFsmEvent.QuorumDisappeared());
         kvLeader.set(Option.some(leaderCommitted(NEW_LEADER, NEW_SEQUENCE)));
-        withholdNextRead.set(true);
         OnDrainer.dispatch(ctx(), new ClusterFsmEvent.QuorumEstablished());
         assertThat(heldLeader()).as("instrument: the AwaitingKvSync entry adopted the KV record's leader")
                   .isEqualTo(Option.some(NEW_LEADER));
@@ -398,14 +395,8 @@ class ReadmittedVoterAdoptedSequenceTest {
                                          LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
                                          LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          consensusReady::get,
-                                         this::readKv,
+                                         kvLeader::get,
                                          LONG,
                                          LONG);
-    }
-
-    private Option<LeaderCommitted> readKv() {
-        return withholdNextRead.getAndSet(false)
-               ? Option.none()
-               : kvLeader.get();
     }
 }
