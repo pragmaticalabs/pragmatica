@@ -21,6 +21,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.IntSupplier;
 
 import org.pragmatica.lang.Contract;
 import org.pragmatica.messaging.StreamType;
@@ -46,7 +47,10 @@ public final class QuicTransportMetrics {
     private final LongAdder offlineExpired = new LongAdder();
     private final LongAdder backpressureQueued = new LongAdder();
     private final LongAdder backpressureRetries = new LongAdder();
-    private final AtomicInteger backpressureQueueDepth = new AtomicInteger(0);
+    /// Frames held in the peers' offline buffers right now, read from the buffers themselves at every snapshot.
+    /// Not a counter kept beside them: the buffers have three exits (flush on connect, oldest evicted when full,
+    /// clear on peer removal), and a counter would drift with any exit it missed (D-W1C-06).
+    private final IntSupplier backpressureQueueDepth;
     /// Count of lazy lane (re)opens triggered by a write that found a CONNECTED peer with a missing
     /// data lane (the QUIC reconnect stream-zombie). One increment per write that took the lazy-open
     /// PRIMARY heal path, regardless of whether the open later succeeds.
@@ -144,10 +148,18 @@ public final class QuicTransportMetrics {
         }
     }
 
-    private QuicTransportMetrics() {}
+    private QuicTransportMetrics(IntSupplier backpressureQueueDepth) {
+        this.backpressureQueueDepth = backpressureQueueDepth;
+    }
 
+    /// Metrics with no offline buffers behind them: `quic_backpressure_queue_depth` reads zero.
     public static QuicTransportMetrics quicTransportMetrics() {
-        return new QuicTransportMetrics();
+        return new QuicTransportMetrics(() -> 0);
+    }
+
+    /// Metrics whose `quic_backpressure_queue_depth` gauge is `backpressureQueueDepth`, read at every snapshot.
+    public static QuicTransportMetrics quicTransportMetrics(IntSupplier backpressureQueueDepth) {
+        return new QuicTransportMetrics(backpressureQueueDepth);
     }
 
     // --- Recording methods ---
@@ -231,17 +243,6 @@ public final class QuicTransportMetrics {
     @Contract
     public void onBackpressureQueued() {
         backpressureQueued.increment();
-        backpressureQueueDepth.incrementAndGet();
-    }
-
-    @Contract
-    public void onBackpressureDrained() {
-        backpressureQueueDepth.decrementAndGet();
-    }
-
-    @Contract
-    public void onBackpressureQueueCleared(int size) {
-        backpressureQueueDepth.addAndGet(-size);
     }
 
     /// Records that a write found a CONNECTED peer with a missing data lane and took the lazy-open
@@ -385,7 +386,7 @@ public final class QuicTransportMetrics {
         metrics.put("quic_offline_expired_total", offlineExpired.sum());
         metrics.put("quic_backpressure_queued_total", backpressureQueued.sum());
         metrics.put("quic_backpressure_retries_total", backpressureRetries.sum());
-        metrics.put("quic_backpressure_queue_depth", backpressureQueueDepth.get());
+        metrics.put("quic_backpressure_queue_depth", backpressureQueueDepth.getAsInt());
         metrics.put("quic_stream_zombie_lazy_opens_total", streamZombieLazyOpens.sum());
         metrics.put("quic_stream_zombie_evictions_total", streamZombieEvictions.sum());
         // #718: the dedup's yield and its overflow. Coalesced writes would each have been a separate
@@ -462,7 +463,7 @@ public final class QuicTransportMetrics {
     }
 
     public int backpressureQueueDepth() {
-        return backpressureQueueDepth.get();
+        return backpressureQueueDepth.getAsInt();
     }
 
     public long streamZombieLazyOpenCount() {
