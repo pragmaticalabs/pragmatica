@@ -45,6 +45,7 @@ class AetherNodeRuntimeSecretSingletonBootTest {
                                                                          Map.entry("AETHER_API_KEY_FILE", SECRET),
                                                                          Map.entry("AETHER_API_KEYS", SECRET),
                                                                          Map.entry("AETHER_API_KEYS_FILE", SECRET),
+                                                                         Map.entry("AETHER_SECRET_STORAGE_KEY1", SECRET),
                                                                          Map.entry("AETHER_DATABASE_PASSWORD", SECRET));
 
     private static final String NODE_TOML = """
@@ -121,6 +122,7 @@ class AetherNodeRuntimeSecretSingletonBootTest {
                          "api.key.file",
                          "api.keys",
                          "api.keys.file",
+                         "secret.storage.key1",
                          "tls.cluster_secret",
                          "tls.key_path",
                          "app-http.api_keys",

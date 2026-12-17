@@ -115,6 +115,25 @@ class SliceCompositeRuntimeSecretTest {
     }
 
     @Test
+    void secretsBackingStoreKey_environment() {
+        assertEnvironmentKeyHidden("AETHER_SECRET_STORAGE_KEY1", "secret.storage.key1");
+    }
+
+    @Test
+    void secretsBackingStoreKey_systemProperty() {
+        var property = "aether.secret.storage.key1";
+
+        System.setProperty(property, SECRET);
+        try {
+            var provider = ConfigurationProvider.builder().withSystemProperties("aether.").build();
+
+            assertHidden(provider, "secret.storage.key1");
+        } finally {
+            System.clearProperty(property);
+        }
+    }
+
+    @Test
     void tlsClusterSecret_nodeToml() {
         assertNodeTomlKeyHidden("[tls]\ncluster_secret = \"" + SECRET + "\"\n", "tls.cluster_secret");
     }
