@@ -142,7 +142,6 @@ class Fsm2DeployE01Test {
                           SPEC_LEADER_TRANSACTIONS,
                           nodeRounds,
                           SPEC_NODE_ROUNDS);
-        System.out.println("E01 ledger (printed on green too, so a red's rows can be compared)" + ledger.render());
         assertThat(nodeRounds).as("design 7.1: 4 rounds per instance, counted at submission")
                   .isLessThanOrEqualTo(SPEC_NODE_ROUNDS);
         assertThat(sensorViolations()).as("E-01 against fsm2/expected-warns-e01.txt and the O6 metrics (no fault: silent)")
