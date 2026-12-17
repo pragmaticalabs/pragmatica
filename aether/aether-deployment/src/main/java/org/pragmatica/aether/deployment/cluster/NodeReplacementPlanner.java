@@ -365,7 +365,7 @@ public final class NodeReplacementPlanner {
 
         if (replacementLost(o)) {
             return o.oldDrain() == DrainState.NOT_REQUESTED
-                   ? revertOrKeep(r, o, t, "replacement died before the old node was drained")
+                   ? revertOrKeep(r, o, "replacement died before the old node was drained")
                    : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
                                             o.now(),
                                             "replacement died while the old node drains"));
