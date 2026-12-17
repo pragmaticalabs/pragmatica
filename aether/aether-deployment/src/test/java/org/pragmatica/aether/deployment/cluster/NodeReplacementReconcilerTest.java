@@ -401,8 +401,11 @@ class NodeReplacementReconcilerTest {
         assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
     }
 
+    /// Was `canaryWithWrongVersion_revertsTheSwap_thenRollsBack`, ruled out by C-RV-2: the canary runs after the original's
+    /// removal, so the failed canary (the canary deadline passes with the wrong version) is surfaced as FAILED_KEPT_BOTH and
+    /// nothing swaps the removed original back in.
     @Test
-    void canaryWithWrongVersion_revertsTheSwap_thenRollsBack() {
+    void canaryWithWrongVersion_afterTheRemove_isSurfacedKeptBoth_neverReverted() {
         var model = new Model();
 
         model.records.put(OLD,
@@ -418,9 +421,12 @@ class NodeReplacementReconcilerTest {
             model.clock.addAndGet(100);
         }
 
-        assertThat(distinct(model.phases)).containsExactly(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK);
-        assertThat(model.oldVoter).as("the original holds its seat again").isTrue();
-        assertThat(model.effects).contains("TERMINATE_REPLACEMENT");
+        assertThat(model.phases).as("no revert after the remove: %s", model.announcements)
+                                .doesNotContain(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK);
+        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(model.records.get(OLD).reason()).contains("canary deadline");
+        assertThat(model.oldVoter).as("the removed original is never seated again").isFalse();
+        assertThat(model.effects).doesNotContain("TERMINATE_REPLACEMENT");
     }
 
     @Test
@@ -695,10 +701,11 @@ class NodeReplacementReconcilerTest {
         assertThat(Timings.parse("").canaryWaitMs()).as("a canary that passes on its first look certifies a corpse").isGreaterThan(0);
     }
 
-    /// B5: the replacement dies silently right after the swap. The canary holds for its wait, sees the death, and REVERTS: the
-    /// original is never drained or retired.
+    /// B5: the replacement dies silently right after the swap. The canary holds for its wait and sees the death: the original
+    /// is never drained or retired. Was `replacementThatDiesDuringTheCanaryWait_revertsTheSwap_andTheOriginalSurvives`; under
+    /// C-RV-2 the death after the remove is surfaced as FAILED_KEPT_BOTH, never reverted, and the original is not re-added.
     @Test
-    void replacementThatDiesDuringTheCanaryWait_revertsTheSwap_andTheOriginalSurvives() {
+    void replacementThatDiesDuringTheCanaryWait_isSurfacedKeptBoth_andTheOriginalSurvivesUnseated() {
         var model = new Model();
         var timings = new Timings(10_000, 10_000, 10_000, 10_000, 2_000, 10_000, 10_000);
         var driver = NodeReplacementReconciler.nodeReplacementReconciler(model, timings);
@@ -717,14 +724,21 @@ class NodeReplacementReconcilerTest {
             }
         }
 
-        assertThat(distinct(model.phases)).contains(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK)
+        assertThat(distinct(model.phases)).as("no revert after the remove: %s", model.announcements)
+                                          .doesNotContain(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK)
                                           .doesNotContain(NodeReplacementPhase.DRAINING_OLD, NodeReplacementPhase.RETIRING_OLD, NodeReplacementPhase.DONE);
+        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(model.records.get(OLD).reason()).contains("replacement died in canary");
         assertThat(model.effects).doesNotContain("DRAIN_OLD", "RETIRE_OLD");
-        assertThat(model.oldAlive && model.oldVoter).as("the original is alive and holds its seat").isTrue();
+        assertThat(model.oldAlive).as("the original is alive").isTrue();
+        assertThat(model.oldVoter).as("the removed original is never seated again").isFalse();
     }
 
+    /// Was `replacementDyingBeforeTheDrainStarts_reverts_butOnceTheOldNodeDrainsTheyAreBothKept`. The `before` half is
+    /// ruled by C-RV-2: in DRAINING_OLD the original's seat is already removed, so the death is surfaced as FAILED_KEPT_BOTH,
+    /// never reverted, and no drain is requested. The `during` half is unchanged.
     @Test
-    void replacementDyingBeforeTheDrainStarts_reverts_butOnceTheOldNodeDrainsTheyAreBothKept() {
+    void replacementDyingInTheDrainPhase_isKeptBoth_whetherOrNotTheOldNodeDrains() {
         var before = new Model();
 
         before.begin(NodeReplacementPhase.DRAINING_OLD);
@@ -734,7 +748,10 @@ class NodeReplacementReconcilerTest {
         before.oldVoter = false;
         driver(before).reconcile().await();
 
-        assertThat(before.records.get(OLD).phase()).as("drain not requested: swap back").isEqualTo(NodeReplacementPhase.REVERTING);
+        assertThat(before.records.get(OLD).phase()).as("drain not requested, seat already removed: keep both")
+                                                   .isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(before.phases).doesNotContain(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK);
+        assertThat(before.oldVoter).as("the removed original is never seated again").isFalse();
         assertThat(before.effects).doesNotContain("DRAIN_OLD");
 
         var during = new Model();
@@ -1065,5 +1082,31 @@ class NodeReplacementReconcilerTest {
                                 .doesNotContain(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK);
         assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
         assertThat(model.oldVoter).as("the removed original is never seated again").isFalse();
+    }
+
+    /// C-RV-2 keeps the core revert BEFORE the remove: with the original still seated, a REVERTING pairing holds while the
+    /// replacement holds its seat, then rolls back and terminates the replacement once the replacement has left the roster.
+    @Test
+    void coreRevertBeforeTheRemove_withTheOriginalSeated_rollsBack_andTerminatesTheReplacement() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.REVERTING);
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newCaughtUp = true;
+        model.oldVoter = true;
+        model.newVoter = true;
+        driver(model).reconcile().await();
+
+        assertThat(model.records.get(OLD).phase()).as("not refused: the original still holds its seat: %s", model.announcements)
+                                                  .isEqualTo(NodeReplacementPhase.REVERTING);
+        assertThat(model.effects).doesNotContain("TERMINATE_REPLACEMENT");
+
+        model.newVoter = false;
+        driver(model).reconcile().await();
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.ROLLED_BACK);
+        assertThat(model.effects).contains("TERMINATE_REPLACEMENT");
+        assertThat(model.oldVoter).as("the original kept its seat throughout").isTrue();
     }
 }
