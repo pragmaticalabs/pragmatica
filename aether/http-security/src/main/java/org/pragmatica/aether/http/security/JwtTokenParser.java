@@ -84,6 +84,6 @@ final class JwtTokenParser {
     }
 
     private static SecurityError decodeFailed(Throwable t) {
-        return new SecurityError.InvalidCredentials("Base64 decode failed: " + t.getMessage());
+        return new SecurityError.InvalidCredentials("Base64 decode failed: " + t.getMessage(), "Malformed JWT token");
     }
 }

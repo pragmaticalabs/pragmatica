@@ -1410,7 +1410,7 @@ public interface HttpForwarder {
                     log.trace("Completed forward request [{}]", pending.requestId());
                 } catch (Exception e) {
                     log.error("Failed to deserialize forward response [{}]: {}", pending.requestId(), e.getMessage());
-                    pending.promise().fail(Causes.cause("Response deserialization failed: " + e.getMessage()));
+                    pending.promise().fail(Causes.cause("Response deserialization failed"));
                 }
             }
 
