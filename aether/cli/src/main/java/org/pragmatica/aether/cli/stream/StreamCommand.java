@@ -195,8 +195,7 @@ public class StreamCommand implements Runnable {
         }
 
         private int publish(ResourceAddress addr) {
-            var encoded = Base64.getEncoder()
-                                .encodeToString(message.getBytes());
+            var encoded = Base64.getEncoder().encodeToString(message.getBytes());
             var body = partition == null
                        ? "{\"data\":\"" + encoded + "\"}"
                        : "{\"data\":\"" + encoded + "\",\"partition\":" + partition + "}";
@@ -208,8 +207,7 @@ public class StreamCommand implements Runnable {
                                              body);
 
             return OutputFormatter.printAction(response,
-                                               streamParent.parent()
-                                                           .outputOptions(),
+                                               streamParent.parent().outputOptions(),
                                                "Published to stream " + addr.asString());
         }
     }
@@ -246,8 +244,7 @@ public class StreamCommand implements Runnable {
                                               buildReadQuery());
 
             return OutputFormatter.printQuery(response,
-                                              streamParent.parent()
-                                                          .outputOptions());
+                                              streamParent.parent().outputOptions());
         }
 
         private String buildReadQuery() {
@@ -387,8 +384,7 @@ public class StreamCommand implements Runnable {
                            + ":1.0.0', or 'system:" + raw
                            + ":1.0.0' for a "
                            + "system stream. 'aether stream list' shows the catalog address of every "
-                           + "stream.")
-                     .result();
+                           + "stream.").result();
     }
 
     private static int handleAddressError(org.pragmatica.lang.Cause cause) {
