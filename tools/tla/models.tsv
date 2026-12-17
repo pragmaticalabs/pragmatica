@@ -219,7 +219,7 @@ DirectiveReceipt	aether/aether-deployment/src/main/java	e7_composed_core	pass	-	
 # join/departure leader actions, the rest are marked PENDING-CODE / NO-CODE / ENVIRONMENT in its package-info. Every row is a clean pass.
 CommittedMembership	aether/aether-deployment/src/main/java	code_cancel	pass	-	-	queued non-head drain cancellation and CancelActiveHead
 CommittedMembership	aether/aether-deployment/src/main/java	code_crash	pass	-	-	NodeCrash plus PeerDeadNotice (INV-P F2 NeverCommandDeadLife), crashDroppedCopy, at-risk drain report, timeout
-CommittedMembership	aether/aether-deployment/src/main/java	code_drain	pass	-	-	single-ring INV-L1, addressed PushReq, timeout lease fence, NoLastCopyLoss, NoNodeLeaseStop and PromoteNoLeaseWait
+CommittedMembership	aether/aether-deployment/src/main/java	code_drain	pass	-	heavy	single-ring INV-L1, addressed PushReq, timeout lease fence, NoLastCopyLoss, NoNodeLeaseStop and PromoteNoLeaseWait; heavy: measured 1,688 s on cloudbb-tla, over the 1,500 s small job budget
 CommittedMembership	aether/aether-deployment/src/main/java	code_fences	pass	-	-	KV applier NodeLeaseKey (NoLeaseForDepartedNode) and persistent kvOwned (NoEffectOwnedByDeparted) fences
 CommittedMembership	aether/aether-deployment/src/main/java	code_genesis	pass	-	-	message-based genesis majority pruning and durable seed votes, static admit, StaleNodeReady
 CommittedMembership	aether/aether-deployment/src/main/java	code_leader	pass	-	-	3-term leader failover (L1->L2->L1), stagedTx term fence (StaleStagedCommit), INV-P re-projection (StalePinLeaderChange)
