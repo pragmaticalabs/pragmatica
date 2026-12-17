@@ -97,9 +97,7 @@ public interface CoreVoterReconciler {
                                      .collect(Collectors.toUnmodifiableSet());
                 var target = nextVoters(self, current, ready, assumed, down, desired.getAsInt(), voterSwaps.get());
 
-                if (target.isEmpty() || settled.get()
-                                               .filter(current::equals)
-                                               .isEmpty()) {
+                if (target.isEmpty() || settled.get().filter(current::equals).isEmpty()) {
                     return Promise.unitPromise();
                 }
 
@@ -155,7 +153,8 @@ public interface CoreVoterReconciler {
                                                 Map<NodeId, NodeId> swaps) {
         return Option.from(swaps.entrySet()
                                 .stream()
-                                .filter(swap -> current.contains(swap.getKey()) && current.contains(swap.getValue())
+                                .filter(swap -> current.contains(swap.getKey())
+                                                && current.contains(swap.getValue())
                                                 && !down.contains(swap.getValue()))
                                 .map(Map.Entry::getKey)
                                 .min(Comparator.comparing(NodeId::id)));
@@ -165,9 +164,7 @@ public interface CoreVoterReconciler {
                                               List<NodeId> selection,
                                               Comparator<NodeId> ranking,
                                               Map<NodeId, NodeId> swaps) {
-        return Option.from(selection.stream()
-                                    .filter(node -> !current.contains(node))
-                                    .findFirst())
+        return Option.from(selection.stream().filter(node -> !current.contains(node)).findFirst())
                      .map(joiner -> with(current, joiner))
                      .or(() -> removalStep(current, selection, ranking, swaps));
     }
@@ -179,22 +176,17 @@ public interface CoreVoterReconciler {
                                             List<NodeId> selection,
                                             Comparator<NodeId> ranking,
                                             Map<NodeId, NodeId> swaps) {
-        if (selection.isEmpty() || (current.members()
-                                           .size() % 2 == 1 && !swaps.isEmpty())) {
+        if (selection.isEmpty() || (current.members().size() % 2 == 1 && !swaps.isEmpty())) {
             return List.of();
         }
 
-        return Option.from(current.members()
-                                  .stream()
-                                  .filter(node -> !selection.contains(node))
-                                  .max(ranking))
+        return Option.from(current.members().stream().filter(node -> !selection.contains(node)).max(ranking))
                      .map(leaver -> without(current, leaver))
                      .or(List.of());
     }
 
     private static List<NodeId> with(VoterConfiguration current, NodeId joiner) {
-        return Stream.concat(current.members()
-                                    .stream(),
+        return Stream.concat(current.members().stream(),
                              Stream.of(joiner))
                      .toList();
     }
@@ -297,11 +289,13 @@ public interface CoreVoterReconciler {
                      .toList();
     }
 
-    private static Comparator<NodeId> ranking(NodeId self, VoterConfiguration current, Set<NodeId> ready, Set<NodeId> assumed) {
+    private static Comparator<NodeId> ranking(NodeId self,
+                                              VoterConfiguration current,
+                                              Set<NodeId> ready,
+                                              Set<NodeId> assumed) {
         var existing = Set.copyOf(current.members());
 
-        return Comparator.<NodeId> comparingInt(node -> rank(node, self, existing, ready, assumed))
-                         .thenComparing(NodeId::id);
+        return Comparator.<NodeId> comparingInt(node -> rank(node, self, existing, ready, assumed)).thenComparing(NodeId::id);
     }
 
     private static int rank(NodeId node, NodeId self, Set<NodeId> existing, Set<NodeId> ready, Set<NodeId> assumed) {

@@ -334,7 +334,6 @@ public final class NodeReplacementPlanner {
                             r.advanced(NodeReplacementPhase.ROLLED_BACK, o.now(), r.reason()),
                             replacementNotTerminated(r, o));
         }
-
         // C-RV-2: a core revert exists only before the original's removal. Once it holds no seat there is nothing to swap
         // back (a removed VoterId never returns), so the request is refused at once and the pair is kept, not reverted.
         if (!o.oldIsVoter()) {
