@@ -1,7 +1,7 @@
 ### Added (2026-12-17 — #3944: membership Wave 1 node drain gate)
 - **The node's pure drain gate** (`NodeDrainGate`): the node-side drain actions of the model `CommittedMembership`
   (start the push, drop a stale command, SAFE_HALT and AT_RISK reports, drop a stale PushAck, local lease expiry), each
-  carrying its model fragment verbatim. Not wired into the running node yet (lane L5) [design intent — unverified on
+  carrying its model fragment verbatim. Not wired into the running node yet (lane L6b) [design intent — unverified on
   the live path].
 - A node that holds a copy reports SAFE_HALT only after a PushAck addressed to it for its current drain arrived
   (NoLastCopyLoss, node half) [mechanism: the `safeReport` guard; unit-pinned in `NodeDrainGateTest`, mutant-checked].

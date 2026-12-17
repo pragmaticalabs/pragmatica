@@ -91,6 +91,29 @@ class NodeDrainGateTest {
         assertThat(applied.state().pushing()).isTrue();
     }
 
+    /// Failing input of `cmd.drainSeq = procDrainSeq[n]`: a command for a drain other than the node's current one waits
+    /// and never starts (it is neither fenced nor from an older boot, so it is not stale either).
+    @Test
+    void startDrainPush_commandForAnotherDrainSeq_neverStarts() {
+        var command = DrainInput.DrainCommand.drainCommand(N, BOOT, EP, SEQ + 1, RING_EP);
+        var result = NodeDrainGate.step(draining(true), command);
+
+        assertThat(result.effects()).isEmpty();
+        assertThat(result.state().pushing()).isFalse();
+        assertThat(result.state().waiting()).containsExactly(command);
+    }
+
+    /// Failing input of `procPhase[n] = "DRAINING"` alone: every other conjunct holds (current boot, epoch, drain and
+    /// ring view), the node is ACTIVE, so the command waits and never starts.
+    @Test
+    void startDrainPush_nodeNotDraining_neverStarts() {
+        var result = NodeDrainGate.step(notDraining(false), current());
+
+        assertThat(result.effects()).isEmpty();
+        assertThat(result.state().pushing()).isFalse();
+        assertThat(result.state().waiting()).containsExactly(current());
+    }
+
     @Test
     void startDrainPush_commandForAnotherNode_isRefused() {
         var state = draining(true);
@@ -124,6 +147,15 @@ class NodeDrainGateTest {
 
         assertThat(result.effects()).isEmpty();
         assertThat(result.state().waiting()).isEmpty();
+    }
+
+    /// Failing input of the third disjunct's `cmd.ep < procAppliedEp[n]`: a command for the applied epoch of a node that
+    /// is not DRAINING is not stale, it waits.
+    @Test
+    void dropStaleDrainCommand_appliedEpochCommandOfNodeNotDraining_isKept() {
+        var result = NodeDrainGate.step(notDraining(false), current());
+
+        assertThat(result.state().waiting()).containsExactly(current());
     }
 
     // --- NodeSendDrainReportSafe -------------------------------------------------------------------------------------
@@ -162,6 +194,15 @@ class NodeDrainGateTest {
         assertThat(result.state().acks()).isEmpty();
     }
 
+    /// Failing input of `procPhase[n] = "DRAINING"` for the SAFE report: pushing, an addressed current ack arrived, the
+    /// node is no longer DRAINING.
+    @Test
+    void safeReport_pushingNodeNotDraining_isRefused() {
+        var state = notDrainingPushing(true, Set.of(currentAck()));
+
+        assertThat(NodeDrainGate.safeReport(state)).isEqualTo(DrainStep.unchanged(state));
+    }
+
     // --- NodeSendDrainReportAtRisk -----------------------------------------------------------------------------------
     @Test
     void atRiskReport_pushTimeoutWithoutAck_reportsAtRisk() {
@@ -178,6 +219,31 @@ class NodeDrainGateTest {
         var result = NodeDrainGate.step(state, DrainInput.PushTimeout.pushTimeout());
 
         assertThat(result).isEqualTo(DrainStep.unchanged(state));
+    }
+
+    /// Failing input of `procPhase[n] = "DRAINING"` for the AT_RISK report: pushing with a copy and no ack, the node is
+    /// no longer DRAINING.
+    @Test
+    void atRiskReport_pushingNodeNotDraining_isRefused() {
+        var state = notDrainingPushing(true, Set.of());
+
+        assertThat(NodeDrainGate.atRiskReport(state)).isEqualTo(DrainStep.unchanged(state));
+    }
+
+    /// Failing input of `procHasCopy[n]` for the AT_RISK report: nothing at risk when the node holds no copy.
+    @Test
+    void atRiskReport_pushingWithoutCopy_isRefused() {
+        var state = pushing(false);
+
+        assertThat(NodeDrainGate.atRiskReport(state)).isEqualTo(DrainStep.unchanged(state));
+    }
+
+    /// Failing input of `acks = {}` for the AT_RISK report: an addressed current ack arrived, so the push succeeded.
+    @Test
+    void atRiskReport_pushingWithCurrentAck_isRefused() {
+        var state = pushing(true).withAck(currentAck());
+
+        assertThat(NodeDrainGate.atRiskReport(state)).isEqualTo(DrainStep.unchanged(state));
     }
 
     // --- NodeDropStalePushAck ----------------------------------------------------------------------------------------
@@ -232,6 +298,24 @@ class NodeDrainGateTest {
 
     private static DrainState pushing(boolean hasCopy) {
         return DrainState.drainState(N, RING, BOOT, view(RING_EP, hasCopy), true, 0, Set.of(), Set.of());
+    }
+
+    private static DrainState notDraining(boolean hasCopy) {
+        return notDrainingState(hasCopy, false, Set.of());
+    }
+
+    private static DrainState notDrainingPushing(boolean hasCopy, Set<DrainInput.PushAck> acks) {
+        return notDrainingState(hasCopy, true, acks);
+    }
+
+    private static DrainState notDrainingState(boolean hasCopy, boolean pushing, Set<DrainInput.PushAck> acks) {
+        var view = NodeView.nodeView(EP, some(NodePhase.ACTIVE), SEQ, RING_EP, writers(), hasCopy);
+
+        return DrainState.drainState(N, RING, BOOT, view, pushing, 0, Set.of(), acks);
+    }
+
+    private static DrainInput.PushAck currentAck() {
+        return DrainInput.PushAck.pushAck(N, SEQ);
     }
 
     private static DrainInput.DrainCommand command(long boot, long ep, long ringEp) {
