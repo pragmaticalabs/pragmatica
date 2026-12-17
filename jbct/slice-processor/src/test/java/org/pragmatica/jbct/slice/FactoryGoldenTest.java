@@ -206,7 +206,8 @@ class FactoryGoldenTest {
     private static void runTestClasses(GoldenCapture.Session session) {
         var request = LauncherDiscoveryRequestBuilder.request()
                                                      .selectors(selectClass(SliceProcessorTest.class),
-                                                                selectClass(TerraProcessorTest.class))
+                                                                selectClass(TerraProcessorTest.class),
+                                                                selectClass(FactoryInterceptorCorpusTest.class))
                                                      .build();
         // No listener auto-registration: a listener found by ServiceLoader (the plan witness) would see this
         // nested plan as the outer one.
