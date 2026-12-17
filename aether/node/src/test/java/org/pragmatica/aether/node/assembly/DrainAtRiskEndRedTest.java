@@ -147,7 +147,7 @@ class DrainAtRiskEndRedTest {
 
         var infrastructure = DrainAssembly.drainInfrastructure(inputs(holder, rebalancer, exits));
 
-        infrastructure.drainProcedure().initiate(DrainReason.OPERATOR_COMMAND);
+        infrastructure.drainProcedure().initiate(DrainReason.COMMANDED);
         await().atMost(10, TimeUnit.SECONDS).until(() -> holder.current() == NodeReportedState.SETTLED);
 
         return new Settled(infrastructure.drainProcedure().departureOutcome(), holder.current());
