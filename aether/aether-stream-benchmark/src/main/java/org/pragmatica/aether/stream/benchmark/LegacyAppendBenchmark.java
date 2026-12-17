@@ -18,6 +18,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
+import org.pragmatica.lang.Contract;
 
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -61,6 +62,7 @@ public class LegacyAppendBenchmark {
     private volatile Path dir;
 
     @Setup(Level.Iteration)
+    @Contract
     public void openPartitions() {
         dir = BenchDir.create("legacy-append-");
         open = IntStream.range(0, partitions)
@@ -70,6 +72,7 @@ public class LegacyAppendBenchmark {
     }
 
     @TearDown(Level.Iteration)
+    @Contract
     public void closePartitions() {
         Arrays.stream(open).forEach(LegacyPartition::close);
         BenchDir.delete(dir);

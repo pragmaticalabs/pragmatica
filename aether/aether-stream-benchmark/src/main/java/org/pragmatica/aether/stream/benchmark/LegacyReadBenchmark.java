@@ -17,6 +17,7 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.storage.AppendLog;
 
 import java.nio.file.Path;
@@ -56,6 +57,7 @@ public class LegacyReadBenchmark {
     private long[] positions;
 
     @Setup(Level.Trial)
+    @Contract
     public void fill() {
         dir = BenchDir.create("legacy-read-");
         file = dir.resolve("wal.log");
@@ -71,6 +73,7 @@ public class LegacyReadBenchmark {
     }
 
     @TearDown(Level.Trial)
+    @Contract
     public void drop() {
         partition.close();
         BenchDir.delete(dir);

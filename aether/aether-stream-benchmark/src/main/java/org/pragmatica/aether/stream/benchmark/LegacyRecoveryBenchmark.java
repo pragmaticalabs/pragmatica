@@ -17,8 +17,11 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Warmup;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.aether.stream.OffHeapRingBuffer;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.AppendLog.WalRecord;
 
@@ -61,6 +64,7 @@ public class LegacyRecoveryBenchmark {
     private OffHeapRingBuffer ring;
 
     @Setup(Level.Trial)
+    @Contract
     public void buildLog() {
         dir = BenchDir.create("legacy-recovery-");
         file = dir.resolve("wal.log");
@@ -74,11 +78,13 @@ public class LegacyRecoveryBenchmark {
     }
 
     @TearDown(Level.Trial)
+    @Contract
     public void dropLog() {
         BenchDir.delete(dir);
     }
 
     @TearDown(Level.Invocation)
+    @Contract
     public void release() {
         wal.close();
         ring.close();
@@ -92,24 +98,35 @@ public class LegacyRecoveryBenchmark {
         var replayed = new ArrayList<WalRecord>();
 
         wal.replay(-1L, replayed::add).unwrap();
-        placeAll(replayed.stream().sorted(Comparator.comparingLong(WalRecord::offset)).toList());
+        placeAll(replayed.stream().sorted(Comparator.comparingLong(WalRecord::offset)).toList()).unwrap();
 
         return ring.headOffset();
     }
 
-    private void placeAll(List<WalRecord> sorted) {
+    private Result<Unit> placeAll(List<WalRecord> sorted) {
+        var placed = Result.unitResult();
+
         for (var i = 0; i < sorted.size(); i++) {
-            requireOffset(sorted.get(i), i);
-            ring.appendOrdered(sorted.get(i).payload(), sorted.get(i).timestampMillis(), Result::success)
-                .onSuccess(ring::markDurable)
-                .unwrap();
+            var index = i;
+
+            placed = placed.flatMap(_ -> placeOne(sorted.get(index), index));
         }
+
+        return placed;
     }
 
-    private static void requireOffset(WalRecord record, int expected) {
-        if (record.offset() != expected) {
-            throw new IllegalStateException("log is not contiguous: expected offset " + expected + ", found " + record.offset());
-        }
+    private Result<Unit> placeOne(WalRecord record, long expected) {
+        return contiguous(record, expected).flatMap(_ -> ring.appendOrdered(record.payload(),
+                                                                            record.timestampMillis(),
+                                                                            Result::success))
+                                           .onSuccess(ring::markDurable)
+                                           .mapToUnit();
+    }
+
+    private static Result<WalRecord> contiguous(WalRecord record, long expected) {
+        return record.offset() == expected
+               ? Result.success(record)
+               : Causes.cause("log is not contiguous: expected offset " + expected + ", found " + record.offset()).result();
     }
 
     private void writeRecords(byte[] payload) {

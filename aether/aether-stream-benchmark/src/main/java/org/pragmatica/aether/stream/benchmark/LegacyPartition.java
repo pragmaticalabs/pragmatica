@@ -10,6 +10,7 @@ import org.pragmatica.aether.stream.EvictionListener;
 import org.pragmatica.aether.stream.EvictionPolicy;
 import org.pragmatica.aether.stream.OffHeapRingBuffer;
 import org.pragmatica.aether.stream.provenance.ProvenanceEntry;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -114,10 +115,18 @@ final class LegacyPartition implements AutoCloseable {
                                                        ProvenanceEntry.ORDER))
                               .toList();
 
-        return Result.allOf(writes).map(writeSeqs -> new Logged(lastOffset, wal.commit(writeSeqs.getLast())));
+        return Result.allOf(writes).map(writeSeqs -> new Logged(lastOffset, commitLast(writeSeqs)));
+    }
+
+    /// One group commit covering the whole run: its last write covers every earlier one; an empty run waits for nothing.
+    private Promise<Unit> commitLast(List<Long> writeSeqs) {
+        return writeSeqs.isEmpty()
+               ? Promise.unitPromise()
+               : wal.commit(writeSeqs.getLast());
     }
 
     @Override
+    @Contract
     public void close() {
         wal.close();
         ring.close();
