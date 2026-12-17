@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.slice.stream;
+
+import org.pragmatica.serialization.Codec;
+
+import java.time.Clock;
+import java.util.random.RandomGenerator;
+
+
+/// A stream's identity, a 128-bit value ordered as an unsigned number (streams spec 3.1). [#mint] builds a UUIDv7: the
+/// high 48 bits are the clock's epoch milliseconds, then version 7, then random bits, then variant `10`, then random bits,
+/// so uids minted at increasing clock readings order by mint time. Any other 128-bit value is a valid uid (a decoded one
+/// was minted elsewhere), so there is no validation here.
+@Codec
+public record StreamUid(long high, long low) implements Comparable<StreamUid> {
+    private static final long TIME_MASK = 0xFFFF_FFFF_FFFFL;
+    private static final long VERSION_7 = 0x7000L;
+    private static final long RANDOM_A_MASK = 0x0FFFL;
+    private static final long VARIANT_10 = 0x8000_0000_0000_0000L;
+    private static final long RANDOM_B_MASK = 0x3FFF_FFFF_FFFF_FFFFL;
+
+    public static StreamUid streamUid(long high, long low) {
+        return new StreamUid(high, low);
+    }
+
+    /// A time-ordered UUIDv7 from `clock` and `random`; the version nibble is 7 and the variant bits are `10`.
+    public static StreamUid mint(Clock clock, RandomGenerator random) {
+        var millis = clock.millis() & TIME_MASK;
+        var high = (millis << 16) | VERSION_7 | (random.nextLong() & RANDOM_A_MASK);
+        var low = VARIANT_10 | (random.nextLong() & RANDOM_B_MASK);
+
+        return new StreamUid(high, low);
+    }
+
+    @Override
+    public int compareTo(StreamUid other) {
+        var byHigh = Long.compareUnsigned(high, other.high);
+
+        return byHigh != 0
+               ? byHigh
+               : Long.compareUnsigned(low, other.low);
+    }
+}
