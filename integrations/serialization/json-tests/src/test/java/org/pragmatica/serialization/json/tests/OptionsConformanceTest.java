@@ -425,18 +425,32 @@ class OptionsConformanceTest {
             }
         }
 
-        // A skipped string value is not measured; Jackson measures one only when its text buffer grows (at 200
-        // characters, then at each growth), so at the limit plus one both accept, and a long one splits them. This
-        // pins the split: if Jackson starts measuring every skipped string, the generated codecs should follow.
+        // A skipped string value is not measured: since databind 3.2 an unknown member of a final type is skipped
+        // without buffering it, and Jackson 3.1 (which copied it into a token buffer, and so measured it when the text
+        // buffer grew, from 200 characters) no longer refuses a long one. If Jackson starts measuring skipped strings
+        // again, this fails and the generated codecs should follow.
         @Test
-        void skippedStringValue_agreesJustOverTheLimit_andSplitsFarOverIt() {
+        void skippedStringValue_isNotMeasured_atAnyLength() {
             var options = options(NullInclusion.INCLUDE, false, false, 1000, 64, MAX, MAX);
 
-            agree("skipped string value 65", options, item(",\"z\":\"" + "v".repeat(65) + "\""), true, null);
-            var far = item(",\"z\":\"" + "v".repeat(500) + "\"").getBytes(StandardCharsets.UTF_8);
+            for (var length : new int[]{65, 500}) {
+                agree("skipped string value " + length,
+                      options,
+                      item(",\"z\":\"" + "v".repeat(length) + "\""),
+                      true,
+                      null);
+            }
+        }
 
-            assertTrue(OptionsConformanceTest_ItemJson.codec(options).decode(far).isSuccess());
-            assertFalse(jackson(NamingStrategy.AS_DECLARED, options).readBytes(far, Item.class).isSuccess());
+        // Jackson measures a skipped number's text only when its text buffer grows (from 200 characters, more once a
+        // pooled buffer has grown), so the threshold is an artefact of its buffers and is deliberately not asserted
+        // on Jackson's side; the generated codecs never measure it, and only its digits are held to the number limit.
+        @Test
+        void skippedNumberText_farOverTheStringLimit_isNotMeasured_byTheGeneratedCodecs() {
+            var options = options(NullInclusion.INCLUDE, false, false, 1000, 64, MAX, MAX);
+            var json = item(",\"z\":-1." + "1".repeat(500) + "e1").getBytes(StandardCharsets.UTF_8);
+
+            assertTrue(OptionsConformanceTest_ItemJson.codec(options).decode(json).isSuccess());
         }
 
         @Test
@@ -475,10 +489,11 @@ class OptionsConformanceTest {
             }
         }
 
-        // Jackson measures an integer's whole text against the string limit too, and a skipped number's, but not the
-        // text of a floating-point number it reads; so do the generated codecs.
+        // Jackson measures an integer's whole text against the string limit too, but not the text of a floating-point
+        // number it reads, nor (Jackson 3.2+ skips an unknown member without buffering it) of a number it skips; so do
+        // the generated codecs.
         @Test
-        void floatingPointText_atTheStringLimitMinusOne_atIt_andPlusOne() {
+        void numberText_isHeldToTheStringLimit_onlyForAnIntegerThatIsRead() {
             var options = options(NullInclusion.INCLUDE, false, false, 1000, 64, 100, MAX);
 
             for (var length = 63; length <= 65; length++) {
@@ -493,13 +508,13 @@ class OptionsConformanceTest {
                 agree("skipped decimal text " + length,
                       options,
                       item(",\"z\":" + number),
-                      length <= 64,
-                      JsonError.StringTooLong.class);
+                      true,
+                      null);
                 agree("skipped integer text " + length,
                       options,
                       item(",\"z\":-" + "1".repeat(length - 1)),
-                      length <= 64,
-                      JsonError.StringTooLong.class);
+                      true,
+                      null);
                 agree("read integer text " + length,
                       options,
                       "{\"name\":\"n\",\"count\":1,\"price\":-" + "1".repeat(length - 1) + ",\"tags\":{}}",

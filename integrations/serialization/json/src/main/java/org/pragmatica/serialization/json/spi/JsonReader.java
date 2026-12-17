@@ -122,8 +122,8 @@ public final class JsonReader {
     private int maxDepth = MAX_DEPTH;
     private int maxStringLength = Integer.MAX_VALUE;
     private int maxNumberLength = Integer.MAX_VALUE;
-    // min(maxNumberLength, maxStringLength): a number whose text is measured (see fitsNumber) and is no longer than
-    // this passes both of its limits, so only a longer one pays for counting its digits.
+    // min(maxNumberLength, maxStringLength): a read number whose text is measured (an integer, see fitsNumber) and is no
+    // longer than this passes both of its limits, so only a longer one pays for counting its digits.
     private int numberTextLimit = Integer.MAX_VALUE;
     private boolean failOnUnknown;
     private boolean failOnDuplicate;
@@ -1168,9 +1168,10 @@ public final class JsonReader {
     /// members are `"key":value` pairs separated by commas, literals are exactly `true` / `false` / `null`, numbers
     /// follow the number grammar, strings hold valid escapes, no control bytes and well-formed UTF-8. Iterative:
     /// open containers live in a bit stack, never on the call stack, and nesting is bounded by the depth limit together
-    /// with the reader's current depth. Keys and numbers are held to the options' limits, and keys to being unique in
-    /// their object when duplicates are refused, as Jackson holds every token it parses; a skipped string value is not
-    /// measured, as Jackson does not measure one. With [#finish] it validates a whole document.
+    /// with the reader's current depth. Keys and the digits of numbers are held to the options' limits, and keys to being
+    /// unique in their object when duplicates are refused, as Jackson holds every token it parses; the text of a
+    /// skipped string value or number is not measured, as Jackson does not measure it. With [#finish] it validates a
+    /// whole document.
     public void skipValue() {
         skipWhitespace();
         if (pos < end && (buf[pos] == '{' || buf[pos] == '[')) {
@@ -1218,7 +1219,9 @@ public final class JsonReader {
     }
 
     // Number grammar only: nothing is accumulated. A skipped number is held to the number limit, as Jackson holds every
-    // number token it parses, and its whole text to the string limit (see fitsNumber).
+    // number token it parses; its text is not held to the string limit: Jackson 3.2+ skips an unknown member without
+    // buffering it, and measures a number's text then only when its text buffer grows (from 200 characters, an artefact
+    // of the buffer), as it measures no skipped string.
     private void skipNumber() {
         var start = pos;
 
@@ -1270,8 +1273,8 @@ public final class JsonReader {
             digits += pos - expStart;
         }
 
-        if (pos - start > numberTextLimit) {
-            fitsNumber(digits, true, pos - start, start);
+        if (digits > maxNumberLength) {
+            fitsNumber(digits, false, pos - start, start);
         }
     }
 
@@ -2166,9 +2169,10 @@ public final class JsonReader {
 
     // Whether a number starting at `at`, of `digits` digits and `textLength` characters, is within the limits: the
     // digits against the number limit, and, when `textIsString`, the whole text (sign, point and exponent included)
-    // against the string limit. Jackson measures the text of every skipped number and of an integer it reads into a
-    // BigDecimal or a double, but not of a floating-point number it reads; the callers do the same, measuring an int or
-    // long too, which is harmless: its at most 20 characters never reach JsonOptions.MIN_STRING_LENGTH.
+    // against the string limit. Jackson measures the text of an integer it reads into a BigDecimal or a double, but not
+    // of a floating-point number it reads, and not of a number it skips (see skipNumber); the callers do the same,
+    // measuring an int or long too, which is harmless: its at most 20 characters never reach
+    // JsonOptions.MIN_STRING_LENGTH.
     private boolean fitsNumber(int digits, boolean textIsString, int textLength, int at) {
         if (digits > maxNumberLength) {
             if (error == null) {
