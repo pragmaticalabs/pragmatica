@@ -41,7 +41,7 @@ recipe is:
    their selected provider configuration. Provider SSH/firewall resource IDs are source-scoped.
 3. Keep each source's provider-specific `node_config.cloud` configuration attached to that source.
    Multi-field credentials retain the existing provider factory's field names. The source scalar
-   credential follows bootstrap's `api_token`/`access_key`/`credentials_file` mapping; it does not
+   credential follows bootstrap's `api_token` mapping (the `access_key`/`credentials_file` aliases were removed, #2066); it does not
    invent missing AWS/GCP/Azure credential fields.
 4. Verify each source can resolve before relying on automatic replacement. A missing binding is
    operator-visible failure, never permission to reuse another source's credentials.

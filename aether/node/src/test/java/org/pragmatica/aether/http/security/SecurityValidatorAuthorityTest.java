@@ -114,7 +114,7 @@ class SecurityValidatorAuthorityTest {
         var keyValue = ApiKeyValue.apiKeyValue(KV_KEY_ID, KvStoreApiKeyValidator.hashKey(KV_PLAINTEXT), 0L, authorizationRole.name());
 
         return kvValidate(keyValue).onFailure(cause -> Assertions.fail("the stored key must authenticate: " + cause.message()))
-                                   .map(authenticated -> authenticated.grant().isPresent())
+                                   .map(TestAdminGrants::minted)
                                    .or(false);
     }
 

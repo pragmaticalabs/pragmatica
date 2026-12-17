@@ -142,16 +142,18 @@ public interface PaymentService {
             var combined = month + "/" + year;
 
             return Verify.ensure(month,
-                                 m -> m.matches("\\d{2}"),
+                                 Verify.Is::matches,
+                                 "\\d{2}",
                                  _ -> INVALID_EXPIRY.apply(combined))
                          .flatMap(_ -> Verify.ensure(year,
-                                                     y -> y.matches("\\d{2,4}"),
+                                                     Verify.Is::matches,
+                                                     "\\d{2,4}",
                                                      _ -> INVALID_EXPIRY.apply(combined)))
                          .map(_ -> combined);
         }
 
         private static Result<String> validateCvv(String cvv) {
-            return Verify.ensure(cvv, c -> c.matches("\\d{3,4}"), INVALID_CVV);
+            return Verify.ensure(cvv, Verify.Is::matches, "\\d{3,4}", INVALID_CVV);
         }
 
         public String maskedNumber() {

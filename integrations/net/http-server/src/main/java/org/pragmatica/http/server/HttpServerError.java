@@ -97,4 +97,13 @@ public sealed interface HttpServerError extends Cause {
             return "Request target could not be decoded: " + cause.message();
         }
     }
+
+    /// The request target carried more query values than the server reads (#2430); it is refused rather than served
+    /// with the excess dropped.
+    record TooManyQueryValues(int limit) implements HttpServerError {
+        @Override
+        public String message() {
+            return "Request target carries more than " + limit + " query parameters";
+        }
+    }
 }
