@@ -3,15 +3,16 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.stream;
 
+import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
-/// The codec path of the streams identity value types: the generated `@Codec` registry (`StreamCodecsSlice.CODECS`),
-/// the same path the types take on the wire. Test-only helpers shared by the identity tests.
+/// The codec path of the streams identity value types: the generated `@Codec` registry (`StreamCodecsSlice.CODECS`) over
+/// the framework codecs (`Option`, `String`), the same path the types take on the wire. Test-only helpers shared by the identity tests.
 final class StreamIdentityCodecs {
-    static final SliceCodec CODEC = SliceCodec.sliceCodec(StreamCodecsSlice.CODECS);
+    static final SliceCodec CODEC = SliceCodec.sliceCodec(FrameworkCodecs.frameworkCodecs(), StreamCodecsSlice.CODECS);
 
     private StreamIdentityCodecs() {}
 
