@@ -71,3 +71,6 @@
 3120..3123 k3828 2026-11-27 #3828 directive receipt: DirectiveReceiptKey 3120 (lane 1), DirectiveReceiptValue 3121 (lane 2), 3122..3123 spare; 3110..3119 is j3389
 3124..3125 i3885 2026-11-29 #3885 M1c: FencedWrite 3124 (a leader-less all-or-nothing put list under its own id), 3125 spare
 3130..3169 membership-w1 2026-12-16 membership Wave 1: L1 value types 3130..3144 (NodeRecordValue and its parts), L2 keys and later membership types 3145..3169 (3126..3129 unallocated)
+3170..3239 streams-w1 2026-12-17 C-DHT-1 Q10 streams redesign Wave 0/1 types
+3240..3299 dht-w1 2026-12-17 C-DHT-1 Q10 DHT redesign types (integrations/dht-api and later DHT waves)
+3300..3339 rabia-w1 2026-12-17 C-SEAM-1 S13 Rabia redesign wire tags
