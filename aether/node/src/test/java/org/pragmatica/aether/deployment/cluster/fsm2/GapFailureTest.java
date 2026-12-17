@@ -272,7 +272,7 @@ class GapFailureTest {
 
     /// #2220 (C-2220-1): a node whose write chain is exhausted reports FAILED non-fatal (NodeFsmWriteTest NT-68: the typed `WriteExhausted`
     /// is the reason, `fatal` false). Red when: that report leaves the pair stuck at goal UNLOADED, so the slice is not driven again once
-    /// the retry delay (`Failures.transientFailure`, retry timer) has passed, or the retry is not counted in the durable judgment.
+    /// the retry delay (`Failures.transientFailure`, retry timer; 2 s, well before the 30 s tick that would also reconcile) has passed, or the retry is not counted in the durable judgment.
     @Test
     void nonFatalFailed_afterTheRetryDelay_isDrivenToLoadedAgain() {
         var h = LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1);
@@ -285,7 +285,7 @@ class GapFailureTest {
         h.drain();
         node.follows(ORDERS);
         h.drain();
-        h.advance(300_000L);
+        h.advance(2_000L);
         h.drain();
         assertThat(h.model().desired(SlicePair.slicePair(CORE_1, ORDERS)).map(value -> value.goal())).as("re-driven after the retry delay")
                   .isEqualTo(Option.some(SliceGoal.LOADED));
