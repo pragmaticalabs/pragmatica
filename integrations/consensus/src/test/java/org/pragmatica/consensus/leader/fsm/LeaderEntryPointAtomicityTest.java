@@ -15,6 +15,7 @@ import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.quorumSeq
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -39,6 +40,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -220,6 +222,27 @@ class LeaderEntryPointAtomicityTest {
         testCase.fresh()
                 .onPresent(fresh -> assertThat(outcome()).as("%s: the outcome computed from the post-task state", name)
                                                          .anyMatch(fresh));
+    }
+
+    /// The converse of the row above: the act is complete when the entry point's task ends, so a task queued AFTER the
+    /// call already sees its outcome. A check task that queues the act as a second task (the push admission split into
+    /// eligibility in one task and dispatch in another) lets every task queued behind the call run between the two.
+    @Test
+    void pushedCommit_isDispatchedWithinItsOwnTask_beforeATaskQueuedBehindIt() throws InterruptedException {
+        var manager = manager(Fixture.DORMANT);
+        var ctx = contextOf(manager);
+        var seenByLaterTask = new AtomicReference<List<Object>>(List.of());
+
+        observed.clear();
+        var held = holdDrainer(ctx);
+
+        manager.onLeaderCommitted(PEER, 5);
+        inbound(ctx).serially(() -> seenByLaterTask.set(outcome()));
+        held.release();
+        inbound(ctx).serially(LeaderEntryPointAtomicityTest::nothing);
+        assertThat(seenByLaterTask.get()).as("the outcome a task queued behind onLeaderCommitted(sequence) saw: the commit "
+                                             + "was dispatched by a task of its own after that one")
+                                         .anyMatch(LeaderEntryPointAtomicityTest::commitsPeer);
     }
 
     private List<Object> outcome() {
