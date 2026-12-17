@@ -135,35 +135,56 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                            List<SshPublicKey> sshPublicKeys,
                                                            boolean keepOnFailure,
                                                            String rawTomlContent) {
+        return refuseUnresumable(config).flatMap(state -> runResumedPhases(config,
+                                                                           state,
+                                                                           sshPublicKeys,
+                                                                           keepOnFailure,
+                                                                           rawTomlContent,
+                                                                           ClusterBootstrapOrchestrator::runPhaseChain));
+    }
+
+    /// #4074 — every refusal of a resume is PRE-FLIGHT, so it runs OUTSIDE the cleanup fold of [#runResumedPhases]
+    /// (the same arrangement as the existing-cluster guard of [#freshBootstrap]): an unreadable ledger, no stored
+    /// state and a config-hash mismatch each refuse before any ledger write, cloud call or cleanup. The ledger a
+    /// refusal leaves behind records the cluster that is still running, and the cleanup would reap it.
+    private static Result<BootstrapState> refuseUnresumable(ClusterBootstrapConfig config) {
         var clusterName = config.cluster().name();
 
         return BootstrapStatePersistence.read(clusterName)
                                         .flatMap(state -> state.toResult(new BootstrapError.ProvisionFailed(clusterName.value(),
                                                                                                             "No bootstrap state found for resume")))
-                                        .flatMap(state -> validateResumeState(state, config))
-                                        .flatMap(state -> resumeFromState(config, state, sshPublicKeys, rawTomlContent))
-                                        .fold(cause -> Result.<BootstrapResult> failure(decorateAfterCleanup(clusterName,
-                                                                                                             cause,
-                                                                                                             keepOnFailure)),
-                                              Result::success);
+                                        .flatMap(state -> validateResumeState(state, config));
     }
 
+    /// The resumed phases have side effects, so their failure keeps its cleanup of what the ledger records.
+    /// `chain` is the phase runner — production passes [#runPhaseChain]; a test passes a failing one.
+    static Result<BootstrapResult> runResumedPhases(ClusterBootstrapConfig config,
+                                                    BootstrapState state,
+                                                    List<SshPublicKey> sshPublicKeys,
+                                                    boolean keepOnFailure,
+                                                    String rawTomlContent,
+                                                    Function<BootstrapContext, Result<BootstrapResult>> chain) {
+        return resumeFromState(config, state, sshPublicKeys, rawTomlContent, chain).mapError(cause -> decorateAfterCleanup(config.cluster()
+                                                                                                                                 .name(),
+                                                                                                                           cause,
+                                                                                                                           keepOnFailure));
+    }
+
+    /// The refusal keeps the ledger, so a plain fresh bootstrap over it is refused by the existing-cluster guard:
+    /// the way forward is to restore the config, or to destroy the cluster and then bootstrap it.
     private static Result<BootstrapState> validateResumeState(BootstrapState state, ClusterBootstrapConfig config) {
         var currentHash = computeConfigHash(config);
+        var clusterName = state.clusterName().value();
 
         if (!currentHash.equals(state.configHash())) {
-            return new BootstrapError.ProvisionFailed(state.clusterName().value(),
-                                                      "Config has changed since last bootstrap (hash mismatch). Use fresh bootstrap or restore the original config.").result();
+            return new BootstrapError.ProvisionFailed(clusterName,
+                                                      "Config has changed since last bootstrap (hash mismatch); nothing was touched."
+                                                     + " Restore the original config and resume, or destroy the cluster"
+                                                     + " (aether cluster destroy --cluster " + clusterName
+                                                     + ") and then bootstrap it again.").result();
         }
 
         return success(state);
-    }
-
-    private static Result<BootstrapResult> resumeFromState(ClusterBootstrapConfig config,
-                                                           BootstrapState state,
-                                                           List<SshPublicKey> sshPublicKeys,
-                                                           String rawTomlContent) {
-        return resumeFromState(config, state, sshPublicKeys, rawTomlContent, ClusterBootstrapOrchestrator::runPhaseChain);
     }
 
     /// `chain` is the phase runner the resumed context is handed to — production passes [#runPhaseChain];
