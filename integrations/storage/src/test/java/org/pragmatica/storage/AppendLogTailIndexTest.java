@@ -14,6 +14,7 @@ import java.util.zip.CRC32;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.storage.AppendLog.TornTail;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -208,9 +209,9 @@ class AppendLogTailIndexTest {
         assertThat(recovered.lastOffset()).as("open recovered from the hint, so the head is frame 9").isEqualTo(9L);
         assertThat(recovered.torn()).as("nothing was cut").isEmpty();
         assertThat(sizeOf(file())).isEqualTo(size);
-        assertThat(AppendLog.readRange(file(), 0, 100, 0).fold(cause -> cause, page -> null)).isEqualTo(new AppendLog.WalError.LogDamaged(file(),
-                                                                                                                                           positions.get(2),
-                                                                                                                                           size));
+        Cause failure = AppendLog.readRange(file(), 0, 100, 0).fold(cause -> cause, page -> null);
+
+        assertThat(failure).isEqualTo(new AppendLog.WalError.LogDamaged(file(), positions.get(2), size));
 
         var above = AppendLog.readRange(file(), 5, 100, positions.get(5)).unwrap();
 
