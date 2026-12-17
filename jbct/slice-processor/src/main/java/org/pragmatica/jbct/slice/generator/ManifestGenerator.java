@@ -497,10 +497,12 @@ public class ManifestGenerator {
         return type.toString();
     }
 
-    /// A type the runtime provides, so the manifest never declares it: `void`, a primitive, or a class in an
-    /// exported package of a JDK platform module (the closure gate resolves exactly those, see [PlatformTypes]).
+    /// A type the runtime provides, so the manifest never declares it: `void`, a primitive, or a class of the JDK
+    /// platform's exported packages (the closure gate resolves exactly those, see [PlatformTypes]). An array type is
+    /// judged by its element class: the brackets are stripped here, the predicate takes class names only.
     private boolean isStandardType(String typeName) {
-        return typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float") || PlatformTypes.isPlatformClass(typeName);
+        return typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float") || PlatformTypes.isPlatformClass(typeName.replace("[]",
+                                                                                                                                                                                                                                     ""));
     }
 
     /// Collect all distinct stream event types from publishers, subscribers, and access resources.

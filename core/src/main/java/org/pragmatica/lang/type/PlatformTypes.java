@@ -19,59 +19,85 @@ package org.pragmatica.lang.type;
 import java.lang.module.ModuleDescriptor;
 import java.lang.module.ModuleFinder;
 import java.lang.module.ModuleReference;
-import java.util.Set;
+import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import java.net.URI;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+
+import static org.pragmatica.lang.Option.option;
 
 
-/// The one answer to "is this class provided by the JDK platform?": the class lies in a package that a JDK platform
-/// module exports without qualification. Build-time tools that must agree with a slice's runtime loader share it: the
-/// slice processor leaves such a class out of the manifest it writes, and the packaging gate accepts such a class as
-/// resolved, so neither keeps a list of JDK packages.
+/// The one answer to "is this class provided by the JDK platform?": the class is in the JDK image, in a package that
+/// a JDK platform module exports without qualification. Build-time tools that must agree with a slice's runtime
+/// loader share it: the slice processor leaves such a class out of the manifest it writes, and the packaging gate
+/// accepts such a class as resolved, so neither keeps a list of JDK packages.
 ///
 /// The view is the JDK the tool runs on, read from its system module image. Packages a platform module does not export
 /// (`jdk.internal.*`, `sun.*`) and qualified exports are not visible to application code, so they are not platform
-/// classes here. The answer is by package, not by class file: a name in an exported platform package counts, whether or
-/// not that exact class exists.
+/// classes here. The answer is by class file: `javax.xml.bind.JAXBContext` is no platform class on a JDK that no
+/// longer ships it, and neither is `java.util.Nonexistent`.
 ///
 /// The name may be a canonical (`java.util.Map.Entry`), binary (`java.util.Map$Entry`) or internal
-/// (`java/util/Map$Entry`) name, with array brackets (`java.math.BigDecimal[]`); the package is the longest dotted
-/// prefix that is a platform package.
+/// (`java/util/Map$Entry`) name. An array type (`java.time.Instant[]`) is not a class name: the caller strips the
+/// brackets and asks about the element class.
 public sealed interface PlatformTypes {
-    /// The packages of the JDK system image, and those among them exported to everyone.
-    record Image(Set<String> packages, Set<String> exported) {
-        private static final String ARRAY_SUFFIX = "[]";
+    /// The packages the JDK exports without qualification, each with the name of the platform module that holds it.
+    record Image(Map<String, String> exportedPackages) {
+        private static final FileSystem JRT = FileSystems.getFileSystem(URI.create("jrt:/"));
 
         static Image image() {
-            var descriptors = ModuleFinder.ofSystem().findAll().stream().map(ModuleReference::descriptor).toList();
-
-            return new Image(collect(descriptors.stream().flatMap(d -> d.packages()
-                                                                        .stream())),
-                             collect(descriptors.stream().flatMap(Image::unqualifiedExports)));
+            return new Image(ModuleFinder.ofSystem()
+                                         .findAll()
+                                         .stream()
+                                         .map(ModuleReference::descriptor)
+                                         .flatMap(Image::unqualifiedExports)
+                                         .collect(Collectors.toUnmodifiableMap(Export::packageName,
+                                                                               Export::moduleName,
+                                                                               (first, second) -> first)));
         }
 
         boolean provides(String className) {
-            return inExportedPackage(className.replace('/', '.').replace(ARRAY_SUFFIX, ""));
+            var name = className.replace('/', '.');
+
+            return IntStream.range(0,
+                                   name.length())
+                            .filter(index -> name.charAt(index) == '.')
+                            .anyMatch(index -> declares(name.substring(0, index),
+                                                        name.substring(index + 1)));
         }
 
-        private boolean inExportedPackage(String name) {
-            var dot = name.lastIndexOf('.');
-            var prefix = name.substring(0, Math.max(dot, 0));
-
-            return dot > 0 && (packages.contains(prefix)
-                               ? exported.contains(prefix)
-                               : inExportedPackage(prefix));
+        /// Whether the exported package holds the class; the rest of the name is a class, nested ones joined by `$`.
+        private boolean declares(String packageName, String classPath) {
+            return option(exportedPackages.get(packageName)).map(moduleName -> hasClassFile(moduleName,
+                                                                                            classFile(packageName,
+                                                                                                      classPath)))
+                         .or(false);
         }
 
-        private static Stream<String> unqualifiedExports(ModuleDescriptor descriptor) {
+        private static String classFile(String packageName, String classPath) {
+            return packageName.replace('.', '/') + "/" + classPath.replace('.', '$') + ".class";
+        }
+
+        private static boolean hasClassFile(String moduleName, String resource) {
+            return Files.exists(JRT.getPath("/modules", moduleName, resource));
+        }
+
+        private static Stream<Export> unqualifiedExports(ModuleDescriptor descriptor) {
             return descriptor.exports()
                              .stream()
                              .filter(export -> !export.isQualified())
-                             .map(ModuleDescriptor.Exports::source);
+                             .map(export -> Export.export(export.source(),
+                                                          descriptor.name()));
         }
 
-        private static Set<String> collect(Stream<String> names) {
-            return names.collect(Collectors.toUnmodifiableSet());
+        private record Export(String packageName, String moduleName) {
+            static Export export(String packageName, String moduleName) {
+                return new Export(packageName, moduleName);
+            }
         }
     }
 
