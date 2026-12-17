@@ -7,6 +7,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -37,14 +38,19 @@ import static org.pragmatica.lang.Unit.unit;
 /// at `filePos` has decoded with a valid CRC and exactly that `offset`, and otherwise scans the whole file as an index-less open
 /// does ([AppendLog]'s `recoverWith`). A lost, torn, stale or shifted entry therefore costs speed, never a record.
 ///
-/// **Durability:** entries are written, never forced. A lost entry costs only the scan from the entry before it.
+/// **Durability (C-A2-2):** entries are written, never forced, but an entry is written only after the force that covers its
+/// frame. A frame that starts a new 64 KiB span is [#stage]d when it is written and [#publishThrough] writes the staged entries
+/// below the synced position once the WAL's force has returned; an entry for an unforced frame is never in the sidecar, so a
+/// crash that drops an unsynced WAL page cannot leave an entry above the hole. A lost entry costs only the scan from the entry
+/// before it.
 ///
 /// **Failure strategy: FER (degrade forward).** An index that cannot be opened, written, cut or cleared is dropped for the life of
 /// this open (WARN, no further writes) and the log carries on without it. The guarantee that earns: the append, the cut and the
 /// compaction succeed or fail exactly as without an index. The mechanism that makes dropping safe is the validation above: an
 /// entry left behind is checked against the WAL on the next open and ignored if it does not match.
 ///
-/// Not thread-safe on its own: every mutating method runs under the owning log's `writeLock`.
+/// Thread-safe by its own monitor, a leaf lock: [#stage] runs under the owning log's `writeLock`, [#publishThrough] under its
+/// `syncLock`, [#dropFrom] and [#clear] under both, and nothing here calls back into the log.
 final class TailIndex {
     private static final Logger log = LoggerFactory.getLogger(TailIndex.class);
     static final int ENTRY_BYTES = 8 + 8 + 4;
@@ -76,10 +82,11 @@ final class TailIndex {
     }
 
     private final Path path;
-    private Option<FileChannel> channel = Option.none();  // opened by the first entry; guarded by the log's writeLock
-    private long size;  // bytes of whole entries in the file; guarded by the log's writeLock
-    private long indexedSpan;  // the 64 KiB span of the last entry; guarded by the log's writeLock
-    private boolean disabled;  // set once on the first failure; guarded by the log's writeLock
+    private Option<FileChannel> channel = Option.none();  // opened by the first entry; guarded by this
+    private long size;  // bytes of whole entries in the file; guarded by this
+    private long indexedSpan;  // the 64 KiB span of the last entry in the file; guarded by this
+    private boolean disabled;  // set once on the first failure; guarded by this
+    private final ArrayDeque<Entry> staged = new ArrayDeque<>();  // written frames not yet covered by a force, in file order; guarded by this
 
     private TailIndex(Path path, long size, long indexedSpan) {
         this.path = path;
@@ -142,17 +149,30 @@ final class TailIndex {
                : index.rewrite(expected);
     }
 
-    /// Called after the frame at `position` for `offset` was written, under `writeLock`: indexes it when it is the first frame to
-    /// start in a new 64 KiB span.
-    Unit record(long offset, long position) {
-        return ! disabled && spanOf(position) > indexedSpan
-               ? append(offset, position)
+    /// Called after the frame at `position` for `offset` was written, under `writeLock`: stages it when it is the first frame to
+    /// start in a new 64 KiB span. Nothing reaches the sidecar here; [#publishThrough] does that after the covering force.
+    synchronized Unit stage(long offset, long position) {
+        return ! disabled && spanOf(position) > lastSpan()
+               ? stageEntry(Entry.entry(offset, position))
                : unit();
+    }
+
+    /// C-A2-2, under `syncLock` after a successful force that covered the WAL up to `syncedEnd` (the end of the last frame written
+    /// before the force began): writes the staged entries whose frame starts below `syncedEnd`. The one gate between a frame and
+    /// the sidecar: an entry above the synced position stays staged.
+    synchronized Unit publishThrough(long syncedEnd) {
+        while (!disabled && !staged.isEmpty() && staged.peekFirst().filePos() < syncedEnd) {
+            append(staged.pollFirst());
+        }
+
+        return unit();
     }
 
     /// E3, under `writeLock` inside the cut's fencing window: every entry whose `filePos` is at or above the kept end `validEnd`
     /// goes, so no entry points above the new end of the log.
-    Unit dropFrom(long validEnd) {
+    synchronized Unit dropFrom(long validEnd) {
+        staged.removeIf(entry -> entry.filePos() >= validEnd);
+
         return disabled
                ? unit()
                : currentBytes().flatMap(raw -> cutTo(raw,
@@ -164,7 +184,9 @@ final class TailIndex {
     /// Compaction rewrites file positions, so before the rewritten file replaces the log no entry of the old layout may remain
     /// (C-A2-1 enforcer 3; a later change rebuilds the index in the same step). Runs under `writeLock`. A sidecar that cannot be
     /// emptied is dropped from use; what it still holds is rejected at the next open by the exact-offset check of recovery.
-    Unit clear() {
+    synchronized Unit clear() {
+        staged.clear();
+
         return disabled
                ? unit()
                : currentBytes().flatMap(raw -> cutTo(raw, 0))
@@ -173,8 +195,9 @@ final class TailIndex {
     }
 
     /// After this no entry is written; the log's close.
-    Unit close() {
+    synchronized Unit close() {
         disabled = true;
+        staged.clear();
 
         return channel.fold(() -> unit(), this::closeChannel);
     }
@@ -189,11 +212,23 @@ final class TailIndex {
                      .or(unit());
     }
 
-    private Unit append(long offset, long position) {
+    private long lastSpan() {
+        return staged.isEmpty()
+               ? indexedSpan
+               : spanOf(staged.peekLast().filePos());
+    }
+
+    private Unit stageEntry(Entry entry) {
+        staged.addLast(entry);
+
+        return unit();
+    }
+
+    private Unit append(Entry entry) {
         return writableChannel().flatMap(open -> writeFully(open,
-                                                            encode(Entry.entry(offset, position)),
+                                                            encode(entry),
                                                             size))
-                              .onSuccess(_ -> advance(position))
+                              .onSuccess(_ -> advance(entry.filePos()))
                               .onFailure(this::disable)
                               .or(unit());
     }
@@ -207,6 +242,7 @@ final class TailIndex {
 
     private Unit disable(Cause cause) {
         disabled = true;
+        staged.clear();
         log.warn("Tail index {} is dropped for this open (the log is unaffected): {}", path, cause.message());
 
         return unit();

@@ -225,7 +225,8 @@ public final class AppendLog implements AutoCloseable {
     private volatile boolean failStopMarked;  // the mark of an earlier fail-stop was found at open; cleared by the first successful force
     private final EpochHistory epochs;
     private final AckedMarker acked;
-    /// The sparse tail index sidecar (A2, d-05): a hint for the next open. Written under `writeLock`.
+    /// The sparse tail index sidecar (A2, d-05): a hint for the next open. Staged under `writeLock`, published under `syncLock`
+    /// after the force that covers the frame (C-A2-2).
     private final TailIndex tailIndex;
     /// Serialises every marker change; a cut takes it inside `writeLock` and `syncLock` and holds it across the shortening,
     /// so a raise that reads the bound under it never sees the head from before a cut it lost the race to.
@@ -991,6 +992,7 @@ public final class AppendLog implements AutoCloseable {
     private Unit closeTimeSync() {
         var target = writtenSeq;
         var covered = lastOffset;
+        var coveredEnd = writePosition;
         var startedAt = System.nanoTime();
 
         Result.lift(CLOSE_FAILED,
@@ -998,6 +1000,7 @@ public final class AppendLog implements AutoCloseable {
               .onSuccess(_ -> publishSync(target,
                                           covered,
                                           System.nanoTime() - startedAt))
+              .onSuccess(_ -> tailIndex.publishThrough(coveredEnd))
               .onFailure(cause -> log.warn("AppendLog close-time fsync issue for {}: {}",
                                            file,
                                            cause.message()));
@@ -1182,7 +1185,7 @@ public final class AppendLog implements AutoCloseable {
         var frame = ByteBuffer.wrap(frameBytes(offset, payload, timestampMillis));
 
         return writeFrameAt(frame, position).onFailure(this::failStopOnWriteFailure)
-                           .onSuccess(_ -> tailIndex.record(offset, position))
+                           .onSuccess(_ -> tailIndex.stage(offset, position))
                            .map(_ -> publishWrite(seq,
                                                   offset,
                                                   position + frame.capacity()));
@@ -1259,10 +1262,12 @@ public final class AppendLog implements AutoCloseable {
     }
 
     /// `covered` is read before `force`: every record whose write completed before that read is in the
-    /// channel, so the force makes it durable, whatever `writtenSeq` said.
+    /// channel, so the force makes it durable, whatever `writtenSeq` said. `coveredEnd` is read with it for the same reason, and
+    /// is the only position the tail index may publish through (C-A2-2).
     private Result<Unit> forceAndPublish() {
         var target = writtenSeq;
         var covered = lastOffset;
+        var coveredEnd = writePosition;
         var startedAt = System.nanoTime();
 
         return Result.lift(this::appendFailure,
@@ -1270,6 +1275,7 @@ public final class AppendLog implements AutoCloseable {
                      .onSuccess(_ -> publishSync(target,
                                                  covered,
                                                  System.nanoTime() - startedAt))
+                     .onSuccess(_ -> tailIndex.publishThrough(coveredEnd))
                      .onSuccess(_ -> reportRecoveryOnce())
                      .onFailure(this::refuseClosedOrFailStop);
     }
