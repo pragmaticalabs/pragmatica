@@ -27,6 +27,7 @@ import org.pragmatica.jbct.slice.routing.RouteDsl;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.type.PlatformTypes;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -58,13 +59,6 @@ public class ManifestGenerator {
         var artifactId = options.getOrDefault("slice.artifactId", "unknown");
 
         return groupId + ":" + artifactId;
-    }
-
-    private String getSliceArtifact(String sliceName) {
-        var groupId = options.getOrDefault("slice.groupId", "unknown");
-        var artifactId = options.getOrDefault("slice.artifactId", "unknown");
-
-        return groupId + ":" + artifactId + "-" + toKebabCase(sliceName);
     }
 
     /// Generate per-slice manifest with class listings for multi-artifact packaging.
@@ -503,8 +497,10 @@ public class ManifestGenerator {
         return type.toString();
     }
 
+    /// A type the runtime provides, so the manifest never declares it: `void`, a primitive, or a class in an
+    /// exported package of a JDK platform module (the closure gate resolves exactly those, see [PlatformTypes]).
     private boolean isStandardType(String typeName) {
-        return typeName.startsWith("java.lang.") || typeName.startsWith("java.util.") || typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float");
+        return typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float") || PlatformTypes.isPlatformClass(typeName);
     }
 
     /// Collect all distinct stream event types from publishers, subscribers, and access resources.

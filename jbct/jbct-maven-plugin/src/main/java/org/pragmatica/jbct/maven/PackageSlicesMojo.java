@@ -41,6 +41,7 @@ import org.pragmatica.jbct.slice.SliceManifest;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.type.PlatformTypes;
 
 import org.apache.maven.archiver.MavenArchiveConfiguration;
 import org.apache.maven.archiver.MavenArchiver;
@@ -584,8 +585,8 @@ public class PackageSlicesMojo extends AbstractMojo {
     /// - Names outside the project root are not gated: the slice compiled against them, so the classpath
     ///   is complete for them, and the node's framework jars are not visible at build time.
     /// - A name that is a package of the output or of a classpath jar is a string constant, not a class.
-    /// - A class DECLARED in the slice manifest must exist, under that exact name, in the module output or a
-    ///   classpath jar; see [#declaredClassResolves].
+    /// - A class DECLARED in the slice manifest must resolve, under that exact name, in the module output, a
+    ///   classpath jar or an exported package of the JDK platform; see [#declaredClassResolves] and [#resolves].
     /// Limits: a class path assembled at run time is not seen; a project-root string constant that looks
     /// like a class path would be a false positive (none in the 27 bundles measured for #767).
     private void verifyClosure(SliceManifest manifest, Set<String> bundled) throws MojoExecutionException {
@@ -601,7 +602,7 @@ public class PackageSlicesMojo extends AbstractMojo {
         for (var className : manifest.allImplClasses()) {
             if (!declaredClassResolves(className, available, accounted)) {
                 problems.add(className
-                            + " (declared in the slice manifest, in neither the module output nor any classpath jar)");
+                            + " (declared in the slice manifest, in none of the module output, the classpath jars and the JDK platform's exported packages)");
             }
         }
 
@@ -609,7 +610,7 @@ public class PackageSlicesMojo extends AbstractMojo {
 
         for (var bundledClass : bundled.stream().sorted().toList()) {
             for (var reference : scanReferences(classesPath.resolve(bundledClass + CLASS_SUFFIX))) {
-                if (inScope.test(reference) && !bundled.contains(reference) && !accounted.contains(reference) && !knownPackages.contains(reference)) {
+                if (inScope.test(reference) && !resolves(reference, bundled, accounted) && !knownPackages.contains(reference)) {
                     unresolved.putIfAbsent(reference, bundledClass);
                 }
             }
@@ -628,9 +629,10 @@ public class PackageSlicesMojo extends AbstractMojo {
         }
     }
 
-    /// Whether a class named in the slice manifest exists where the build can get it, under EXACTLY that name:
-    /// compiled into the module output (annotation-processor output included, it is compiled there), or in a
-    /// classpath jar (request, response and message types commonly live in a shared module).
+    /// Whether a class named in the slice manifest would resolve in the slice's runtime loader, under EXACTLY that
+    /// name: through [#resolves], with the module output as the own view. The output counts because a request,
+    /// response or message type may be compiled there (annotation-processor output included), and a classpath jar
+    /// because those types commonly live in a shared module.
     ///
     /// An array type (`byte[]`) is a type, not a class: its element type is looked up, and a primitive element
     /// has no file. A method-local class is never matched by a source name: javac numbers it `Outer$<n>name`, the
@@ -639,9 +641,20 @@ public class PackageSlicesMojo extends AbstractMojo {
     /// them and the reference rule gates them.
     private static boolean declaredClassResolves(String declared, Set<String> available, Set<String> accounted) {
         var element = declared.replace("[]", "");
-        var internal = toInternalName(SliceManifest.classToPath(element));
 
-        return PRIMITIVE_TYPES.contains(element) || available.contains(internal) || accounted.contains(internal);
+        return PRIMITIVE_TYPES.contains(element) || resolves(toInternalName(SliceManifest.classToPath(element)),
+                                                             available,
+                                                             accounted);
+    }
+
+    /// THE resolver of the closure gate (#767, C-4029-2): a class is accepted if and only if the slice's runtime
+    /// loader would resolve it, looked up in this order: `own` (what the caller counts as the slice's own classes:
+    /// the module output for a declared class, the bundle for a reference), the classpath jars, and the JDK
+    /// platform's exported packages ([PlatformTypes], the same predicate the processor uses to leave platform
+    /// classes out of the manifest). Never `jdk.internal` or another unexported package. Both closure loops call
+    /// this method; neither keeps a list of its own.
+    private static boolean resolves(String internalName, Set<String> own, Set<String> classpath) {
+        return own.contains(internalName) || classpath.contains(internalName) || PlatformTypes.isPlatformClass(internalName);
     }
 
     /// Which names the gate considers project references; see [#verifyClosure].
