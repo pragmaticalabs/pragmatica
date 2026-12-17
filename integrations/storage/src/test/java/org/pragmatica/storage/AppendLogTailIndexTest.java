@@ -301,6 +301,28 @@ class AppendLogTailIndexTest {
         assertThat(idxOf(file())).doesNotExist();
     }
 
+    /// C-A2-1: a replay never returns success with a prefix shorter than the log. Open from the hint leaves the damage in place
+    /// (the base cuts it, so its replay succeeds with the two records before it); the replay then reaches it and fails.
+    @Test
+    void replay_overDamageBelowTheHint_deliversThePrefixThenFailsLogDamaged() {
+        writeLog(file(), 10, SMALL);
+
+        var positions = framePositions(file());
+        var size = sizeOf(file());
+
+        corruptFrame(file(), positions.get(2));
+        writeIdx(file(), entry(5, positions.get(5)));
+
+        var log = AppendLog.open(file()).unwrap();
+        var delivered = new ArrayList<Long>();
+        Cause failure = log.replay(-1, record -> delivered.add(record.offset())).fold(cause -> cause, unit -> null);
+
+        log.close();
+
+        assertThat(failure).isEqualTo(new AppendLog.WalError.LogDamaged(file(), positions.get(2), size));
+        assertThat(delivered).containsExactly(0L, 1L);
+    }
+
     // === helpers ===
 
     private record Entry(long offset, long filePos) {}
