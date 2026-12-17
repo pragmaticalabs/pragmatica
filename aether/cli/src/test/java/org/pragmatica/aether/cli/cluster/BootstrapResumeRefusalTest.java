@@ -23,8 +23,10 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -40,6 +42,10 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 /// unreadable ledger, a config-hash mismatch) may reach the failure-path cleanup that reaps every resource the
 /// ledger records. One test per refusal site inside `ClusterBootstrapOrchestrator.resumeBootstrap`'s `fold`
 /// (facts-f4059a.md, sites R1-R3), each driven through the real entry point with the cleanup hook observed.
+///
+/// #4074 — the hash-compare refusal is pinned over every shape of a stored hash that differs from the current one
+/// (another value, empty, absent from the ledger, one byte off), and its message names the way forward. The one
+/// non-refusal, a phase failure after side effects begin (R4), keeps its cleanup.
 ///
 /// Like `BootstrapExistingClusterGuardTest`, this runs against the real `~/.aether/clusters/<name>` (`AETHER_DIR`
 /// is fixed at class load) under a per-run random name.
@@ -72,22 +78,67 @@ class BootstrapResumeRefusalTest {
     @Test
     @SuppressWarnings("JBCT-EX-01")
     void bootstrap_resumeWithHashMismatch_refusesWithoutReapingTheLedger() throws IOException {
-        var recorded = BootstrapState.initialState(name, "some-other-config-hash", "2026-10-16T00:00:00Z")
-                                     .withClusterSecret("live-cluster-secret")
-                                     .withResource(CreatedResource.ProvisionedVm.provisionedVm("hetzner", "4242", "src", "core"));
+        assertRefusedWithoutReaping(recordedWithHash("some-other-config-hash"));
+    }
+
+    /// R3, variant (b) — the stored hash is empty.
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithEmptyStoredHash_refusesWithoutReapingTheLedger() throws IOException {
+        assertRefusedWithoutReaping(recordedWithHash(""));
+    }
+
+    /// R3, variant (b) — the ledger carries no `configHash` field at all (it reads back as empty).
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithUntaggedStoredHash_refusesWithoutReapingTheLedger() throws IOException {
+        var recorded = recordedWithHash("to-be-removed");
+        var untagged = recorded.toJson().replaceAll("(?m)^\\s*\"configHash\": \"to-be-removed\",\\R",
+                                                    "");
+
+        assertThat(untagged).doesNotContain("configHash");
+        assertRefusedWithoutReaping(recorded, untagged);
+    }
+
+    /// R3, variant (c) — the stored hash is the current one with a single byte replaced by a space.
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithStoredHashOneByteOff_refusesWithoutReapingTheLedger() throws IOException {
+        var current = ClusterBootstrapOrchestrator.computeConfigHash(forgeConfig(name));
+        var oneByteOff = current.substring(0, current.length() - 1) + " ";
+
+        assertThat(oneByteOff).hasSameSizeAs(current).isNotEqualTo(current);
+        assertRefusedWithoutReaping(recordedWithHash(oneByteOff));
+    }
+
+    /// The hash-mismatch refusal keeps the ledger, so a plain fresh bootstrap would trip the existing-cluster guard:
+    /// the message must send the operator through `aether cluster destroy` first.
+    @Test
+    void bootstrap_resumeWithHashMismatch_tellsTheOperatorToDestroyThenBootstrap() {
+        assertThat(BootstrapStatePersistence.save(recordedWithHash("some-other-config-hash")).isSuccess()).isTrue();
+        assertThat(resumeRefusal().message()).contains("aether cluster destroy --cluster " + name.value())
+                  .contains("and then bootstrap it again");
+    }
+
+    /// R4 — not a refusal: a phase failure after side effects begin still reaps what the ledger records.
+    @Test
+    void runResumedPhases_phaseFailureAfterSideEffects_stillCleansUpTheLedger() {
+        var config = forgeConfig(name);
+        var recorded = recordedWithHash(ClusterBootstrapOrchestrator.computeConfigHash(config));
 
         assertThat(BootstrapStatePersistence.save(recorded).isSuccess()).isTrue();
-        var stateFile = BootstrapStatePersistence.statePath(name);
-        var bytesBefore = Files.readAllBytes(stateFile);
+        var cause = ClusterBootstrapOrchestrator.runResumedPhases(config,
+                                                                  recorded,
+                                                                  List.of(),
+                                                                  false,
+                                                                  "",
+                                                                  _ -> Causes.cause("provision failed after the VM was created").result())
+                                                .fold(c -> c,
+                                                      _ -> Assertions.<Cause> fail("expected the phase failure"));
 
-        var cause = resumeRefusal();
-
-        assertThat(cause.message()).contains("Config has changed");
-        assertThat(reaped).as("a refused resume must not reach the cleanup that reaps the recorded resources").isEmpty();
-        assertThat(Files.readAllBytes(stateFile)).as("the ledger recording the VM is untouched").isEqualTo(bytesBefore);
-        assertThat(BootstrapStatePersistence.read(name).unwrap().map(BootstrapState::createdResources))
-            .as("the recorded resource is still present")
-            .isEqualTo(Option.some(recorded.createdResources()));
+        assertThat(cause.message()).contains("provision failed after the VM was created");
+        assertThat(reaped).as("a failure after side effects reaps what the ledger records")
+                  .containsExactly(name.value());
     }
 
     /// R2 — no stored state for the cluster. Nothing is recorded, so the hook has nothing to be handed.
@@ -114,6 +165,33 @@ class BootstrapResumeRefusalTest {
         assertThat(cause).isNotNull();
         assertThat(reaped).as("a refused resume must not reach the cleanup").isEmpty();
         assertThat(Files.readString(stateFile)).as("the unreadable ledger is not overwritten").isEqualTo("{ torn json");
+    }
+
+    private BootstrapState recordedWithHash(String storedHash) {
+        return BootstrapState.initialState(name, storedHash, "2026-10-16T00:00:00Z")
+                             .withClusterSecret("live-cluster-secret")
+                             .withResource(CreatedResource.ProvisionedVm.provisionedVm("hetzner", "4242", "src", "core"));
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private void assertRefusedWithoutReaping(BootstrapState recorded) throws IOException {
+        assertRefusedWithoutReaping(recorded, recorded.toJson());
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private void assertRefusedWithoutReaping(BootstrapState recorded, String ledgerJson) throws IOException {
+        var stateFile = BootstrapStatePersistence.statePath(name);
+
+        Files.createDirectories(stateFile.getParent());
+        Files.writeString(stateFile, ledgerJson, StandardCharsets.UTF_8);
+        var bytesBefore = Files.readAllBytes(stateFile);
+        var cause = resumeRefusal();
+
+        assertThat(cause.message()).contains("Config has changed");
+        assertThat(reaped).as("a refused resume must not reach the cleanup that reaps the recorded resources").isEmpty();
+        assertThat(Files.readAllBytes(stateFile)).as("the ledger recording the VM is untouched").isEqualTo(bytesBefore);
+        assertThat(BootstrapStatePersistence.read(name).unwrap().map(BootstrapState::createdResources)).as("the recorded resource is still present")
+                  .isEqualTo(Option.some(recorded.createdResources()));
     }
 
     private Cause resumeRefusal() {
