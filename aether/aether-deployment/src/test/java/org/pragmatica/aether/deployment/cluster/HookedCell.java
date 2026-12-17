@@ -37,6 +37,7 @@ final class HookedCell implements ActivationTenure.TenureCell {
     private final AtomicLong value = new AtomicLong();
     private final AtomicReference<Trigger> armed = new AtomicReference<>();
     private final AtomicBoolean fired = new AtomicBoolean();
+    private final AtomicReference<Thread> firedBy = new AtomicReference<>();
 
     static HookedCell hookedCell() {
         return new HookedCell();
@@ -45,11 +46,17 @@ final class HookedCell implements ActivationTenure.TenureCell {
     /// Arms the one-shot hook: it runs on the first read made inside any of `methods`.
     void arm(When when, Runnable hook, String... methods) {
         fired.set(false);
+        firedBy.set(null);
         armed.set(new Trigger(Set.of(methods), when, hook));
     }
 
     boolean fired() {
         return fired.get();
+    }
+
+    /// Whether the hook ran on `thread`: the read it interleaved was made by that thread's own chain.
+    boolean firedOn(Thread thread) {
+        return firedBy.get() == thread;
     }
 
     @Override
@@ -79,6 +86,7 @@ final class HookedCell implements ActivationTenure.TenureCell {
     @Contract
     private void fire(Trigger trigger) {
         if (armed.compareAndSet(trigger, null)) {
+            firedBy.set(Thread.currentThread());
             fired.set(true);
             trigger.hook().run();
         }
