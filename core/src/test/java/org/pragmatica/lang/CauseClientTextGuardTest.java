@@ -30,7 +30,6 @@ class CauseClientTextGuardTest {
     private static final String FROZEN_STREAMS = "FROZEN (#2108 plan): stream engine type; its message()/stored detail embeds a cause, fixed in the stream follow-up";
     private static final String FROZEN_RABIA = "FROZEN (#2108 plan): Rabia persistence type; its message() embeds a cause, fixed in the consensus follow-up";
     private static final String FROZEN_SWIM = "FROZEN (#2108 plan): SWIM membership type; its message() embeds a caught throwable, fixed in the membership follow-up";
-    private static final String PENDING_L79D = "PENDING-L79D: fixed on the aether/jbct/terra branch of #2108 (lane L79D); drop the entry when that branch is merged, the stale-entry test names it";
 
     /// Qualified type name to the reason it may embed a cause's text without a client text of its own.
     private static final Map<String, String> ALLOWED = allowed();
@@ -64,71 +63,6 @@ class CauseClientTextGuardTest {
                 "StorageFactory.StreamDiskTierUnavailable",
                 "StreamError.RepairPreserveFailed",
                 "StreamValidationFailure").forEach(name -> allowed.put(name, FROZEN_STREAMS));
-        List.of("ApplyOrchestrator.ApplyAborted",
-                "BackupPreflight.GitUnavailable",
-                "BuiltinRepository.RepositoryError.NotInStore",
-                "CloudCertificateProviderError.CertificateFetchFailed",
-                "CloudCertificateProviderError.CertificateIssueFailed",
-                "ClusterBootstrapOrchestrator.BootstrapError.BootstrapFailedWithOrphans",
-                "ClusterBootstrapOrchestrator.BootstrapError.DeploymentFailed",
-                "ClusterBootstrapOrchestrator.BootstrapError.ProvisionFailed",
-                "ClusterBootstrapOrchestrator.BootstrapError.VmSurfaceFailure",
-                "ClusterConfigError.ParseFailed",
-                "ClusterConfigError.ValidationFailed",
-                "ClusterIdentity.InvalidName",
-                "ClusterInitError.GeneratedConfigInvalid",
-                "ClusterInitError.IoFailure",
-                "ClusterInitError.MergeError",
-                "ClusterInitError.OutputUnreadable",
-                "ClusterRegistry.RegistryError.ReadError",
-                "ClusterRotateKeyCommand.RotateKeyError.FilePersistFailed",
-                "ClusterRotateKeyCommand.RotateKeyError.KeyListUnreadable",
-                "ClusterTargetMixin.ClusterTargetError.RegistryUnavailable",
-                "ConfigError.LayersInvalid",
-                "ConfigError.ParseFailed",
-                "DeploymentError.ConsensusFailure",
-                "EmberAppNotPackaged",
-                "EntityError.StorageFailed",
-                "EntityError.StorageUnavailable",
-                "EntityError.TimerFireFailed",
-                "HetznerComputeProvider.FirewallLookupFailed",
-                "HttpClientError.DeserializationFailed",
-                "HttpClientError.SerializationFailed",
-                "JsonSettingsError.InvalidOption",
-                "LoadConfigError.ParseFailed",
-                "MigrationError.StepFailed",
-                "OwnRestoreWatchdog.Fence.OwnRestoreUnreadable",
-                "OwnRestoreWatchdog.Fence.StatePersistFailed",
-                "PlaceOrder.OrderError.StockReleaseFailed",
-                "PortError.CleanupFailed",
-                "PortError.StartFailed",
-                "RemoteCommandRunner.RemoteCommandError.CommandException",
-                "ReplacementConfigUnparseable",
-                "ResourceProvisioningError.ConfigLoadFailed",
-                "ResourceProvisioningError.CreationFailed",
-                "RollbackManager.RollbackError.RollbackFailed",
-                "RowDecodeError.RowDecode",
-                "SecurityError.InvalidCredentials",
-                "SheetError.FileReadFailed",
-                "SheetError.Malformed",
-                "SheetError.MalformedRow",
-                "SliceInvokerError.CompletionUnknown",
-                "SliceInvokerError.InvocationError",
-                "SliceInvokerError.NoInstanceAccepted",
-                "SliceLoadingFailure.Fatal.ClassLoadFailed",
-                "SliceLoadingFailure.Fatal.CodecBindFailed",
-                "SliceLoadingFailure.Fatal.ConfigurationFailed",
-                "SliceLoadingFailure.Fatal.ResourceCreationFailed",
-                "SliceLoadingFailure.Fatal.UnexpectedError",
-                "SliceLoadingFailure.Intermittent.NetworkError",
-                "SliceLoadingFailure.Intermittent.ResourceUnavailable",
-                "SliceLoadingFailure.Intermittent.Timeout",
-                "SliceLoadingFailure.Intermittent.UnrecognisedFailure",
-                "StorageFactory.ConfiguredDiskPathUnopenable",
-                "TerraLaunchError",
-                "TestKitError.SchemaApplicationFailed",
-                "WaveNodeProvisioning.JoinInputsUnavailable",
-                "WaveNodeProvisioning.PartiallyProvisioned").forEach(name -> allowed.put(name, PENDING_L79D));
 
         return allowed;
     }
@@ -448,6 +382,6 @@ class CauseClientTextGuardTest {
     void everyAllowlistEntry_statesAReasonFromTheClosedSet() {
         ALLOWED.forEach((name, reason) -> assertThat(reason).as(name)
                                                             .hasSizeGreaterThan(40)
-                                                            .matches("^(FROZEN|NOT_A_CAUSE|PENDING-L79D)\\b.*"));
+                                                            .matches("^(FROZEN|NOT_A_CAUSE)\\b.*"));
     }
 }
