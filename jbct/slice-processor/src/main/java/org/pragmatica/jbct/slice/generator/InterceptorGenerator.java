@@ -138,59 +138,6 @@ final class InterceptorGenerator {
         }
     }
 
-    static void generateNoDepInterceptorBody(SourceWriter writer, SliceModel model, String sliceName) {
-        if (model.factoryReturnKind() != SliceModel.FactoryReturnKind.DIRECT) {
-            generateNonDirectNoDepInterceptorBody(writer, model, sliceName);
-
-            return;
-        }
-
-        var factoryArgs = model.dependencies().stream().map(DependencyModel::parameterName).toList();
-
-        writer.line("var impl = $L.$L($L);", sliceName, model.factoryMethodName(), String.join(", ", factoryArgs));
-        writer.blank();
-        // Generate wrapped functions
-        for (var method : model.methods()) {
-            writer.line(wrappedFunction(method));
-        }
-
-        writer.blank();
-        writeWrapperConstruction(writer, model, sliceName);
-        writer.line("return Promise.success(wrapped);");
-    }
-
-    private static void generateNonDirectNoDepInterceptorBody(SourceWriter writer, SliceModel model, String sliceName) {
-        var factoryArgs = model.dependencies().stream().map(DependencyModel::parameterName).toList();
-        var factoryCall = sliceName + "." + model.factoryMethodName() + "(" + String.join(", ", factoryArgs) + ")";
-        // Open the chain
-        switch (model.factoryReturnKind()) {
-            case OPTION -> writer.line("return $L.toResult().map(impl -> {",
-                                       factoryCall);
-            case RESULT -> writer.line("return $L.map(impl -> {",
-                                       factoryCall);
-            case PROMISE -> writer.line("return $L.map(impl -> {",
-                                        factoryCall);
-            default -> throw new IllegalStateException("DIRECT should not reach here");
-        }
-
-        writer.indent();
-        // Generate wrapped functions (deeper indent)
-        for (var method : model.methods()) {
-            writer.line(wrappedFunction(method));
-        }
-
-        writer.blank();
-        writeWrapperConstruction(writer, model, sliceName);
-        writer.line("return wrapped;");
-        writer.outdent();
-        // Close the chain
-        switch (model.factoryReturnKind()) {
-            case RESULT, OPTION -> writer.line("}).async();");
-            case PROMISE -> writer.line("});");
-            default -> throw new IllegalStateException("DIRECT should not reach here");
-        }
-    }
-
     /// Generate interceptor wrapping for each method, at the writer's current depth.
     /// Interceptors compose inside-out: last annotation = innermost, first = outermost.
     static void generateInterceptorWrapping(SourceWriter writer,

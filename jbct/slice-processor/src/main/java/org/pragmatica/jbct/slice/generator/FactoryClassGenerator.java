@@ -38,7 +38,6 @@ import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.collectUn
 import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.generateNonDirectAsyncFactoryCall;
 import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.generateInterceptorWrapping;
 import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.generateInterceptorProvideCall;
-import static org.pragmatica.jbct.slice.generator.InterceptorGenerator.generateNoDepInterceptorBody;
 
 
 /// Generates factory class for slice instantiation.
@@ -620,11 +619,6 @@ public class FactoryClassGenerator {
                                       String sliceName,
                                       List<DependencyModel> plainDeps,
                                       Map<String, List<PlainInterfaceFactoryParam>> plainInterfaceParams) {
-        if (model.hasMethodInterceptors()) {
-            generateNoDepInterceptorBody(writer, model, sliceName);
-
-            return;
-        }
         // Construct plain interface deps synchronously
         for (var dep : plainDeps) {
             generatePlainDependency(writer, dep, plainInterfaceParams);
