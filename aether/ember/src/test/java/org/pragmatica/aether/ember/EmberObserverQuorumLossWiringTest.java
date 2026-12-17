@@ -105,7 +105,7 @@ class EmberObserverQuorumLossWiringTest {
         var leaderId = cluster.currentLeader().unwrap();
         var killed = voterIds.stream().filter(id -> !id.equals(leaderId)).limit(2).toList();
 
-        killed.forEach(id -> cluster.killNode(id, false).await(STOP_BOUND));
+        killed.forEach(id -> assertThat(cluster.killNode(id, false).await(STOP_BOUND).isSuccess()).as("%s stops", id).isTrue());
         var survivors = List.copyOf(cluster.allNodes());
 
         awaitCondition(() -> "CRITICAL QuorumLost observed by a killed voter " + killed + "; saw " + quorumLossObservers(survivors.getFirst()),
@@ -152,7 +152,7 @@ class EmberObserverQuorumLossWiringTest {
 
         killed.add(leaderId);
         voterIds.stream().filter(id -> !id.equals(leaderId)).limit(2).forEach(killed::add);
-        killed.forEach(id -> cluster.killNode(id, false).await(STOP_BOUND));
+        killed.forEach(id -> assertThat(cluster.killNode(id, false).await(STOP_BOUND).isSuccess()).as("%s stops", id).isTrue());
         var survivors = List.copyOf(cluster.allNodes());
         var survivingVoters = survivors.stream().filter(n -> voterIds.contains(n.self().id())).toList();
 
