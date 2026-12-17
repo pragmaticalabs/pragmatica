@@ -60,6 +60,7 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.net.tcp.QuicSslContextFactory;
+import org.pragmatica.portbind.HeldPort;
 import org.pragmatica.testing.PollUntil;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -115,6 +116,7 @@ class NettyHttpOperationsChannelCloseTest {
     private final MultiThreadIoEventLoopGroup serverGroup = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
     private final List<QuicChannel> serverConnections = new CopyOnWriteArrayList<>();
     private HttpServer http1;
+    private DatagramSocket silentPort;
     private int port;
     private NettyHttpOperations client;
 
@@ -122,6 +124,10 @@ class NettyHttpOperationsChannelCloseTest {
     void stop() {
         if (http1 != null) {
             http1.stop(0);
+        }
+
+        if (silentPort != null) {
+            silentPort.close();
         }
 
         clientGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
@@ -144,11 +150,12 @@ class NettyHttpOperationsChannelCloseTest {
         assertServerConnectionsEnded();
     }
 
-    /// Failure at connect: nothing answers on the target port, the connect fails; the datagram channel bound for it
-    /// is closed all the same.
+    /// Failure at connect: the target port is a UDP socket that never answers (held open by the test), the connect fails
+    /// at the client's 5 s QUIC idle; the datagram channel bound for it is closed all the same.
     @Test
     void http3ConnectFailure_closesTheDatagramChannel() throws Exception {
-        port = unusedUdpPort();
+        silentPort = HeldPort.udp(InetAddress.getLoopbackAddress());
+        port = silentPort.getLocalPort();
         client = http3Client(timeSpan(IDLE_MS).millis());
 
         var results = sendAll(2);
@@ -176,7 +183,7 @@ class NettyHttpOperationsChannelCloseTest {
     /// HTTP/1 control: the connection channel of a finished request is closed.
     @Test
     void http1Success_closesTheConnectionChannel() throws Exception {
-        http1 = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        http1 = HeldPort.httpServer();
         http1.createContext("/", exchange -> {
             var body = "ok".getBytes();
             exchange.sendResponseHeaders(200, body.length);
@@ -237,12 +244,6 @@ class NettyHttpOperationsChannelCloseTest {
 
         assertThat(serverConnections).as("control: the server accepted the connections").isNotEmpty();
         assertThat(report.finalValue()).as("server connections still active: the client never closed its end").isZero();
-    }
-
-    private static int unusedUdpPort() throws Exception {
-        try (var socket = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 
     private void startServer(boolean neverFinish) throws Exception {
