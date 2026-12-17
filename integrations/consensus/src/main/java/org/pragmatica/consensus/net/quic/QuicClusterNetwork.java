@@ -241,7 +241,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// not touch it.
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    private final QuicTransportMetrics quicMetrics = QuicTransportMetrics.quicTransportMetrics(this::offlineBufferedFrames);
+    private final QuicTransportMetrics quicMetrics = QuicTransportMetrics.quicTransportMetrics();
 
     /// Transport-ready callbacks (registered via [#whenReady(Runnable)]) and the latch that
     /// gates them. `transportReady` is distinct from `isRunning`: `isRunning` flips true at the
@@ -686,6 +686,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
         // SWIM-fed authoritative membership (cold-start fallback: configured seeds) until
         // AetherNode upgrades it to the FSM broadcast set. No unfiltered path exists.
         this.broadcastMembership = topologyManager::coreNodes;
+        quicMetrics.bindBackpressureQueueDepth(this::offlineBufferedFrames);
     }
 
     /// Late-bound connectivity reporter. REMOVE view-changes report connectivity observations
