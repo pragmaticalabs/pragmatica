@@ -116,23 +116,24 @@ fi
 
 # ── Criterion 5: SWIM FAULTY Events ─────────────────────────────────────────
 # Query management API for cluster status — check all nodes are ALIVE
-# The /api/nodes/status endpoint returns cluster node states
+# GET /api/v1/cluster/membership lists the members and their state. "FAULTY" is SWIM-internal and not exposed, so
+# every member not in state "Member" (Suspect, Departing, Dead, ...) counts. AETHER_API_KEY is sent as X-API-Key.
 
-faulty_count=$(faulty_node_count)
+non_members=$(non_member_count)
 
 # Also check Prometheus for any target that went down during the recovery hour. Targets must exist at all.
 total_targets=$(prom_query 'count(up{job=~"aether.*"})')
 down_targets=$(prom_query 'count(up{job=~"aether.*"} == 0) or vector(0)')
 
-if all_present "$faulty_count" "$total_targets" "$down_targets" && [ "$(echo "$total_targets > 0" | bc)" = "1" ]; then
-    # Pass: 0 FAULTY nodes currently and all targets up
-    if [ "$faulty_count" = "0" ] && [ "$(echo "$down_targets == 0" | bc)" = "1" ]; then
+if all_present "$non_members" "$total_targets" "$down_targets" && [ "$(echo "$total_targets > 0" | bc)" = "1" ]; then
+    # Pass: every member in state Member currently and all targets up
+    if [ "$non_members" = "0" ] && [ "$(echo "$down_targets == 0" | bc)" = "1" ]; then
         record_result "SWIM FAULTY (0 after warmup)" "PASS" "0 events"
     else
-        record_result "SWIM FAULTY (0 after warmup)" "FAIL" "FAULTY: ${faulty_count}, targets down: ${down_targets}"
+        record_result "SWIM FAULTY (0 after warmup)" "FAIL" "non-Member nodes: ${non_members}, targets down: ${down_targets}"
     fi
 else
-    record_unknown "SWIM FAULTY (0 after warmup)" "management API /api/nodes/status or up{} (FAULTY: ${faulty_count}, targets: ${total_targets})"
+    record_unknown "SWIM FAULTY (0 after warmup)" "management API /api/v1/cluster/membership or up{} (non-Member nodes: ${non_members}, targets: ${total_targets})"
 fi
 
 # ── Criterion 6: Node Count Stability ────────────────────────────────────────

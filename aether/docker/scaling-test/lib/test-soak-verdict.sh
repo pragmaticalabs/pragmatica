@@ -25,17 +25,23 @@ cat > "$WORK/bin/curl" <<'STUB'
 [ -n "${STUB_DOWN:-}" ] && exit 7
 query=""
 url=""
+key=""
+prev=""
 for arg in "$@"; do
     case "$arg" in
         query=*) query="${arg#query=}" ;;
         http*) url="$arg" ;;
     esac
+    [ "$prev" = "-H" ] && key="${arg#X-API-Key: }"
+    prev="$arg"
 done
 reply() { # reply <file-key>: the canned JSON, or an empty vector when the scenario has no such file
     if [ -f "$STUB_DIR/$1" ]; then cat "$STUB_DIR/$1"; else echo '{"status":"success","data":{"resultType":"vector","result":[]}}'; fi
 }
 case "$url" in
-    */api/nodes/status)
+    */api/v1/cluster/membership)
+        # a node enforcing a key refuses a request without it (curl -f -> exit 22), as the real fail-closed node does
+        [ -n "${STUB_KEY:-}" ] && [ "$key" != "$STUB_KEY" ] && exit 22
         [ -f "$STUB_DIR/status" ] && { cat "$STUB_DIR/status"; exit 0; }
         exit 22 ;;
 esac
@@ -73,7 +79,7 @@ make_healthy() {
     vec 12 > "$d/up1"
     vec 12 > "$d/nodes"
     vec 5 > "$d/minnodes"
-    echo '{"cluster":{"nodes":[{"state":"ALIVE"},{"state":"ALIVE"}]}}' > "$d/status"
+    echo '{"nodeId":"node-1","members":[{"nodeId":"node-1","state":"Member"},{"nodeId":"node-2","state":"Member"}]}' > "$d/status"
 }
 
 # k6 CSV: one http_req_duration sample per minute for 4 hours, <hour4 base> ms in hour 4, 100 ms otherwise.
@@ -176,6 +182,19 @@ cp -R "$WORK/healthy" "$d"
 vec 0 > "$d/req"
 run_verdict "$d" "$WORK/flat.csv"
 check "zero requests: Error rate UNKNOWN" "^Error rate.*\| UNKNOWN"
+
+# a member that is not in state Member fails the SWIM criterion
+d="$WORK/dead-member"
+cp -R "$WORK/healthy" "$d"
+echo '{"members":[{"nodeId":"node-1","state":"Member"},{"nodeId":"node-2","state":"Dead"}]}' > "$d/status"
+run_verdict "$d" "$WORK/flat.csv"
+check "dead member: SWIM FAIL" "^SWIM FAULTY.*\| FAIL"
+
+# a node that enforces an API key: without AETHER_API_KEY the criterion is UNKNOWN, with it PASS
+STUB_KEY=k1 run_verdict "$WORK/healthy" "$WORK/flat.csv"
+check "keyed node, no key: SWIM UNKNOWN" "^SWIM FAULTY.*\| UNKNOWN"
+STUB_KEY=k1 AETHER_API_KEY=k1 run_verdict "$WORK/healthy" "$WORK/flat.csv"
+check "keyed node, key sent: SWIM PASS" "^SWIM FAULTY.*\| PASS"
 
 # ── verdict: all data empty -> all six UNKNOWN; Prometheus and mgmt API unreachable -> the five that read them ─────────
 mkdir -p "$WORK/empty"

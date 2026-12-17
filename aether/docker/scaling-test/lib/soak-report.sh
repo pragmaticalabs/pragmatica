@@ -117,8 +117,8 @@ targets_up=$(prom_query 'count(up{job=~"aether.*"} == 1)')
 total_targets=$(prom_query 'count(up{job=~"aether.*"})')
 down_targets=$(prom_query 'count(up{job=~"aether.*"} == 0) or vector(0)')
 
-# FAULTY check via management API
-faulty_count=$(faulty_node_count)
+# Membership check via management API
+non_members=$(non_member_count)
 
 # Trends
 heap_trend=$(trend_label "$heap_change")
@@ -135,9 +135,9 @@ overall_err=$(compute_error_pct "$(prom_query 'sum(rate(aether_http_requests_tot
 err_verdict=$(verdict_of "$overall_err >= 1" "$overall_err")
 
 swim_verdict="UNKNOWN"
-if all_present "$faulty_count" "$total_targets" "$down_targets" && [ "$(echo "$total_targets > 0" | bc)" = "1" ]; then
+if all_present "$non_members" "$total_targets" "$down_targets" && [ "$(echo "$total_targets > 0" | bc)" = "1" ]; then
     swim_verdict="PASS"
-    { [ "$faulty_count" != "0" ] || [ "$(echo "$down_targets > 0" | bc)" = "1" ]; } && swim_verdict="FAIL"
+    { [ "$non_members" != "0" ] || [ "$(echo "$down_targets > 0" | bc)" = "1" ]; } && swim_verdict="FAIL"
 fi
 
 node_verdict=$(verdict_of "$node_count < 12" "$node_count")
@@ -168,7 +168,7 @@ fi
 
 # n/a for display
 overall_err_text=$(fmt_ms "$overall_err")
-faulty_text=$(fmt_ms "$faulty_count")
+non_members_text=$(fmt_ms "$non_members")
 node_text=$(fmt_ms "$node_count")
 targets_up_text=$(fmt_ms "$targets_up")
 
@@ -190,7 +190,7 @@ cat > "$OUTPUT" <<REPORT
 | GC max pause (< 500ms)       | ${gc_verdict}   | Max: ${gc_max_ms}ms |
 | P99 latency drift (< 10%)    | ${p99_verdict}   | Hour 1: ${p99_h1_ms}ms, Hour 4: ${p99_h4_ms}ms (${p99_change}%) |
 | Error rate (< 1%)            | ${err_verdict}   | ${overall_err_text}% |
-| SWIM FAULTY (0 after warmup) | ${swim_verdict}   | ${faulty_text} events |
+| SWIM FAULTY (0 after warmup) | ${swim_verdict}   | ${non_members_text} non-Member nodes |
 | Node count (12 in hour 4)    | ${node_verdict}   | ${node_text}/12 |
 
 **Overall: ${overall}**
