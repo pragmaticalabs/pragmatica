@@ -5,16 +5,26 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
 import org.pragmatica.aether.deployment.membership.committed.DrainOutcome;
+import org.pragmatica.aether.deployment.membership.committed.Effect;
+import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.MembershipState;
+import org.pragmatica.aether.deployment.membership.committed.NodeLifecycle;
 import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
 import org.pragmatica.aether.deployment.membership.committed.RingId;
+import org.pragmatica.aether.deployment.membership.committed.Transition;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.CommunityId;
@@ -24,6 +34,8 @@ import org.pragmatica.aether.slice.kvstore.DrainOutcome.NoneUnplannedFailure;
 import org.pragmatica.aether.slice.kvstore.DrainOutcome.SafeHalt;
 import org.pragmatica.aether.slice.kvstore.DrainSpec;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -93,6 +105,120 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
         return Option.option(committed.get(node));
     }
 
+    /// The slice after the committed leader became `leader`: the step's `leader` and `leaderTerm` (the view sequence; the
+    /// term has no reader in the step beyond `LeaderFailover`'s increment).
+    MembershipSlice withLeader(Option<LeaderValue> leader) {
+        return leader.map(value -> membershipSlice(state.withLeader(value.leader(),
+                                                                    value.viewSequence()),
+                                                   committed))
+                     .or(this);
+    }
+
+    // -- the step --------------------------------------------------------------------------------------------------
+    /// The outcome of one membership step: the slice after it and the transactions that commit its effects. A step
+    /// commits all its effects in ONE transaction, so `drafts` holds at most one entry; it is empty when the step wrote
+    /// nothing.
+    public record Stepped(MembershipSlice slice, List<TxDraft> drafts) {
+        public Stepped {
+            drafts = List.copyOf(drafts);
+        }
+
+        public static Stepped stepped(MembershipSlice slice, List<TxDraft> drafts) {
+            return new Stepped(slice, drafts);
+        }
+    }
+
+    /// Runs one membership input through the step and queues the step's transaction. Not armed in production until lane
+    /// L7 wires the node sender (ruling C-L5A-1): nothing calls it from a handler yet.
+    static ClusterModel onInput(ClusterModel m, Ctx ctx, Input input) {
+        var stepped = m.membership.step(input, ctx.nowMs());
+
+        m.membership = stepped.slice();
+        stepped.drafts()
+               .forEach(draft -> Outbox.direct(m, draft));
+
+        return m;
+    }
+
+    /// One step of [NodeLifecycle] over `state`. An input naming an unprojectable node changes nothing. The next slice
+    /// keeps `state.records` the projection of `committed`: a record the step wrote is in the slice only once it commits
+    /// and its put comes back, so the next CAS expects what the KV holds.
+    Stepped step(Input input, long nowMs) {
+        return subjectOf(input).filter(this::isUnprojectable)
+                               .map(_ -> Stepped.stepped(this, List.of()))
+                               .or(() -> stepped(NodeLifecycle.step(state, input), nowMs));
+    }
+
+    private Stepped stepped(Transition transition, long nowMs) {
+        return Stepped.stepped(projectedFrom(transition.state(), committed), drafts(transition.effects(), nowMs));
+    }
+
+    /// The ONE transaction of a step's effects (none when no effect writes): the step is the unit, never the effect.
+    List<TxDraft> drafts(List<Effect> effects, long nowMs) {
+        return Stream.of(effects)
+                     .map(step -> mutationsOf(step, nowMs))
+                     .filter(mutations -> !mutations.isEmpty())
+                     .map(MembershipSlice::draftOver)
+                     .toList();
+    }
+
+    private static TxDraft draftOver(List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
+        return TxDraft.draft(SubmitKind.MEMBERSHIP,
+                             mutations.getFirst()
+                                      .key(),
+                             mutations);
+    }
+
+    private List<KVCommand.Mutation<AetherKey, AetherValue>> mutationsOf(List<Effect> effects, long nowMs) {
+        return effects.stream()
+                      .flatMap(effect -> mutationsOf(effect, nowMs))
+                      .toList();
+    }
+
+    private Stream<KVCommand.Mutation<AetherKey, AetherValue>> mutationsOf(Effect effect, long nowMs) {
+        return switch (effect) {
+            case Effect.RecordUpdate update -> Stream.of(recordMutation(update, nowMs));
+            // Lane L5b: the ring view commit.
+            case Effect.RingViewUpdate _ -> Stream.empty();
+            // Lane L9: the QuorumHeartbeatKey commit.
+            case Effect.Heartbeat _ -> Stream.empty();
+            // Lane L10: the lease removal, atomic with the record.
+            case Effect.RemoveNodeLease _ -> Stream.empty();
+            // Lane L10: the owned-effect clear, atomic with the record.
+            case Effect.ClearOwnedEffects _ -> Stream.empty();
+        };
+    }
+
+    /// `node`'s record CAS: `expected` is the committed value verbatim (none when the node has no record), `replacement`
+    /// the step's record written over it.
+    private KVCommand.Mutation<AetherKey, AetherValue> recordMutation(Effect.RecordUpdate update, long nowMs) {
+        var prior = committed(update.node());
+
+        return new KVCommand.Mutation<>(NodeRecordKey.nodeRecordKey(update.node()),
+                                        prior.map(AetherValue.class::cast),
+                                        some(toValue(update.record(), prior, nowMs)));
+    }
+
+    private boolean isUnprojectable(NodeId node) {
+        return committed.containsKey(node) && !state.records()
+                                                    .containsKey(node);
+    }
+
+    /// The node an input names; `Failover` and `HeartbeatTick` name none (a failover to an unprojectable node is refused
+    /// by the step itself: it is not a committed voter).
+    private static Option<NodeId> subjectOf(Input input) {
+        return switch (input) {
+            case Input.AdmitStatic admit -> some(admit.node());
+            case Input.NodeReady ready -> some(ready.from());
+            case Input.JoinTimeout timeout -> some(timeout.node());
+            case Input.UnplannedDepart depart -> some(depart.node());
+            case Input.PeerDead dead -> some(dead.node());
+            case Input.Failover _ -> none();
+            case Input.HeartbeatTick _ -> none();
+        };
+    }
+
+    // -- committed records -----------------------------------------------------------------------------------------
     /// The slice after `node`'s record committed as `value`: the value is kept verbatim and `state.records` is projected
     /// again.
     MembershipSlice withCommitted(NodeId node, NodeRecordValue value) {

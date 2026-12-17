@@ -617,7 +617,9 @@ public final class ClusterModel {
         STALE_MARK,
         STALE_TOPIC_ROW,
         DIVERGENCE,
-        WARNINGS
+        WARNINGS,
+        /// Lane L5a: the one transaction of a membership step (see [MembershipSlice]).
+        MEMBERSHIP
     }
 
     /// One transaction the handlers intend to submit at the end of the drain (R-5.7.4): its kind, its primary key,
