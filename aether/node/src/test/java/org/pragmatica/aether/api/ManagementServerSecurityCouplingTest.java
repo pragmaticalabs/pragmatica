@@ -48,6 +48,7 @@ import org.pragmatica.aether.http.handler.security.SecurityContext;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.http.handler.security.SecurityContextHolder;
 import org.pragmatica.aether.http.security.AdminGrant;
+import org.pragmatica.aether.http.security.TestAdminGrants;
 import org.pragmatica.aether.http.security.Authenticated;
 import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.http.security.SecurityValidator;
@@ -358,7 +359,7 @@ class ManagementServerSecurityCouplingTest {
         server(validator, true, probe).handleRequest(GrantRequest.adminGet(GrantedRouteProbe.PATH), writer);
 
         assertThat(writer.status()).isEqualTo(200);
-        assertThat(validator.returned().flatMap(Authenticated::grant).toOptional()).as("the ADMIN key minted a grant").isPresent();
+        assertThat(validator.returned().map(TestAdminGrants::minted).or(false)).as("the ADMIN key minted a grant").isTrue();
         assertThat(probe.received().toOptional()).as("the route received the Authenticated the server validated")
                                     .containsSame(validator.returned().unwrap());
         assertThat(probe.liveAtCall()).as("the grant was live while the route ran").isTrue();
@@ -381,7 +382,7 @@ class ManagementServerSecurityCouplingTest {
         server(validator, true, forwarded, probe::routerWith).onHttpForwardRequest(forwardRequest());
 
         assertThat(serializer.status()).isEqualTo(200);
-        assertThat(validator.returned().flatMap(Authenticated::grant).toOptional()).as("the ADMIN key minted a grant").isPresent();
+        assertThat(validator.returned().map(TestAdminGrants::minted).or(false)).as("the ADMIN key minted a grant").isTrue();
         assertThat(probe.received().toOptional()).as("the route received the Authenticated the owner validated")
                                     .containsSame(validator.returned().unwrap());
         assertThat(probe.liveAtCall()).as("the grant was live while the route ran").isTrue();
@@ -403,7 +404,7 @@ class ManagementServerSecurityCouplingTest {
                                                  .containsSame(validator.returned().unwrap());
         assertThat(probe.liveAtCall()).as("the grant was live while the route ran").isTrue();
         assertThat(validator.liveAtValidation()).as("the scope was open at the validation").isTrue();
-        assertThat(grantedBy(probe.received().unwrap())).isEqualTo("service:security-off");
+        assertThat(probe.grantedByAtCall()).isEqualTo("service:security-off");
     }
 
     /// OFF, forwarded: the same, on the receiving node's own scope.
@@ -424,7 +425,7 @@ class ManagementServerSecurityCouplingTest {
         assertThat(probe.received().toOptional()).as("the route received the Authenticated the owner validated")
                                                  .containsSame(validator.returned().unwrap());
         assertThat(probe.liveAtCall()).as("the grant was live while the route ran").isTrue();
-        assertThat(grantedBy(probe.received().unwrap())).isEqualTo("service:security-off");
+        assertThat(probe.grantedByAtCall()).isEqualTo("service:security-off");
     }
 
     /// OFF, two sequential requests: each route runs under its own grant. The second grant is live in its route and is not
@@ -434,7 +435,7 @@ class ManagementServerSecurityCouplingTest {
         var grants = new ArrayList<AdminGrant>();
         var liveInRoute = new ArrayList<Boolean>();
         var route = GrantedBodyRoute.grantedBodyRoute(PATH_A, (_, auth) -> {
-            grants.add(auth.grant().unwrap());
+            grants.add(auth.liveGrant().unwrap().unwrap());
             liveInRoute.add(liveGrant(auth));
             return Promise.success("\"x\"");
         });
@@ -478,8 +479,8 @@ class ManagementServerSecurityCouplingTest {
                                                                                          writer);
 
         assertThat(probe.liveAtCall()).as("control: live inside the route").isTrue();
-        assertThat(probe.received().flatMap(Authenticated::grant).map(AdminGrant::live).toOptional()).as("dead after the return")
-                                                                                         .contains(false);
+        assertThat(probe.received().map(TestAdminGrants::refusedAsDead).toOptional()).as("dead after the return")
+                                                                                         .contains(true);
     }
 
     /// The enforce-failure path: the validator mints an ADMIN grant, enforcement then refuses (the context it returns
@@ -494,8 +495,8 @@ class ManagementServerSecurityCouplingTest {
 
         assertThat(writer.status()).as("enforcement refused").isEqualTo(403);
         assertThat(validator.liveAtValidation()).as("control: live at the credential match").isTrue();
-        assertThat(validator.returned().flatMap(Authenticated::grant).map(AdminGrant::live).toOptional()).as("dead after the refusal")
-                                                                                            .contains(false);
+        assertThat(validator.returned().map(TestAdminGrants::refusedAsDead).toOptional()).as("dead after the refusal")
+                                                                                            .contains(true);
     }
 
     /// The throwing-handler path: the route throws out of `handleRequest`, and the grant is dead after the throw.
@@ -508,8 +509,8 @@ class ManagementServerSecurityCouplingTest {
                                                       new RecordingResponseWriter())).isInstanceOf(IllegalStateException.class);
 
         assertThat(probe.liveAtCall()).as("control: live inside the route").isTrue();
-        assertThat(probe.received().flatMap(Authenticated::grant).map(AdminGrant::live).toOptional()).as("dead after the throw")
-                                                                                         .contains(false);
+        assertThat(probe.received().map(TestAdminGrants::refusedAsDead).toOptional()).as("dead after the throw")
+                                                                                         .contains(true);
     }
 
     private static final String KEY_A = "grant-admin-a";
@@ -632,7 +633,7 @@ class ManagementServerSecurityCouplingTest {
         server.handleRequest(new KeyedRequest(PATH_A, Option.some(KEY_VIEWER)), viewer);
 
         assertThat(viewer.status()).isEqualTo(200);
-        assertThat(received.get().grant().isEmpty()).as("a VIEWER mints no grant").isTrue();
+        assertThat(TestAdminGrants.minted(received.get())).as("a VIEWER mints no grant").isFalse();
     }
 
     /// The forwarded path hands the route the forwarded request's own credential, validated again on this node: a VIEWER key
@@ -650,7 +651,7 @@ class ManagementServerSecurityCouplingTest {
         forwardingServer(forwarded, route).onHttpForwardRequest(forwardRequest());
 
         assertThat(serializer.status()).isEqualTo(200);
-        assertThat(received.get().grant().isEmpty()).as("a forwarded VIEWER mints no grant").isTrue();
+        assertThat(TestAdminGrants.minted(received.get())).as("a forwarded VIEWER mints no grant").isFalse();
         assertThat(received.get().context().principal().toString()).as("the principal is the forwarded key's").contains("viewer-c");
     }
 
@@ -764,7 +765,7 @@ class ManagementServerSecurityCouplingTest {
     }
 
     private static boolean liveGrant(Authenticated authenticated) {
-        return authenticated.grant().map(AdminGrant::live).or(false);
+        return authenticated.liveGrant().map(Option::isPresent).or(false);
     }
 
     private static void await(CountDownLatch latch) {
@@ -849,10 +850,10 @@ class ManagementServerSecurityCouplingTest {
 
         private Authenticated record(Authenticated authenticated) {
             var outcome = downgrade
-                          ? Authenticated.authenticated(viewer(), authenticated.grant())
+                          ? authenticated.withContext(viewer())
                           : authenticated;
 
-            liveAtValidation.set(outcome.grant().map(AdminGrant::live).or(false));
+            liveAtValidation.set(outcome.liveGrant().map(Option::isPresent).or(false));
             returned.set(outcome);
 
             return outcome;
@@ -905,10 +906,6 @@ class ManagementServerSecurityCouplingTest {
                       false,
                       HttpRequestContext.httpRequestContext(PUSH_PATH, "PUT", Map.of(), Map.of(), new byte[] {1, 2, 3}, "req-962"),
                       sources -> GrantedBodyRoute.routerWith(sources, extra));
-    }
-
-    private static String grantedBy(Authenticated authenticated) {
-        return authenticated.grant().unwrap().grantedBy().value();
     }
 
     private static SecurityValidator validatorReturning(Result<SecurityContext> outcome) {

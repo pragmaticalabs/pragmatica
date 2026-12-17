@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.http.security;
 
+import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
@@ -123,6 +124,29 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
     /// is the honest outcome: the node cannot enforce what was asked for, so it refuses rather than
     /// serving the route wide open.
     SecurityError UNENFORCEABLE_POLICY = new MissingCredentials("Route policy requires a credential type this node's security_mode does not serve");
+
+    /// #3907 (RULING C-3907-1, C-3907-2): an ADMIN grant used after the request scope that minted it ended. The
+    /// credential was not wrong, the holder outlived the request: a server-side fault, 500, never a challenge. The
+    /// message names the grant and its scope for the server log; the client sees only the generic internal-error text.
+    SecurityError DEAD_GRANT = new GrantExpired("The ADMIN grant was used after its request scope ended");
+
+    record GrantExpired(String message) implements SecurityError {
+        /// Generic by ruling C-3907-2: a dead grant is a server defect, and the grant and scope internals stay in the log.
+        @Override
+        public String clientMessage() {
+            return HttpError.INTERNAL_ERROR_TEXT;
+        }
+
+        @Override
+        public Option<String> challengeError() {
+            return Option.none();
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.INTERNAL_SERVER_ERROR;
+        }
+    }
 
     record InsufficientRole(String message) implements SecurityError {
         @Override
