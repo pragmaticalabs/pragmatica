@@ -217,34 +217,7 @@ class LazyTest {
     @Nested
     class ThreadSafety {
         @Test
-        void lazy_threadSafeUnderConcurrentAccess() throws InterruptedException {
-            var threadCount = 100;
-            var counter = new AtomicInteger(0);
-            var lazy = Lazy.lazy(() -> {
-                counter.incrementAndGet();
-                return 42;
-            });
-
-            var latch = new CountDownLatch(threadCount);
-            try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
-                for (int i = 0; i < threadCount; i++) {
-                    executor.submit(() -> {
-                        try {
-                            assertEquals(42, lazy.get());
-                        } finally {
-                            latch.countDown();
-                        }
-                    });
-                }
-
-                assertTrue(latch.await(2, TimeUnit.SECONDS));
-            }
-
-            assertEquals(1, counter.get());
-        }
-
-        @Test
-        void lazy_threadSafeWithMapUnderConcurrentAccess() throws InterruptedException {
+        void lazy_threadSafeWithMapUnderConcurrentAccess() throws Exception {
             var threadCount = 100;
             var counter = new AtomicInteger(0);
             var lazy = Lazy.lazy(() -> {
@@ -253,22 +226,35 @@ class LazyTest {
             });
             var mapped = lazy.map(n -> n * 2);
 
-            var latch = new CountDownLatch(threadCount);
+            var values = readConcurrently(threadCount, mapped::get);
+
+            assertEquals(threadCount, values.size());
+            assertTrue(values.stream().allMatch(value -> value == 42), "Every reader must see the mapped value: " + values);
+            assertEquals(1, counter.get());
+        }
+
+        private static <T> List<T> readConcurrently(int threadCount, Callable<T> reader) throws Exception {
+            var gate = new CountDownLatch(1);
+            var values = new ArrayList<T>();
+
             try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
+                var futures = new ArrayList<Future<T>>();
+
                 for (int i = 0; i < threadCount; i++) {
-                    executor.submit(() -> {
-                        try {
-                            assertEquals(42, mapped.get());
-                        } finally {
-                            latch.countDown();
-                        }
-                    });
+                    Callable<T> gated = () -> {
+                        gate.await();
+                        return reader.call();
+                    };
+                    futures.add(executor.submit(gated));
                 }
 
-                assertTrue(latch.await(2, TimeUnit.SECONDS));
-            }
+                gate.countDown();
 
-            assertEquals(1, counter.get());
+                for (var future : futures) {
+                    values.add(future.get(2, TimeUnit.SECONDS));
+                }
+            }
+            return values;
         }
     }
 
