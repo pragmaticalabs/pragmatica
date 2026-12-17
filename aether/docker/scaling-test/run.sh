@@ -36,10 +36,10 @@ COMPOSE_MONITORING="$COMPOSE_BASE -f $SCRIPT_DIR/docker-compose.monitoring.yml"
 COMPOSE_ALL="$COMPOSE_FULL -f $SCRIPT_DIR/docker-compose.monitoring.yml"
 
 # Management API base (node-1). It is TLS with an auto-generated self-signed certificate (hence -k, test stack only)
-# and fail-closed on X-API-Key: the key is the one the nodes and Prometheus read (soak-api-key.txt, see docker-compose.yml).
+# and fail-closed on X-API-Key: the key is the one the nodes and Prometheus read (.env, see docker-compose.yml).
 # Exported: wait-healthy.sh, soak-verdict.sh, soak-report.sh and the k6 soak test read the same two variables.
 MGMT_URL="https://localhost:8080"
-AETHER_API_KEY="${AETHER_API_KEY:-$(cat "$SCRIPT_DIR/soak-api-key.txt")}"
+AETHER_API_KEY="${AETHER_API_KEY:-$(sed -n 's/^SOAK_API_KEY=//p' "$SCRIPT_DIR/.env")}"
 export MGMT_URL AETHER_API_KEY
 
 mgmt_curl() {

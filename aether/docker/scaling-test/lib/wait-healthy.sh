@@ -4,8 +4,8 @@
 # Checks management ports: cores 8080-8084, workers 8185-8191
 set -e
 
-# Management API: TLS with a self-signed certificate (-k, test stack only), key from soak-api-key.txt unless exported (run.sh).
-AETHER_API_KEY="${AETHER_API_KEY:-$(cat "$(dirname "${BASH_SOURCE[0]}")/../soak-api-key.txt")}"
+# Management API: TLS with a self-signed certificate (-k, test stack only), key from .env unless exported (run.sh).
+AETHER_API_KEY="${AETHER_API_KEY:-$(sed -n 's/^SOAK_API_KEY=//p' "$(dirname "${BASH_SOURCE[0]}")/../.env")}"
 
 EXPECTED=${1:-5}
 TIMEOUT=${2:-120}

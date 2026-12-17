@@ -44,9 +44,7 @@ services:
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
       AETHER_CLUSTER_NAME: "scaling-test"
-      AETHER_API_KEYS_FILE: "/run/secrets/soak-api-key"
-    secrets:
-      - soak-api-key
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8080:8080"
       - "8070:8070"
@@ -78,9 +76,7 @@ services:
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
       AETHER_CLUSTER_NAME: "scaling-test"
-      AETHER_API_KEYS_FILE: "/run/secrets/soak-api-key"
-    secrets:
-      - soak-api-key
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8081:8080"
       - "8071:8070"
@@ -114,9 +110,7 @@ services:
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
       AETHER_CLUSTER_NAME: "scaling-test"
-      AETHER_API_KEYS_FILE: "/run/secrets/soak-api-key"
-    secrets:
-      - soak-api-key
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8082:8080"
       - "8072:8070"
@@ -150,9 +144,7 @@ services:
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
       AETHER_CLUSTER_NAME: "scaling-test"
-      AETHER_API_KEYS_FILE: "/run/secrets/soak-api-key"
-    secrets:
-      - soak-api-key
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8083:8080"
       - "8073:8070"
@@ -186,9 +178,7 @@ services:
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
       AETHER_CLUSTER_NAME: "scaling-test"
-      AETHER_API_KEYS_FILE: "/run/secrets/soak-api-key"
-    secrets:
-      - soak-api-key
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8084:8080"
       - "8074:8070"
@@ -210,8 +200,8 @@ networks:
   scaling-network:
     driver: bridge
 
-# The one API key of this local test stack: every node accepts it (AETHER_API_KEYS_FILE) and Prometheus sends it
-# (docker-compose.monitoring.yml). A test-only placeholder, not a secret; replace the file's content to change it.
+# The one API key of this local test stack, SOAK_API_KEY from .env: every node accepts it as OPERATOR (AETHER_API_KEYS,
+# key:name:roles:authRole) and Prometheus sends it as X-API-Key (docker-compose.monitoring.yml, via this secret).
 secrets:
   soak-api-key:
-    file: ./soak-api-key.txt
+    environment: SOAK_API_KEY
