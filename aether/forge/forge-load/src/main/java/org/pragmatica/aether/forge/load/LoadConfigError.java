@@ -21,6 +21,11 @@ public sealed interface LoadConfigError extends Cause {
         public String message() {
             return "Failed to parse load config: " + details;
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse the load config";
+        }
     }
 
     record ValidationFailed(List<String> errors) implements LoadConfigError {
