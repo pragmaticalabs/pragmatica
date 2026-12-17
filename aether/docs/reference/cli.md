@@ -880,9 +880,6 @@ Manage the cluster controller:
 # Show current configuration
 aether controller config
 
-# Update thresholds
-aether controller config --cpu-up 0.8 --cpu-down 0.3
-
 # Show controller status
 aether controller status
 

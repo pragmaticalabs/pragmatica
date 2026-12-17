@@ -2703,52 +2703,16 @@ public class AetherCli implements Runnable {
             CommandLine.usage(this, System.out);
         }
 
-        @Command(name = "config", description = "Show or update controller configuration")
+        @Command(name = "config", description = "Show controller configuration")
         static class ConfigCommand implements Callable<Integer> {
             @CommandLine.ParentCommand
             private ControllerCommand controllerParent;
 
-            @CommandLine.Option(names = {"--cpu-up"}, description = "CPU scale-up threshold")
-            private Double cpuScaleUp;
-
-            @CommandLine.Option(names = {"--cpu-down"}, description = "CPU scale-down threshold")
-            private Double cpuScaleDown;
-
-            @CommandLine.Option(names = {"--call-rate"}, description = "Call rate scale-up threshold")
-            private Double callRate;
-
-            @CommandLine.Option(names = {"--interval"}, description = "Evaluation interval in ms")
-            private Long intervalMs;
-
             @Override
-            @SuppressWarnings({"JBCT-UTIL-02", "JBCT-SEQ-01"})
             public Integer call() {
-                if (hasConfigUpdate()) {
-                    var body = buildConfigUpdateBody();
-                    var response = controllerParent.parent.post(CONTROLLER_CONFIG_SET, body);
+                var response = controllerParent.parent.fetch(CONTROLLER_CONFIG_GET);
 
-                    return OutputFormatter.printQuery(response, controllerParent.parent.outputOptions());
-                } else {
-                    var response = controllerParent.parent.fetch(CONTROLLER_CONFIG_GET);
-
-                    return OutputFormatter.printQuery(response, controllerParent.parent.outputOptions());
-                }
-            }
-
-            private boolean hasConfigUpdate() {
-                return option(cpuScaleUp).isPresent() || option(cpuScaleDown).isPresent() || option(callRate).isPresent() || option(intervalMs).isPresent();
-            }
-
-            @SuppressWarnings("JBCT-UTIL-02")
-            private String buildConfigUpdateBody() {
-                var fields = new ArrayList<String>();
-
-                option(cpuScaleUp).onPresent(v -> fields.add("\"cpuScaleUpThreshold\":" + v));
-                option(cpuScaleDown).onPresent(v -> fields.add("\"cpuScaleDownThreshold\":" + v));
-                option(callRate).onPresent(v -> fields.add("\"callRateScaleUpThreshold\":" + v));
-                option(intervalMs).onPresent(v -> fields.add("\"evaluationIntervalMs\":" + v));
-
-                return "{" + String.join(",", fields) + "}";
+                return OutputFormatter.printQuery(response, controllerParent.parent.outputOptions());
             }
         }
 

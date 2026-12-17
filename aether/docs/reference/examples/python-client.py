@@ -125,10 +125,6 @@ class AetherClient:
         """Get controller configuration."""
         return self._get("/api/v1/controller/config")
 
-    def update_controller_config(self, **kwargs) -> dict:
-        """Update controller configuration."""
-        return self._post("/api/v1/controller/config", kwargs)
-
     def controller_status(self) -> dict:
         """Get controller status."""
         return self._get("/api/v1/controller/status")
