@@ -212,6 +212,37 @@ class PackageSlicesClosureGateTest {
                            "the element class of a JDK array is provided by the platform");
     }
 
+    /// The platform step admits EXPORTED packages only: a JDK-internal class is in the JDK image but the slice's
+    /// loader would not resolve it, so the gate refuses it and names it.
+    @Test
+    void addBundleClasses_declaredUnexportedJdkInternalClass_failsTheBuild() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+        var manifest = MANIFEST_TEXT + "request.classes=jdk.internal.misc.Unsafe\n";
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+
+        var failure = assertThrows(MojoExecutionException.class, () -> bundle(manifest, classesDir, List.of()));
+
+        assertTrue(failure.getMessage().contains("jdk.internal.misc.Unsafe"),
+                   "the unexported platform class must be named, got: " + failure.getMessage());
+    }
+
+    /// A declared class in none of module output, classpath jars or the platform is refused, and named.
+    @Test
+    void addBundleClasses_declaredClassInNoView_failsTheBuild() throws Exception {
+        var classesDir = tempDir.resolve("classes");
+        var manifest = MANIFEST_TEXT + "response.classes=org.example.app.shared.Ghost\n";
+
+        writeClass(classesDir, SLICE_DIR + "/BuyTicket.class");
+        writeClass(classesDir, SLICE_DIR + "/BuyTicketFactory.class");
+
+        var failure = assertThrows(MojoExecutionException.class, () -> bundle(manifest, classesDir, List.of()));
+
+        assertTrue(failure.getMessage().contains("org.example.app.shared.Ghost"),
+                   "a class in no view must be named, got: " + failure.getMessage());
+    }
+
     /// `byte[]` is a declared payload type, not a class: its element type is primitive and has no file.
     @Test
     void addBundleClasses_declaredArrayOfPrimitive_isNotAClass() throws Exception {

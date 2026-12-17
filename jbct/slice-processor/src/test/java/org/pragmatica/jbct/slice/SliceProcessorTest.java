@@ -1173,6 +1173,46 @@ class SliceProcessorTest {
         assertThat(withoutClassFile).isEmpty();
     }
 
+    /// #767 / C-4029-2: a platform class is provided by the runtime, so the manifest never declares it as a request
+    /// or response class; `isStandardType` shares the one platform predicate with the closure gate instead of keeping
+    /// a java.lang / java.util list. A module class beside it is still declared.
+    @Test
+    void should_not_declare_platform_request_and_response_classes_in_the_manifest() throws Exception {
+        var slice = JavaFileObjects.forSourceString("com.example.app.orders.OrderService",
+                                                    """
+            package com.example.app.orders;
+
+            import java.math.BigDecimal;
+            import java.time.Duration;
+            import java.time.Instant;
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface OrderService {
+                Promise<BigDecimal> recentTotal(Instant since, Duration window, BigDecimal minTotal);
+
+                static OrderService orderService() {
+                    return null;
+                }
+            }
+            """);
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .withOptions("-Aslice.groupId=com.example", "-Aslice.artifactId=app")
+                                         .compile(sources);
+
+        assertCompilation(compilation).succeeded();
+
+        var manifest = sliceManifestProperties(compilation, "OrderService");
+
+        assertThat(manifest.getProperty("request.classes")).isEmpty();
+        assertThat(manifest.getProperty("response.classes")).isEmpty();
+    }
+
     /// A cross-slice dependency coordinate must be keyed on the MODULE, never on package adjacency.
     ///
     /// `jbct:package-slices` builds the dependency file's `[slices]` section by prefix-matching
