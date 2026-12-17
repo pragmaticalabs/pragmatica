@@ -530,11 +530,13 @@ public final class AppendLog implements AutoCloseable {
 
     /// Replay records in file order, skipping `offset <= afterOffset` (and any discarded by a lazy
     /// truncate), invoking `consumer` for each remaining VALID record. Stops cleanly at a torn
-    /// final record (a header or payload that runs past the end of the file), returning the valid prefix consumed so far.
+    /// final record (a header or payload that runs past the end of the file) at or above the written position, returning the
+    /// valid prefix consumed so far.
     /// A bad frame -- a CRC mismatch or a negative length -- that starts inside what this log has written (below the
     /// `writePosition` seen at the start) is damage, not a tail: the records before it are delivered, nothing at or after it
     /// is, and the replay fails with [WalError.LogDamaged] naming the byte position (C-A2-1: open leaves such damage in place
-    /// below its tail-index hint, so a replay must never return success with a prefix shorter than the log).
+    /// below its tail-index hint, so a replay must never return success with a prefix shorter than the log). So is a frame whose
+    /// length runs past the end of the file, a payload the file cannot supply, and a file that ends short of the written position.
     ///
     /// The file is scanned in a fixed [#REPLAY_BUFFER_BYTES] buffer, never held whole (#2201 C-02): every record is
     /// CRC-checked chunk by chunk before any of it is materialized, and only a delivered record is, so a replay allocates
@@ -1342,7 +1344,8 @@ public final class AppendLog implements AutoCloseable {
     }
 
     /// The streaming form of [#scan]: the same validity rules (length frame, then CRC-32 over `offset || timestamp ||
-    /// payload`), the same stop at the first torn or corrupt record. Positional reads through one fixed buffer: a record is
+    /// payload`), the same stop at the first torn or corrupt record -- which ends the replay with success only when it lies at or
+    /// above `written`, else with `LogDamaged` ([#endOfScan]). Positional reads through one fixed buffer: a record is
     /// CRC-checked chunk by chunk FIRST, and only a record that passes and is delivered is materialized, so a length that
     /// fits the file but whose CRC is wrong (a flipped bit in a header) never allocates its payload. Imperative I/O leaf, as
     /// [#scanExtent].
@@ -1368,14 +1371,14 @@ public final class AppendLog implements AutoCloseable {
                 }
 
                 if (payloadLen > size - position - HEADER_BYTES) {
-                    break;
+                    return endOfScan(position, size, written);
                 }
 
                 var crc = new CRC32();
 
                 crc.update(chunk, 4, CRC_HEADER_BYTES);
                 if (!crcOfPayloadAt(channel, window, position + HEADER_BYTES, payloadLen, crc)) {
-                    break;
+                    return endOfScan(position, size, written);
                 }
 
                 if ((int) crc.getValue() != storedCrc) {
@@ -1386,7 +1389,7 @@ public final class AppendLog implements AutoCloseable {
                     var payload = new byte[payloadLen];
 
                     if (readAt(channel, ByteBuffer.wrap(payload), payloadLen, position + HEADER_BYTES) != payloadLen) {
-                        break;
+                        return endOfScan(position, size, written);
                     }
 
                     consumer.accept(new WalRecord(offset, timestampMillis, payload));
@@ -1394,13 +1397,14 @@ public final class AppendLog implements AutoCloseable {
 
                 position += HEADER_BYTES + payloadLen;
             }
-        }
 
-        return unitResult();
+            return endOfScan(position, size, written);
+        }
     }
 
-    /// A bad frame at `position`: damage when it starts below `written` (the log's own bytes), else the unpublished tail of a
-    /// concurrent append, where the scan ends cleanly.
+    /// Where the scan stopped, at `position` (a bad frame, a frame that runs past the file's end, or the file's end): damage when
+    /// that is below `written` (the log's own bytes, C-A2-1), else the unpublished tail of a concurrent append, where the scan ends
+    /// cleanly. Every stop of [#replayScan] comes here, so a file that ends short of what the log wrote cannot return success.
     private Result<Unit> endOfScan(long position, long size, long written) {
         return position < written
                ? new WalError.LogDamaged(file, position, size).result()
