@@ -631,6 +631,12 @@
             </modules>
         </profile>
         <profile>
+            <id>benchmark</id>
+            <modules>
+                <module>aether-stream-benchmark</module>
+            </modules>
+        </profile>
+        <profile>
             <id>with-cloud-tests</id>
             <modules>
                 <module>cloud-tests</module>

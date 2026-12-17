@@ -765,7 +765,6 @@ class QuicClusterNetworkTest {
         router.addRoute(NetworkServiceMessage.ConnectionFailed.class, _ -> {});
         router.addRoute(TransportObservation.PeerJoined.class, _ -> {});
         router.addRoute(TransportObservation.PeerDisconnected.class, _ -> {});
-        router.addRoute(TransportObservation.SelfShutdown.class, _ -> {});
         router.addRoute(ClusterStateNotification.class, _ -> {});
         router.addRoute(NetworkServiceMessage.Send.class, _ -> {});
         router.addRoute(NetworkServiceMessage.ConnectedNodesList.class, _ -> {});

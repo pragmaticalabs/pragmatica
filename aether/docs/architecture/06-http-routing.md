@@ -65,6 +65,19 @@ graph LR
 
 Consumers reconstruct the node set in-memory by scanning all `HttpNodeRouteKey` entries with the same method and path prefix.
 
+### Stale route handling
+
+`HttpRouteRegistry` applies no generation, epoch or staleness check to a route publication: `NodeRoutesValue.observedCoreEpoch` is carried on the wire (layout unchanged) but never read. Four mechanisms keep stale routes out, all live in production:
+
+| # | Mechanism | Enforcer | Stale-route input it handles |
+|---|---|---|---|
+| i | Rabia total order per `NodeRoutesKey(node, artifact)` plus #1314 replace-contribution | `HttpRouteRegistry.java` (`onNodeRoutesPut`, `replaceContribution`) | an older route set from the same live node: the next committed put REPLACES that (node, artifact)'s entries; a put from a node with a lagging mirror still carries its current routes |
+| ii | the publisher's own unpublish `Remove` | `HttpRoutePublisher.java` -> `HttpRouteRegistry.onNodeRoutesRemove` | routes of an artifact the node no longer serves |
+| iii | departure cleanup removes every `NodeRoutesKey` of a departed node | `fsm2/DepartureFlow.java` | routes of a departed node, and of a previous life (a restart is a new NodeId) |
+| iv | periodic sweep of keys of nodes outside the placement set, gated on resolved membership | `StaleEntryCleaner.java` | routes left by nodes that are no longer placed (missed departure) |
+
+There is no TTL on route entries.
+
 ### HttpNodeRouteKey Design
 
 ```

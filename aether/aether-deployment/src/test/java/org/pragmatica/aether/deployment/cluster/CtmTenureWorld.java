@@ -102,6 +102,7 @@ final class CtmTenureWorld implements AutoCloseable {
 
     private final AtomicReference<Map<NodeId, UnconfirmedTerminationValue>> markLoan = new AtomicReference<>(Map.of());
 
+    private final AtomicReference<Thread> chainThread = new AtomicReference<>();
     private final AtomicLong tenureAtArming = new AtomicLong();
     /// Reconciliation passes the worker topology reached the placement reconciler with ([#installWorkerPasses]); a pass is what acts on a tenure.
     private final AtomicInteger workerPasses = new AtomicInteger();
@@ -232,9 +233,42 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of());
 
         return actsAfterReplacement(node,
+                                    HookedCell.Scope.ARMING_THREAD,
                                     this::reactivate,
                                     () -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                     "confirmedReap");
+    }
+
+    /// Chain C1 (G21) after a stale chain read the fence first (#4054): the control's reap of `rival` is not confirmed (the double lists nothing), so its
+    /// retries keep reading `confirmedReap`'s fence on the scheduler thread for a few hundred milliseconds, and under load one of them can read it between the
+    /// arming and the first read of the chain under test. That read is made on the thread of another chain, here a thread of its own, and runs to its end
+    /// before the chain under test starts. Returns the lifecycle calls recorded for `node`: 0 when the act stayed on the tenure the fence checked.
+    long actsAfterReplacementAtConfirmedReapAfterRivalRead(NodeId node, NodeId rival) {
+        swimAlive.set(Set.of());
+
+        return actsAfterReplacement(node,
+                                    HookedCell.Scope.ARMING_THREAD,
+                                    this::reactivate,
+                                    () -> rivalReadsFenceThenChainRuns(node, rival),
+                                    "confirmedReap");
+    }
+
+    private void rivalReadsFenceThenChainRuns(NodeId node, NodeId rival) {
+        var rivalChain = new Thread(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(rival, List.of(SELF))));
+
+        rivalChain.start();
+        awaitEnded(rivalChain);
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        chainThread.set(Thread.currentThread());
+    }
+
+    private static void awaitEnded(Thread thread) {
+        await().atMost(Duration.ofSeconds(10)).until(() -> !thread.isAlive());
+    }
+
+    /// Whether the hook of the last act ran on the thread that ran the chain under test, not on a thread of another chain.
+    boolean hookRanOnTheChainUnderTest() {
+        return cell.firedOn(chainThread.get());
     }
 
     /// Chain C2 (G21), the control: `node` carries an unconfirmed-termination mark, and the periodic re-check (`recheckUnconfirmed`) acts on it (a
@@ -564,10 +598,16 @@ final class CtmTenureWorld implements AutoCloseable {
     /// Arms the one-shot hook at `methods`, runs `trigger`, and returns the lifecycle calls recorded for `node` once the hook has fired and the world
     /// settled. Asserts, before returning, that the tenure was replaced (the hook cannot fire without a read, and cannot replace without the change).
     private long actsAfterReplacement(NodeId node, Runnable hook, Runnable trigger, String... methods) {
+        return actsAfterReplacement(node, HookedCell.Scope.ANY_THREAD, hook, trigger, methods);
+    }
+
+    /// As above, with the hook fired only by reads of `scope`: a chain the arming thread runs itself ([HookedCell.Scope#ARMING_THREAD]) is not interleaved by
+    /// the read of another chain's retry on a timer thread (#4054), which the control of the chain leaves behind.
+    private long actsAfterReplacement(NodeId node, HookedCell.Scope scope, Runnable hook, Runnable trigger, String... methods) {
         var tenureBefore = ctm.drainTenure();
 
         hookDone.set(false);
-        cell.arm(HookedCell.When.AFTER, () -> runThenMark(hook), methods);
+        cell.arm(scope, HookedCell.When.AFTER, () -> runThenMark(hook), methods);
         trigger.run();
         await().atMost(Duration.ofSeconds(10)).until(cell::fired);
         settle();

@@ -18,7 +18,6 @@ package org.pragmatica.consensus.net.quic;
 
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.net.NetCodecs;
 import org.pragmatica.consensus.net.NetworkMessage;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
@@ -149,8 +148,7 @@ class QuicClusterNetworkBlackHoleTest {
         var address = NodeAddress.nodeAddress("127.0.0.1", 19999).fold(_ -> fail("bad address"), a -> a);
         var selfInfo = NodeInfo.nodeInfo(nodeId, address);
         var topology = stubTopologyManager(selfInfo, HELLO_TIMEOUT);
-        var network = new QuicClusterNetwork(topology, codec, codec, MessageRouter.mutable(), serverSsl, clientSsl,
-                                              ClusterFormationConfig.defaults());
+        var network = new QuicClusterNetwork(topology, codec, codec, MessageRouter.mutable(), serverSsl, clientSsl);
         networks.add(network);
         network.startOnPort(0).await(AWAIT_TIMEOUT).onFailure(cause -> fail("start failed: " + cause.message()));
         return network;
