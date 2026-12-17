@@ -240,7 +240,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// transport is up; `closed` says the network must never come up again. Cert rotation is not a stop and does
     /// not touch it.
     private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final QuicTransportMetrics quicMetrics = QuicTransportMetrics.quicTransportMetrics();
+    private final QuicTransportMetrics quicMetrics = QuicTransportMetrics.quicTransportMetrics(this::offlineBufferedFrames);
     /// Transport-ready callbacks (registered via [#whenReady(Runnable)]) and the latch that
     /// gates them. `transportReady` is distinct from `isRunning`: `isRunning` flips true at the
     /// TOP of `startOnPort` before the server binds, whereas `transportReady` flips true only
@@ -1412,6 +1412,14 @@ public class QuicClusterNetwork implements ClusterNetwork {
                     : 0);
 
         return Map.copyOf(metrics);
+    }
+
+    /// Frames held right now across every peer's offline buffer: the `quic_backpressure_queue_depth` gauge (D-W1C-06).
+    private int offlineBufferedFrames() {
+        return peers.values()
+                    .stream()
+                    .mapToInt(PeerState::offlineBufferSize)
+                    .sum();
     }
 
     /// Get the typed QUIC transport metrics collector.
