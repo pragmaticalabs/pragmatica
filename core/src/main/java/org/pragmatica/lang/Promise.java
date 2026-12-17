@@ -1450,16 +1450,6 @@ public sealed interface Promise<T> permits PromiseImpl {
     }
 
     /// **[Factory]**
-    /// Create a new resolved promise instance resolved into success with the provided value.
-    ///
-    /// @param value Value to resolve the promise with.
-    ///
-    /// @return New resolved promise instance.
-    static <T> Promise<T> ok(T value) {
-        return success(value);
-    }
-
-    /// **[Factory]**
     /// Create a new resolved promise instance resolved into failure with the provided cause.
     ///
     /// @param cause Cause to resolve the promise with.
@@ -1467,16 +1457,6 @@ public sealed interface Promise<T> permits PromiseImpl {
     /// @return New resolved promise instance.
     static <T> Promise<T> failure(Cause cause) {
         return new PromiseImpl<>(Result.failure(cause));
-    }
-
-    /// **[Factory]**
-    /// Create a new resolved promise instance resolved into failure with the provided cause.
-    ///
-    /// @param cause Cause to resolve the promise with.
-    ///
-    /// @return New resolved promise instance.
-    static <T> Promise<T> err(Cause cause) {
-        return failure(cause);
     }
 
     /// **[Factory]**

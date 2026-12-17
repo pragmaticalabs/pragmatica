@@ -240,7 +240,7 @@ public class PromiseTest {
 
     @Test
     void promiseCanBeRecovered() {
-        Promise.<Integer>err(Causes.cause("Test cause"))
+        Promise.<Integer>failure(Causes.cause("Test cause"))
                .onSuccess(_ -> fail("Promise should be failed"))
                .recover(_ -> 1)
                .await()
@@ -532,7 +532,7 @@ public class PromiseTest {
         var promise = Promise.<Integer>promise();
 
         promise.failAsync(() -> Causes.cause("Test cause"))
-               .orElse(() -> Promise.ok(1))
+               .orElse(() -> Promise.success(1))
                .await()
                .onSuccess(v -> assertEquals(1, v))
                .onFailureRun(Assertions::fail);
