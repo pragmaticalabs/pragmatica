@@ -8,7 +8,8 @@ import org.pragmatica.lang.Cause;
 
 /// A JSON request body the generated codec refused, naming the target type. Its message reaches the client
 /// as the 400's problem `detail`, so it also states the decoder's finding (offset, missing or refused
-/// field): that is client input diagnostics, not internals, and matches what the Jackson path reports.
+/// field) as the decoder's own client text, never its `message()`: that is client input diagnostics, not internals, and
+/// matches what the Jackson path reports.
 /// The decoder's cause still travels as `origin`.
 ///
 /// @param type    the target type's simple name
@@ -16,6 +17,6 @@ import org.pragmatica.lang.Cause;
 /// @param message the client-facing text
 public record JsonBodyRejected(String type, Cause origin, String message) implements Cause.Wrapped {
     public static JsonBodyRejected jsonBodyRejected(String type, Cause origin) {
-        return new JsonBodyRejected(type, origin, "Invalid JSON body for " + type + ": " + origin.message());
+        return new JsonBodyRejected(type, origin, "Invalid JSON body for " + type + ": " + origin.clientMessage());
     }
 }

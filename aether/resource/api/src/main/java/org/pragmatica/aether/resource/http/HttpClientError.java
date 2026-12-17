@@ -21,6 +21,11 @@ public sealed interface HttpClientError extends Cause {
         public String message() {
             return "Invalid request for " + uri + ": " + detail;
         }
+
+        @Override
+        public String clientMessage() {
+            return "Invalid HTTP request";
+        }
     }
 
     record DeserializationFailed(String detail, String responseBody) implements HttpClientError {

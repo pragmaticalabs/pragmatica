@@ -212,11 +212,11 @@ class JwksKeyStore implements AutoCloseable {
                    .unwrap();
     }
 
-    private static SecurityError fetchFailed(Throwable t) {
+    static SecurityError fetchFailed(Throwable t) {
         return new SecurityError.JwksFetchFailed("JWKS fetch failed: " + t.getMessage());
     }
 
-    private static SecurityError keyBuildFailed(Throwable t) {
+    static SecurityError keyBuildFailed(Throwable t) {
         return new SecurityError.JwksFetchFailed("Failed to build public key: " + t.getMessage());
     }
 

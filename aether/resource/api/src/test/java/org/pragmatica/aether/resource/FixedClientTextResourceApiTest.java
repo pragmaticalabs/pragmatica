@@ -6,6 +6,7 @@ package org.pragmatica.aether.resource;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.pragmatica.aether.resource.config.ConfigError;
 import org.pragmatica.aether.resource.http.HttpClientError;
@@ -29,6 +30,11 @@ class FixedClientTextResourceApiTest {
                                 named("HttpClientError.SerializationFailed", new HttpClientError.SerializationFailed(SENTINEL)),
                                 named("JsonSettingsError.InvalidOption", new JsonSettingsError.InvalidOption("timeout", "abc", SENTINEL))),
                       FixedClientTextResourceApiTest::assertHidesSentinel);
+    }
+
+    @Test
+    void invalidRequest_clientMessageNeverCarriesTheBuildFailureText() {
+        assertHidesSentinel(new HttpClientError.InvalidRequest("/x", SENTINEL));
     }
 
     private static void assertHidesSentinel(Cause cause) {

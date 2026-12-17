@@ -1869,7 +1869,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             case SecurityError.InvalidCredentials _ -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED,
                                                                                  "Invalid credentials");
             case SecurityError.InsufficientRole _, SecurityError.AccessDenied _ -> new SecurityStatusMessage(HttpStatus.FORBIDDEN,
-                                                                                                             cause.message());
+                                                                                                             cause.clientMessage());
             case SecurityError.JwksFetchFailed _ -> new SecurityStatusMessage(HttpStatus.SERVICE_UNAVAILABLE,
                                                                               "Authentication temporarily unavailable");
             default -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED, "Authentication failed");
@@ -2126,7 +2126,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                         String.valueOf(exceeded.remaining()));
         response.header("X-RateLimit-Reset",
                         String.valueOf(exceeded.resetAtEpochSeconds()));
-        sendProblem(response, HttpStatus.TOO_MANY_REQUESTS, exceeded.message(), path, requestId);
+        sendProblem(response, HttpStatus.TOO_MANY_REQUESTS, exceeded.clientMessage(), path, requestId);
     }
 
     /// #2310: the trailers travel with the request, to a local slice and across a forward alike. U2: so does the handle of

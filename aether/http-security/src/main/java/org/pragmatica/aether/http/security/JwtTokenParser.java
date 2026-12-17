@@ -83,7 +83,7 @@ final class JwtTokenParser {
         return Result.lift(JwtTokenParser::decodeFailed, () -> BASE64URL.decode(base64));
     }
 
-    private static SecurityError decodeFailed(Throwable t) {
+    static SecurityError decodeFailed(Throwable t) {
         return new SecurityError.InvalidCredentials("Base64 decode failed: " + t.getMessage(), "Malformed JWT token");
     }
 }

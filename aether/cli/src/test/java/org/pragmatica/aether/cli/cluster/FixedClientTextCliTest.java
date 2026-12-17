@@ -3,9 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
+import java.nio.file.Path;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.pragmatica.aether.cli.cluster.init.ClusterInitError;
 import org.pragmatica.lang.Cause;
@@ -31,6 +33,11 @@ class FixedClientTextCliTest {
                                 named("RotateKeyError.KeyListUnreadable", new ClusterRotateKeyCommand.RotateKeyError.KeyListUnreadable(SENTINEL)),
                                 named("ClusterTargetError.RegistryUnavailable", new ClusterTargetMixin.ClusterTargetError.RegistryUnavailable(SENTINEL))),
                       FixedClientTextCliTest::assertHidesSentinel);
+    }
+
+    @Test
+    void readFailed_clientMessageNeverCarriesTheIoText() {
+        assertHidesSentinel(ClusterBootstrapCommand.readFailed(Path.of("cluster.toml"), new RuntimeException(SENTINEL)));
     }
 
     private static void assertHidesSentinel(Cause cause) {
