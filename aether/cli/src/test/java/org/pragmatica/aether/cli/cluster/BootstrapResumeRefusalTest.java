@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
 import org.pragmatica.aether.config.cluster.ClusterIdentity;
 import org.pragmatica.aether.config.cluster.CoreTopology;
@@ -34,6 +35,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+
+import picocli.CommandLine;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
@@ -146,7 +149,9 @@ class BootstrapResumeRefusalTest {
     void bootstrap_resumeWithNoStoredState_refusesWithoutReaping() {
         var cause = resumeRefusal();
 
-        assertThat(cause.message()).contains("No bootstrap state found for resume");
+        assertThat(cause.message()).contains("No bootstrap state found for resume")
+                                   .contains("nothing was touched")
+                                   .contains("run bootstrap without --resume");
         assertThat(reaped).as("a refused resume must not reach the cleanup").isEmpty();
         assertThat(Files.exists(BootstrapStatePersistence.statePath(name))).as("a refusal creates no ledger").isFalse();
     }
@@ -162,9 +167,51 @@ class BootstrapResumeRefusalTest {
 
         var cause = resumeRefusal();
 
-        assertThat(cause).isNotNull();
-        assertThat(reaped).as("a refused resume must not reach the cleanup").isEmpty();
+        assertThat(cause).as("the pre-flight refusal, not a failure decorated by the cleanup path")
+                         .isNotInstanceOf(ClusterBootstrapOrchestrator.BootstrapError.BootstrapFailedWithOrphans.class)
+                         .isNotInstanceOf(ClusterBootstrapOrchestrator.BootstrapError.LedgerUnreadable.class);
+        assertThat(cause.message()).contains("nothing was touched");
+        assertThat(reaped).as("the cleanup hook is invoked zero times").isEmpty();
         assertThat(Files.readString(stateFile)).as("the unreadable ledger is not overwritten").isEqualTo("{ torn json");
+    }
+
+    /// R1's exit: every CLI path refuses while the unreadable file exists, so the message names the file and the two
+    /// steps that end in a bootstrap the guard accepts.
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithUnreadableState_namesTheLedgerAndTheExit() throws IOException {
+        var stateFile = BootstrapStatePersistence.statePath(name);
+
+        Files.createDirectories(stateFile.getParent());
+        Files.writeString(stateFile, "{ torn json");
+
+        assertThat(resumeRefusal().message()).contains(stateFile.toString())
+                                             .contains("nothing was touched")
+                                             .contains("tools/cloud-reaper.sh --cluster " + name.value() + " --destroy")
+                                             .contains("remove " + stateFile);
+    }
+
+    /// C-4074-2 — the next step an R3 refusal names succeeds from the state it leaves (ledger kept, no registry
+    /// entry): destroy reaps exactly what the ledger records through the real cleanup, removes the ledger, and a
+    /// fresh bootstrap then passes the existing-cluster guard.
+    @Test
+    void refusedResume_thenAdvisedDestroy_reapsTheLedgerAndAFreshBootstrapPassesTheGuard() {
+        var config = forgeConfig(name);
+        var terminated = new ArrayList<String>();
+
+        assertThat(BootstrapStatePersistence.save(recordedWithHash("some-other-config-hash")).isSuccess()).isTrue();
+        assertThat(resumeRefusal().message()).contains("aether cluster destroy --cluster " + name.value());
+        ClusterBootstrapOrchestrator.setCleanupHook(state -> BootstrapCleanup.cleanup(state,
+                                                                                      _ -> Result.success(new BootstrapCleanupTest.RecordingComputeProvider(terminated))));
+        var command = new ClusterDestroyCommand();
+
+        new CommandLine(command).parseArgs("--cluster", name.value(), "--yes");
+
+        assertThat(command.call()).as("the advised destroy is not refused").isEqualTo(ExitCode.SUCCESS);
+        assertThat(terminated).as("exactly the recorded VM is reaped").containsExactly("4242");
+        assertThat(Files.exists(BootstrapStatePersistence.statePath(name))).as("the ledger is gone").isFalse();
+        assertThat(BootstrapExistingClusterGuard.refuseExisting(config).isSuccess()).as("a fresh bootstrap passes the guard")
+                  .isTrue();
     }
 
     private BootstrapState recordedWithHash(String storedHash) {
