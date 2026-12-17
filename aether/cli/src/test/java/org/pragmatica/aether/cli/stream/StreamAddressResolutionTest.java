@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
-package org.pragmatica.aether.cli;
+package org.pragmatica.aether.cli.stream;
 
 import java.util.Locale;
 import org.junit.jupiter.api.Test;
@@ -12,12 +12,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// Pins `AetherCli.StreamCommand#resolveStreamAddress` — the client-side bare-name-or-full-address
-/// resolution used by `status`/`publish`/`read`/`delete` (management-api-versioning-spec.md hard
-/// cutover to the catalog-form routes). The picocli field-binding tests
-/// (`StreamsReadCommandTest`, `StreamsLifecycleCommandTest`) pin the raw string reaching this
-/// method; this test pins what the method does with it, including the failure path — a resolver
-/// that only ever succeeds is not resolving anything.
+/// Pins `StreamCommand#resolveStreamAddress` — the client-side bare-name-or-full-address resolution
+/// used by `publish` and `read` (management-api-versioning-spec.md hard cutover to the catalog-form
+/// routes). Moved with those two commands from the removed plural `aether streams` tree (streams Wave 0,
+/// item 0f). The picocli binding tests (`StreamPublishReadCommandTest`) pin the raw string reaching this
+/// method; this test pins what the method does with it, including the failure path — a resolver that
+/// only ever succeeds is not resolving anything.
 class StreamAddressResolutionTest {
 
     /// #1044. This previously asserted a bare name resolved to `system:orders:1.0.0`. That default
@@ -43,6 +43,16 @@ class StreamAddressResolutionTest {
 
         assertTrue(message.contains("namespace:stream:version"), message);
         assertTrue(message.contains("system:orders:1.0.0"), message);
+    }
+
+    /// The refusal points at the command that lists catalog addresses, and that command must exist:
+    /// the plural `aether streams list` is gone, so naming it would send the operator to a refusal.
+    @Test
+    void resolveStreamAddress_bareName_pointsAtTheSingularListCommand() throws Exception {
+        var message = invoke("orders").toString();
+
+        assertTrue(message.contains("aether stream list"), message);
+        assertFalse(message.contains("aether streams"), message);
     }
 
     /// A `system` stream stays reachable — spelled in full. Guards against reading #1044 as
@@ -89,7 +99,7 @@ class StreamAddressResolutionTest {
 
     @SuppressWarnings({"JBCT-EX-01", "unchecked"})
     private static Result<ResourceAddress> invoke(String raw) throws Exception {
-        var method = AetherCli.StreamCommand.class.getDeclaredMethod("resolveStreamAddress", String.class);
+        var method = StreamCommand.class.getDeclaredMethod("resolveStreamAddress", String.class);
         method.setAccessible(true);
         return (Result<ResourceAddress>) method.invoke(null, raw);
     }
