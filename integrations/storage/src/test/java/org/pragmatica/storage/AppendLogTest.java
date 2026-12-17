@@ -185,12 +185,13 @@ class AppendLogTest {
             wal.close();
         }
 
-        /// A delivered record whose length runs past the end of the file stops the scan without buffering what remains:
-        /// a replay of the second half of a ~4 MiB log, whose first delivered record claims one byte more than the file
-        /// holds after its header, allocates far less than the 2 MiB after it. Red under "no length bound" and under "the
-        /// bound does not advance with the scan".
+        /// A delivered record whose length runs past the end of the file is damage below the written position: the replay
+        /// fails `LogDamaged` at it without buffering what remains (C-A2-1). A replay of the second half of a ~4 MiB log,
+        /// whose first delivered record claims one byte more than the file holds after its header, delivers nothing and
+        /// allocates far less than the 2 MiB after it. Red under "no length bound", under "the bound does not advance
+        /// with the scan" and under "a scan that stops below the written position succeeds".
         @Test
-        void replay_aLengthPastTheEnd_stopsWithoutBufferingTheRest() throws IOException {
+        void replay_aLengthPastTheEnd_failsLogDamagedWithoutBufferingTheRest() throws IOException {
             var wal = logOf("past-end.wal", 4_096);
             var size = Files.size(dir.resolve("past-end.wal"));
 
@@ -199,9 +200,11 @@ class AppendLogTest {
             var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
             var thread = Thread.currentThread().threadId();
             var before = threads.getThreadAllocatedBytes(thread);
-            var records = replayAll(wal, 2_047L);
+            var records = new ArrayList<WalRecord>();
+            var failure = replayFailure(wal, 2_047L, records);
             var allocated = threads.getThreadAllocatedBytes(thread) - before;
 
+            assertThat(failure).isEqualTo(new AppendLog.WalError.LogDamaged(dir.resolve("past-end.wal"), 2_048L * FRAME, size));
             assertThat(records).isEmpty();
             assertThat(allocated).as("bytes allocated by a replay stopped at a length past the end").isLessThan(1024L * 1024);
             wal.close();
