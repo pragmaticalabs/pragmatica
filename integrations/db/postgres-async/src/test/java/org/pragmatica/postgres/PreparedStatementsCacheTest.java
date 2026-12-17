@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.pragmatica.postgres.DatabaseExtension.block;
 
 /**
@@ -33,6 +34,17 @@ public class PreparedStatementsCacheTest {
                 .pool();
     }
 
+    /// Statements the server still holds for this session: the invariant is that it equals what the cache still owns,
+    /// so a statement whose server-side CLOSE was skipped is a leak that shows up here. The count is a script (simple
+    /// protocol), so asking does not itself prepare a named statement.
+    private static long statementsHeldByServer(Connection conn) {
+        return block(conn.completeScript("select count(*) from pg_prepared_statements")).iterator()
+                                                                                        .next()
+                                                                                        .iterator()
+                                                                                        .next()
+                                                                                        .getLong(0);
+    }
+
     @AfterEach
     public void shutdown() {
         block(pool.close());
@@ -49,6 +61,7 @@ public class PreparedStatementsCacheTest {
             } finally {
                 block(evictor.close());
             }
+            assertEquals(1, statementsHeldByServer(conn), "only the cached statement is left on the server");
         } finally {
             block(conn.close());
         }
@@ -65,6 +78,7 @@ public class PreparedStatementsCacheTest {
             } finally {
                 block(stmt.close());
             }
+            assertEquals(1, statementsHeldByServer(conn), "only the cached statement is left on the server");
         } finally {
             block(conn.close());
         }
@@ -86,6 +100,7 @@ public class PreparedStatementsCacheTest {
             } finally {
                 block(stmt.close());
             }
+            assertEquals(1, statementsHeldByServer(conn), "only the cached statement is left on the server");
         } finally {
             block(conn.close());
         }
