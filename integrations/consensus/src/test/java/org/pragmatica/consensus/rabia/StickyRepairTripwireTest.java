@@ -40,6 +40,9 @@ class StickyRepairTripwireTest {
     private static final NodeId NODE_3 = nodeId("node-3").unwrap();
     private static final long NEWER_EPOCH = 1;
     private static final TimeSpan SETTLE = timeSpan(5).seconds();
+    /// 60 s timers: the quiet-slot probe (a RoundRequest to every voter on each sync-retry tick) never fires, so every
+    /// RoundRequest the test counts comes from `requestSlotRepair`.
+    private static final ProtocolConfig QUIET_CONFIG = ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(60).seconds());
 
     private final RecordingNetwork network = new RecordingNetwork();
     private RabiaEngine<TestCommand> engine;
@@ -78,12 +81,13 @@ class StickyRepairTripwireTest {
     }
 
     private void startEngine() {
-        engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, 3), network, new PoisonStateMachine(), ProtocolConfig.testConfig());
+        engine = new RabiaEngine<>(new TestTopologyManager(NODE_1, 3), network, new PoisonStateMachine(), QUIET_CONFIG);
         engine.clusterState(ClusterStateNotification.active());
         settle();
         engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
         settle();
+        network.sends.clear();
     }
 
     private void deliverNewerEpochBallotFromNode3() {
