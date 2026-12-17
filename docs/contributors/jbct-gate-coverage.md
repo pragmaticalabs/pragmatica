@@ -100,6 +100,7 @@ Statuses in the table:
 | aether/resource/http | resource-http | default | yes | no | GATED |  |
 | aether/resource/interceptors | resource-interceptors | default | yes | no | GATED |  |
 | aether/resource/json | resource-json | default | yes | no | GATED |  |
+| aether/resource/jwt | resource-jwt | default | yes | no | GATED |  |
 | aether/resource/notification | resource-notification | default | yes | no | GATED |  |
 | aether/resource/scheduler-pg | resource-scheduler-pg | default | yes | no | GATED |  |
 | aether/resource/services | resource-services | default | - | - | NO-SOURCES |  |
