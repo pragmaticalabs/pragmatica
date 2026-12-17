@@ -916,7 +916,7 @@ public interface SystemTags {
         // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
         pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
         // Membership Wave 1 lane L1 (membership-impl-plan §2.2): the node record value and its parts. Inside the membership-w1
-        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3169 are lane L2's keys and later membership types.
+        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3146 are lane L2's keys, 3147..3169 later membership types.
         pin(table, 3130, "org.pragmatica.aether.slice.kvstore.BootToken");
         pin(table, 3131, "org.pragmatica.aether.slice.kvstore.CommunityId");
         pin(table, 3132, "org.pragmatica.aether.slice.kvstore.StorageId");
@@ -932,6 +932,9 @@ public interface SystemTags {
         pin(table, 3142, "org.pragmatica.aether.slice.kvstore.DrainOutcome.SafeHalt");
         pin(table, 3143, "org.pragmatica.aether.slice.kvstore.DrainOutcome.AtRisk");
         pin(table, 3144, "org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue");
+        // Membership Wave 1 lane L2: the node record key and the quorum heartbeat key, inside the same reservation.
+        pin(table, 3145, "org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey");
+        pin(table, 3146, "org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 
