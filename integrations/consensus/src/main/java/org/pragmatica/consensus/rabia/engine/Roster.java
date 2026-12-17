@@ -20,6 +20,8 @@ import java.util.List;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+
 
 /// The voting seats of one VoterConfiguration, in canonical order.
 ///
@@ -32,7 +34,10 @@ public final class Roster {
     }
 
     public static Result<Roster> roster(Collection<VoterId> seats) {
-        return Result.success(new Roster(seats.stream().sorted().toList()));
+        return Verify.ensure(seats, Roster::hasSeats, Error.EMPTY_ROSTER)
+                     .filter(Error.DUPLICATE_NODE_ID, Roster::onePerNode)
+                     .map(Roster::canonical)
+                     .map(Roster::new);
     }
 
     public List<VoterId> seats() {
@@ -43,12 +48,31 @@ public final class Roster {
         return seats.contains(voter);
     }
 
+    /// floor(|roster| / 2) + 1.
     public int quorum() {
-        return 1;
+        return seats.size() / 2 + 1;
     }
 
+    /// |roster| - quorum + 1.
     public int fPlusOne() {
-        return 1;
+        return seats.size() - quorum() + 1;
+    }
+
+    private static boolean hasSeats(Collection<VoterId> seats) {
+        return ! seats.isEmpty();
+    }
+
+    private static boolean onePerNode(Collection<VoterId> seats) {
+        return seats.stream()
+                    .map(VoterId::nodeId)
+                    .distinct()
+                    .count() == seats.size();
+    }
+
+    private static List<VoterId> canonical(Collection<VoterId> seats) {
+        return seats.stream()
+                    .sorted()
+                    .toList();
     }
 
     @Override
@@ -70,11 +94,9 @@ public final class Roster {
         EMPTY_ROSTER("A roster must hold at least one voter"),
         DUPLICATE_NODE_ID("A roster must hold at most one boot token per node");
         private final String message;
-
         Error(String message) {
             this.message = message;
         }
-
         @Override
         public String message() {
             return message;

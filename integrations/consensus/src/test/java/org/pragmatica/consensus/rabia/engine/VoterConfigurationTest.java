@@ -17,10 +17,11 @@ package org.pragmatica.consensus.rabia.engine;
 
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.ACCEPTED;
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.refusal;
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.rosterOfSize;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 class VoterConfigurationTest {
     private static final EngineIncarnationId INCARNATION = EngineIncarnationId.engineIncarnationId(1L, 2L);
@@ -29,8 +30,7 @@ class VoterConfigurationTest {
     void voterConfiguration_withANegativeEpoch_isRefused() {
         var roster = rosterOfSize(3).unwrap();
 
-        assertThat(refusal(VoterConfiguration.voterConfiguration(INCARNATION, -1, roster)))
-            .isEqualTo(VoterConfiguration.Error.NEGATIVE_EPOCH.message());
+        assertThat(refusal(VoterConfiguration.voterConfiguration(INCARNATION, -1, roster))).isEqualTo(VoterConfiguration.Error.NEGATIVE_EPOCH.message());
     }
 
     @Test

@@ -21,6 +21,8 @@ import java.util.Objects;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+
 
 /// A voting seat: a node and the boot token of the incarnation that holds it.
 ///
@@ -28,8 +30,8 @@ import org.pragmatica.lang.Result;
 /// constructor cannot be hidden, so `new VoterId(node, 0)` would skip the check. Here the factory is
 /// the only way to build one, so every VoterId in existence carries a non-zero token.
 public final class VoterId implements Comparable<VoterId> {
-    private static final Comparator<VoterId> ORDER = Comparator.comparing(VoterId::nodeId)
-                                                               .thenComparingLong(VoterId::bootToken);
+    private static final Comparator<VoterId> ORDER = Comparator.comparing(VoterId::nodeId).thenComparingLong(VoterId::bootToken);
+
     private final NodeId nodeId;
     private final long bootToken;
 
@@ -39,7 +41,8 @@ public final class VoterId implements Comparable<VoterId> {
     }
 
     public static Result<VoterId> voterId(NodeId nodeId, long bootToken) {
-        return Result.success(new VoterId(nodeId, bootToken));
+        return Verify.ensure(bootToken, Verify.Is::notEqualTo, 0L, Error.ZERO_BOOT_TOKEN).map(token -> new VoterId(nodeId,
+                                                                                                                   token));
     }
 
     public NodeId nodeId() {
@@ -57,7 +60,9 @@ public final class VoterId implements Comparable<VoterId> {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof VoterId that && nodeId.equals(that.nodeId) && bootToken == that.bootToken;
+        return other instanceof VoterId that
+               && nodeId.equals(that.nodeId)
+               && bootToken == that.bootToken;
     }
 
     @Override
@@ -73,11 +78,9 @@ public final class VoterId implements Comparable<VoterId> {
     public enum Error implements Cause {
         ZERO_BOOT_TOKEN("A voter boot token must not be zero");
         private final String message;
-
         Error(String message) {
             this.message = message;
         }
-
         @Override
         public String message() {
             return message;

@@ -22,14 +22,13 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
-/// Shared builders for the engine identity tests.
-final class IdentityFixtures {
-    static final String ACCEPTED = "accepted";
 
-    private IdentityFixtures() {}
+/// Shared builders for the engine identity tests.
+sealed interface IdentityFixtures {
+    String ACCEPTED = "accepted";
 
     static Result<VoterId> seat(String node, long bootToken) {
-        return VoterId.voterId(new NodeId(node), bootToken);
+        return NodeId.nodeId(node).flatMap(id -> VoterId.voterId(id, bootToken));
     }
 
     @SafeVarargs
@@ -39,16 +38,21 @@ final class IdentityFixtures {
 
     /// A roster of `count` nodes n1..nCount, each with a distinct non-zero token.
     static Result<Roster> rosterOfSize(int count) {
-        return Result.allOf(IntStream.rangeClosed(1, count).mapToObj(i -> seat("n" + i, i)).toList())
-                     .flatMap(Roster::roster);
+        return Result.allOf(IntStream.rangeClosed(1, count).mapToObj(i -> seat("n" + i, i)).toList()).flatMap(Roster::roster);
     }
 
     static List<String> nodeNames(Roster roster) {
-        return roster.seats().stream().map(voter -> voter.nodeId().id()).toList();
+        return roster.seats()
+                     .stream()
+                     .map(voter -> voter.nodeId()
+                                        .id())
+                     .toList();
     }
 
     /// The refusal message of a result, or [#ACCEPTED] when it was accepted.
     static String refusal(Result<?> result) {
         return result.fold(Cause::message, _ -> ACCEPTED);
     }
+
+    record unused() implements IdentityFixtures {}
 }

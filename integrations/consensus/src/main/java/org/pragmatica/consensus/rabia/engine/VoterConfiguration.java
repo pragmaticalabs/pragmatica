@@ -19,6 +19,8 @@ import java.util.Objects;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+
 
 /// An immutable electorate: the incarnation it belongs to, its epoch and its roster.
 ///
@@ -37,7 +39,9 @@ public final class VoterConfiguration {
     public static Result<VoterConfiguration> voterConfiguration(EngineIncarnationId engineIncarnationId,
                                                                 long epoch,
                                                                 Roster roster) {
-        return Result.success(new VoterConfiguration(engineIncarnationId, epoch, roster));
+        return Verify.ensure(epoch, Verify.Is::nonNegative, Error.NEGATIVE_EPOCH).map(valid -> new VoterConfiguration(engineIncarnationId,
+                                                                                                                      valid,
+                                                                                                                      roster));
     }
 
     public EngineIncarnationId engineIncarnationId() {
@@ -73,11 +77,9 @@ public final class VoterConfiguration {
     public enum Error implements Cause {
         NEGATIVE_EPOCH("A voter configuration epoch must not be negative");
         private final String message;
-
         Error(String message) {
             this.message = message;
         }
-
         @Override
         public String message() {
             return message;

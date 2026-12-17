@@ -17,10 +17,11 @@ package org.pragmatica.consensus.rabia.engine;
 
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.ACCEPTED;
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.refusal;
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.seat;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 class VoterIdTest {
     @Test
