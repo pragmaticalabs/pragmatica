@@ -23,7 +23,6 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyObserver;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -380,10 +379,6 @@ class ClusterConfigApplierTest {
         @Override
         @Contract
         public void onMembershipDecision(MembershipDecision decision) {}
-
-        @Override
-        @Contract
-        public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {}
 
         @Override
         @Contract

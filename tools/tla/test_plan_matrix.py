@@ -286,7 +286,7 @@ class TierCheckTest(unittest.TestCase):
 class SmallJobTest(unittest.TestCase):
     """C-TLA-1 amended: one pass row per model in small, and no matrix job over 1500 s of summed row time."""
 
-    # RabiaEpoch as the first cut left it: eleven fail rows and no pass row, 1955 s measured
+    # An Epoch-like model as the first cut left it: eleven fail rows and no pass row, 1955 s measured
     EPOCH_FAILS = (('f1', 500), ('f2', 78), ('f3', 19), ('f4', 12), ('f5', 259), ('f6', 7), ('f7', 266), ('f8', 68), ('f9', 318), ('f10', 50), ('f11', 378))
 
     def run_plan(self, models, times):
@@ -362,7 +362,9 @@ class SmallJobTest(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         sharded = {(s['module'], s['shard']) for s in json.loads(p.stdout)['include'] if s['shard']}
-        self.assertEqual(sharded, {('RabiaEpoch', 'a'), ('RabiaEpoch', 'b')})
+        # RabiaEpoch, the one sharded model, was retired (#4114): no live model carries a shard label in small-times.tsv now;
+        # the sharding mechanism itself is pinned by the Epoch fixtures above.
+        self.assertEqual(sharded, set())
 
 
 def plan_skips(t, h):

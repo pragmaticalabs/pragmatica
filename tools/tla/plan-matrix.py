@@ -25,7 +25,7 @@ import sys
 
 PROFILES = ('small', 'full', 'sim', 'heavy')
 # per job (minutes) and per config (TLC_TIMEOUT, seconds). Small is bounded by the slowest model's rows in sequence:
-# measured on cloudbb-5, Fsm2Leader 94 min without its heavy row, RabiaAdopt 90 min.
+# measured on cloudbb-5, Fsm2Leader 94 min without its heavy row.
 BUDGET = {'small': (150, 1200), 'sim': (60, 300), 'full': (350, 18000), 'heavy': (350, 18000)}
 
 

@@ -58,7 +58,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -499,9 +498,6 @@ class NodeDeploymentStateScheduledTaskPublishTest {
         public void peerReconnected(PeerReconnected peerReconnected) {}
 
         @Override
-        public void selfShutdown(SelfShutdown selfShutdown) {}
-
-        @Override
         public void watchClusterState(ClusterStateNotification clusterState) {}
     }
 
@@ -539,9 +535,6 @@ class NodeDeploymentStateScheduledTaskPublishTest {
 
         @Override
         public void onNodeDecommissioned(NodeDecommissioned event) {}
-
-        @Override
-        public void onSelfShutdown(SelfShutdown event) {}
 
         @Override
         public Unit onNodeDeparture(NodeId node) {

@@ -15,7 +15,6 @@ and constants, e.g. "SharedPools `code`, 2 keys, 2 scopes, MaxAcquires 3: no vio
 |---|---|---|---|
 | `SharedPools` | node-shared resource pools: acquire, release, `closeAll` (#2978) | `aether/resource/api/.../resource/package-info.java` | `SharedPools.java`, `SpiResourceProvider.java` |
 | `Stalled` | owner catch-up all-stalled warning, level-triggered (#2967) | `aether/aether-stream/.../replication/package-info.java` | `PartitionBackfill.java` |
-| `RabiaSlot`, `RabiaEpoch`, `RabiaAdopt` | Rabia: slot sequence, in-log reconfiguration, state adoption (#3164) | `integrations/consensus/.../rabia/package-info.java` | `RabiaEngine.java`, `PhaseData.java` |
 | `Fsm2Leader` | FSM2 leader: open-warning set, leader fence, `Rebuild` inherit and rule O, publish after commit (#2763, #2834, #3085, #3274) | `aether/aether-deployment/.../cluster/fsm2/package-info.java` | `Lifecycle.java`, `Warnings.java`, `Reconcile.java`, `Failures.java`, `Outbox.java`, `ClusterFsm.java` |
 | `DirectiveReceipt` | one node id's departure record, activation directive and issue receipt: the 21 actions of the #3828 redesign memo (section 7, round 10), each writer submitting from a read that may be old, the applier's expected-value rule, the two liveness sentences with their edge runs (#3828; only FACT `none` is code, the rest is the redesign and its rejected rounds). Its writers are checked by `writers-check.py` | `aether/aether-deployment/.../cluster/fsm2/package-info.java` | `Directory.java`, `DepartureFlow.java`, `RetirementUnit.java` |
 | `LeaderAdmission` | consensus leader election: Passive's one admission (push, entry pull, re-pull), the hold to the stored view, FIX 1 in the voting states and their grace timeout, Passive entry from every voting state, I1-I3 (#3092, #3414, #3581, #3585; #3587 fixed by #3605; pre-vote not modelled) | `integrations/consensus/.../leader/fsm/package-info.java` | `LeaderElectionState.java`, `LeaderManager.java` (the push's serial task) |
@@ -223,12 +222,12 @@ wall time, which is the reference for a timing budget.
 ### Heavy rows (`heavy` in the `small` column of `models.tsv`)
 
 A row that does not finish inside the small profile's per-config budget (`TLC_TIMEOUT` 1200 s; measured on cloudbb-5 at
-`a35b0a006a`: `RabiaSlot/live` and `Fsm2Leader/code_goals`, both exit 124) is marked `heavy`. The small profile does not run it
+`a35b0a006a`: `RabiaSlot/live` (retired in Rabia Wave 1 RA) and `Fsm2Leader/code_goals`, both exit 124) is marked `heavy`. The small profile does not run it
 and never counts it as a pass: `run.sh` prints `SKIPPED-HEAVY <module>/<variant>` and appends an evidence row with
 `actual=skipped`, `verdict=SKIPPED-HEAVY`, and `results-check.py` names every such row (`NOTE SKIPPED-HEAVY ...`) and tallies
 the verdicts, so a skipped row is never folded into a pass count. The `heavy` profile runs only these rows as written (the
 `full` pinned counts apply to it); the schedule and a manual dispatch (`profile=heavy`) run it. A known-red row is recorded as
-it is: `RabiaAdopt/ballotlossD5` is RED (Agreement violated, #3592) and stays RED in the rows until the defect is fixed.
+it is: a known-red row stays RED in the rows until its defect is fixed (`RabiaAdopt/ballotlossD5`, #3592, was one until the RabiaAdopt model was retired in Rabia Wave 1 RA).
 
 ### Full tier (`full` in the `small` column, `full-tier.tsv`; ruling C-TLA-1)
 
@@ -250,13 +249,12 @@ the <N>s budget, <source>)`, naming the cap and where it came from; an out-of-me
 `sim` profiles do not read the table (small keeps its own 1200 s per config).
 
 The seeded rows are about twice the time measured by hand at rc6 `b039c74482` (#3636): `Fsm2Leader/code_goals` 10800 s / 6g,
-`RabiaAdopt/rjT_resync_savefail` 10800 s / 6g, `RabiaSlot/live` 18000 s / 6g, `Fsm2Leader/code_nolate_close` and `_show`
+`Fsm2Leader/code_nolate_close` and `_show`
 21600 s / 8g, `code_nolate_persist` 36000 s / 8g, `SharedPools/live` 28800 s / 20g.
 
 Those times are **build-host times** (cloudbb, 16 cores, TLC with 3-4 workers). A hosted runner is slower: one sample, SharedPools
 small 257 s on a hosted runner against 150 s on cloudbb-6 at `TLC_WORKERS=4`, about 1.7x [unverified: one sample]. At that factor
-the margins of the three rows a runner takes shrink from about 2.2-2.4x to about 1.3-1.4x (`code_goals`, `rjT_resync_savefail`,
-`RabiaSlot/live`); the cap of `RabiaSlot/live` is the old default, 18000 s. The `SharedPools/live` cap assumes `TLC_WORKERS=6`;
+the margin of `code_goals`, the row a runner takes, shrinks from about 2.2-2.4x to about 1.3-1.4x (the rows `RabiaAdopt/rjT_resync_savefail` and `RabiaSlot/live` were retired in Rabia Wave 1 RA). The `SharedPools/live` cap assumes `TLC_WORKERS=6`;
 `run-host.sh` and `check.sh` default to 4 workers, which is about 1.5x slower (about 20000 s, margin about 1.4x), so set
 `TLC_WORKERS=6` for that row.
 

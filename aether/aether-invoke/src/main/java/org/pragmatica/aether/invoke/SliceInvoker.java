@@ -41,7 +41,6 @@ import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -185,11 +184,6 @@ public interface SliceInvoker extends SliceInvokerFacade {
     @MessageReceiver
     @SuppressWarnings("JBCT-RET-01")
     void onNodeDecommissioned(MembershipDecision.NodeDecommissioned event);
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @MessageReceiver
-    @SuppressWarnings("JBCT-RET-01")
-    void onSelfShutdown(TransportObservation.SelfShutdown event);
 
     Promise<Unit> stop();
     int pendingCount();
@@ -1065,13 +1059,6 @@ class SliceInvokerImpl implements SliceInvoker {
     @Override
     @SuppressWarnings("JBCT-RET-01")
     public void onNodeDecommissioned(MembershipDecision.NodeDecommissioned event) {
-        onNodeDeparture(event.nodeId());
-    }
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @Override
-    @SuppressWarnings("JBCT-RET-01")
-    public void onSelfShutdown(TransportObservation.SelfShutdown event) {
         onNodeDeparture(event.nodeId());
     }
 
