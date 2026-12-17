@@ -52,7 +52,6 @@ public interface DatasourceConnectionProvider {
     static DatasourceConnectionProvider datasourceConnectionProvider(Fn2<Result<?>, String, Class<?>> configLoader) {
         return new DatasourceConnectionProviderInstance(configLoader);
     }
-
 }
 
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02"})
