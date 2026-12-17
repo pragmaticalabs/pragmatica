@@ -1192,6 +1192,8 @@ class SliceProcessorTest {
             public interface OrderService {
                 Promise<BigDecimal> recentTotal(Instant since, Duration window, BigDecimal minTotal);
 
+                Promise<Duration[]> windows(Instant[] marks);
+
                 static OrderService orderService() {
                     return null;
                 }
