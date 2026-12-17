@@ -26,7 +26,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -202,9 +204,11 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
         var bootstrap = new Bootstrap().group(eventLoopGroup)
                                        .channel(NioSocketChannel.class)
                                        .handler(new Http1ChannelInitializer<>(promise, handler));
+        var channels = requestChannels(promise);
+        var connecting = bootstrap.connect(new InetSocketAddress(host, port));
 
-        bootstrap.connect(new InetSocketAddress(host, port))
-                 .addListener(future -> handleHttp1Connect(future, request, host, path, promise));
+        channels.register(connecting.channel());
+        connecting.addListener(future -> handleHttp1Connect(future, request, host, path, promise));
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty future callback
@@ -248,7 +252,9 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
                                           BodyHandler<T> handler,
                                           URI uri,
                                           Promise<HttpResult<T>> promise) {
-        quicSslContext.onPresent(ssl -> connectQuic(request, handler, uri, ssl, promise))
+        var channels = requestChannels(promise);
+
+        quicSslContext.onPresent(ssl -> connectQuic(request, handler, uri, ssl, channels, promise))
                       .onEmpty(() -> promise.fail(HttpClientError.ConnectionFailed.connectionFailed("No QUIC SSL context for HTTP/3")));
     }
 
@@ -257,6 +263,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
                                  BodyHandler<T> handler,
                                  URI uri,
                                  QuicSslContext ssl,
+                                 RequestChannels channels,
                                  Promise<HttpResult<T>> promise) {
         var host = uri.getHost();
         var port = resolvePort(uri, DEFAULT_HTTPS_PORT);
@@ -269,8 +276,10 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
                          .initialMaxStreamsBidirectional(100)
                          .build();
         var bootstrap = new Bootstrap().group(eventLoopGroup).channel(NioDatagramChannel.class).handler(codec);
+        var binding = bootstrap.bind(0);
 
-        bootstrap.bind(0).addListener(future -> handleQuicBind(future, request, handler, host, port, promise));
+        channels.register(binding.channel());
+        binding.addListener(future -> handleQuicBind(future, request, handler, host, port, channels, promise));
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty future callback chain
@@ -279,6 +288,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
                                     BodyHandler<T> handler,
                                     String host,
                                     int port,
+                                    RequestChannels channels,
                                     Promise<HttpResult<T>> promise) {
         if (!future.isSuccess()) {
             promise.fail(HttpClientError.fromException(future.cause()));
@@ -288,7 +298,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
 
         var datagramChannel = ((io.netty.channel.ChannelFuture) future).channel();
 
-        connectQuicChannel(datagramChannel, request, handler, host, port, promise);
+        connectQuicChannel(datagramChannel, request, handler, host, port, channels, promise);
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty QUIC channel bootstrap
@@ -297,18 +307,20 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
                                         BodyHandler<T> handler,
                                         String host,
                                         int port,
+                                        RequestChannels channels,
                                         Promise<HttpResult<T>> promise) {
         QuicChannel.newBootstrap(datagramChannel)
                    .handler(new Http3ClientConnectionHandler())
                    .remoteAddress(new InetSocketAddress(host, port))
                    .connect()
-                   .addListener(future -> handleQuicConnect(future, request, handler, promise));
+                   .addListener(future -> handleQuicConnect(future, request, handler, channels, promise));
     }
 
     @SuppressWarnings({"JBCT-PAT-01", "unchecked"})  // Netty future callback
     private <T> void handleQuicConnect(io.netty.util.concurrent.Future<?> future,
                                        HttpRequest request,
                                        BodyHandler<T> handler,
+                                       RequestChannels channels,
                                        Promise<HttpResult<T>> promise) {
         if (!future.isSuccess()) {
             promise.fail(HttpClientError.fromException(future.cause()));
@@ -318,22 +330,26 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
 
         var quicChannel = (QuicChannel) future.getNow();
 
-        openHttp3Stream(quicChannel, request, handler, promise);
+        channels.register(quicChannel);
+        openHttp3Stream(quicChannel, request, handler, channels, promise);
     }
 
     @SuppressWarnings("JBCT-PAT-01")  // Netty HTTP/3 stream creation
     private <T> void openHttp3Stream(QuicChannel quicChannel,
                                      HttpRequest request,
                                      BodyHandler<T> handler,
+                                     RequestChannels channels,
                                      Promise<HttpResult<T>> promise) {
         Http3.newRequestStream(quicChannel, new Http3ResponseHandler<>(promise, handler, streamIdleTimeout)).addListener(future -> handleStreamCreated(future,
                                                                                                                                                        request,
+                                                                                                                                                       channels,
                                                                                                                                                        promise));
     }
 
     @SuppressWarnings({"JBCT-PAT-01", "unchecked"})  // Netty future callback
     private static <T> void handleStreamCreated(io.netty.util.concurrent.Future<?> future,
                                                 HttpRequest request,
+                                                RequestChannels channels,
                                                 Promise<HttpResult<T>> promise) {
         if (!future.isSuccess()) {
             log.error("Failed to create HTTP/3 request stream", future.cause());
@@ -344,6 +360,7 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
 
         var streamChannel = (QuicStreamChannel) future.getNow();
 
+        channels.register(streamChannel);
         writeHttp3Request(streamChannel, request);
     }
 
@@ -444,6 +461,50 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
 
     static HttpHeaders buildHttpHeaders(Map<String, List<String>> headerMap) {
         return HttpHeaders.of(headerMap, (_, _) -> true);
+    }
+
+    // --- Request channels ---
+    /// The release point of one request: a request's own channels (HTTP/3: the bound datagram channel, the QUIC
+    /// connection, the request stream; HTTP/1: the connection channel) are registered here as they open, and every
+    /// completion of the request's promise (success, failure at any stage, idle expiry) releases them all, once.
+    /// Registration after the release (a stage that opened its channel after the request had already completed) closes
+    /// the channel at once. Releasing is closing in reverse order of opening; closing a closed channel is a no-op, so the
+    /// handlers' own closes on their paths do not conflict with it.
+    private static final class RequestChannels {
+        private final ConcurrentLinkedDeque<Channel> opened = new ConcurrentLinkedDeque<>();
+        private final AtomicBoolean released = new AtomicBoolean();
+
+        @Contract
+        void register(Channel channel) {
+            opened.addLast(channel);
+            if (released.get()) {
+                closeAll();
+            }
+        }
+
+        @Contract
+        void release() {
+            released.set(true);
+            closeAll();
+        }
+
+        private void closeAll() {
+            option(opened.pollLast()).onPresent(this::closeAndContinue);
+        }
+
+        @Contract
+        private void closeAndContinue(Channel channel) {
+            channel.close();
+            closeAll();
+        }
+    }
+
+    private static RequestChannels requestChannels(Promise<?> promise) {
+        var channels = new RequestChannels();
+
+        promise.onResultRun(channels::release);
+
+        return channels;
     }
 
     // --- Channel Handlers ---
