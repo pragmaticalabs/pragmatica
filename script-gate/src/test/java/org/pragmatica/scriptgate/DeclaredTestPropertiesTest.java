@@ -361,7 +361,8 @@ class DeclaredTestPropertiesTest {
         exempt.put("surefire.test.class.path", surefire);
         exempt.put("maven.repo.local",
                    "an environment path of the tree: declaring it puts the host path into the effective configuration of every tree (a keyed cache would never hit); tests save and restore it around their own value");
-        exempt.put("bench.dir", "aether-stream-benchmark scratch location, an optional -D of the on-demand benchmark profile; no test passes it, the default is java.io.tmpdir");
+        exempt.put("bench.dir",
+                   "aether-stream-benchmark scratch location, an optional -D of the on-demand benchmark profile; no test passes it, the default is java.io.tmpdir");
         exempt.put("unsetknobs.scratch.unset", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.given", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.empty", "scratch name UnsetKnobsTest writes and removes itself");
