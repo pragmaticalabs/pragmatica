@@ -16,7 +16,7 @@
 /// Production utilities built on the core monads.
 ///
 /// **Check this package before hand-rolling infrastructure helpers** — failure construction,
-/// resilience patterns, memoization, and scheduling primitives live here, ready for aspect
+/// resilience patterns, and scheduling primitives live here, ready for aspect
 /// composition.
 ///
 /// | Group | Classes |
@@ -26,7 +26,7 @@
 /// | Time & scheduling | [TimeSource][org.pragmatica.lang.utils.TimeSource] (testable clock), [SharedScheduler][org.pragmatica.lang.utils.SharedScheduler] (runtime-wide periodic/one-shot work), [JitterUtil][org.pragmatica.lang.utils.JitterUtil] (retry/scheduling jitter) |
 /// | Predicates | [FluentPredicate][org.pragmatica.lang.utils.FluentPredicate] (fluent predicate API) |
 ///
-/// Hand-rolling a retry loop, circuit breaker, rate limiter, or idempotency guard instead of
+/// Hand-rolling a retry loop, circuit breaker, or rate limiter instead of
 /// using these is a JBCT smell. Aspect composition order for resilience wrappers:
 /// Metrics → Timeout → Circuit Breaker → Retry → Rate Limit → business logic.
 package org.pragmatica.lang.utils;
