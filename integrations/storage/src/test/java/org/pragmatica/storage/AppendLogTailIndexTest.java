@@ -1,5 +1,6 @@
 package org.pragmatica.storage;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -287,6 +288,19 @@ class AppendLogTailIndexTest {
         assertThat(recoverAll(file()).offsets()).hasSize(12);
     }
 
+    /// `deleteFiles` removes the sidecar with the log, so a log later created at the same path starts without a stale hint.
+    @Test
+    void deleteFiles_removesTheIndexSidecar() {
+        var wal = AppendLog.open(file()).unwrap();
+
+        append(wal, 0, 12, SPAN_PAYLOAD, (byte) 1);
+        wal.close();
+        assertThat(idxOf(file())).exists();
+        wal.deleteFiles().onFailure(c -> fail(c.message()));
+
+        assertThat(idxOf(file())).doesNotExist();
+    }
+
     // === helpers ===
 
     private record Entry(long offset, long filePos) {}
@@ -411,7 +425,7 @@ class AppendLogTailIndexTest {
     }
 
     private static void writeIdx(Path wal, byte[]... entries) {
-        var out = new java.io.ByteArrayOutputStream();
+        var out = new ByteArrayOutputStream();
 
         for (var entry : entries) {
             out.writeBytes(entry);
