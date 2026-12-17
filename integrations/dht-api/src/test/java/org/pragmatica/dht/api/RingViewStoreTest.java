@@ -8,12 +8,14 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.RingViewError.NonQuorumGlobalView;
 import org.pragmatica.dht.api.RingViewError.StaleView;
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
@@ -178,6 +180,19 @@ class RingViewStoreTest {
             assertThat(accepted).isEqualTo(1);
         }
 
+        /// The first read of the ring finds it empty, and a rival installs a higher view before the first claim is made:
+        /// the claim must not overwrite the rival, so the offered view is refused as stale and the rival stays current.
+        /// Deterministic, unlike the race above, which only exposes an overwriting claim when the appliers overlap.
+        @Test
+        void applyView_refusesAndKeepsRival_whenRivalInstallsBeforeTheFirstClaim() {
+            var rival = view(GLOBAL, 1, 2, 0, 3, 2);
+            var views = new RivalAfterFirstReadMap(rival);
+            var store = ringViewStore(views);
+
+            assertRefused(store.applyView(view(GLOBAL, 1, 1, 0, 3, 2)), StaleView.class);
+            assertThat(store.current(GLOBAL)).isEqualTo(some(rival));
+        }
+
         @Test
         void applyView_neverRefusesAcrossRings_whenRingsApplyConcurrently() {
             var store = ringViewStore();
@@ -234,6 +249,31 @@ class RingViewStoreTest {
                 Thread.currentThread().interrupt();
                 fail("Interrupted while waiting for the other appliers to read");
             }
+        }
+    }
+
+    /// Answers the first read of its ring as empty and installs `rival` right after, so a claim made on that read has lost
+    /// to the rival before it is made.
+    private static final class RivalAfterFirstReadMap extends ConcurrentHashMap<RingId, RingView> {
+        private final transient RingView rival;
+        private final transient AtomicBoolean firstRead = new AtomicBoolean(true);
+
+        RivalAfterFirstReadMap(RingView rival) {
+            this.rival = rival;
+        }
+
+        @Override
+        public RingView get(Object key) {
+            return firstRead.compareAndSet(true, false)
+                   ? installRival()
+                   : super.get(key);
+        }
+
+        /// `Map#get` answers an absent key with null; this read must look absent.
+        @NullReturn
+        private RingView installRival() {
+            super.put(rival.ringId(), rival);
+            return null;
         }
     }
 
