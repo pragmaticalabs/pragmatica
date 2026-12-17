@@ -1,11 +1,14 @@
 package org.pragmatica.storage;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.zip.CRC32;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /// #1759 (I-27, CTO D2/D3/D4): [AppendLog#readRange], the READ-ONLY scan a held-unmaterialized replica serves catch-up from.
 /// Five records, offset i holding payload "event-i" (frame = 24-byte header + payload). A page continues from the previous
-/// page's end position; a frame that cannot be validated before the page is full fails the whole page; nothing on disk
-/// changes.
+/// page's end position; a bad frame below the tail-index hint (C-A2-3) fails the whole page, one at or above it, or in a log with no
+/// hint, is the torn end of the log; nothing on disk changes.
 class AppendLogReadRangeTest {
     private static final int HEADER = 24;
     private static final int RECORDS = 5;
@@ -67,8 +70,9 @@ class AppendLogReadRangeTest {
     }
 
     @Test
-    void readRange_aCrcMismatchBeforeThePageIsFull_failsTheWholePage_neverAValidPrefix() throws Exception {
+    void readRange_aCrcMismatchBelowTheHintBeforeThePageIsFull_failsTheWholePage_neverAValidPrefix() throws Exception {
         flipByteAt(ends[1] + HEADER + 1);
+        hintAtFrame(3);
 
         var damaged = AppendLog.readRange(file, 0, 10, 0);
 
@@ -78,8 +82,9 @@ class AppendLogReadRangeTest {
     }
 
     @Test
-    void readRange_aHeaderCrcMismatch_failsThePage() throws Exception {
+    void readRange_aHeaderCrcMismatchBelowTheHint_failsThePage() throws Exception {
         flipByteAt(ends[2] + 5);
+        hintAtFrame(4);
 
         assertDamagedAt(AppendLog.readRange(file, 0, 10, 0), ends[2]);
     }
@@ -151,27 +156,53 @@ class AppendLogReadRangeTest {
         assertThat(page.endPosition()).isEqualTo(ends[RECORDS - 1]);
     }
 
-    /// A frame that fits in the file but fails its CRC is damage, the final frame included: only a frame cut by the end of
-    /// the file is torn.
+    /// C-A2-3: a bad frame at or above the hint is the torn end of the log, as open treats it, whether or not it fits the file.
     @Test
-    void readRange_aCrcMismatchInTheFinalFullFrame_isStillDamage() throws Exception {
+    void readRange_aCrcMismatchInTheFinalFullFrameAboveTheHint_endsTheLog_theIntactPrefixIsServed() throws Exception {
         flipByteAt(ends[4] - 1);
+        hintAtFrame(3);
 
-        assertDamagedAt(AppendLog.readRange(file, 0, 10, 0), ends[3]);
+        var page = AppendLog.readRange(file, 0, 10, 0).unwrap();
+
+        assertThat(offsets(page)).containsExactly(0L, 1L, 2L, 3L);
+        assertThat(page.endPosition()).isEqualTo(ends[3]);
+    }
+
+    /// A log with no hint has nothing below which a bad frame is damage: open's full scan cuts at the first one.
+    @Test
+    void readRange_aCrcMismatchInALogWithNoHint_endsTheLog_theIntactPrefixIsServed() throws Exception {
+        flipByteAt(ends[1] + HEADER + 1);
+
+        var page = AppendLog.readRange(file, 0, 10, 0).unwrap();
+
+        assertThat(offsets(page)).containsExactly(0L, 1L);
+        assertThat(page.endPosition()).isEqualTo(ends[1]);
+    }
+
+    /// A hint the WAL does not confirm (here: its frame carries another offset) is not used, as open does not use it: the bad frame
+    /// below it is the torn end.
+    @Test
+    void readRange_aBadFrameBelowAHintTheWalDoesNotConfirm_endsTheLog() throws Exception {
+        flipByteAt(ends[1] + HEADER + 1);
+        writeIdx(entry(99, ends[2]));
+
+        assertThat(offsets(AppendLog.readRange(file, 0, 10, 0).unwrap())).containsExactly(0L, 1L);
     }
 
     /// The length is not covered by the frame CRC: a negative one on an empty-payload frame passes the CRC and must be
-    /// refused by the length guard, not allocated.
+    /// refused by the length guard, not allocated. With a hint above it, it is damage.
     @Test
-    void readRange_aNegativeLengthOnAnEmptyPayloadFrame_failsThePage_notAnAllocationError() throws Exception {
+    void readRange_aNegativeLengthOnAnEmptyPayloadFrameBelowTheHint_failsThePage_notAnAllocationError() throws Exception {
         var log = AppendLog.open(file).unwrap();
 
         log.append(RECORDS, new byte[0], 2_000L).await().onFailure(c -> fail(c.message()));
+        log.append(RECORDS + 1, payload(RECORDS + 1), 2_001L).await().onFailure(c -> fail(c.message()));
         log.close();
         var bytes = Files.readAllBytes(file);
 
         Arrays.fill(bytes, (int) ends[RECORDS - 1], (int) ends[RECORDS - 1] + 4, (byte) 0xFF);
         Files.write(file, bytes);
+        writeIdx(entry(RECORDS + 1, ends[RECORDS - 1] + HEADER));
 
         assertDamagedAt(AppendLog.readRange(file, RECORDS, 10, ends[RECORDS - 1]), ends[RECORDS - 1]);
     }
@@ -216,6 +247,32 @@ class AppendLogReadRangeTest {
 
         page.onSuccess(read -> fail("expected LogDamaged, got " + offsets(read)))
             .onFailure(cause -> assertThat(cause).isEqualTo(new AppendLog.WalError.LogDamaged(file, position, size)));
+    }
+
+    /// A hand-made sidecar with one entry for the frame that holds offset `frame` (frame `i` of the five records holds offset `i`).
+    private void hintAtFrame(int frame) throws Exception {
+        writeIdx(entry(frame, frame == 0
+                              ? 0
+                              : ends[frame - 1]));
+    }
+
+    private void writeIdx(byte[] entry) throws Exception {
+        var name = file.getFileName().toString();
+
+        Files.write(file.resolveSibling(name.substring(0, name.length() - ".wal".length()) + ".idx"), entry);
+    }
+
+    private static byte[] entry(long offset, long filePos) {
+        var buf = ByteBuffer.allocate(TailIndex.ENTRY_BYTES).order(ByteOrder.BIG_ENDIAN);
+
+        buf.putLong(offset);
+        buf.putLong(filePos);
+        var crc = new CRC32();
+
+        crc.update(buf.array(), 0, 16);
+        buf.putInt((int) crc.getValue());
+
+        return buf.array();
     }
 
     private void flipByteAt(long position) throws Exception {

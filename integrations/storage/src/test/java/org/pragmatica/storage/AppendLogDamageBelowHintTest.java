@@ -75,6 +75,47 @@ class AppendLogDamageBelowHintTest {
         assertThat(extent.isFailure() || extent.unwrap().headOffset() == last).as("inspect=%s while open's head=%d", extent, last).isTrue();
     }
 
+    /// C-A2-3: the same file, read-only, fails exactly as open's hint dictates: the bad frame starts below the hint.
+    @Test
+    void inspect_crcDamageBelowTheHint_failsLogDamagedAtTheBadFrame() {
+        hintedLogWithDamage(false);
+        var size = sizeOf(file());
+        var extent = AppendLog.inspect(file());
+
+        assertThat(extent.isFailure()).as("inspect=%s", extent).isTrue();
+        extent.onFailure(cause -> assertThat(cause).isEqualTo(new AppendLog.WalError.LogDamaged(file(), framePositions(file()).get(2), size)));
+    }
+
+    /// C-A2-3, the counter-pin: a bad frame ABOVE the hint is the torn end, as open cuts it; inspect reports the prefix.
+    @Test
+    void inspect_crcDamageAboveTheHint_isTheTornEnd() {
+        writeLog(10, 1000);
+        var positions = framePositions(file());
+
+        corruptFrame(file(), positions.get(7));
+        writeIdx(file(), entry(5, positions.get(5)));
+        var extent = AppendLog.inspect(file());
+
+        assertThat(extent.isSuccess()).as("inspect=%s", extent).isTrue();
+        assertThat(extent.unwrap().headOffset()).isEqualTo(6L);
+        assertThat(extent.unwrap().validBytes()).isEqualTo(positions.get(7));
+    }
+
+    /// C-A2-3, the counter-pin: a hint the WAL does not confirm is not used (open falls back to the full scan), so the bad frame
+    /// below it is the torn end.
+    @Test
+    void inspect_crcDamageBelowAHintTheWalDoesNotConfirm_isTheTornEnd() {
+        writeLog(10, 1000);
+        var positions = framePositions(file());
+
+        corruptFrame(file(), positions.get(2));
+        writeIdx(file(), entry(99, positions.get(5)));
+        var extent = AppendLog.inspect(file());
+
+        assertThat(extent.isSuccess()).as("inspect=%s", extent).isTrue();
+        assertThat(extent.unwrap().headOffset()).isEqualTo(1L);
+    }
+
     /// F5: the static range read over a length overrun below the hint, after a hinted open, must not return a short page as success.
     @Test
     void readRange_lengthOverrunBelowTheHint_doesNotSucceedShort() {
