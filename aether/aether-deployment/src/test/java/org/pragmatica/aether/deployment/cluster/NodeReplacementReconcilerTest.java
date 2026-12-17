@@ -17,6 +17,7 @@ import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner.Effect;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner.Observation;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner.Timings;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementReconciler.EffectResult;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeReplacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
 import org.pragmatica.consensus.NodeId;
@@ -978,5 +979,91 @@ class NodeReplacementReconcilerTest {
         driver(silent).reconcile().await();
 
         assertThat(silent.records.get(OLD).reason()).as("control: no refusal, no refusal text").doesNotContain("drain refused");
+    }
+
+    // ---- C-RV-1 (CTO 2026-12-17): after the add commits, only state ends a swap ------------------------------------------
+
+    /// The add is installed (both seats held) and the removal of the original is pending: the model never applies it.
+    private static Model postAddSwap() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.SWAPPING);
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newCaughtUp = true;
+        model.oldVoter = true;
+        model.newVoter = true;
+        return model;
+    }
+
+    private static Map<NodeId, NodeId> authorizedSwaps(Model model) {
+        var index = NodeReplacementIndex.nodeReplacementIndex();
+
+        model.records.forEach((original, record) -> index.put(new NodeReplacementKey(original), record));
+        return index.voterSwaps();
+    }
+
+    /// ENFORCER for StateEndsAPostAddSwap: `swappingMs` bounds only the wait before the add. Held past it with both seats
+    /// taken, the swap is never ended by the clock: no FAILED_KEPT_BOTH, and the pairing still authorizes the removal.
+    @Test
+    void postAddSwap_heldPastTheSwapDeadline_withTheRemovalPending_isNeverKeptBoth_andThePairingStaysAuthorized() {
+        var model = postAddSwap();
+
+        model.clock.addAndGet(20_000);
+        for (int tick = 0; tick < 10; tick++) {
+            driver(model).reconcile().await();
+            model.clock.addAndGet(10_000);
+        }
+
+        assertThat(model.phases).as("no clock ends a post-add swap: %s", model.announcements)
+                                .doesNotContain(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.SWAPPING);
+        assertThat(authorizedSwaps(model)).as("the removal of the original is still authorized").isEqualTo(Map.of(OLD, NEW));
+
+        model.oldVoter = false;
+        driver(model).reconcile().await();
+
+        assertThat(model.records.get(OLD).phase()).as("the applied removal ends the swap").isEqualTo(NodeReplacementPhase.CANARY);
+    }
+
+    /// Rulings :401: the add installed and the replacement died before the removal. The swap is not kept both: the voter
+    /// reconciler heals the N+1 roster by removing the dead replacement, and the swap then rolls back with the original seated.
+    @Test
+    void postAddSwap_replacementDiesBeforeTheRemoval_isHealedFromNPlus1_thenRolledBack_neverKeptBoth() {
+        var model = postAddSwap();
+
+        model.newAlive = false;
+        driver(model).reconcile().await();
+
+        assertThat(model.phases).as("both seats held: the heal ends it, not a verdict: %s", model.announcements)
+                                .doesNotContain(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.SWAPPING);
+
+        model.newVoter = false;
+        runToTerminal(model, driver(model));
+
+        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
+        assertThat(model.oldVoter).as("the original never left its seat").isTrue();
+    }
+
+    // ---- C-RV-2 (CTO 2026-12-17): a core revert exists only before the remove ---------------------------------------------
+
+    /// After the remove the original's VoterId never returns (rabia.md:434): a replacement that dies in the canary is an
+    /// ordinary dead voter, healed by the voter reconciler, surfaced, and never reported as reverted.
+    @Test
+    void canaryFailureAfterTheRemove_isSurfaced_neverReportedAsReverted() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.CANARY);
+        model.newKnown = true;
+        model.newAlive = false;
+        model.newVoter = true;
+        model.oldVoter = false;
+        runToTerminal(model, driver(model));
+
+        assertThat(model.phases).as("no revert after the remove: %s", model.announcements)
+                                .doesNotContain(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK);
+        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(model.oldVoter).as("the removed original is never seated again").isFalse();
     }
 }

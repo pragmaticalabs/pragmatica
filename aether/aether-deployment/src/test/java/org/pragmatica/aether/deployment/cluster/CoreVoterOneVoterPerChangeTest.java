@@ -5,6 +5,9 @@
 package org.pragmatica.aether.deployment.cluster;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeReplacementKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementPhase;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.ClusterConfig;
 import org.pragmatica.consensus.rabia.ReconfigurationCommand;
@@ -19,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,6 +78,20 @@ class CoreVoterOneVoterPerChangeTest {
         boolean enforceOneVoter = false;
 
         World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, Map<NodeId, NodeId> swaps) {
+            this(self, roster, desired, ready, failed, () -> swaps);
+        }
+
+        /// The pairings as production reads them: through the replacement index the planner's records are mirrored into.
+        World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, NodeReplacementIndex index) {
+            this(self, roster, desired, ready, failed, index::voterSwaps);
+        }
+
+        private World(NodeId self,
+                      List<NodeId> roster,
+                      int desired,
+                      Set<NodeId> ready,
+                      Set<NodeId> failed,
+                      Supplier<Map<NodeId, NodeId>> swaps) {
             installed = new AtomicReference<>(new VoterConfiguration(0, new ClusterConfig(roster)));
             settled = new AtomicReference<>(Option.some(installed.get()));
             reconciler = CoreVoterReconciler.coreVoterReconciler(self,
@@ -82,7 +100,7 @@ class CoreVoterOneVoterPerChangeTest {
                                                                  settled::get,
                                                                  () -> desired,
                                                                  () -> ready,
-                                                                 () -> swaps,
+                                                                 swaps,
                                                                  () -> failed,
                                                                  this::engine);
         }
@@ -332,5 +350,39 @@ class CoreVoterOneVoterPerChangeTest {
     @Test
     void leaderSwap_everyCommandChangesOneVoter() {
         assertOneVoterPerChange(leaderSwapAForD().drive());
+    }
+
+    // ---- C-RV-2 (CTO 2026-12-17): a removed VoterId never returns (rabia.md:434) -------------------------------------------
+
+    /// The swap c->d has removed c: {a,b,d} is installed and c is still alive and READY. The pairing's record is in `phase`.
+    private static NodeReplacementIndex pairingCForDIn(NodeReplacementPhase phase) {
+        var index = NodeReplacementIndex.nodeReplacementIndex();
+
+        index.put(new NodeReplacementKey(C), new NodeReplacementValue(D, "core", phase, 0L));
+        return index;
+    }
+
+    /// ENFORCER for C-RV-2: a revert requested after the remove (REVERTING), or the canary that would have requested it
+    /// failing, never re-adds the removed original c. The dead replacement d is an ordinary dead voter: the heal adds the
+    /// ready newcomer e, then removes d.
+    @Test
+    void revertAfterTheRemove_neverReAddsTheRemovedOriginal_andTheDeadReplacementIsHealed() {
+        for (var phase : List.of(NodeReplacementPhase.CANARY, NodeReplacementPhase.REVERTING, NodeReplacementPhase.FAILED_KEPT_BOTH)) {
+            var world = new World(A, List.of(A, B, D), 3, Set.of(A, B, C, E), Set.of(D), pairingCForDIn(phase)).drive();
+
+            assertThat(world.issued).as("%s: c is never added back: %s", phase, world.shapes())
+                                    .noneMatch(command -> command.target().contains(C));
+            assertThat(world.shapes()).as(phase.name()).containsExactly("e0->{a,b,d,e}", "e1->{a,b,e}");
+            assertThat(world.finalRoster()).as(phase.name()).containsExactlyInAnyOrder(A, B, E);
+        }
+    }
+
+    /// The revert requested after the remove with the replacement healthy: nothing to heal, and c is not swapped back in.
+    @Test
+    void revertAfterTheRemove_withALiveReplacement_issuesNothing() {
+        var world = new World(A, List.of(A, B, D), 3, Set.of(A, B, C, D), Set.of(), pairingCForDIn(NodeReplacementPhase.REVERTING)).drive();
+
+        assertThat(world.shapes()).as("the removed original is refused, not re-seated").isEmpty();
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, D);
     }
 }
