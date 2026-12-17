@@ -10,6 +10,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.zip.CRC32;
 
 import org.pragmatica.lang.Cause;
@@ -114,8 +115,10 @@ final class TailIndex {
     /// The bytes of `file` from `from` to its end, for a recovery that scans from a hint. Fails when `from` lies outside the file.
     static Result<byte[]> tailOf(Path file, long from) {
         return FileOps.size(file).flatMap(length -> from < 0 || from > length || length - from > Integer.MAX_VALUE
-                                                    ? Causes.cause("index position %d is outside the %d-byte log".formatted(from,
-                                                                                                                            length)).<byte[]> result()
+                                                    ? Causes.cause(String.format(Locale.ROOT,
+                                                                                 "index position %d is outside the %d-byte log",
+                                                                                 from,
+                                                                                 length)).<byte[]> result()
                                                     : Result.lift(Causes::fromThrowable,
                                                                   () -> readFully(file, from, (int)(length - from))));
     }
