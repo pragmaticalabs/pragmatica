@@ -155,15 +155,15 @@ public final class EmberCluster {
     private record InFlightStop(String nodeId, Promise<Unit> stop) {}
 
     /// #3791: the failure of [#killNode] for a stop that did not complete: it outlasted `bound` (the node may still be running,
-    /// its ports bound) or it failed. `cause` is the stop's own failure, the timeout's for an expiry.
-    private record NodeNotStopped(String nodeId, TimeSpan bound, Cause cause) implements Cause {
-        static NodeNotStopped nodeNotStopped(String nodeId, TimeSpan bound, Cause cause) {
-            return new NodeNotStopped(nodeId, bound, cause);
+    /// its ports bound) or it failed. `origin` is the stop's own failure, the timeout's for an expiry.
+    private record NodeNotStopped(String nodeId, TimeSpan bound, Cause origin) implements Cause.Wrapped {
+        static NodeNotStopped nodeNotStopped(String nodeId, TimeSpan bound, Cause origin) {
+            return new NodeNotStopped(nodeId, bound, origin);
         }
 
         @Override
         public String message() {
-            return "Node " + nodeId + " not stopped within " + bound + " (it may still be running): " + cause.message();
+            return "Node " + nodeId + " not stopped within " + bound + " (it may still be running): " + origin.message();
         }
     }
 
