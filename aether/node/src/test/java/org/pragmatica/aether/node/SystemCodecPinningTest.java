@@ -115,6 +115,25 @@ class SystemCodecPinningTest {
                                                                                  "org.pragmatica.dht.DHTMessage.MigrationPageResponse",
                                                                                  "org.pragmatica.dht.DHTMessage.VerifiedReadRequest");
 
+    /// The D1 ring types of `integrations/dht-api` (7 pins, 3240..3246, C-DHT-2) are exempt, matched by full name and never by prefix,
+    /// because no one-byte slot is free to give them: every slot 0..127 is pinned, retired tags are never reused, and the wire generation
+    /// is frozen to GA (O-1216-WIRE), so nothing can move to make room. Their cost, stated: two wire bytes per type occurrence. Production
+    /// senders at this head:
+    /// - `RingId.Global`, `RingId.Community`: `DrainSpec.ringId` (DrainSpec.java:20), itself the optional `NodeRecordValue.drain`
+    ///   (AetherValue.java:895); no writer populates it yet (its writer lands later), and it rides a KV record value, not a per-lookup frame.
+    /// - `CommunityId`: the optional `NodeRecordValue.communityId` (AetherValue.java:891), likewise unpopulated and not per-lookup;
+    ///   also inside `RingId.Community`.
+    /// - `GcStamp`, `DelSeq`, `RingVersion`, `RingView`: none in D1 (consumer D2+).
+    /// No type here travels inside a DHT lookup frame (nothing under `org.pragmatica.dht` imports `dht.api`). Wave-2 DHT frames join
+    /// only with their own cost line and still fail this test; the set is exactly these seven names.
+    private static final Set<String> DHT_API_RING_TYPES = Set.of("org.pragmatica.dht.api.RingId.Global",
+                                                                 "org.pragmatica.dht.api.RingId.Community",
+                                                                 "org.pragmatica.dht.api.CommunityId",
+                                                                 "org.pragmatica.dht.api.GcStamp",
+                                                                 "org.pragmatica.dht.api.DelSeq",
+                                                                 "org.pragmatica.dht.api.RingVersion",
+                                                                 "org.pragmatica.dht.api.RingView");
+
     /// The replica feed value types and the cluster directory (W-OBS W2) are exempt because no one-byte slot is free to give them
     /// (every slot 0..127 is pinned). Their cost, stated: the directory rides the `ClusterSync` ping and pong only when strictly newer than
     /// the receiver's acknowledged generation (a membership or epoch change, not steady state), and costs one extra byte per type
@@ -152,6 +171,18 @@ class SystemCodecPinningTest {
                      KV_TRANSACTION_REFUSAL);
     }
 
+    /// The D1 ring-type exemption names exactly the seven pinned types 3240..3246: a renamed type must not leave a name that
+    /// exempts nothing, and a new name cannot join without this assertion being edited in the same diff.
+    @Test
+    void dhtApiRingTypeExemption_isExactlyTheSevenPinnedTypes() {
+        assertEquals(Set.of("org.pragmatica.dht.api.RingId.Global", "org.pragmatica.dht.api.RingId.Community",
+                            "org.pragmatica.dht.api.CommunityId", "org.pragmatica.dht.api.GcStamp", "org.pragmatica.dht.api.DelSeq",
+                            "org.pragmatica.dht.api.RingVersion", "org.pragmatica.dht.api.RingView"),
+                     DHT_API_RING_TYPES);
+        assertTrue(DHT_API_RING_TYPES.stream().allMatch(name -> SystemTags.TAGS.getOrDefault(name, 0) >= 3240
+                                                                  && SystemTags.TAGS.getOrDefault(name, 0) <= 3246));
+    }
+
     @Test
     void hotProtocolTypes_fitInTheOneByteWindow() {
         var hot = SystemTags.TAGS.entrySet()
@@ -164,6 +195,7 @@ class SystemCodecPinningTest {
                                                   && !entry.getKey().endsWith(".LeaderPreVoteResponse")
                                                   && !entry.getKey().endsWith(".CommitAdvance")
                                                   && !A6_REPAIR_PLANE.contains(entry.getKey())
+                                                  && !DHT_API_RING_TYPES.contains(entry.getKey())
                                                   && !CONTROL_LOG_FORWARD.contains(entry.getKey())
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
                                                   && !DRAIN_LEDGER_TYPES.contains(entry.getKey())
