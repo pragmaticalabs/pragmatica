@@ -362,9 +362,9 @@ class SmallJobTest(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         sharded = {(s['module'], s['shard']) for s in json.loads(p.stdout)['include'] if s['shard']}
-        # RabiaEpoch, the one sharded model, was retired (#4114): no live model carries a shard label in small-times.tsv now;
-        # the sharding mechanism itself is pinned by the Epoch fixtures above.
-        self.assertEqual(sharded, set())
+        # CommittedMembership is sharded (rows split by label in small-times.tsv, plan-matrix.py:115,171,266); RabiaEpoch, the former sharded model, was retired (#4114);
+        # the sharding mechanism itself is also pinned by the Epoch fixtures above.
+        self.assertEqual(sharded, {('CommittedMembership', 'a'), ('CommittedMembership', 'b')})
 
 
 def plan_skips(t, h):
