@@ -61,6 +61,7 @@ final class CauseClientTextScanner {
     private static final Pattern IMPORT = Pattern.compile("\\bimport\\s+(?:static\\s+)?([\\w.\\s*]+?)\\s*;");
     private static final Pattern PERMITS = Pattern.compile("\\bpermits\\b.*", Pattern.DOTALL);
     private static final String CAUSE = "Cause";
+    private static final String WRAPPED = "Wrapped";
 
     private CauseClientTextScanner() {}
 
@@ -546,6 +547,7 @@ final class CauseClientTextScanner {
             causeMemo.put(type, false);
 
             var result = type.supertypes().contains(CAUSE)
+                         || type.supertypes().contains(WRAPPED)
                          || type.supertypes()
                                 .stream()
                                 .anyMatch(name -> resolveSupertype(name, type.file()).stream().anyMatch(this::isCause));
@@ -585,7 +587,8 @@ final class CauseClientTextScanner {
         }
 
         /// A type has a client text of its own when it, or a supertype (never `Cause`), declares `clientMessage()`.
-        /// `Wrapped` does not count: it derives from the held cause, which says nothing about text a constructor was handed.
+        /// `Wrapped` does not count (its default derives from the held cause, which says nothing about text a constructor was
+        /// handed), and it is a Cause whether or not the scanned sources declare it.
         boolean declaresClientText(TypeDecl type) {
             var known = clientTextMemo.get(type);
 
@@ -598,7 +601,7 @@ final class CauseClientTextScanner {
             var result = type.declaresClientMessage()
                          || type.supertypes()
                                 .stream()
-                                .filter(name -> !name.equals(CAUSE))
+                                .filter(name -> !name.equals(CAUSE) && !name.equals(WRAPPED))
                                 .anyMatch(name -> resolveSupertype(name, type.file()).stream().anyMatch(this::declaresClientText))
                          || everyMemberDeclaresClientText(type);
 
