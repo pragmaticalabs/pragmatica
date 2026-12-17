@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,6 +47,11 @@ final class CauseClientTextScanner {
     private static final Pattern RECEIVER_MESSAGE = Pattern.compile("([\\w$]+)\\s*(\\(\\s*\\))?\\s*\\.\\s*message\\s*\\(\\s*\\)");
     private static final Pattern TYPE_REFERENCE_MESSAGE = Pattern.compile("((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*::\\s*message\\b");
     private static final Pattern EMBED_TEXT = Pattern.compile("\\.\\s*message\\s*\\(\\s*\\)|::\\s*message\\b");
+    private static final Pattern THROWABLE_TEXT = Pattern.compile("\\.\\s*(?:getMessage|getLocalizedMessage)\\s*\\(\\s*\\)|::\\s*(?:getMessage|getLocalizedMessage)\\b");
+    private static final Pattern CAUSE_CALL = Pattern.compile("(?<![\\w$.])(?:Causes\\s*\\.\\s*)?cause\\s*\\(");
+    private static final Pattern LOG_CALL = Pattern.compile("\\b(?:log|LOG|logger|LOGGER|AuditLog)\\s*\\.\\s*\\w+\\s*\\(");
+    private static final Pattern STATUS_VALUE = Pattern.compile("(?:\\bHttpStatus\\s*\\.\\s*[A-Z_0-9]+|\\bstatus\\s*(?:\\(\\s*\\))?)\\s*\\.\\s*message\\s*\\(\\s*\\)\\s*$");
+    private static final Pattern WRITER_SCOPE = Pattern.compile("(?:^|/)(?:http|routes)/|/org/pragmatica/aether/api/");
     private static final Pattern EMBED = Pattern.compile("\\.\\s*message\\s*\\(\\s*\\)|::\\s*message\\b|\\bfromThrowable\\s*\\(");
     private static final Pattern NEW_SITE = Pattern.compile("\\bnew\\s+((?:[\\w$]+\\s*\\.\\s*)*[\\w$]+)\\s*(?:<[^>()]*>)?\\s*\\(");
     private static final Pattern FACTORY_SITE = Pattern.compile("\\b((?:[\\w$]+\\s*\\.\\s*)*[\\w$]+)\\s*\\.\\s*FACTORY\\s*\\.\\s*apply\\s*\\(");
@@ -72,7 +78,7 @@ final class CauseClientTextScanner {
     record Hit(String qualifiedName, String file, String form, String evidence) {}
 
     /// The result of one scan: the violations and the numbers that show the scan reached something.
-    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount) {}
+    record Result(List<Hit> hits, int typeCount, int causeTypeCount, int messageBodyCount, int constructionSiteCount, int causeCallCount, int writerFileCount) {}
 
     /// Every `.java` file under `root` that is main source (a `src/main/java` path), keyed by path relative to `root`.
     static Map<String, String> readMainSources(Path root) throws IOException {
@@ -108,17 +114,23 @@ final class CauseClientTextScanner {
             if (!index.isCompliant(type)) {
                 hits.addAll(aForm(type, index));
             }
+
+            if (!index.declaresClientText(type)) {
+                hits.addAll(throwableForm(type));
+            }
         }
 
         var sites = bForm(stripped, index, hits);
+        var causeCalls = causeCallForm(stripped, hits);
+        var writerFiles = writerForm(stripped, index, hits);
 
-        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites);
+        return new Result(deduplicate(hits), types.size(), causeTypes.size(), messageBodies, sites, causeCalls, writerFiles);
     }
 
     private static List<Hit> deduplicate(List<Hit> hits) {
         var unique = new LinkedHashMap<String, Hit>();
 
-        hits.forEach(hit -> unique.putIfAbsent(hit.qualifiedName() + "|" + hit.file() + "|" + hit.form(), hit));
+        hits.forEach(hit -> unique.putIfAbsent(hit.qualifiedName() + "|" + hit.file() + "|" + hit.form() + "|" + (hit.form().equals("W") || hit.form().equals("S") ? hit.evidence() : ""), hit));
 
         return List.copyOf(unique.values());
     }
@@ -135,6 +147,149 @@ final class CauseClientTextScanner {
                    .filter(body -> EMBED.matcher(body).find())
                    .map(body -> new Hit(type.qualifiedName(), type.file(), "A", squeeze(body)))
                    .toList();
+    }
+
+    // ---- throwable form (C-2108-2): a Cause type whose message() formats Throwable text and declares no client text
+
+    private static List<Hit> throwableForm(TypeDecl type) {
+        return type.messageBodies()
+                   .stream()
+                   .filter(body -> THROWABLE_TEXT.matcher(body).find())
+                   .map(body -> new Hit(type.qualifiedName(), type.file(), "T", squeeze(body)))
+                   .toList();
+    }
+
+    // ---- cause-call form (C-2108-2): Causes.cause(..) built from Throwable text. The cause is the base Cause, so its client
+    // text IS the throwable text; the fix is a fixed text, or fromThrowable (hidden client text), at the construction site.
+
+    private static int causeCallForm(Map<String, String> stripped, List<Hit> hits) {
+        var calls = 0;
+
+        for (var entry : stripped.entrySet()) {
+            var matcher = CAUSE_CALL.matcher(entry.getValue());
+
+            while (matcher.find()) {
+                calls++;
+
+                var arguments = balancedParentheses(entry.getValue(), matcher.end() - 1);
+
+                if (THROWABLE_TEXT.matcher(arguments).find()) {
+                    hits.add(new Hit(entry.getKey(), entry.getKey(), "S", lineOf(entry.getValue(), matcher.start()) + ": " + squeeze(arguments)));
+                }
+            }
+        }
+
+        return calls;
+    }
+
+    // ---- writer form (C-2108-2): a class in a client-response package reads a Cause's message(), or Throwable text, outside a log call
+
+    private static int writerForm(Map<String, String> stripped, Index index, List<Hit> hits) {
+        var files = 0;
+
+        for (var entry : stripped.entrySet()) {
+            if (WRITER_SCOPE.matcher(entry.getKey()).find()) {
+                files++;
+                writerHits(entry.getKey(), entry.getValue(), causeBodiesBlanked(entry.getKey(), entry.getValue(), index), index, hits);
+            }
+        }
+
+        return files;
+    }
+
+    /// A Cause type's own `message()` body is the A-form's business (and a type with a client text may format its own message()),
+    /// so the writer form looks at everything else in the file.
+    private static String causeBodiesBlanked(String file, String text, Index index) {
+        var out = text.toCharArray();
+
+        index.causeTypesOf(file)
+             .forEach(type -> type.messageBodies().forEach(body -> blankBody(out, text, body)));
+
+        return new String(out);
+    }
+
+    private static void blankBody(char[] out, String text, String body) {
+        var at = text.indexOf(body);
+
+        if (at >= 0) {
+            blankTo(out, at, at + body.length());
+        }
+    }
+
+    private static void writerHits(String file, String text, String blanked, Index index, List<Hit> hits) {
+        var visible = blankLogCalls(blanked);
+        var embed = EMBED_TEXT.matcher(visible);
+
+        while (embed.find()) {
+            if (!isSelfOrValue(visible, embed.start(), embed.end(), text, file, index)) {
+                hits.add(new Hit(file, file, "W", lineOf(text, embed.start()) + ": " + squeeze(excerpt(visible, embed.start()))));
+            }
+        }
+
+        var throwable = THROWABLE_TEXT.matcher(visible);
+
+        while (throwable.find()) {
+            hits.add(new Hit(file, file, "W", lineOf(text, throwable.start()) + ": " + squeeze(excerpt(visible, throwable.start()))));
+        }
+    }
+
+    /// The call is on `this`/`super`, or its receiver is declared as a value type (a status, a response record).
+    private static boolean isSelfOrValue(String visible, int start, int end, String scope, String file, Index index) {
+        var window = visible.substring(Math.max(0, start - 120), end);
+        var receiver = lastMatch(RECEIVER_MESSAGE, window);
+
+        if (visible.startsWith("::", start)) {
+            var reference = lastMatch(TYPE_REFERENCE_MESSAGE, window);
+
+            return reference != null && index.isValueType(lastSegment(typePath(reference.group(1))), file);
+        }
+
+        return STATUS_VALUE.matcher(window).find()
+               || receiver != null
+               && (SELF_MESSAGE.matcher(receiver.group()).matches()
+                   || isValueReceiver(receiver.group(1), receiver.group(2) != null, scope, file, index));
+    }
+
+    private static MatchResult lastMatch(Pattern pattern, String window) {
+        var matcher = pattern.matcher(window);
+        MatchResult last = null;
+
+        while (matcher.find()) {
+            if (matcher.end() == window.length()) {
+                last = matcher.toMatchResult();
+            }
+        }
+
+        return last;
+    }
+
+    /// The text with the arguments of every logging call blanked: log text is for the operator, `message()` is its right text.
+    private static String blankLogCalls(String text) {
+        var out = text.toCharArray();
+        var matcher = LOG_CALL.matcher(text);
+
+        while (matcher.find()) {
+            var open = matcher.end() - 1;
+            var close = matching(text, open, text.length(), '(', ')');
+
+            blankTo(out, open, close);
+        }
+
+        return new String(out);
+    }
+
+    private static String excerpt(String text, int at) {
+        return text.substring(Math.max(0, at - 60), Math.min(text.length(), at + 40));
+    }
+
+    private static int lineOf(String text, int offset) {
+        var line = 1;
+
+        for (var i = 0; i < offset && i < text.length(); i++) {
+            line += text.charAt(i) == '\n' ? 1 : 0;
+        }
+
+        return line;
     }
 
     // ---- value receivers: `.message()` that is not a Cause's text
@@ -242,16 +397,32 @@ final class CauseClientTextScanner {
     }
 
     private static void addSiteHit(String file, String text, int argsStart, List<TypeDecl> resolved, Index index, List<Hit> hits) {
+        if (resolved.isEmpty()) {
+            return;
+        }
+
+        var arguments = balancedParentheses(text, argsStart - 1);
+
+        addStoredMessageHit(file, text, arguments, resolved, index, hits);
+        addThrowableHit(file, arguments, resolved, index, hits);
+    }
+
+    private static void addStoredMessageHit(String file, String text, String arguments, List<TypeDecl> resolved, Index index, List<Hit> hits) {
         var violating = resolved.stream().filter(TypeDecl::storesMessage).toList();
 
         if (violating.isEmpty() || violating.stream().anyMatch(index::isCompliant)) {
             return;
         }
 
-        var arguments = balancedParentheses(text, argsStart - 1);
-
         if (EMBED_TEXT.matcher(withoutValueEmbeds(arguments, text, file, index)).find()) {
             violating.forEach(type -> hits.add(new Hit(type.qualifiedName(), file, "B", squeeze(arguments))));
+        }
+    }
+
+    /// C-form: Throwable text handed to a Cause constructor or factory; only a declared client text keeps it from the client.
+    private static void addThrowableHit(String file, String arguments, List<TypeDecl> resolved, Index index, List<Hit> hits) {
+        if (THROWABLE_TEXT.matcher(arguments).find() && resolved.stream().noneMatch(index::declaresClientText)) {
+            resolved.forEach(type -> hits.add(new Hit(type.qualifiedName(), file, "C", squeeze(arguments))));
         }
     }
 
@@ -265,6 +436,7 @@ final class CauseClientTextScanner {
         private final Map<String, List<String>> imports = new HashMap<>();
         private final Map<TypeDecl, Boolean> causeMemo = new IdentityHashMap<>();
         private final Map<TypeDecl, Boolean> compliantMemo = new IdentityHashMap<>();
+        private final Map<TypeDecl, Boolean> clientTextMemo = new IdentityHashMap<>();
 
         Index(Map<String, String> stripped, List<TypeDecl> types) {
             types.forEach(type -> byName.computeIfAbsent(type.simpleName(), key -> new ArrayList<>()).add(type));
@@ -344,6 +516,36 @@ final class CauseClientTextScanner {
                                 .anyMatch(name -> resolveSupertype(name, type.file()).stream().anyMatch(this::isCause));
 
             causeMemo.put(type, result);
+
+            return result;
+        }
+
+        List<TypeDecl> causeTypesOf(String file) {
+            return byName.values()
+                         .stream()
+                         .flatMap(List::stream)
+                         .filter(type -> type.file().equals(file) && isCause(type))
+                         .toList();
+        }
+
+        /// A type has a client text of its own when it, or a supertype (never `Cause`), declares `clientMessage()`.
+        /// `Wrapped` does not count: it derives from the held cause, which says nothing about text a constructor was handed.
+        boolean declaresClientText(TypeDecl type) {
+            var known = clientTextMemo.get(type);
+
+            if (known != null) {
+                return known;
+            }
+
+            clientTextMemo.put(type, false);
+
+            var result = type.declaresClientMessage()
+                         || type.supertypes()
+                                .stream()
+                                .filter(name -> !name.equals(CAUSE))
+                                .anyMatch(name -> resolveSupertype(name, type.file()).stream().anyMatch(this::declaresClientText));
+
+            clientTextMemo.put(type, result);
 
             return result;
         }

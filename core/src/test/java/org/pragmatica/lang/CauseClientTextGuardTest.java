@@ -337,6 +337,142 @@ class CauseClientTextGuardTest {
             """)).containsExactly("ByReference", "Generic", "Held", "Inferred");
     }
 
+    // ---- scanner controls: Throwable text (C-2108-2)
+
+    private static Set<String> formsAt(String path, String source) {
+        var forms = new TreeSet<String>();
+
+        CauseClientTextScanner.scan(Map.of(path, HEADER + source)).hits().forEach(hit -> forms.add(hit.form()));
+
+        return forms;
+    }
+
+    private static Set<String> formsOf(String source) {
+        return formsAt("demo/src/main/java/demo/Source.java", source);
+    }
+
+    @Test
+    void scanner_flagsAMessageBuiltFromThrowableText_control() {
+        assertThat(formsOf("""
+            record Broken(Throwable cause) implements Cause {
+                public String message() { return "x: " + cause.getMessage(); }
+            }
+            """)).containsExactly("T");
+    }
+
+    @Test
+    void scanner_flagsAWrappedTypeFormattingThrowableText_control() {
+        assertThat(formsOf("""
+            record Broken(Cause origin, Throwable cause) implements Cause.Wrapped {
+                public String message() { return "x: " + cause.getLocalizedMessage(); }
+            }
+            """)).containsExactly("T");
+    }
+
+    @Test
+    void scanner_passesAThrowableMessageWithADeclaredClientText_control() {
+        assertThat(formsOf("""
+            record Fine(Throwable cause) implements Cause {
+                public String message() { return "x: " + cause.getMessage(); }
+                public String clientMessage() { return "x failed"; }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToACauseConstructor_control() {
+        assertThat(formsOf("""
+            record Detail(String message) implements Cause {}
+            final class Use {
+                static Cause one(Exception e) { return new Detail("x: " + e.getMessage()); }
+            }
+            """)).containsExactly("C");
+    }
+
+    @Test
+    void scanner_passesThrowableTextHandedToATypeWithAClientText_control() {
+        assertThat(formsOf("""
+            record Fine(String message) implements Cause {
+                public String clientMessage() { return "x failed"; }
+            }
+            final class Use {
+                static Cause one(Exception e) { return new Fine("x: " + e.getMessage()); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToCausesCause_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause one(Exception e) { return Causes.cause("x: " + e.getMessage()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_passesCausesCauseWithFixedText_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause one(Exception e) { return Causes.cause("x failed"); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_flagsACauseMessageWrittenByAnHttpClass_control() {
+        assertThat(formsAt("demo/src/main/java/demo/routes/Route.java", """
+            final class Route {
+                static String body(Cause cause) { return "error: " + cause.message(); }
+            }
+            """)).containsExactly("W");
+    }
+
+    @Test
+    void scanner_flagsACauseMessageReferenceWrittenByAnHttpClass_control() {
+        assertThat(formsAt("demo/src/main/java/demo/http/Route.java", """
+            final class Route {
+                static String body(java.util.Optional<Cause> cause) { return cause.map(Cause::message).orElse(""); }
+            }
+            """)).containsExactly("W");
+    }
+
+    @Test
+    void scanner_passesAClientMessageWrittenByAnHttpClass_control() {
+        assertThat(formsAt("demo/src/main/java/demo/routes/Route.java", """
+            final class Route {
+                static String body(Cause cause) { return cause.clientMessage(); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesALogLineInAnHttpClass_control() {
+        assertThat(formsAt("demo/src/main/java/demo/routes/Route.java", """
+            final class Route {
+                static void log(Cause cause, org.slf4j.Logger log) { log.warn("failed: {}", cause.message()); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_ignoresACauseMessageOutsideTheClientPackages_control() {
+        assertThat(formsAt("demo/src/main/java/demo/engine/Engine.java", """
+            final class Engine {
+                static String text(Cause cause) { return cause.message(); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesAStatusReasonPhraseInAnHttpClass_control() {
+        assertThat(formsAt("demo/src/main/java/demo/http/Route.java", """
+            final class Route {
+                static String text(HttpStatus status) { return status.message() + HttpStatus.NOT_FOUND.message(); }
+            }
+            """)).isEmpty();
+    }
+
     // ---- the real scan
 
     @Test
@@ -347,6 +483,8 @@ class CauseClientTextGuardTest {
         assertThat(result.causeTypeCount()).as("Cause types among them").isGreaterThan(1_000);
         assertThat(result.messageBodyCount()).as("message() bodies of those").isGreaterThan(800);
         assertThat(result.constructionSiteCount()).as("construction sites of Cause types").isGreaterThan(1_500);
+        assertThat(result.causeCallCount()).as("Causes.cause(..) calls").isGreaterThan(400);
+        assertThat(result.writerFileCount()).as("files in client-response packages").isGreaterThan(150);
     }
 
     @Test
@@ -383,5 +521,52 @@ class CauseClientTextGuardTest {
         ALLOWED.forEach((name, reason) -> assertThat(reason).as(name)
                                                             .hasSizeGreaterThan(40)
                                                             .matches("^(FROZEN|NOT_A_CAUSE)\\b.*"));
+    }
+
+    // ---- Throwable text and client writers (C-2108-2)
+
+    /// Path prefix to the reason the sources under it never put Throwable text in front of a client. Every row names what
+    /// the text is for; a row for a type that reaches an HTTP response is a defect, and the fix is a client text.
+    private static final Map<String, String> NOT_REACHING_CLIENT = notReachingClient();
+
+    private static Map<String, String> notReachingClient() {
+        return new TreeMap<>();
+    }
+
+    /// The frozen allowlist is by type name, so it applies to the type forms; a call site or a writer has no type to freeze.
+    private static boolean isUnexcused(CauseClientTextScanner.Hit hit) {
+        return hit.form().equals("S") || hit.form().equals("W") || !ALLOWED.containsKey(hit.qualifiedName());
+    }
+
+    private static boolean isAllowedPath(CauseClientTextScanner.Hit hit) {
+        return NOT_REACHING_CLIENT.keySet().stream().anyMatch(hit.file()::startsWith);
+    }
+
+    @Test
+    void noThrowableTextReachesAClient_withoutAClientTextOrAReason() throws IOException {
+        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+        var offending = result.hits()
+                              .stream()
+                              .filter(hit -> Set.of("T", "C", "S", "W").contains(hit.form()))
+                              .filter(CauseClientTextGuardTest::isUnexcused)
+                              .filter(hit -> !isAllowedPath(hit))
+                              .map(hit -> "[" + hit.form() + "] " + hit.qualifiedName() + " " + hit.file() + " " + hit.evidence())
+                              .distinct()
+                              .sorted()
+                              .toList();
+
+        assertThat(offending).as("Throwable text in a Cause's client text, or a Cause message() read by a client writer (C-2108-2)")
+                             .isEmpty();
+    }
+
+    @Test
+    void everyNotReachingClientRow_isStillAHitAndStatesAReason() throws IOException {
+        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+
+        NOT_REACHING_CLIENT.forEach((prefix, reason) -> {
+            assertThat(reason).as(prefix).hasSizeGreaterThan(40).matches("^NOT_REACHING_CLIENT\\b.*");
+            assertThat(result.hits()).as("row " + prefix + " no longer matches a hit: remove it")
+                                     .anyMatch(hit -> hit.file().startsWith(prefix));
+        });
     }
 }
