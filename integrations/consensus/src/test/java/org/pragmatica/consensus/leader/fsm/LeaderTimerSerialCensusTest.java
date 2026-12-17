@@ -61,7 +61,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// behaviour row per timer of leader main (the state's own timers are the step events `PollDue`, `ObservationDue` and
 /// `LeaseCheckDue` since #3846 L3a). Round-4 ruling (know 4c954b1c5d): a NEW unwrapped site
 /// is caught by enforcement, not by a count of the source: every leader dispatch goes through
-/// [LeaderElectionContext#dispatchConfined], which refuses a caller off the drainer ([LeaderDispatchConfinementTest]).
+/// [LeaderElectionContext#dispatchConfined], which refuses a caller off the drainer ([LeaderDispatchConfinementTest]),
+/// and the serial executor is private to the context, so a new `serial.execute` elsewhere does not compile (C-TRBb-1).
+/// A source count is kept only where nothing else enforces: the lifetime-effects scan and the five hook-handle-dispatch
+/// scans of [LeaderOrderPathScanTest] are the ONLY guard of those six rows.
 /// What the `serialized` wrap adds beyond that is that the callback's READS (the KV leader, the ping freshness, the
 /// jitter, the transport view, the pre-vote episode) and its sends happen in the order.
 ///
