@@ -30,7 +30,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -174,10 +173,6 @@ public interface LeaderManager {
     @Contract
     @MessageReceiver
     void peerReconnected(PeerReconnected peerReconnected);
-
-    @Contract
-    @MessageReceiver
-    void selfShutdown(SelfShutdown selfShutdown);
 
     @Contract
     @MessageReceiver
@@ -686,13 +681,6 @@ public interface LeaderManager {
             return new ClusterFsmEvent.NodeAdded(nodeId,
                                                  topology.stream().filter(view::isEligible).toList(),
                                                  sequence);
-        }
-
-        @Contract
-        @Override
-        public void selfShutdown(SelfShutdown selfShutdown) {
-            // Self-shutdown is not a cluster decision — local view collapsing.
-            inbound.submit(new ClusterFsmEvent.QuorumDisappeared());
         }
 
         @Contract

@@ -74,7 +74,6 @@ import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.http.CommonContentType;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
@@ -192,11 +191,6 @@ public interface AppHttpServer {
     @MessageReceiver
     @Contract
     void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned);
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @MessageReceiver
-    @Contract
-    void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown);
 
     Option<HttpForwarder> httpForwarder();
     Option<HttpRoutePublisher> httpRoutePublisher();
@@ -2599,13 +2593,6 @@ class AppHttpServerAdapter implements AppHttpServer {
     @Contract
     public void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned) {
         httpForwarder.onPresent(fwd -> fwd.onNodeDecommissioned(nodeDecommissioned));
-    }
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @Override
-    @Contract
-    public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-        httpForwarder.onPresent(fwd -> fwd.onSelfShutdown(selfShutdown));
     }
 
     private static final org.pragmatica.http.ContentType CONTENT_TYPE_PROBLEM = org.pragmatica.http.ContentType.contentType("application/problem+json",

@@ -31,9 +31,6 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// registered: the event-loop lag and saturation the node reports (they feed `DerivedMetrics` and the controller) read zero
 /// whatever the QUIC loop is doing. Observed through the collector's registered-group list.
 ///
-/// The A-01 pair (`SelfShutdown` never delivered) was deleted with the dead producer; `SelfShutdownRemovalTest` in
-/// `integrations/consensus` pins the replacement.
-///
 /// Reflection reaches one private field (the collector's group list); the tests assert the field exists, so a rename fails
 /// loudly instead of passing vacuously. Take the suite lock before running (multi-node, JVM-wide port pool).
 @PortBudget
