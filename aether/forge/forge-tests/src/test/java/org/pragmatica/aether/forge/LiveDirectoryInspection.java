@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
 
+
 /// #4073: the one way a test lists files under a directory a RUNNING node may still be writing. A live node renames and deletes
 /// entries (`snapshots/.volume-id.partial`, compaction temp files) while the test walks, and `Files.walk` surfaces an entry that
 /// vanished between the directory read and its attribute read as an `UncheckedIOException`. An entry that vanishes during the
@@ -28,31 +29,36 @@ final class LiveDirectoryInspection {
     static List<Path> regularFiles(Path base, Predicate<Path> accept) throws IOException {
         var found = new ArrayList<Path>();
 
-        Files.walkFileTree(base, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (attrs.isRegularFile() && accept.test(file)) {
-                    found.add(file);
-                }
-                return FileVisitResult.CONTINUE;
-            }
+        Files.walkFileTree(base,
+                           new SimpleFileVisitor<>() {
+                               @Override
+                               public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                                   if (attrs.isRegularFile() && accept.test(file)) {
+                                       found.add(file);
+                                   }
 
-            @Override
-            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
-                if (failure instanceof NoSuchFileException) {
-                    return FileVisitResult.CONTINUE;
-                }
-                throw failure;
-            }
+                                   return FileVisitResult.CONTINUE;
+                               }
 
-            @Override
-            public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
-                if (failure == null || failure instanceof NoSuchFileException) {
-                    return FileVisitResult.CONTINUE;
-                }
-                throw failure;
-            }
-        });
+                               @Override
+                               public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                                   if (failure instanceof NoSuchFileException) {
+                                       return FileVisitResult.CONTINUE;
+                                   }
+
+                                   throw failure;
+                               }
+
+                               @Override
+                               public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
+                                   if (failure == null || failure instanceof NoSuchFileException) {
+                                       return FileVisitResult.CONTINUE;
+                                   }
+
+                                   throw failure;
+                               }
+                           });
+
         return found;
     }
 }

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+
 /// #4073: pins the contract of [LiveDirectoryInspection]. The writer is simulated by the accept filter: on the first file the walk
 /// reaches it removes every OTHER directory, which the walk has already listed in its parent but not yet entered, exactly the window in
 /// which a live node renames `.volume-id.partial`. Directory order is unspecified, so the test names no particular directory.
@@ -31,27 +32,30 @@ class LiveDirectoryInspectionTest {
     @Test
     void filesWalk_failsWhenAnEntryVanishesMidWalk() throws IOException {
         seed();
-
         assertThatThrownBy(() -> filesWalk(removingTheOtherDirectories())).hasRootCauseInstanceOf(java.nio.file.NoSuchFileException.class);
     }
 
     @Test
     void regularFiles_skipsEntriesThatVanishMidWalk() throws IOException {
         seed();
-
         var found = LiveDirectoryInspection.regularFiles(base, removingTheOtherDirectories());
 
-        assertThat(found).extracting(Path::getParent).as("only the directory the walk entered before the others vanished").containsOnly(found.getFirst().getParent());
+        assertThat(found).extracting(Path::getParent)
+                  .as("only the directory the walk entered before the others vanished")
+                  .containsOnly(found.getFirst().getParent());
         assertThat(found).as("the walk reached a directory").isNotEmpty();
     }
 
     @Test
     void regularFiles_listsEveryAcceptedFileWhenNothingVanishes() throws IOException {
         seed();
+        var found = LiveDirectoryInspection.regularFiles(base,
+                                                         path -> path.getFileName()
+                                                                     .toString()
+                                                                     .endsWith(".wal"));
 
-        var found = LiveDirectoryInspection.regularFiles(base, path -> path.getFileName().toString().endsWith(".wal"));
-
-        assertThat(found).extracting(path -> path.getFileName().toString()).containsExactly("a.wal", "a.wal", "a.wal");
+        assertThat(found).extracting(path -> path.getFileName()
+                                                 .toString()).containsExactly("a.wal", "a.wal", "a.wal");
     }
 
     @Test
@@ -63,8 +67,10 @@ class LiveDirectoryInspectionTest {
 
     private void seed() throws IOException {
         for (var name : List.of("d1", "d2", "d3")) {
-            Files.writeString(Files.createDirectories(base.resolve(name)).resolve("a.wal"), name);
-            Files.writeString(base.resolve(name).resolve("a.tmp"), name);
+            Files.writeString(Files.createDirectories(base.resolve(name)).resolve("a.wal"),
+                              name);
+            Files.writeString(base.resolve(name).resolve("a.tmp"),
+                              name);
         }
     }
 
@@ -75,6 +81,7 @@ class LiveDirectoryInspectionTest {
             if (removed.compareAndSet(false, true)) {
                 removeSiblingsOf(file.getParent());
             }
+
             return true;
         };
     }
@@ -99,7 +106,9 @@ class LiveDirectoryInspectionTest {
 
     private List<Path> filesWalk(Predicate<Path> accept) throws IOException {
         try (var paths = Files.walk(base)) {
-            return paths.filter(Files::isRegularFile).filter(accept).toList();
+            return paths.filter(Files::isRegularFile)
+                        .filter(accept)
+                        .toList();
         }
     }
 }

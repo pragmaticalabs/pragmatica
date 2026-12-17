@@ -413,7 +413,10 @@ class StreamCrashDurabilityTest {
 
     /// The node is live while this runs: an entry vanishing mid-walk is skipped (#4073), see [LiveDirectoryInspection].
     private static List<Path> walFiles(Path base) throws IOException {
-        return LiveDirectoryInspection.regularFiles(base, path -> path.getFileName().toString().endsWith(".wal"));
+        return LiveDirectoryInspection.regularFiles(base,
+                                                    path -> path.getFileName()
+                                                                .toString()
+                                                                .endsWith(".wal"));
     }
 
     // --- assertions ---------------------------------------------------------
