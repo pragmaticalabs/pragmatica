@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class VoterIdTest {
     @Test
     void voterId_withAZeroBootToken_isRefused() {
-        assertThat(refusal(seat("n1", 0))).isEqualTo(VoterId.Error.ZERO_BOOT_TOKEN.message());
+        assertThat(refusal(seat("n1", 0))).isEqualTo(VoterId.Error.NON_POSITIVE_BOOT_TOKEN.message());
     }
 
     @Test
@@ -41,7 +41,7 @@ class VoterIdTest {
 
     @Test
     void voterId_withMinusOneAsBootToken_isRefusedWithTheTokenError() {
-        assertThat(refusal(seat("n1", -1))).isEqualTo(VoterId.Error.ZERO_BOOT_TOKEN.message());
+        assertThat(refusal(seat("n1", -1))).isEqualTo(VoterId.Error.NON_POSITIVE_BOOT_TOKEN.message());
     }
 
     @Test

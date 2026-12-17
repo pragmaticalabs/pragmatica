@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RosterTest {
     @Test
     void roster_withAZeroTokenSeat_isRefused() {
-        assertThat(refusal(rosterOf(seat("n1", 0)))).contains(VoterId.Error.ZERO_BOOT_TOKEN.message());
+        assertThat(refusal(rosterOf(seat("n1", 0)))).contains(VoterId.Error.NON_POSITIVE_BOOT_TOKEN.message());
     }
 
     @Test

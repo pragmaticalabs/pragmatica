@@ -28,7 +28,7 @@ import org.pragmatica.lang.Verify;
 ///
 /// A final class with a private constructor, not a record: a public record's canonical
 /// constructor cannot be hidden, so `new VoterId(node, 0)` would skip the check. Here the factory is
-/// the only way to build one, so every VoterId in existence carries a non-zero token.
+/// the only way to build one, so every VoterId in existence carries a positive token.
 public final class VoterId implements Comparable<VoterId> {
     private static final Comparator<VoterId> ORDER = Comparator.comparing(VoterId::nodeId).thenComparingLong(VoterId::bootToken);
 
@@ -41,8 +41,8 @@ public final class VoterId implements Comparable<VoterId> {
     }
 
     public static Result<VoterId> voterId(NodeId nodeId, long bootToken) {
-        return Verify.ensure(bootToken, Verify.Is::notEqualTo, 0L, Error.ZERO_BOOT_TOKEN).map(token -> new VoterId(nodeId,
-                                                                                                                   token));
+        return Verify.ensure(bootToken, Verify.Is::positive, Error.NON_POSITIVE_BOOT_TOKEN).map(token -> new VoterId(nodeId,
+                                                                                                                     token));
     }
 
     public NodeId nodeId() {
@@ -76,7 +76,7 @@ public final class VoterId implements Comparable<VoterId> {
     }
 
     public enum Error implements Cause {
-        ZERO_BOOT_TOKEN("A voter boot token must not be zero");
+        NON_POSITIVE_BOOT_TOKEN("A voter boot token must be positive");
         private final String message;
         Error(String message) {
             this.message = message;
