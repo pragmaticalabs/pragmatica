@@ -51,6 +51,11 @@ public sealed interface ClusterInitError extends Cause {
                  + " exists and the merge cannot read it (" + detail
                  + "). Fix it, or re-run with --force to overwrite.";
         }
+
+        @Override
+        public String clientMessage() {
+            return "The existing output file cannot be read";
+        }
     }
 
     /// #311 — the existing output needs edits to match the new answers — init-generated keys
@@ -238,6 +243,11 @@ public sealed interface ClusterInitError extends Cause {
         public String message() {
             return "Generated config would be rejected by 'aether cluster bootstrap', so it was not written: " + detail;
         }
+
+        @Override
+        public String clientMessage() {
+            return "Generated cluster configuration is invalid";
+        }
     }
 
     record InvalidValue(String field, String got, String expected) implements ClusterInitError {
@@ -281,6 +291,11 @@ public sealed interface ClusterInitError extends Cause {
         @Override
         public String message() {
             return "Failed to write " + path + ": " + reason;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to write the output file";
         }
     }
 }

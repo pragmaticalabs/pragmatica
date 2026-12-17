@@ -822,6 +822,11 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
             public String message() {
                 return "Runtime deployment failed for node '" + nodeId + "': " + detail;
             }
+
+            @Override
+            public String clientMessage() {
+                return "Runtime deployment failed";
+            }
         }
 
         /// What became of the VMs, known only AFTER the cleanup ran: the advice states this outcome, never the
