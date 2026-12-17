@@ -75,7 +75,6 @@ import org.pragmatica.config.NamedConfigProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DistributedDHTClient;
 import org.pragmatica.http.routing.RouteMountMode;
@@ -196,7 +195,6 @@ public sealed interface SliceRuntimeAssembly {
         var switchableCluster = in.switchableCluster();
         var httpRoutePublisher = HttpRoutePublisher.httpRoutePublisher(config.self(),
                                                                        switchableCluster,
-                                                                       GenerationSnapshotSource.noop(),
                                                                        routeMountMode(config.appHttp()));
         var invocationMetrics = InvocationMetricsCollector.invocationMetricsCollector();
         // #1573 B1: HTTP routes call the typed slice instance, not the bridge, so they record into the

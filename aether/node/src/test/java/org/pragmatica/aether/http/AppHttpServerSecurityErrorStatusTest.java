@@ -8,6 +8,7 @@ package org.pragmatica.aether.http;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.ProblemType;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,6 +30,25 @@ class AppHttpServerSecurityErrorStatusTest {
             assertThat(mapped.status()).as(cause.toString()).isEqualTo(HttpStatus.UNAUTHORIZED);
             assertThat(mapped.clientMessage()).as(cause.toString()).doesNotContain("detail");
         }
+    }
+
+    /// #2791: the problem `type` is derived from the cause the client text is taken from, so it hides the check as the text
+    /// does: every refusal whose text says "Invalid token" (and the generic "Authentication failed" over a SecurityError)
+    /// answers the one invalid-credentials type; an expired token, whose text says so, keeps its own.
+    @Test
+    void theProblemTypeHidesWhichCheckFailed_asTheTextDoes() {
+        var hidden = new SecurityError[] {new SecurityError.SignatureInvalid("sig detail"),
+                                          new SecurityError.IssuerMismatch("iss detail"),
+                                          new SecurityError.AudienceMismatch("aud detail"),
+                                          new SecurityError.KeyNotFound("kid detail"),
+                                          new SecurityError.TokenNotYetValid("nbf detail")};
+
+        for (var cause : hidden) {
+            assertThat(ProblemType.of(AppHttpServerAdapter.mapSecurityError(cause).clientCause()))
+                .as(cause.toString()).isEqualTo("urn:pragmatica:problem:security-error.invalid-credentials");
+        }
+        assertThat(ProblemType.of(AppHttpServerAdapter.mapSecurityError(new SecurityError.TokenExpired("x")).clientCause()))
+            .isEqualTo("urn:pragmatica:problem:security-error.token-expired");
     }
 
     @Test

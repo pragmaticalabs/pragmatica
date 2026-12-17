@@ -20,16 +20,57 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(value = 5, unit = TimeUnit.SECONDS)
 class MemoTest {
+
+    // Every reader task is collected and its Future is get()-ed, so an assertion or exception thrown on a reader thread
+    // fails the calling test instead of being swallowed by a discarded Future.
+    private static <V> List<V> readConcurrently(int threadCount, IntFunction<V> reader) {
+        var gate = new CountDownLatch(1);
+        var values = new ArrayList<V>();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
+            var futures = new ArrayList<Future<V>>();
+
+            for (int i = 0; i < threadCount; i++) {
+                int index = i;
+                Callable<V> gated = () -> {
+                    gate.await();
+                    return reader.apply(index);
+                };
+                futures.add(executor.submit(gated));
+            }
+
+            gate.countDown();
+
+            for (var future : futures) {
+                values.add(future.get(2, TimeUnit.SECONDS));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return fail("Interrupted", e);
+        } catch (ExecutionException | TimeoutException e) {
+            return fail("Concurrent reader failed", e);
+        }
+        return values;
+    }
 
     @Nested
     class UnboundedMemo {
@@ -142,7 +183,7 @@ class MemoTest {
         }
 
         @Test
-        void get_threadSafeUnderConcurrentAccess() throws InterruptedException {
+        void get_threadSafeUnderConcurrentAccess() {
             var threadCount = 100;
             var counter = new AtomicInteger(0);
             var memo = Memo.memo((Integer key) -> {
@@ -150,26 +191,14 @@ class MemoTest {
                 return key * 2;
             });
 
-            var latch = new CountDownLatch(threadCount);
-            try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
-                for (int i = 0; i < threadCount; i++) {
-                    executor.submit(() -> {
-                        try {
-                            assertEquals(10, memo.get(5));
-                        } finally {
-                            latch.countDown();
-                        }
-                    });
-                }
+            var values = readConcurrently(threadCount, _ -> memo.get(5));
 
-                latch.await();
-            }
-
+            assertEquals(Collections.nCopies(threadCount, 10), values);
             assertEquals(1, counter.get());
         }
 
         @Test
-        void get_threadSafeWithMultipleKeys() throws InterruptedException {
+        void get_threadSafeWithMultipleKeys() {
             var threadCount = 100;
             var counter = new AtomicInteger(0);
             var memo = Memo.memo((Integer key) -> {
@@ -177,22 +206,9 @@ class MemoTest {
                 return key * 2;
             });
 
-            var latch = new CountDownLatch(threadCount);
-            try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
-                for (int i = 0; i < threadCount; i++) {
-                    int key = i % 10;
-                    executor.submit(() -> {
-                        try {
-                            assertEquals(key * 2, memo.get(key));
-                        } finally {
-                            latch.countDown();
-                        }
-                    });
-                }
+            var values = readConcurrently(threadCount, i -> memo.get(i % 10));
 
-                latch.await();
-            }
-
+            assertEquals(IntStream.range(0, threadCount).map(i -> (i % 10) * 2).boxed().toList(), values);
             assertEquals(10, counter.get());
         }
     }
@@ -315,7 +331,7 @@ class MemoTest {
         }
 
         @Test
-        void get_threadSafeUnderConcurrentAccess() throws InterruptedException {
+        void get_threadSafeUnderConcurrentAccess() {
             var threadCount = 100;
             var counter = new AtomicInteger(0);
             Memo.memo((Integer key) -> {
@@ -324,57 +340,22 @@ class MemoTest {
             }, 50)
                 .onFailureRun(() -> fail("Should succeed"))
                 .onSuccess(memo -> {
-                    var latch = new CountDownLatch(threadCount);
-                    try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
-                        for (int i = 0; i < threadCount; i++) {
-                            executor.submit(() -> {
-                                try {
-                                    assertEquals(10, memo.get(5));
-                                } finally {
-                                    latch.countDown();
-                                }
-                            });
-                        }
+                    var values = readConcurrently(threadCount, _ -> memo.get(5));
 
-                        try {
-                            latch.await();
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            fail("Interrupted");
-                        }
-                    }
-
+                    assertEquals(Collections.nCopies(threadCount, 10), values);
                     assertEquals(1, counter.get());
                 });
         }
 
         @Test
-        void get_threadSafeWithEviction() throws InterruptedException {
+        void get_threadSafeWithEviction() {
             var threadCount = 100;
             Memo.memo((Integer key) -> key * 2, 10)
                 .onFailureRun(() -> fail("Should succeed"))
                 .onSuccess(memo -> {
-                    var latch = new CountDownLatch(threadCount);
-                    try (ExecutorService executor = Executors.newFixedThreadPool(threadCount)) {
-                        for (int i = 0; i < threadCount; i++) {
-                            int key = i;
-                            executor.submit(() -> {
-                                try {
-                                    assertEquals(key * 2, memo.get(key));
-                                } finally {
-                                    latch.countDown();
-                                }
-                            });
-                        }
+                    var values = readConcurrently(threadCount, memo::get);
 
-                        try {
-                            latch.await();
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            fail("Interrupted");
-                        }
-                    }
-
+                    assertEquals(IntStream.range(0, threadCount).map(i -> i * 2).boxed().toList(), values);
                     assertTrue(memo.size() <= 10);
                     assertEquals(100, memo.missCount());
                 });

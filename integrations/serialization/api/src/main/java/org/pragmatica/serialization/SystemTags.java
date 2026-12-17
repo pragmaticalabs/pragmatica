@@ -884,8 +884,8 @@ public interface SystemTags {
         pin(table, 3010, "org.pragmatica.aether.slice.StreamStorage");
         pin(table, 3014, "org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue");
         // #3458 M-1b: the named removal cause a refused read carries. Inside the 3010..3017 reservation of wire-tag-ranges.txt (stream-mem);
-        // 3011..3013 and 3016 are assigned to later stream-mem lanes, and 3015 is held (design ledger r12 snapshot, RQ-3/10 (b);
-        // not re-read against r24), so no tag of the block is free after M-1: the next stream-mem wire addition reserves a block first.
+        // RETIRED 2026-12-17 (streams redesign, C-STR-1 Q15): 3011..3013, 3015 and 3016 were held for later stream-mem lanes that
+        // will never come; they are tombstoned and never allocated (no pin). 3010, 3014 and 3017 retire at the Wave 2 deletion.
         pin(table, 3017, "org.pragmatica.aether.slice.stream.RemovalCause");
         // #3303 A3a: the entity seed-offer and arc-waiver keys. Inside the arc-3303 reservation 3018..3037 of wire-tag-ranges.txt (know f3033886ee).
         pin(table, 3018, "org.pragmatica.aether.slice.kvstore.AetherKey.EntitySeedOfferKey");
@@ -916,7 +916,7 @@ public interface SystemTags {
         // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
         pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
         // Membership Wave 1 lane L1 (membership-impl-plan §2.2): the node record value and its parts. Inside the membership-w1
-        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3169 are lane L2's keys and later membership types.
+        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3146 are lane L2's keys, 3147..3169 later membership types.
         pin(table, 3130, "org.pragmatica.aether.slice.kvstore.BootToken");
         pin(table, 3131, "org.pragmatica.aether.slice.kvstore.CommunityId");
         pin(table, 3132, "org.pragmatica.aether.slice.kvstore.StorageId");
@@ -932,6 +932,9 @@ public interface SystemTags {
         pin(table, 3142, "org.pragmatica.aether.slice.kvstore.DrainOutcome.SafeHalt");
         pin(table, 3143, "org.pragmatica.aether.slice.kvstore.DrainOutcome.AtRisk");
         pin(table, 3144, "org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue");
+        // Membership Wave 1 lane L2: the node record key and the quorum heartbeat key, inside the same reservation.
+        pin(table, 3145, "org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey");
+        pin(table, 3146, "org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

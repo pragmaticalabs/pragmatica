@@ -127,7 +127,6 @@ Covers all 181 enum entries. HTTP methods and path parameters are unchanged unle
 | `/api/deploy/complete` | `/api/v1/deploy/complete` |
 | `/api/deploy/promote` | `/api/v1/deploy/promote` |
 | `/api/deploy/rollback` | `/api/v1/deploy/rollback` |
-| `/api/dht/inject` | `/api/v1/dht/inject` |
 | `/api/dht/replication-map` | `/api/v1/dht/replication-map` |
 | `/api/events` | `/api/v1/events` |
 | `/api/health` | `/api/v1/health` |

@@ -119,6 +119,7 @@ final class RepoWalkExceptions {
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1EchoPreflight.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1MeasureTest.java",
         "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/KnownRedExtensionTest.java",
+        "aether/node/src/test/java/org/pragmatica/aether/api/ProblemTypeGoldenTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/api/routes/ManagementStatusCoverageTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/OldArityCallerTripwireTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/ReplicaSeam.java",

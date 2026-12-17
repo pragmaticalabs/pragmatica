@@ -460,7 +460,6 @@ public enum ManagementRoute {
     OBSERVABILITY_CONFIG_GET_ONE(GET, "/observability/config", List.of("artifact", "method"), LEADER),
     OBSERVABILITY_CONFIG_SET(POST, "/observability/config", List.of(), LEADER),
     OBSERVABILITY_CONFIG_DELETE(DELETE, "/observability/config", List.of("artifact", "method"), LEADER),
-    DHT_INJECT(POST, "/dht/inject", List.of(), LOCAL),
     DHT_REPLICATION_MAP(GET, "/dht/replication-map", List.of(), LOCAL);
     /// Composed at this ONE site (management-api-versioning-spec.md §2.1): every entry above whose
     /// second argument is a plain `String` gets `API_BASE` prepended automatically by the canonical

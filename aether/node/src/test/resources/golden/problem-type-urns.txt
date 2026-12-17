@@ -1,0 +1,243 @@
+# Golden: the problem `type` derived for every Cause the HTTP runtimes answer (#2791 part 2, ruling C-2791-1 condition 2).
+# One row per leaf: `binary.Class.Name=urn`. Read by ProblemTypeGoldenTest, which enumerates the leaves of the sealed
+# roots listed in its ROOTS, every other concrete HttpStatusAware class on the aether/node classpath, and its
+# EXTRA_UNROOTED list; the enumerated set must equal this key set and each URN must equal ProblemType.derivedFor(class).
+# A new, renamed or removed variant fails the test naming it: accept it on purpose by editing its row here.
+# Regenerate the rows (comments are not carried) with `-Dgolden.regenerate=true`, then re-add the reasons.
+# An enum leaf is its enum class (all its constants share the URN). `unused` is a real permitted marker record of its root.
+# TerraAuthenticationRefusal (terra/http) is not on this classpath: it declares its own type through ProblemTypeAware.
+
+# root org.pragmatica.aether.api.ManagementServerError (18 leaves)
+org.pragmatica.aether.api.ManagementServerError$BindFailed=urn:pragmatica:problem:management-server-error.bind-failed
+org.pragmatica.aether.api.ManagementServerError$Conflict=urn:pragmatica:problem:management-server-error.conflict
+org.pragmatica.aether.api.ManagementServerError$InvalidArtifactPath=urn:pragmatica:problem:management-server-error.invalid-artifact-path
+org.pragmatica.aether.api.ManagementServerError$InvalidPartition=urn:pragmatica:problem:management-server-error.invalid-partition
+org.pragmatica.aether.api.ManagementServerError$InvalidRequest=urn:pragmatica:problem:management-server-error.invalid-request
+org.pragmatica.aether.api.ManagementServerError$KeylessPublishOutcomeUnknown=urn:pragmatica:problem:management-server-error.keyless-publish-outcome-unknown
+org.pragmatica.aether.api.ManagementServerError$MissingField=urn:pragmatica:problem:management-server-error.missing-field
+org.pragmatica.aether.api.ManagementServerError$NotFound=urn:pragmatica:problem:management-server-error.not-found
+org.pragmatica.aether.api.ManagementServerError$NotImplemented=urn:pragmatica:problem:management-server-error.not-implemented
+org.pragmatica.aether.api.ManagementServerError$NotLeader=urn:pragmatica:problem:management-server-error.not-leader
+org.pragmatica.aether.api.ManagementServerError$PublishRetryable=urn:pragmatica:problem:management-server-error.publish-retryable
+org.pragmatica.aether.api.ManagementServerError$ReservedStreamName=urn:pragmatica:problem:management-server-error.reserved-stream-name
+org.pragmatica.aether.api.ManagementServerError$ServiceUnavailable=urn:pragmatica:problem:management-server-error.service-unavailable
+org.pragmatica.aether.api.ManagementServerError$StrategyChangeNotSupported=urn:pragmatica:problem:management-server-error.strategy-change-not-supported
+org.pragmatica.aether.api.ManagementServerError$StreamAlreadyRegistered=urn:pragmatica:problem:management-server-error.stream-already-registered
+org.pragmatica.aether.api.ManagementServerError$StreamInfoUnavailable=urn:pragmatica:problem:management-server-error.stream-info-unavailable
+org.pragmatica.aether.api.ManagementServerError$StreamRefused=urn:pragmatica:problem:management-server-error.stream-refused
+org.pragmatica.aether.api.ManagementServerError$StreamUnavailable=urn:pragmatica:problem:management-server-error.stream-unavailable
+
+# root org.pragmatica.aether.config.cluster.ClusterConfigError (54 leaves)
+org.pragmatica.aether.config.cluster.ClusterConfigError$AmbiguousScaleSource=urn:pragmatica:problem:cluster-config-error.ambiguous-scale-source
+org.pragmatica.aether.config.cluster.ClusterConfigError$AutoHealChanged=urn:pragmatica:problem:cluster-config-error.auto-heal-changed
+org.pragmatica.aether.config.cluster.ClusterConfigError$BootstrapFailed=urn:pragmatica:problem:cluster-config-error.bootstrap-failed
+org.pragmatica.aether.config.cluster.ClusterConfigError$CloudCredentialsMissing=urn:pragmatica:problem:cluster-config-error.cloud-credentials-missing
+org.pragmatica.aether.config.cluster.ClusterConfigError$ClusterAlreadyExists=urn:pragmatica:problem:cluster-config-error.cluster-already-exists
+org.pragmatica.aether.config.cluster.ClusterConfigError$ClusterNotFound=urn:pragmatica:problem:cluster-config-error.cluster-not-found
+org.pragmatica.aether.config.cluster.ClusterConfigError$ClusterTopologyManagerUnavailable=urn:pragmatica:problem:cluster-config-error.cluster-topology-manager-unavailable
+org.pragmatica.aether.config.cluster.ClusterConfigError$CoreFillRefused=urn:pragmatica:problem:cluster-config-error.core-fill-refused
+org.pragmatica.aether.config.cluster.ClusterConfigError$CredentialLocationConflict=urn:pragmatica:problem:cluster-config-error.credential-location-conflict
+org.pragmatica.aether.config.cluster.ClusterConfigError$CredentialsIncomplete=urn:pragmatica:problem:cluster-config-error.credentials-incomplete
+org.pragmatica.aether.config.cluster.ClusterConfigError$ImmutableFieldChange=urn:pragmatica:problem:cluster-config-error.immutable-field-change
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidClusterName=urn:pragmatica:problem:cluster-config-error.invalid-cluster-name
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidCoreCount=urn:pragmatica:problem:cluster-config-error.invalid-core-count
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidCoreMax=urn:pragmatica:problem:cluster-config-error.invalid-core-max
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidCoreMin=urn:pragmatica:problem:cluster-config-error.invalid-core-min
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidDeploymentType=urn:pragmatica:problem:cluster-config-error.invalid-deployment-type
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidDistributionStrategy=urn:pragmatica:problem:cluster-config-error.invalid-distribution-strategy
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidImageName=urn:pragmatica:problem:cluster-config-error.invalid-image-name
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidPort=urn:pragmatica:problem:cluster-config-error.invalid-port
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidRetryInterval=urn:pragmatica:problem:cluster-config-error.invalid-retry-interval
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidRuntimeType=urn:pragmatica:problem:cluster-config-error.invalid-runtime-type
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidSecretReference=urn:pragmatica:problem:cluster-config-error.invalid-secret-reference
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidUpgradeVersion=urn:pragmatica:problem:cluster-config-error.invalid-upgrade-version
+org.pragmatica.aether.config.cluster.ClusterConfigError$InvalidVersion=urn:pragmatica:problem:cluster-config-error.invalid-version
+org.pragmatica.aether.config.cluster.ClusterConfigError$LivePoolRemovalRefused=urn:pragmatica:problem:cluster-config-error.live-pool-removal-refused
+org.pragmatica.aether.config.cluster.ClusterConfigError$MissingContainerImage=urn:pragmatica:problem:cluster-config-error.missing-container-image
+org.pragmatica.aether.config.cluster.ClusterConfigError$MissingInstanceType=urn:pragmatica:problem:cluster-config-error.missing-instance-type
+org.pragmatica.aether.config.cluster.ClusterConfigError$MissingNodeInventory=urn:pragmatica:problem:cluster-config-error.missing-node-inventory
+org.pragmatica.aether.config.cluster.ClusterConfigError$MissingSshConfig=urn:pragmatica:problem:cluster-config-error.missing-ssh-config
+org.pragmatica.aether.config.cluster.ClusterConfigError$MissingSshKeyPath=urn:pragmatica:problem:cluster-config-error.missing-ssh-key-path
+org.pragmatica.aether.config.cluster.ClusterConfigError$MultiSourceCoreScaleRefused=urn:pragmatica:problem:cluster-config-error.multi-source-core-scale-refused
+org.pragmatica.aether.config.cluster.ClusterConfigError$NoConfigToScale=urn:pragmatica:problem:cluster-config-error.no-config-to-scale
+org.pragmatica.aether.config.cluster.ClusterConfigError$NoConfigToUpgrade=urn:pragmatica:problem:cluster-config-error.no-config-to-upgrade
+org.pragmatica.aether.config.cluster.ClusterConfigError$NodeCountMismatch=urn:pragmatica:problem:cluster-config-error.node-count-mismatch
+org.pragmatica.aether.config.cluster.ClusterConfigError$ParseFailed=urn:pragmatica:problem:cluster-config-error.parse-failed
+org.pragmatica.aether.config.cluster.ClusterConfigError$ProvisionTimeout=urn:pragmatica:problem:cluster-config-error.provision-timeout
+org.pragmatica.aether.config.cluster.ClusterConfigError$QuorumSafetyViolation=urn:pragmatica:problem:cluster-config-error.quorum-safety-violation
+org.pragmatica.aether.config.cluster.ClusterConfigError$QuorumTimeout=urn:pragmatica:problem:cluster-config-error.quorum-timeout
+org.pragmatica.aether.config.cluster.ClusterConfigError$RouteMismatch=urn:pragmatica:problem:cluster-config-error.route-mismatch
+org.pragmatica.aether.config.cluster.ClusterConfigError$RuntimeChangeViaApply=urn:pragmatica:problem:cluster-config-error.runtime-change-via-apply
+org.pragmatica.aether.config.cluster.ClusterConfigError$RuntimeProfileChangeViaApply=urn:pragmatica:problem:cluster-config-error.runtime-profile-change-via-apply
+org.pragmatica.aether.config.cluster.ClusterConfigError$SecretResolutionFailed=urn:pragmatica:problem:cluster-config-error.secret-resolution-failed
+org.pragmatica.aether.config.cluster.ClusterConfigError$SourceReplaceRefused=urn:pragmatica:problem:cluster-config-error.source-replace-refused
+org.pragmatica.aether.config.cluster.ClusterConfigError$UnfencedOverwrite=urn:pragmatica:problem:cluster-config-error.unfenced-overwrite
+org.pragmatica.aether.config.cluster.ClusterConfigError$UnknownScaleTarget=urn:pragmatica:problem:cluster-config-error.unknown-scale-target
+org.pragmatica.aether.config.cluster.ClusterConfigError$UnmappedZone=urn:pragmatica:problem:cluster-config-error.unmapped-zone
+org.pragmatica.aether.config.cluster.ClusterConfigError$UnsupportedApplyAction=urn:pragmatica:problem:cluster-config-error.unsupported-apply-action
+org.pragmatica.aether.config.cluster.ClusterConfigError$UpgradeDockerImageUnversioned=urn:pragmatica:problem:cluster-config-error.upgrade-docker-image-unversioned
+org.pragmatica.aether.config.cluster.ClusterConfigError$UpgradeInProgress=urn:pragmatica:problem:cluster-config-error.upgrade-in-progress
+org.pragmatica.aether.config.cluster.ClusterConfigError$UpgradeVersionPinned=urn:pragmatica:problem:cluster-config-error.upgrade-version-pinned
+org.pragmatica.aether.config.cluster.ClusterConfigError$ValidationFailed=urn:pragmatica:problem:cluster-config-error.validation-failed
+org.pragmatica.aether.config.cluster.ClusterConfigError$VersionChangeViaApply=urn:pragmatica:problem:cluster-config-error.version-change-via-apply
+org.pragmatica.aether.config.cluster.ClusterConfigError$VersionConflict=urn:pragmatica:problem:cluster-config-error.version-conflict
+org.pragmatica.aether.config.cluster.ClusterConfigError$unused=urn:pragmatica:problem:cluster-config-error.unused
+
+# root org.pragmatica.aether.deployment.schema.SchemaError (16 leaves)
+org.pragmatica.aether.deployment.schema.SchemaError$BaselineConflict=urn:pragmatica:problem:schema-error.baseline-conflict
+org.pragmatica.aether.deployment.schema.SchemaError$BaselineOverInFlightMigration=urn:pragmatica:problem:schema-error.baseline-over-in-flight-migration
+org.pragmatica.aether.deployment.schema.SchemaError$BaselineTimedOut=urn:pragmatica:problem:schema-error.baseline-timed-out
+org.pragmatica.aether.deployment.schema.SchemaError$ChecksumMismatch=urn:pragmatica:problem:schema-error.checksum-mismatch
+org.pragmatica.aether.deployment.schema.SchemaError$DatasourceOwnershipConflict=urn:pragmatica:problem:schema-error.datasource-ownership-conflict
+org.pragmatica.aether.deployment.schema.SchemaError$DatasourceUnreachable=urn:pragmatica:problem:schema-error.datasource-unreachable
+org.pragmatica.aether.deployment.schema.SchemaError$InvalidMigrationFormat=urn:pragmatica:problem:schema-error.invalid-migration-format
+org.pragmatica.aether.deployment.schema.SchemaError$LockAcquisitionFailed=urn:pragmatica:problem:schema-error.lock-acquisition-failed
+org.pragmatica.aether.deployment.schema.SchemaError$MigrationArtifactUnresolved=urn:pragmatica:problem:schema-error.migration-artifact-unresolved
+org.pragmatica.aether.deployment.schema.SchemaError$MigrationFailed=urn:pragmatica:problem:schema-error.migration-failed
+org.pragmatica.aether.deployment.schema.SchemaError$MigrationSetUnavailable=urn:pragmatica:problem:schema-error.migration-set-unavailable
+org.pragmatica.aether.deployment.schema.SchemaError$OrchestratorStopped=urn:pragmatica:problem:schema-error.orchestrator-stopped
+org.pragmatica.aether.deployment.schema.SchemaError$PhysicalDatasourceOwnershipConflict=urn:pragmatica:problem:schema-error.physical-datasource-ownership-conflict
+org.pragmatica.aether.deployment.schema.SchemaError$RepublishWouldReapply=urn:pragmatica:problem:schema-error.republish-would-reapply
+org.pragmatica.aether.deployment.schema.SchemaError$UndoNotAvailable=urn:pragmatica:problem:schema-error.undo-not-available
+org.pragmatica.aether.deployment.schema.SchemaError$UndoTimedOut=urn:pragmatica:problem:schema-error.undo-timed-out
+
+# root org.pragmatica.aether.http.security.SecurityError (12 leaves)
+org.pragmatica.aether.http.security.SecurityError$AccessDenied=urn:pragmatica:problem:security-error.access-denied
+org.pragmatica.aether.http.security.SecurityError$AudienceMismatch=urn:pragmatica:problem:security-error.audience-mismatch
+# GrantExpired declares ProblemTypeAware -> about:blank (ruling C-4031-1): server defect (C-3907-2): generic problem, no grant internals
+org.pragmatica.aether.http.security.SecurityError$GrantExpired=about:blank
+org.pragmatica.aether.http.security.SecurityError$InsufficientRole=urn:pragmatica:problem:security-error.insufficient-role
+org.pragmatica.aether.http.security.SecurityError$InvalidCredentials=urn:pragmatica:problem:security-error.invalid-credentials
+org.pragmatica.aether.http.security.SecurityError$IssuerMismatch=urn:pragmatica:problem:security-error.issuer-mismatch
+org.pragmatica.aether.http.security.SecurityError$JwksFetchFailed=urn:pragmatica:problem:security-error.jwks-fetch-failed
+org.pragmatica.aether.http.security.SecurityError$KeyNotFound=urn:pragmatica:problem:security-error.key-not-found
+org.pragmatica.aether.http.security.SecurityError$MissingCredentials=urn:pragmatica:problem:security-error.missing-credentials
+org.pragmatica.aether.http.security.SecurityError$SignatureInvalid=urn:pragmatica:problem:security-error.signature-invalid
+org.pragmatica.aether.http.security.SecurityError$TokenExpired=urn:pragmatica:problem:security-error.token-expired
+org.pragmatica.aether.http.security.SecurityError$TokenNotYetValid=urn:pragmatica:problem:security-error.token-not-yet-valid
+
+# root org.pragmatica.aether.update.DeploymentError (7 leaves)
+org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
+org.pragmatica.aether.update.DeploymentError$ConsensusFailure=urn:pragmatica:problem:deployment-error.consensus-failure
+org.pragmatica.aether.update.DeploymentError$DeploymentAlreadyExists=urn:pragmatica:problem:deployment-error.deployment-already-exists
+org.pragmatica.aether.update.DeploymentError$DeploymentNotFound=urn:pragmatica:problem:deployment-error.deployment-not-found
+org.pragmatica.aether.update.DeploymentError$General=urn:pragmatica:problem:deployment-error.general
+org.pragmatica.aether.update.DeploymentError$NoCurrentVersion=urn:pragmatica:problem:deployment-error.no-current-version
+org.pragmatica.aether.update.DeploymentError$SameVersionDeployment=urn:pragmatica:problem:deployment-error.same-version-deployment
+
+# root org.pragmatica.aether.update.AbTestDeploymentError (6 leaves)
+org.pragmatica.aether.update.AbTestDeploymentError$InitialDeployment=urn:pragmatica:problem:ab-test-deployment-error.initial-deployment
+org.pragmatica.aether.update.AbTestDeploymentError$InvalidTestState=urn:pragmatica:problem:ab-test-deployment-error.invalid-test-state
+org.pragmatica.aether.update.AbTestDeploymentError$NotLeader=urn:pragmatica:problem:ab-test-deployment-error.not-leader
+org.pragmatica.aether.update.AbTestDeploymentError$TestAlreadyExists=urn:pragmatica:problem:ab-test-deployment-error.test-already-exists
+org.pragmatica.aether.update.AbTestDeploymentError$TestNotFound=urn:pragmatica:problem:ab-test-deployment-error.test-not-found
+org.pragmatica.aether.update.AbTestDeploymentError$VariantNotFound=urn:pragmatica:problem:ab-test-deployment-error.variant-not-found
+
+# root org.pragmatica.aether.api.routes.SchemaRouteError (7 leaves)
+org.pragmatica.aether.api.routes.SchemaRouteError$InvalidVersionParameter=urn:pragmatica:problem:schema-route-error.invalid-version-parameter
+org.pragmatica.aether.api.routes.SchemaRouteError$SchemaAlreadyPending=urn:pragmatica:problem:schema-route-error.schema-already-pending
+org.pragmatica.aether.api.routes.SchemaRouteError$SchemaAlreadyServing=urn:pragmatica:problem:schema-route-error.schema-already-serving
+org.pragmatica.aether.api.routes.SchemaRouteError$SchemaNotFailed=urn:pragmatica:problem:schema-route-error.schema-not-failed
+org.pragmatica.aether.api.routes.SchemaRouteError$SchemaNotLeader=urn:pragmatica:problem:schema-route-error.schema-not-leader
+org.pragmatica.aether.api.routes.SchemaRouteError$SchemaRecordNotFound=urn:pragmatica:problem:schema-route-error.schema-record-not-found
+org.pragmatica.aether.api.routes.SchemaRouteError$SchemaStatusUndecodable=urn:pragmatica:problem:schema-route-error.schema-status-undecodable
+
+# root org.pragmatica.aether.api.routes.ScaleRouteError (2 leaves)
+org.pragmatica.aether.api.routes.ScaleRouteError$InstancesBelowFloor=urn:pragmatica:problem:scale-route-error.instances-below-floor
+org.pragmatica.aether.api.routes.ScaleRouteError$InstancesBelowMinAvailable=urn:pragmatica:problem:scale-route-error.instances-below-min-available
+
+# root org.pragmatica.aether.api.routes.CommunityRouteError (1 leaves)
+org.pragmatica.aether.api.routes.CommunityRouteError$CommunityNotFound=urn:pragmatica:problem:community-route-error.community-not-found
+
+# root org.pragmatica.aether.node.backup.BackupGenesis$DeclareGenesisError (5 leaves)
+org.pragmatica.aether.node.backup.BackupGenesis$DeclareGenesisError$DeclarationNotPublished=urn:pragmatica:problem:declare-genesis-error.declaration-not-published
+org.pragmatica.aether.node.backup.BackupGenesis$DeclareGenesisError$General=urn:pragmatica:problem:declare-genesis-error.general
+org.pragmatica.aether.node.backup.BackupGenesis$DeclareGenesisError$HeadUnreadable=urn:pragmatica:problem:declare-genesis-error.head-unreadable
+org.pragmatica.aether.node.backup.BackupGenesis$DeclareGenesisError$RemoteIsNewer=urn:pragmatica:problem:declare-genesis-error.remote-is-newer
+org.pragmatica.aether.node.backup.BackupGenesis$DeclareGenesisError$SameLineage=urn:pragmatica:problem:declare-genesis-error.same-lineage
+
+# root org.pragmatica.http.routing.MultipartError (5 leaves)
+org.pragmatica.http.routing.MultipartError$General=urn:pragmatica:problem:multipart-error.general
+org.pragmatica.http.routing.MultipartError$LimitExceeded=urn:pragmatica:problem:multipart-error.limit-exceeded
+org.pragmatica.http.routing.MultipartError$ParseFailed=urn:pragmatica:problem:multipart-error.parse-failed
+org.pragmatica.http.routing.MultipartError$ReadFailed=urn:pragmatica:problem:multipart-error.read-failed
+org.pragmatica.http.routing.MultipartError$TooManyParts=urn:pragmatica:problem:multipart-error.too-many-parts
+
+# root org.pragmatica.aether.http.forward.ForwardError (4 leaves)
+org.pragmatica.aether.http.forward.ForwardError$NotRetried=urn:pragmatica:problem:forward-error.not-retried
+org.pragmatica.aether.http.forward.ForwardError$NotSent=urn:pragmatica:problem:forward-error.not-sent
+org.pragmatica.aether.http.forward.ForwardError$OutcomeUnknown=urn:pragmatica:problem:forward-error.outcome-unknown
+org.pragmatica.aether.http.forward.ForwardError$TooLargeToForward=urn:pragmatica:problem:forward-error.too-large-to-forward
+
+# root org.pragmatica.aether.api.routes.ScheduledTaskRoutes$InjectError (3 leaves)
+org.pragmatica.aether.api.routes.ScheduledTaskRoutes$InjectError$General=urn:pragmatica:problem:inject-error.general
+org.pragmatica.aether.api.routes.ScheduledTaskRoutes$InjectError$RunInFlight=urn:pragmatica:problem:inject-error.run-in-flight
+org.pragmatica.aether.api.routes.ScheduledTaskRoutes$InjectError$SliceNotLocal=urn:pragmatica:problem:inject-error.slice-not-local
+
+# root org.pragmatica.http.routing.ParameterError (3 leaves)
+org.pragmatica.http.routing.ParameterError$InvalidParameter=urn:pragmatica:problem:parameter-error.invalid-parameter
+org.pragmatica.http.routing.ParameterError$MissingParameter=urn:pragmatica:problem:parameter-error.missing-parameter
+org.pragmatica.http.routing.ParameterError$PathMismatch=urn:pragmatica:problem:parameter-error.path-mismatch
+
+# root org.pragmatica.http.routing.VersionSelectionError (2 leaves)
+org.pragmatica.http.routing.VersionSelectionError$MissingVersionHeader=urn:pragmatica:problem:version-selection-error.missing-version-header
+org.pragmatica.http.routing.VersionSelectionError$UnknownVersion=urn:pragmatica:problem:version-selection-error.unknown-version
+
+# root org.pragmatica.aether.slice.RateGuardError (1 leaves)
+org.pragmatica.aether.slice.RateGuardError$LimitExceeded=urn:pragmatica:problem:rate-guard-error.limit-exceeded
+
+# root org.pragmatica.aether.http.upload.UploadIngestError (4 leaves)
+org.pragmatica.aether.http.upload.UploadIngestError$LimitExceeded=urn:pragmatica:problem:upload-ingest-error.limit-exceeded
+org.pragmatica.aether.http.upload.UploadIngestError$Malformed=urn:pragmatica:problem:upload-ingest-error.malformed
+org.pragmatica.aether.http.upload.UploadIngestError$StorageFailed=urn:pragmatica:problem:upload-ingest-error.storage-failed
+org.pragmatica.aether.http.upload.UploadIngestError$UploadUnavailable=urn:pragmatica:problem:upload-ingest-error.upload-unavailable
+
+# root org.pragmatica.aether.management.route.ManagementRouteError (15 leaves)
+org.pragmatica.aether.management.route.ManagementRouteError$AmbiguousRoutes=urn:pragmatica:problem:management-route-error.ambiguous-routes
+org.pragmatica.aether.management.route.ManagementRouteError$BlankSpacerText=urn:pragmatica:problem:management-route-error.blank-spacer-text
+org.pragmatica.aether.management.route.ManagementRouteError$IncompleteClusterView=urn:pragmatica:problem:management-route-error.incomplete-cluster-view
+org.pragmatica.aether.management.route.ManagementRouteError$LeaderDisconnected=urn:pragmatica:problem:management-route-error.leader-disconnected
+org.pragmatica.aether.management.route.ManagementRouteError$LocalNotForwardable=urn:pragmatica:problem:management-route-error.local-not-forwardable
+org.pragmatica.aether.management.route.ManagementRouteError$MissingParam=urn:pragmatica:problem:management-route-error.missing-param
+org.pragmatica.aether.management.route.ManagementRouteError$NoLeaderElected=urn:pragmatica:problem:management-route-error.no-leader-elected
+org.pragmatica.aether.management.route.ManagementRouteError$NoMatch=urn:pragmatica:problem:management-route-error.no-match
+org.pragmatica.aether.management.route.ManagementRouteError$NotLeader=urn:pragmatica:problem:management-route-error.not-leader
+org.pragmatica.aether.management.route.ManagementRouteError$NotLocalTarget=urn:pragmatica:problem:management-route-error.not-local-target
+org.pragmatica.aether.management.route.ManagementRouteError$OwnerDisconnected=urn:pragmatica:problem:management-route-error.owner-disconnected
+org.pragmatica.aether.management.route.ManagementRouteError$OwnerForwardLoop=urn:pragmatica:problem:management-route-error.owner-forward-loop
+org.pragmatica.aether.management.route.ManagementRouteError$PartitionOwnerUnresolved=urn:pragmatica:problem:management-route-error.partition-owner-unresolved
+org.pragmatica.aether.management.route.ManagementRouteError$TargetDisconnected=urn:pragmatica:problem:management-route-error.target-disconnected
+org.pragmatica.aether.management.route.ManagementRouteError$WrongParamCount=urn:pragmatica:problem:management-route-error.wrong-param-count
+
+# root org.pragmatica.aether.http.handler.security.RoleEnforcer$AuthorizationError (2 leaves)
+org.pragmatica.aether.http.handler.security.RoleEnforcer$AuthorizationError$AccessDenied=urn:pragmatica:problem:authorization-error.access-denied
+org.pragmatica.aether.http.handler.security.RoleEnforcer$AuthorizationError$unused=urn:pragmatica:problem:authorization-error.unused
+
+# about:blank: HttpStatusAware causes with no sealed Cause root, one group per reason; none is skipped.
+# single record implementing Cause/HttpStatusAware only: no sealed Cause root
+org.pragmatica.aether.api.routes.ApiKeyRoutes$ConfigDeclaredKeyError=about:blank
+org.pragmatica.aether.api.routes.ApiKeyRoutes$KeyNotFoundError=about:blank
+org.pragmatica.aether.api.routes.ManagementRouter$DuplicateRoute=about:blank
+org.pragmatica.aether.api.routes.NodeLifecycleRoutes$LeaderCannotBeDrained=about:blank
+org.pragmatica.aether.api.routes.NodeLifecycleRoutes$LeaderCannotBeShutDown=about:blank
+org.pragmatica.aether.api.routes.NodeLifecycleRoutes$SliceFloorBreached=about:blank
+org.pragmatica.aether.api.routes.NotImplementedRoutes$NotImplemented=about:blank
+org.pragmatica.aether.api.routes.ScheduledTaskRoutes$TriggerConflict=about:blank
+org.pragmatica.aether.deployment.cluster.BlueprintConflict=about:blank
+org.pragmatica.aether.deployment.cluster.BlueprintRejected=about:blank
+org.pragmatica.aether.deployment.validation.StreamValidationFailures=about:blank
+org.pragmatica.aether.node.backup.RestoreGate$RestorePending=about:blank
+
+# enum implementing Cause + HttpStatusAware only: no sealed Cause root
+org.pragmatica.aether.api.routes.BackupRoutes$BackupRouteError=about:blank
+org.pragmatica.aether.api.routes.ClusterConfigRoutes$ConfigNotFoundError=about:blank
+org.pragmatica.aether.api.routes.ConfigRoutes$ConfigError=about:blank
+org.pragmatica.aether.api.routes.DeployRouteError=about:blank
+org.pragmatica.aether.api.routes.LogLevelRoutes$LogLevelError=about:blank
+org.pragmatica.aether.update.CanaryStage$CanaryStageError=about:blank
+
+# plain enum implementing Cause only (not HttpStatusAware); no sealed Cause root
+org.pragmatica.aether.invoke.InvocationAdmission$Error=about:blank
+
+# local record behind status.with(cause); the instance path sees through to the origin's type, the class alone has no root
+org.pragmatica.http.HttpError$1httpError=about:blank

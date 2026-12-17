@@ -58,12 +58,6 @@ echo "=== Get Controller Config ==="
 curl -s "${AUTH_HEADER[@]}" "$BASE_URL/api/v1/controller/config" | jq .
 echo
 
-echo "=== Update Controller Config ==="
-curl -s -X POST "${AUTH_HEADER[@]}" "$BASE_URL/api/v1/controller/config" \
-  -H "Content-Type: application/json" \
-  -d '{"cpuScaleUpThreshold": 0.75}' | jq .
-echo
-
 echo "=== Get Alerts ==="
 curl -s "${AUTH_HEADER[@]}" "$BASE_URL/api/v1/alerts" | jq .
 echo
