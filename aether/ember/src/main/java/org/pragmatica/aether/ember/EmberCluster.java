@@ -54,6 +54,7 @@ import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.ParticipationMarker;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyManagementMessage;
@@ -2031,7 +2032,8 @@ public final class EmberCluster {
         var certificateProvider = SelfSignedCertificateProvider.selfSignedCertificateProvider(clusterSecret.get()).unwrap();
         var quicTls = buildForgeQuicTls(nodeId, certificateProvider);
         var config = new AetherNodeConfig(topology,
-                                          ProtocolConfig.testConfig(Option.none(), identityLedgerFile(nodeId)),
+                                          ProtocolConfig.testConfig(participationMarker(nodeId),
+                                                                    identityLedgerFile(nodeId)),
                                           SliceActionConfig.sliceActionConfig(),
                                           sliceConfig.get(),
                                           mgmtPort,
@@ -2094,7 +2096,33 @@ public final class EmberCluster {
         return node;
     }
 
-    /// #2429 — the node's identity ledger: the id-keyed directory is
+    /// Per-node `storageConfig` map for [#createNode]. When a writable base dir was set via
+    /// [#withDataBaseDir] (opt-in), each node gets an `artifacts` [StorageConfig] whose `diskPath` is
+    /// `<baseDir>/<nodeId>/storage` — turning the artifact disk tier AND the per-partition stream WAL
+    /// (`<...>/stream-segments/<nodeId>/wal`) writable so streaming runs crash-durable. The id-keyed
+    /// dir is restart-stable: [#start] after [#stop] regenerates the same `<nodeIdPrefix>-<i>` ids, so
+    /// each node reuses its dir and the WAL/segments survive the restart. Without it, the same shape is
+    /// rooted at [#unwritableStorageBaseDir] (#1276), which cannot be created → WAL off, as before.
+    /// #1212 — the durable first-boot marker for one node.
+    ///
+    /// `creationAsserted` is unconditionally TRUE, and that is correct rather than lazy: [#createNode]
+    /// is the ONLY construction path in this harness, and every node reaching it is being created now.
+    /// The assertion is consulted ONLY when no marker file exists — an existing marker always wins —
+    /// so a rebuilt node under an old node id reads its previous `PARTICIPATED` and stays on the
+    /// conservative bound. Prefers the opt-in [#withDataBaseDir] location when a test set one, so a
+    /// node's marker sits with the rest of its durable state.
+    private Option<ParticipationMarker> participationMarker(NodeId nodeId) {
+        var configured = dataBaseDir.get();
+        var base = configured.isPresent()
+                   ? configured
+                   : participationMarkerBase();
+
+        return base.map(dir -> dir.resolve(nodeId.id())
+                                  .resolve(".aether-participation"))
+                   .map(path -> ParticipationMarker.fileBacked(path, true));
+    }
+
+    /// #2429 — the node's identity ledger, beside its participation marker and for the same reason: the id-keyed directory is
     /// restart-stable, so a node that is stopped and started again (an operator restarting a container) loads what it had
     /// retired before. A directory that does not exist yet is a node being created now, which is exactly what a first
     /// start of a harness node is. [Option#none] when no base directory exists: the node then derives its own location.
