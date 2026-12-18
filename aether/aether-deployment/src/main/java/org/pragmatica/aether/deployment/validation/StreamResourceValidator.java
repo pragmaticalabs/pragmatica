@@ -625,7 +625,8 @@ public sealed interface StreamResourceValidator {
     static StreamValidationFailure ownedNameFailure(String alias, Cause cause) {
         return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
                                                                RULE_STREAM_NAME_INVALID,
-                                                               "Stream resource '" + alias + "': " + cause.message());
+                                                               "Stream resource '" + alias + "': ",
+                                                               cause);
     }
 
     /// #1564 R7: an owned stream whose `replication_factor` exceeds the cluster's DESIRED core count could never
@@ -642,7 +643,8 @@ public sealed interface StreamResourceValidator {
     static StreamValidationFailure coreCountFailure(String alias, Cause cause) {
         return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
                                                                RULE_REPLICATION_EXCEEDS_CORE_COUNT,
-                                                               "Stream resource '" + alias + "': " + cause.message());
+                                                               "Stream resource '" + alias + "': ",
+                                                               cause);
     }
 
     /// #1564: the replication warnings of every ACCEPTED owned section, one [StreamValidationWarning] each, keyed by
@@ -786,7 +788,7 @@ public sealed interface StreamResourceValidator {
     static StreamValidationFailure consumerFailure(String alias, Cause cause) {
         return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
                                                                ruleFor(cause),
-                                                               cause.message());
+                                                               cause);
     }
 
     private static void guardConsumerConfig(String alias,
@@ -959,7 +961,7 @@ public sealed interface StreamResourceValidator {
             default -> {
                 var fallback = StreamValidationFailure.streamValidationFailure("[streams]",
                                                                                "stream-resource-invalid",
-                                                                               cause.message());
+                                                                               cause);
 
                 sink.putIfAbsent(fallback.field() + "::" + fallback.rule(),
                                  fallback);
