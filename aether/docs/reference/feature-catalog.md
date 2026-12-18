@@ -231,7 +231,7 @@ Migration execution/history now lives in the shared [`db-migrations`](../../db-m
 | 210 | JBCT code formatter | Complete | CST-based Java code formatter (`jbct-format` module). Records, enums, switch expressions, text blocks, chain alignment, multiline parameters, ternary operators, lambdas, comments. 17 golden test files |
 | 211 | JBCT compliance scorer | Complete | Violation-density reporting (`jbct-core/score`) — violations per KLOC, lower is better, advisory STYLE category excluded from the total. ScoreCalculator, ScoreResult, ScoreCategory, RuleCategoryMapping, SourceScan, DensityGate |
 | 164 | JBCT project scaffolding | Complete | Full project initialization (`jbct-init` module). ProjectInitializer, SliceProjectInitializer, PersistenceAdder, EventAdder, AiToolsInstaller, self-upgrade mechanism. 17 classes, 4 test classes |
-| 165 | Property-based testing | Complete | Property-based testing library (`testing` module). PropertyTest, Arbitrary, Shrinkable, Shrinkers, RandomSource. 7 classes, 3 tests |
+| 165 | Property-based testing | Removed | **Removed (T2, 2026-12-18).** The property-testing framework (`PropertyTest`, `Arbitrary`, `Shrinkable`, `Shrinkers`, `RandomSource`, `PropertyResult`) was dropped from the `testing` module; the module keeps `PollUntil`, `Pause`, `RequiresDocker`. Preserved on branch `historical/property-testing` |
 
 ## Reusable Libraries
 
