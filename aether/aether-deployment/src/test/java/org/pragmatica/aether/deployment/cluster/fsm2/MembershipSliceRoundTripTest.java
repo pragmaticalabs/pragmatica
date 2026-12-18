@@ -13,7 +13,6 @@ import org.pragmatica.aether.deployment.membership.committed.DrainOutcome;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
-import org.pragmatica.aether.slice.kvstore.CommunityId;
 import org.pragmatica.aether.slice.kvstore.DrainCause;
 import org.pragmatica.aether.slice.kvstore.DrainSpec;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
@@ -22,6 +21,7 @@ import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
 import org.pragmatica.aether.slice.kvstore.RingId;
 import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
