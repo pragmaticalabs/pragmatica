@@ -87,6 +87,22 @@ class Module:
         return [plugin for plugin in self.root.findall("m:build//m:plugin", NS)
                 if text(plugin, "m:artifactId") == PUBLISHING_PLUGIN]
 
+    def shaded(self):
+        """(group, artifact) of every artifact this pom shades in with a dependency-reduced pom.
+
+        The published pom then does not list them, so a dependency on an unpublished reactor module is not an edge."""
+        found = set()
+        for plugin in self.root.findall("m:build/m:plugins/m:plugin", NS):
+            if text(plugin, "m:artifactId") != "maven-shade-plugin":
+                continue
+            if text(plugin, "m:configuration/m:createDependencyReducedPom") != "true":
+                continue
+            for include in plugin.findall("m:configuration/m:artifactSet/m:includes/m:include", NS):
+                group, _, artifact = (include.text or "").strip().partition(":")
+                if artifact and "*" not in include.text:
+                    found.add((group, artifact))
+        return found
+
     def raw_dependencies(self):
         """(unresolved group, artifact, scope, optional) for each <dependencies> entry."""
         for dependency in self.root.findall("m:dependencies/m:dependency", NS):
@@ -270,7 +286,7 @@ def violations(root_pom):
             managed_scope, managed_optional = managed_entry(module, modules, (group, artifact))
             scope = declared_scope or managed_scope or "compile"
             optional = (declared_optional or managed_optional) == "true"
-            if optional or scope not in ("compile", "runtime"):
+            if optional or scope not in ("compile", "runtime") or (group, artifact) in module.shaded():
                 continue
             edges += 1
             if target.pom not in published:

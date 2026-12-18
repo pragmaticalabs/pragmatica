@@ -22,9 +22,9 @@ def entry(skip=None, inherited=None):
 
 
 def pom(artifact, modules=(), parent=None, skip=None, deps=(), group="org.pragmatica-lite", inherited=None, bound=False,
-        managed_skip=None):
+        managed_skip=None, shade=(), reduced=True):
     """`skip` True/False declares the plugin entry with that value; `bound` declares it with no value; `inherited` adds the
-    entry's <inherited>; `managed_skip` sets the <pluginManagement> default."""
+    entry's <inherited>; `managed_skip` sets the <pluginManagement> default; `shade` lists artifacts shaded in."""
     body = HEAD
     if parent:
         body += f'<parent><groupId>{group}</groupId><artifactId>{parent}</artifactId><version>1</version></parent>'
@@ -42,7 +42,13 @@ def pom(artifact, modules=(), parent=None, skip=None, deps=(), group="org.pragma
         body += "</dependencies>"
     plugins = ""
     if skip is not None or bound or inherited is not None:
-        plugins = f"<plugins>{entry(skip, inherited)}</plugins>"
+        plugins = f"<plugins>{entry(skip, inherited)}"
+        if shade:
+            includes = "".join(f"<include>{group}:{a}</include>" for a in shade)
+            plugins += ("<plugin><artifactId>maven-shade-plugin</artifactId><configuration>"
+                        f"<createDependencyReducedPom>{'true' if reduced else 'false'}</createDependencyReducedPom>"
+                        f"<artifactSet><includes>{includes}</includes></artifactSet></configuration></plugin>")
+        plugins += "</plugins>"
     management = ""
     if managed_skip is not None:
         management = f"<pluginManagement><plugins>{entry(managed_skip)}</plugins></pluginManagement>"
@@ -184,6 +190,25 @@ class PublishClosureTest(unittest.TestCase):
             })
             self.assertEqual(edges, 1)
             self.assertTrue(any("node (compile) depends on kit, which is not published" in line for line in found), found)
+
+    def test_a_dependency_shaded_in_with_a_reduced_pom_is_not_an_edge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            count, edges, found = self.reactor(directory, {
+                ".": root_pom(("kit", "node")),
+                "kit": pom("kit", parent="root"),
+                "node": pom("node", parent="root", skip=False, deps=(("kit", None, False),), shade=("kit",)),
+            })
+            self.assertEqual((count, edges, found), (2, 0, []))
+
+    def test_a_dependency_shaded_in_without_a_reduced_pom_is_still_an_edge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, edges, found = self.reactor(directory, {
+                ".": root_pom(("kit", "node")),
+                "kit": pom("kit", parent="root"),
+                "node": pom("node", parent="root", skip=False, deps=(("kit", None, False),), shade=("kit",), reduced=False),
+            })
+            self.assertEqual(edges, 1)
+            self.assertTrue(any("depends on kit, which is not published" in line for line in found), found)
 
     def test_the_same_reactor_is_closed_once_the_dependency_opts_in(self):
         with tempfile.TemporaryDirectory() as directory:

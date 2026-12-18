@@ -74,6 +74,24 @@
 
     <build>
         <plugins>
+            <!-- One published jbct artifact (owner T6): the jbct libraries and the two integrations they use are shaded in
+                 unrelocated (a Maven plugin's classloader is isolated); the dependency-reduced pom drops them. -->
+            <plugin>
+                <artifactId>maven-shade-plugin</artifactId>
+                <configuration>
+                    <createDependencyReducedPom>true</createDependencyReducedPom>
+                    <artifactSet>
+                        <includes>
+                            <include>org.pragmatica-lite:jbct-core</include>
+                            <include>org.pragmatica-lite:jbct-format</include>
+                            <include>org.pragmatica-lite:jbct-lint</include>
+                            <include>org.pragmatica-lite:jbct-parser</include>
+                            <include>org.pragmatica-lite:toml</include>
+                            <include>org.pragmatica-lite:http-client</include>
+                        </includes>
+                    </artifactSet>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.sonatype.central</groupId>
                 <artifactId>central-publishing-maven-plugin</artifactId>
