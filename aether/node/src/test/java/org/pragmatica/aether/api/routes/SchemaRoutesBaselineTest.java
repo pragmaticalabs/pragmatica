@@ -91,7 +91,6 @@ class SchemaRoutesBaselineTest {
                                                                                             PoolConfig.DEFAULT,
                                                                                             Map.of(),
                                                                                             Option.none(),
-                                                                                            Option.none(),
                                                                                             Option.none());
 
     /// `schema/orders/*.sql` is the layout `BlueprintArtifactParser` maps to the exact key

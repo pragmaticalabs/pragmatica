@@ -64,12 +64,16 @@ class ApplyResumeTest {
 
     /// The hash the ledger must carry for the resume to accept the config.
     private ApplyScenario scenarioWithMatchingHash() {
+        return scenarioWithHash(ConfigDigest.configDigest(DOCKER));
+    }
+
+    private ApplyScenario scenarioWithHash(String configHash) {
         ApplyReconciler.pause = _ -> {};
 
         var scenario = new ApplyScenario(ledger, CLUSTER);
 
         var base = scenario.recorder.snapshot();
-        var hashed = ApplyState.applyState(base.applyId(), CLUSTER, ClusterBootstrapOrchestrator.computeConfigHash(desired()), base.storedVersion(), base.startedAt(),
+        var hashed = ApplyState.applyState(base.applyId(), CLUSTER, configHash, base.storedVersion(), base.startedAt(),
                                            base.phase(), base.actions(), base.resources(), base.reservations(), base.createdResources(), base.destroyedNodeIds());
 
         ApplyState.save(hashed).unwrap();
@@ -84,7 +88,7 @@ class ApplyResumeTest {
     private Result<ApplyResult> resume(ApplyScenario scenario, java.util.function.Supplier<Result<Option<ClusterConfigView>>> view) {
         var desired = desired();
 
-        return ApplyOrchestrator.resume(desired, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
+        return ApplyOrchestrator.resume(desired, DOCKER, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
             executions.incrementAndGet();
 
             return Result.success(ApplyResult.applyResult(plan, 0, 0, 0));
@@ -101,7 +105,7 @@ class ApplyResumeTest {
 
         var desired = desired();
 
-        ApplyOrchestrator.resume(desired, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
+        ApplyOrchestrator.resume(desired, DOCKER, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
             applyId.set(recorder.applyId());
             rowsSeen.set(recorder.snapshot().resources().size());
 
@@ -151,7 +155,7 @@ class ApplyResumeTest {
 
         System.setOut(new java.io.PrintStream(captured, true));
         try {
-            ApplyOrchestrator.resume(desired, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
+            ApplyOrchestrator.resume(desired, DOCKER, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
                 scenario.harness.provider.create("late-node", scenario.labels());
 
                 return Result.success(ApplyResult.applyResult(plan, 0, 0, 0));
@@ -221,11 +225,64 @@ class ApplyResumeTest {
     @Test
     void resume_withAChangedConfig_isStillRefused() {
         var scenario = scenarioWithMatchingHash();
-        var other = ClusterBootstrapConfigParser.parse(DOCKER.replace("count = 1", "count = 2")).unwrap();
+        var otherText = DOCKER.replace("count = 1", "count = 2");
+        var other = ClusterBootstrapConfigParser.parse(otherText).unwrap();
 
-        ApplyOrchestrator.resume(other, other, scenario.computes(), (plan, stored, wanted, recorder) -> Result.success(ApplyResult.applyResult(plan, 0, 0, 0)), () -> Result.success(Option.none()))
+        ApplyOrchestrator.resume(other, otherText, other, scenario.computes(), (plan, stored, wanted, recorder) -> Result.success(ApplyResult.applyResult(plan, 0, 0, 0)), () -> Result.success(Option.none()))
                          .onSuccess(_ -> fail("hash mismatch"))
                          .onFailure(cause -> assertThat(cause.message()).contains("hash mismatch"));
+    }
+
+    // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-APPLY: identity is the text
+
+    /// Byte-different from `DOCKER` and parse-equal to it: one added space, and one added comment line.
+    private static final List<String> PARSE_EQUAL_EDITS = List.of(DOCKER.replace("count = 1", "count =  1"), DOCKER + "# an added comment\n");
+
+    /// `--resume` over the text it read: the text reaches `validateResumeState` (R-APPLY).
+    private Result<ApplyResult> resumeWithText(ApplyScenario scenario, String rawToml) {
+        var desired = ClusterBootstrapConfigParser.parse(rawToml).unwrap();
+
+        return ApplyOrchestrator.resume(desired, rawToml, desired, scenario.computes(), this::countedExecution, () -> Result.success(Option.none()));
+    }
+
+    private Result<ApplyResult> countedExecution(DiffPlan plan, ClusterBootstrapConfig stored, ClusterBootstrapConfig wanted, ApplyRecorder recorder) {
+        executions.incrementAndGet();
+
+        return Result.success(ApplyResult.applyResult(plan, 0, 0, 0));
+    }
+
+    /// R-APPLY: resume compares the identity of the text `--resume` read with the ledger's, so a byte-different file is
+    /// refused pre-flight: nothing executes and the ledger is unchanged.
+    @Test
+    void resume_withAParseEqualButByteDifferentFile_isRefused_andTheLedgerIsKept() {
+        for (var edited : PARSE_EQUAL_EDITS) {
+            var scenario = scenarioWithHash(ConfigIdentityFixtures.ledgerIdentityOf(DOCKER));
+            var before = scenario.onDisk();
+
+            resumeWithText(scenario, edited).onSuccess(_ -> fail("a byte-different file must be refused"))
+                                            .onFailure(cause -> assertThat(cause.message()).contains("hash mismatch"));
+            assertThat(executions.get()).as("nothing executes").isZero();
+            assertThat(scenario.onDisk()).as("the ledger is unchanged").isEqualTo(before);
+        }
+    }
+
+    /// R-TAG: a ledger identity under another format (another tag, today's untagged hex, the `hashCode` fallback) is
+    /// incomparable, so resume refuses it before the compare with "destroy, then bootstrap": nothing executes and the ledger
+    /// is unchanged.
+    @Test
+    void resume_overAForeignTagLedger_isRefused_andTheLedgerIsKept() {
+        for (var foreign : List.of("c9:abc", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "7f3a9c01")) {
+            var scenario = scenarioWithHash(foreign);
+            var before = scenario.onDisk();
+
+            resumeWithText(scenario, DOCKER).onSuccess(_ -> fail("a foreign-tag ledger must be refused"))
+                                            .onFailure(cause -> assertThat(cause.message()).as(foreign)
+                                                                                           .contains("ledger written by another CLI version")
+                                                                                           .contains("this CLI writes b1:")
+                                                                                           .contains("destroy the cluster, then bootstrap"));
+            assertThat(executions.get()).as("nothing executes").isZero();
+            assertThat(scenario.onDisk()).as("the ledger is unchanged").isEqualTo(before);
+        }
     }
 
     // ---------------------------------------------------------------- the real executor over a real ledger

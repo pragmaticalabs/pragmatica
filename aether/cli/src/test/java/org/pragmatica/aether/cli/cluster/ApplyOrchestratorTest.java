@@ -131,7 +131,7 @@ class ApplyOrchestratorTest {
         void apply_identicalConfigs_returnsZeroCounts() {
             var config = forgeConfig(3);
 
-            ApplyOrchestrator.apply(config, config)
+            ApplyOrchestrator.apply(config, "", config)
                 .onFailure(_ -> fail("Expected success"))
                 .onSuccess(ApplyOrchestratorTest::assertZeroCounts);
         }
@@ -141,7 +141,7 @@ class ApplyOrchestratorTest {
             var stored = forgeConfig(3);
             var desired = forgeConfig(5);
 
-            ApplyOrchestrator.apply(desired, stored)
+            ApplyOrchestrator.apply(desired, "", stored)
                 .onFailure(_ -> fail("Expected success"))
                 .onSuccess(ApplyOrchestratorTest::assertScaleUpCounts);
         }
@@ -151,7 +151,7 @@ class ApplyOrchestratorTest {
             var stored = configWithName("cluster-a", 3);
             var desired = configWithName("cluster-b", 3);
 
-            ApplyOrchestrator.apply(desired, stored)
+            ApplyOrchestrator.apply(desired, "", stored)
                 .onSuccess(_ -> fail("Expected failure"))
                 .onFailure(cause -> assertInstanceOf(ClusterConfigError.ImmutableFieldChange.class, cause));
         }
@@ -164,7 +164,7 @@ class ApplyOrchestratorTest {
                 "cloud-a", sourceWithRole("cloud-a", NodeRole.WORKER, 5)
             ));
 
-            ApplyOrchestrator.apply(desired, stored)
+            ApplyOrchestrator.apply(desired, "", stored)
                 .onFailure(_ -> fail("Expected success"))
                 .onSuccess(result -> assertEquals(5, result.nodesAdded()));
         }
@@ -177,7 +177,7 @@ class ApplyOrchestratorTest {
             ));
             var desired = forgeConfig(3);
 
-            ApplyOrchestrator.apply(desired, stored)
+            ApplyOrchestrator.apply(desired, "", stored)
                 .onFailure(_ -> fail("Expected success"))
                 .onSuccess(result -> assertTrue(result.executedPlan().removals().size() > 0));
         }
@@ -187,6 +187,7 @@ class ApplyOrchestratorTest {
     @Nested
     class LedgerTests {
         private static final ClusterName CLUSTER = ClusterName.clusterName("test-cluster").unwrap();
+        private static final String DESIRED_TEXT = "[source.forge.core]\ncount = 5\n";
 
         @TempDir
         Path stateRoot;
@@ -214,7 +215,7 @@ class ApplyOrchestratorTest {
             var stored = forgeConfig(3);
             var desired = forgeConfig(5);
 
-            return ApplyOrchestrator.executeAndPersist(ClusterBootstrapConfigDiff.diff(stored, desired), stored, desired, executor);
+            return ApplyOrchestrator.executeAndPersist(ClusterBootstrapConfigDiff.diff(stored, desired), stored, desired, DESIRED_TEXT, executor);
         }
 
         private Result<ApplyResult> countingSuccess(DiffPlan plan, ClusterBootstrapConfig stored, ClusterBootstrapConfig desired, ApplyRecorder recorder) {
@@ -282,7 +283,7 @@ class ApplyOrchestratorTest {
             harness.assertAtMostOneCreatePerNodeId();
             assertEquals(seen.get(), recorderState.get(), "the recorder starts from exactly the ledger that was saved");
             assertEquals(ApplyPhase.RUNNING, seen.get().phase());
-            assertEquals(ClusterBootstrapOrchestrator.computeConfigHash(forgeConfig(5)), seen.get().configHash());
+            assertEquals(ConfigDigest.configDigest(DESIRED_TEXT), seen.get().configHash(), "the ledger records the digest of the text the commit carries");
             assertEquals(List.of("ScaleUp|forge|core|3->5"), seen.get().actions().stream().map(ApplyAction::key).toList());
             assertTrue(ApplyState.isApplyId(seen.get().applyId()));
             assertEquals(0L, seen.get().storedVersion());

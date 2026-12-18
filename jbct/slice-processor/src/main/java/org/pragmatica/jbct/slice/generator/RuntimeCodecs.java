@@ -6,6 +6,7 @@ package org.pragmatica.jbct.slice.generator;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 import org.pragmatica.serialization.FrameworkCodecs;
 
 
@@ -14,7 +15,7 @@ import org.pragmatica.serialization.FrameworkCodecs;
 /// processor keeps no list of its own, so a codec added to or removed from `FrameworkCodecs` moves the sweep with it.
 ///
 /// Names are canonical (`org.pragmatica.lang.Option.Some`, `byte[]`), the form the sweep names a type in (its element's
-/// name), never the binary one (`Option$Some`, `[B`).
+/// name, erased), never the binary one (`Option$Some`, `[B`).
 final class RuntimeCodecs {
     private static final Set<String> REGISTERED = FrameworkCodecs.frameworkCodecs()
                                                                  .registeredTypes()
@@ -25,7 +26,7 @@ final class RuntimeCodecs {
 
     private RuntimeCodecs() {}
 
-    static boolean isRegistered(String canonicalName) {
-        return REGISTERED.contains(canonicalName);
+    static boolean isRegistered(TypeRef type) {
+        return REGISTERED.stream().anyMatch(type::isSameAs);
     }
 }

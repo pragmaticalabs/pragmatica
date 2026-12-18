@@ -1,7 +1,7 @@
 # Shrink-only allow-list for FlakeScanTest: the census of test lines carrying a flake pattern when the scan landed.
 # Entry: <file>|<PATTERN>|<first 12 hex of SHA-1 of the whitespace-normalised stripped line, or of the whole statement when the match spans lines>. One entry per hit; identical hits repeat.
-# Delete an entry when its line is fixed (the test fails on a stale entry) and lower COMMITTED_ENTRIES in FlakeScanTest to match.
-# Never add one: fix the line (wait with org.pragmatica.testing.PollUntil, take a free port, assert structurally, wait at least 5 s).
+# Delete an entry when its line is fixed (the test fails on a stale entry). There is no count to maintain.
+# Never add one (CI compares this file with the merge base and refuses an added entry): fix the line (wait with org.pragmatica.testing.PollUntil, take a free port, assert structurally, wait at least 5 s).
 aether/aether-control/src/test/java/org/pragmatica/aether/controller/RollbackManagerEngineStopGateTest.java|SLEEP|dbd5138dd5e1
 aether/aether-control/src/test/java/org/pragmatica/aether/controller/RollbackManagerGuardedRecordTest.java|SLEEP|67579e27adcd
 aether/aether-control/src/test/java/org/pragmatica/aether/controller/RollbackManagerRecordReconcileTest.java|SLEEP|1d26733fc094
@@ -621,7 +621,6 @@ aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/TopicTierMism
 aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/TopicTierMismatchForgeTest.java|FIXED_PORT|775cf31e6511
 aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/TopicTierMismatchForgeTest.java|FIXED_PORT|9c1c525f0275
 aether/node/src/test/java/org/pragmatica/aether/MainDiscoveredPeersTest.java|FIXED_PORT|40100cf3f0cb
-aether/node/src/test/java/org/pragmatica/aether/MainOwnRestoreWatchdogTest.java|SLEEP|5b3ac70bfffd
 aether/node/src/test/java/org/pragmatica/aether/MainPeerAssemblyTest.java|FIXED_PORT|a1055cca2d4c
 aether/node/src/test/java/org/pragmatica/aether/MainPeerSourceOrderTest.java|FIXED_PORT|faf067e9d816
 aether/node/src/test/java/org/pragmatica/aether/MainShutdownTest.java|SLEEP|5a0ccdcc9414
@@ -893,7 +892,6 @@ aether/resource/api/src/test/java/org/pragmatica/aether/resource/db/DatabaseConn
 aether/resource/api/src/test/java/org/pragmatica/aether/resource/db/DatabaseConnectorConfigTest.java|FIXED_PORT|aa2bd43a7ed8
 aether/resource/api/src/test/java/org/pragmatica/aether/resource/db/DatabaseConnectorConfigTest.java|FIXED_PORT|aa2bd43a7ed8
 aether/resource/api/src/test/java/org/pragmatica/aether/resource/db/DatabaseConnectorConfigTest.java|FIXED_PORT|aa2bd43a7ed8
-aether/resource/api/src/test/java/org/pragmatica/aether/resource/db/DatabaseConnectorConfigTest.java|FIXED_PORT|aa2bd43a7ed8
 aether/resource/api/src/test/java/org/pragmatica/aether/resource/db/DatabaseConnectorConfigTest.java|FIXED_PORT|dd0e2f7cb382
 aether/resource/db-async/src/test/java/org/pragmatica/aether/resource/db/async/AsyncSqlConnectorFactoryConfigureConnectionTest.java|FIXED_PORT|aa2bd43a7ed8
 aether/resource/db-async/src/test/java/org/pragmatica/aether/resource/db/async/DatasourceProvisioningLoggingTest.java|FIXED_PORT|aa2bd43a7ed8
@@ -906,9 +904,6 @@ aether/resource/db-async/src/test/java/org/pragmatica/aether/resource/db/async/P
 aether/resource/db-jdbc/src/test/java/org/pragmatica/aether/resource/db/jdbc/JdbcSqlConnectorPinnedTest.java|SLEEP|19607f237565
 aether/resource/db-jdbc/src/test/java/org/pragmatica/aether/resource/db/jdbc/JdbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
 aether/resource/db-jdbc/src/test/java/org/pragmatica/aether/resource/db/jdbc/JdbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
-aether/resource/db-r2dbc/src/test/java/org/pragmatica/aether/resource/db/r2dbc/R2dbcSqlConnectorPinnedTest.java|SLEEP|19607f237565
-aether/resource/db-r2dbc/src/test/java/org/pragmatica/aether/resource/db/r2dbc/R2dbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
-aether/resource/db-r2dbc/src/test/java/org/pragmatica/aether/resource/db/r2dbc/R2dbcSqlConnectorPinnedTest.java|SLEEP|5e76dedaad83
 aether/resource/durable-entity-pg/src/test/java/org/pragmatica/aether/resource/entity/pg/PgEntityStoreFailuresTest.java|SLEEP|c8bc6f0af5bf
 aether/resource/durable-entity/src/test/java/org/pragmatica/aether/resource/entity/PerKeySerialExecutorTest.java|SLEEP|9695949ba336
 aether/resource/durable-entity/src/test/java/org/pragmatica/aether/resource/entity/PerKeySerialExecutorTest.java|SLEEP|d3441db0c905
@@ -1067,7 +1062,6 @@ integrations/consensus/src/test/java/org/pragmatica/consensus/rabia/RabiaSyncAdo
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverConnectivityQuorumTest.java|SLEEP|dbd5138dd5e1
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverTest.java|SLEEP|e8903ffaa590
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverVoterQuorumTest.java|SLEEP|67579e27adcd
-integrations/db/jpa/src/test/java/org/pragmatica/jpa/TransactionalLateFailureTest.java|SLEEP|67579e27adcd
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/ListenNotifyTest.java|SLEEP|098495bf10fb

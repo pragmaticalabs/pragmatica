@@ -103,13 +103,12 @@ The limits are cumulative per month, so a second release in the same month needs
 | `aether/resource/db-jooq` | `org.pragmatica-lite.aether:resource-db-jooq` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/db-jooq-api` | `org.pragmatica-lite.aether:resource-db-jooq-api` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/db-jooq-async` | `org.pragmatica-lite.aether:resource-db-jooq-async` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
-| `aether/resource/db-jooq-r2dbc` | `org.pragmatica-lite.aether:resource-db-jooq-r2dbc` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
-| `aether/resource/db-r2dbc` | `org.pragmatica-lite.aether:resource-db-r2dbc` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/durable-entity` | `org.pragmatica-lite.aether:resource-durable-entity` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/durable-entity-pg` | `org.pragmatica-lite.aether:resource-durable-entity-pg` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/http` | `org.pragmatica-lite.aether:resource-http` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/interceptors` | `org.pragmatica-lite.aether:resource-interceptors` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/json` | `org.pragmatica-lite.aether:resource-json` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
+| `aether/resource/jwt` | `org.pragmatica-lite.aether:resource-jwt` | jar | skip | runtime resource provider shipped inside the node; slices compile against `resource-api` (`@Jwt`, `JwtSigner`, `JwtClaims`), never this module |
 | `aether/resource/notification` | `org.pragmatica-lite.aether:resource-notification` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/scheduler-pg` | `org.pragmatica-lite.aether:resource-scheduler-pg` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/services` | `org.pragmatica-lite.aether:resource-services` | pom | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
@@ -152,35 +151,31 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/cloud/azure` | `org.pragmatica-lite:azure` | jar | skip | cloud SDK adapter for the runtime; internal |
 | `integrations/cloud/gcp` | `org.pragmatica-lite:gcp` | jar | skip | cloud SDK adapter for the runtime; internal |
 | `integrations/cloud/hetzner` | `org.pragmatica-lite:hetzner` | jar | skip | cloud SDK adapter for the runtime; internal |
-| `integrations/cluster` | `org.pragmatica-lite:cluster` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/cluster` | `org.pragmatica-lite:cluster` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/config` | `org.pragmatica-lite:config` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of toml) |
 | `integrations/config/config-service` | `org.pragmatica-lite:config-service` | jar | publish | compile/runtime dependency of slice-api |
 | `integrations/config/toml` | `org.pragmatica-lite:toml` | jar | publish | compile/runtime dependency of jbct-core |
-| `integrations/consensus` | `org.pragmatica-lite:consensus` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/consensus` | `org.pragmatica-lite:consensus` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/db` | `org.pragmatica-lite:db` | pom | publish | closure: parent of `postgres-async` (its own entry only, `<inherited>false</inherited>`) |
-| `integrations/db/jdbc` | `org.pragmatica-lite:jdbc` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/db/jooq` | `org.pragmatica-lite:jooq` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/db/jooq-r2dbc` | `org.pragmatica-lite:jooq-r2dbc` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/db/jpa` | `org.pragmatica-lite:jpa` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/db/jdbc` | `org.pragmatica-lite:jdbc` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/db/jooq` | `org.pragmatica-lite:jooq` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/db/postgres-async` | `org.pragmatica-lite:postgres-async` | jar | publish | seed: a library that applications built on Pragmatica consume directly (published rc1-rc3, dropped in rc4 by mistake) |
-| `integrations/db/postgres-r2dbc-adapter` | `org.pragmatica-lite:postgres-r2dbc-adapter` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/db/r2dbc` | `org.pragmatica-lite:r2dbc` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/dht-api` | `org.pragmatica-lite:dht-api` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/dht` | `org.pragmatica-lite:dht` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/email-http` | `org.pragmatica-lite:email-http` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/dht-api` | `org.pragmatica-lite:dht-api` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/dht` | `org.pragmatica-lite:dht` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/email-http` | `org.pragmatica-lite:email-http` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/http-routing` | `org.pragmatica-lite:http-routing` | jar | publish | compile/runtime dependency of http-routing-adapter |
 | `integrations/json` | `org.pragmatica-lite:json` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of jackson) |
 | `integrations/json/jackson` | `org.pragmatica-lite:jackson` | jar | publish | compile/runtime dependency of http-routing-adapter |
-| `integrations/kafka-client` | `org.pragmatica-lite:kafka-client` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/messaging` | `org.pragmatica-lite:messaging` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/metrics` | `org.pragmatica-lite:metrics` | pom | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/metrics/micrometer` | `org.pragmatica-lite:micrometer` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/kafka-client` | `org.pragmatica-lite:kafka-client` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/messaging` | `org.pragmatica-lite:messaging` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/metrics` | `org.pragmatica-lite:metrics` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of micrometer) |
+| `integrations/metrics/micrometer` | `org.pragmatica-lite:micrometer` | jar | publish | optional integration published at GA (owner K3) |
 | `integrations/net` | `org.pragmatica-lite:net` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of http-client) |
 | `integrations/net/http-client` | `org.pragmatica-lite:http-client` | jar | publish | compile/runtime dependency of jbct-core |
 | `integrations/net/http-server` | `org.pragmatica-lite:http-server` | jar | publish | seed: a library that applications built on Pragmatica consume directly (published rc1-rc3, dropped in rc4 by mistake) |
-| `integrations/net/http-types` | `org.pragmatica-lite:http-types` | jar | publish | compile/runtime dependency of http-routing |
-| `integrations/net/redis` | `org.pragmatica-lite:redis` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/net/smtp` | `org.pragmatica-lite:smtp` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/net/http-types` | `org.pragmatica-lite:http-types` | jar | publish | compile/runtime dependency of http-routing and resource-api |
+| `integrations/net/redis` | `org.pragmatica-lite:redis` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/net/smtp` | `org.pragmatica-lite:smtp` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/net/tcp` | `org.pragmatica-lite:tcp` | jar | publish | closure: compile dependency of `http-server` |
 | `integrations/serialization` | `org.pragmatica-lite:serialization` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of serialization-api) |
 | `integrations/serialization/api` | `org.pragmatica-lite:serialization-api` | jar | publish | compile/runtime dependency of slice-api |
@@ -189,11 +184,11 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/serialization/json-codegen` | `org.pragmatica-lite:serialization-json-codegen` | jar | publish | compile/runtime dependency of slice-processor (shared JSON codec generator) |
 | `integrations/serialization/json-tests` | `org.pragmatica-lite:serialization-json-tests` | jar | skip | test-only module (JSON codec agreement and strictness tests) |
 | `integrations/statemachine` | `org.pragmatica-lite:statemachine` | jar | publish | closure: compile dependency of `tcp` |
-| `integrations/storage` | `org.pragmatica-lite:storage` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/swim` | `org.pragmatica-lite:swim` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/storage` | `org.pragmatica-lite:storage` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/swim` | `org.pragmatica-lite:swim` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/utility` | `org.pragmatica-lite:utility` | jar | publish | used by the in-repo example slices (banking, ecommerce, step-composition) as a provided dependency; not in the template. Kept: cheap (8 files) and a documented sample dependency |
-| `integrations/xml` | `org.pragmatica-lite:xml` | pom | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
-| `integrations/xml/jackson-xml` | `org.pragmatica-lite:jackson-xml` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/xml` | `org.pragmatica-lite:xml` | pom | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
+| `integrations/xml/jackson-xml` | `org.pragmatica-lite:jackson-xml` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `jbct` | `org.pragmatica-lite:jbct-parent` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of jbct-maven-plugin) |
 | `jbct/jbct-cli` | `org.pragmatica-lite:jbct-cli` | jar | skip | the `jbct` CLI and its libraries reach users through the install script and GitHub releases, not as a dependency; `jbct init` and `jbct add-*` reference none of them |
 | `jbct/jbct-async-check` | `org.pragmatica-lite:jbct-async-check` | jar | publish | template dependency (provided) and the compiler `annotationProcessorPaths` entry beside `slice-processor` (JBCT-ASYNC-01, type-attributed `Promise` callback check); no dependencies of its own |
@@ -242,4 +237,4 @@ The limits are cumulative per month, so a second release in the same month needs
 | `test-plan-witness` | `org.pragmatica-lite:test-plan-witness` | jar | skip | build gate or build instrument; produces no consumer-facing artifact |
 | `testing` | `org.pragmatica-lite:testing` | jar | skip | test support; consumers take their own test dependencies, the template adds none |
 
-42 modules publish, 139 skip (181 reactor modules; `forge-tests`, `e2e-tests` and `cloud-tests` are reactor modules only under their profiles and never publish).
+42 modules publish, 133 skip (175 reactor modules; `forge-tests`, `e2e-tests` and `cloud-tests` are reactor modules only under their profiles and never publish).

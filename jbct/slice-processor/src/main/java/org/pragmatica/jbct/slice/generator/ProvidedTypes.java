@@ -5,9 +5,11 @@ package org.pragmatica.jbct.slice.generator;
 
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.stream.Stream;
 import javax.lang.model.type.TypeKind;
 
 import org.pragmatica.jbct.platform.PlatformTypes;
+import org.pragmatica.jbct.slice.generator.source.TypeRef;
 
 
 /// What the slice's runtime provides by itself, so the processor does not declare it in the manifest: `void`, a
@@ -29,11 +31,19 @@ final class ProvidedTypes {
         return isPrimitiveOrVoid(element) || PlatformTypes.isPlatformClass(element);
     }
 
-    static boolean isPrimitiveOrVoid(String name) {
+    /// The codec sweep's question: `void` or a primitive, whose value crosses the wire as its registered box.
+    static boolean isPrimitiveOrVoid(TypeRef type) {
+        return primitiveOrVoidNames().anyMatch(type::isSameAs);
+    }
+
+    private static boolean isPrimitiveOrVoid(String name) {
+        return primitiveOrVoidNames().anyMatch(name::equals);
+    }
+
+    private static Stream<String> primitiveOrVoidNames() {
         return Arrays.stream(TypeKind.values())
                      .filter(kind -> kind.isPrimitive() || kind == TypeKind.VOID)
-                     .anyMatch(kind -> kind.name()
-                                           .toLowerCase(Locale.ROOT)
-                                           .equals(name));
+                     .map(kind -> kind.name()
+                                      .toLowerCase(Locale.ROOT));
     }
 }
