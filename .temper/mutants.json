@@ -1,0 +1,31 @@
+{
+  "mutants": [
+    {
+      "id": "m1-stream-partition-failstopped-client-text",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamError.java",
+      "old_text": "replace the node\".formatted(streamName, partition, cause.clientMessage());",
+      "new_text": "replace the node\".formatted(streamName, partition, cause.message());",
+      "expect": [
+        "FixedClientTextStreamTest#heldCause_clientTextDerivesFromTheHeldClientText"
+      ]
+    },
+    {
+      "id": "m2-swim-transport-failure-client-text",
+      "file": "integrations/swim/src/main/java/org/pragmatica/swim/SwimError.java",
+      "old_text": "return \"SWIM transport failure\";",
+      "new_text": "return message();",
+      "expect": [
+        "FixedClientTextSwimTest#fixedClientText_neverCarriesThrowableText"
+      ]
+    },
+    {
+      "id": "m3-spm-sync-directory-site",
+      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamPartitionManager.java",
+      "old_text": "return DirectorySyncFailed.directorySyncFailed(String.valueOf(e.getMessage())).result();",
+      "new_text": "return org.pragmatica.lang.utils.Causes.cause(\"directory fsync failed: \" + e.getMessage()).result();",
+      "expect": [
+        "FixedClientTextStreamTest#syncDirectory_failureClientTextNeverCarriesThePath"
+      ]
+    }
+  ]
+}
