@@ -78,6 +78,11 @@ final class StreamsKvHarness {
         return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(transaction))).getFirst()).accepted();
     }
 
+    /// A bare `Remove` carrying `witness` (the path of the witnessed-removal arm); read the outcome from [#stored].
+    void removeWitnessed(Object witness) {
+        store.process(store.createBatch(List.of(new KVCommand.Remove<StructuredKey>(KEY, Option.option(witness)))));
+    }
+
     /// A bare `Put` (the path of the monotonic arms, which apply to plain puts), under [#KEY].
     void put(Object value) {
         store.process(store.createBatch(List.of(new KVCommand.Put<StructuredKey, Object>(KEY, value))));
