@@ -80,8 +80,9 @@ class LeaderAdmissionAppliedRosterTest {
     void removedLeader_skipsCommittedLeaderAbsentFromAppliedRoster() {
         removedOldLeaderInPassive();
         OnDrainer.dispatch(harness, LeaderCommitted.leaderCommitted(OUTSIDER, N + 1));
-        assertThat(harness.state().ctx().currentLeader()).as("a committed leader outside the applied roster is skipped, even though the "
-                                                            + "stored transport view holds it")
+        // storedLeader, not currentLeader: currentLeader filters by eligibility on read, which would hide an admitted outsider.
+        assertThat(harness.state().ctx().storedLeader()).as("a committed leader outside the applied roster is skipped, even though the "
+                                                           + "stored transport view holds it")
                   .isEqualTo(none());
         assertThat(changes).as("nothing names the outsider").doesNotContain(some(OUTSIDER));
     }
