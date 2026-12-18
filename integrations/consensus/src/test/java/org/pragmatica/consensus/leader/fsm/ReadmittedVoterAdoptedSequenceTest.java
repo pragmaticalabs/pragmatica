@@ -376,13 +376,11 @@ class ReadmittedVoterAdoptedSequenceTest {
         return VoterConfiguration.voterConfiguration(epoch, members).unwrap();
     }
 
-    private static void ignoreChange(LeaderChange change) {}
-
     private LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm) {
         LeaderProposalHandler neverSettling = (_, _) -> Promise.promise();
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, ReadmittedVoterAdoptedSequenceTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
 
         return new LeaderElectionContext(fsm,
                                          SELF,
