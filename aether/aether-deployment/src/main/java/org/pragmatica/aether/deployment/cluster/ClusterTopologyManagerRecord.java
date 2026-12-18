@@ -2080,7 +2080,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                              List.of())
                      .flatMap(_ -> whileCurrent(epoch,
                                                 PLACEMENT_RECORD_CHAIN,
-                                                entry.sourceName() + "/" + entry.role(),
+                                                entry,
                                                 () -> rememberPlacements(observations)));
     }
 
@@ -2813,7 +2813,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String CLEAR_CHAIN = "operator clear of";
 
     /// #4138: the one fence of a continuation that follows an async step (a provider call, a KV write or commit, a timer) of the chain `chain` of
-    /// `subject` (a node, or for the worker placement record the source and role of its entry). The tenure `epoch` the chain began under is asked AFTER
+    /// `subject` (a node, or for the worker placement record its topology entry). The tenure `epoch` the chain began under is asked AFTER
     /// the step answered and BEFORE the continuation does anything: a provider call (reads included), a KV write, a memory write or an event. A
     /// manager deactivated and activated again since is a different tenure whose own replay owns the node, and the incarnation cannot stand in for
     /// it (see [#incarnation]: a join that came before the activation leaves both tenures on generation 0). A stale chain ends as a failure no one
