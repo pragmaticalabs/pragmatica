@@ -12,8 +12,6 @@
  * limitations under the License.
  */
 
-package org.pragmatica.postgres;
-
 package org.pragmatica.postgres.conversion;
 
 import java.nio.ByteBuffer;
