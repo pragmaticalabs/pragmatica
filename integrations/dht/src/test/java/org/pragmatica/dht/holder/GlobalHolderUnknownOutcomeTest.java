@@ -7,7 +7,9 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -109,6 +111,7 @@ class GlobalHolderUnknownOutcomeTest {
 
         holder.applyStorageMutation(putOf("x", 1, 1));
         succeeded(tier.applyPut(block("x"), bytes("x")).await());
+        late.resolve(Result.success(unit()));
         succeeded(holder.restart());
 
         assertThat(holder.isUp()).isTrue();
@@ -281,6 +284,75 @@ class GlobalHolderUnknownOutcomeTest {
         assertThat(holder.state().live()).isEmpty();
         assertThat(tier.holds(block("x")).await().unwrap()).as("x's file is an orphan").isTrue();
         assertThat(holderOver(tier).state().live()).as("the DROP is in the journal").isEmpty();
+    }
+
+    // --- C-D9B-UNLINK.am1: restart replays only after the old store's in-flight tier calls settled; when one does not
+    // settle within the restart bound, restart is refused as retryable and the holder stays awaiting replay.
+
+    /// The undo's unlink times out and is still pending when restart runs; it lands within the restart bound, so the
+    /// replay runs after it, and the re-put of the same block survives the late unlink.
+    @Test
+    void restart_whileATimedOutUnlinkIsPending_replaysAfterIt_andTheRePutSurvivesTheLateUnlink() {
+        var landing = Promise.<Unit> promise();
+        var tier = undoTier().whenDelete(_ -> landing);
+        var holder = holderOver(tier);
+
+        refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY())));
+        assertThat(holder.isUp()).isFalse();
+        Thread.ofVirtual().start(() -> landedAfter(tier, landing, 150));
+
+        var restarted = holder.restart();
+        var rePut = holder.applyStorageMutation(putOf("x", 1, 1));
+
+        landing.await();
+
+        assertThat(restarted.isSuccess()).as("restart, got " + restarted).isTrue();
+        assertThat(rePut.isSuccess()).as("re-put, got " + rePut).isTrue();
+        assertThat(holder.state().live()).containsKey(block("x"));
+        assertThat(tier.holds(block("x")).await().unwrap()).as("the late unlink removed the re-put's file").isTrue();
+    }
+
+    /// Control: the pending unlink never settles within the restart bound, so restart is refused as retryable, the holder
+    /// stays awaiting replay, and a restart after the unlink settled replays.
+    @Test
+    void restart_whileAnUnlinkNeverSettles_isRefusedAsRetryable_andTheHolderStaysAwaitingReplay() {
+        var landing = Promise.<Unit> promise();
+        var tier = undoTier().whenDelete(_ -> landing);
+        var holder = holderOver(tier);
+
+        refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY())));
+
+        var refused = refusal(holder.restart());
+
+        assertThat(refused.isTransient()).as("a restart refused for in-flight I/O is retryable, got " + refused.message())
+                                         .isTrue();
+        assertThat(holder.isUp()).isFalse();
+        assertRefused(holder.applyStorageMutation(putOf("x", 1, 1)), HOLDER_DOWN);
+
+        succeeded(tier.applyDelete(block("x")).await());
+        landing.resolve(Result.success(unit()));
+        succeeded(holder.restart());
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+
+        assertThat(tier.holds(block("x")).await().unwrap()).isTrue();
+    }
+
+    /// A tier whose put of y is refused for capacity, so a repair adopting x and y undoes x.
+    private static FakeTier undoTier() {
+        var tier = fakeTier();
+
+        return tier.whenPut((id, content) -> id.equals(block("y"))
+                                             ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
+                                             : tier.applyPut(id, content));
+    }
+
+    /// The late unlink: after `millis` the tier really removes x's file, then answers the store's call.
+    private static Unit landedAfter(FakeTier tier, Promise<Unit> landing, long millis) {
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(millis));
+        tier.applyDelete(block("x")).await();
+        landing.resolve(Result.success(unit()));
+
+        return unit();
     }
 
     private static Map<BlockId, LiveBlock> liveOfXY() {
