@@ -5,6 +5,8 @@
 package org.pragmatica.aether.node.storage;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
@@ -15,6 +17,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileOps;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.MountClaim;
 
 import static org.pragmatica.aether.node.storage.StorageIdentityError.DataWithoutIdentity.dataWithoutIdentity;
@@ -33,6 +36,8 @@ import static org.pragmatica.aether.node.storage.StorageIdentityError.Malformed.
 /// - Another holder has the volume: `MountClaim.Held`.
 /// - The id file is not exactly one canonical UUID (not a UUID, empty, trailing garbage, a torn mint): [Malformed]. The
 ///   file is never re-minted or overwritten; an operator repairs it.
+/// - The id file is a symbolic link, dangling or not: [Malformed]. File-type decisions here are about the entry itself, never
+///   a link target; a link named `lost+found` is data, not the filesystem's own directory.
 /// - There is no id file but the volume holds an entry other than the two claim files and a root-level `lost+found`
 ///   directory (a fresh ext4 mount root is empty): [DataWithoutIdentity]. A fresh id
 ///   would give existing data a second identity.
@@ -95,13 +100,16 @@ public final class StorageIdentityLock {
     private static Result<StorageId> identityOf(Path volume) {
         var file = volume.resolve(ID_FILE);
 
-        return FileOps.exists(file)
+        return Files.exists(file, LinkOption.NOFOLLOW_LINKS)
                ? read(file)
                : mint(volume, file);
     }
 
+    // Link-following is refused on the entry itself: a link, dangling or not, is neither read through nor minted through.
     private static Result<StorageId> read(Path file) {
-        return FileOps.readBytes(file).flatMap(bytes -> parse(file, bytes));
+        return Files.isSymbolicLink(file)
+               ? malformed(file, Causes.cause("it is a symbolic link")).<StorageId> result()
+               : FileOps.readBytes(file).flatMap(bytes -> parse(file, bytes));
     }
 
     private static Result<StorageId> parse(Path file, byte[] bytes) {
@@ -136,7 +144,7 @@ public final class StorageIdentityLock {
     }
 
     private static boolean isFilesystemRecoveryDirectory(Path entry) {
-        return FILESYSTEM_RECOVERY_DIR.equals(nameOf(entry)) && FileOps.isDirectory(entry);
+        return FILESYSTEM_RECOVERY_DIR.equals(nameOf(entry)) && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS);
     }
 
     private static Result<StorageId> writeFresh(Path file) {
