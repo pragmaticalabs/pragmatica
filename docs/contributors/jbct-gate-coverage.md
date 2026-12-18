@@ -150,6 +150,7 @@ Statuses in the table:
 | integrations/db/jooq | jooq | default | yes | no | GATED |  |
 | integrations/db/postgres-async | postgres-async | default | yes | no | GATED |  |
 | integrations/dht | dht | default | yes | no | GATED |  |
+| integrations/dht-api | dht-api | default | yes | no | GATED |  |
 | integrations/email-http | email-http | default | yes | no | GATED |  |
 | integrations/http-routing | http-routing | default | yes | no | GATED |  |
 | integrations/json | json | default | - | - | NO-SOURCES |  |
