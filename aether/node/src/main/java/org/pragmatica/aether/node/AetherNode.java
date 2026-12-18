@@ -5137,9 +5137,6 @@ public interface AetherNode extends ManageableNode {
         // #689: the worker join channel reaches the CTM too, so a provisioned node's advertised role
         // is compared against its provisioning intent on whichever channel it joins.
         entries.add(MessageRouter.Entry.route(WorkerJoinDecision.class, clusterTopologyManager::onWorkerJoin));
-        // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-        entries.add(MessageRouter.Entry.route(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown.class,
-                                              clusterTopologyManager::onSelfShutdown));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeJoined.class,
                                               metricsScheduler::onMembershipDecision));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class,
@@ -5190,9 +5187,6 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class, appHttpServer::onNodeRemoved));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class,
                                               appHttpServer::onNodeDecommissioned));
-        // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-        entries.add(MessageRouter.Entry.route(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown.class,
-                                              appHttpServer::onSelfShutdown));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class,
                                               msg -> httpRouteRegistry.evictNode(msg.nodeId())));
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class,
@@ -5224,8 +5218,6 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(ObserverResumedNotification.class, eventAggregator::onObserverResumed));
         entries.add(MessageRouter.Entry.route(ObserverResumedNotification.class,
                                               _ -> routeObserverResumedToReport(quorumLossDetectorRef)));
-        entries.add(MessageRouter.Entry.route(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown.class,
-                                              eventAggregator::onSelfShutdown));
         entries.add(MessageRouter.Entry.route(DeploymentEvent.DeploymentFailed.class, abTestManager::onDeploymentFailed));
         entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailed.class,
                                               eventAggregator::onSliceFailure));
@@ -5294,9 +5286,6 @@ public interface AetherNode extends ManageableNode {
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeJoined.class, lbm::onMembershipDecision));
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class, lbm::onMembershipDecision));
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class, lbm::onMembershipDecision));
-            // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-            entries.add(MessageRouter.Entry.route(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown.class,
-                                                  lbm::onSelfShutdown));
         });
         deploymentWiring.registerEntries(entries);
 

@@ -57,7 +57,6 @@ import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ParticipationMarker;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.topology.TopologyConfig;
-import org.pragmatica.consensus.topology.TopologyManagementMessage;
 import org.pragmatica.aether.config.ApiVersioningDetection;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.config.AppHttpConfig;
@@ -86,7 +85,6 @@ import org.pragmatica.lang.concurrent.CancellableTask;
 import org.pragmatica.aether.http.HttpRoutePublisher;
 import org.pragmatica.aether.http.RouteTable;
 import org.pragmatica.aether.slice.SliceActionConfig;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.topology.BackoffConfig;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.CertificateProvider;
@@ -119,7 +117,7 @@ public final class EmberCluster {
     /// `start()` was DEFERRED, keyed by their stable node id. Held instances keep their identity, port
     /// and slot, so [#startHeldBackNodes] brings the SAME node up later. They are deliberately absent
     /// from [#nodes] while held: `nodes` is the RUNNING-node registry every accessor reads
-    /// ([#currentLeader], [#allNodes], [#setClusterSize], [#stop]), and an unstarted entry there would
+    /// ([#currentLeader], [#allNodes], [#stop]), and an unstarted entry there would
     /// let a leader lookup answer from a node that has no consensus state. Empty in every production
     /// and existing-test path (plain [#start] holds nothing back).
     private final Map<String, AetherNode> heldBackNodes = new ConcurrentHashMap<>();
@@ -190,7 +188,6 @@ public final class EmberCluster {
     private int additionalNodeSlots;
     /// Port distance between consecutive slots; 1 unless a measurement run needs more than 100 slots (see [#withPortStride]).
     private int portStride = 1;
-    private final AtomicInteger effectiveSize;
     private final Option<ConfigurationProvider> configProvider;
     private final ObservabilityConfig observability;
 
@@ -458,7 +455,6 @@ public final class EmberCluster {
         this.baseAppHttpPort = baseAppHttpPort;
         this.nodeIdPrefix = nodeIdPrefix;
         this.targetClusterSize = initialClusterSize;
-        this.effectiveSize = new AtomicInteger(initialClusterSize);
         this.configProvider = configProvider;
         this.observability = observability;
         this.coreMax = coreMax;
@@ -1765,17 +1761,8 @@ public final class EmberCluster {
         return targetClusterSize;
     }
 
-    @Contract
-    public void setClusterSize(int newSize) {
-        effectiveSize.set(newSize);
-        var message = new TopologyManagementMessage.SetClusterSize(newSize);
-
-        nodes.values().forEach(node -> node.route(message));
-        log.info("SetClusterSize({}) routed to {} nodes", newSize, nodes.size());
-    }
-
     public int effectiveClusterSize() {
-        return effectiveSize.get();
+        return targetClusterSize;
     }
 
     /// The running node whose own [AetherNode#isLeader] holds — the same self-claim
@@ -2033,7 +2020,6 @@ public final class EmberCluster {
         // membership-config override: raised split-timeout ONLY for the #491 pinned convergence variant
         // (via withRaisedSwimTimeouts); otherwise none — forge nodes use MembershipConfig defaults
                                           streamingConfigOf(nodeId),
-                                          ClusterFormationConfig.defaults(),
         // #298 — in-process nodes never pass through Main, so no cluster
         // name is stamped and the fleet cap stays inert here. Forge has no
         // cloud provider to cap in the first place.

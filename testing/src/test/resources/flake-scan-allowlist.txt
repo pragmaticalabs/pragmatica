@@ -907,9 +907,6 @@ core/src/test/java/org/pragmatica/lang/PromiseAllOrCancelTest.java|WALL_CLOCK_BO
 core/src/test/java/org/pragmatica/lang/PromiseAllOrCancelTest.java|WALL_CLOCK_BOUND|4025d9080016
 core/src/test/java/org/pragmatica/lang/PromiseAllOrCancelTest.java|WALL_CLOCK_BOUND|e46783c3bfbf
 core/src/test/java/org/pragmatica/lang/PromiseTest.java|SLEEP|19607f237565
-core/src/test/java/org/pragmatica/lang/utils/IdempotencyTest.java|SLEEP|19607f237565
-core/src/test/java/org/pragmatica/lang/utils/IdempotencyTest.java|SLEEP|5e76dedaad83
-core/src/test/java/org/pragmatica/lang/utils/MemoPromiseTest.java|SLEEP|4ffc88b736dd
 core/src/test/java/org/pragmatica/lang/utils/VirtualThreadSchedulerTest.java|SLEEP|19607f237565
 core/src/test/java/org/pragmatica/lang/utils/VirtualThreadSchedulerTest.java|SLEEP|2ab6ab6af54e
 core/src/test/java/org/pragmatica/lang/utils/VirtualThreadSchedulerTest.java|SLEEP|2b85d41d6459
@@ -1069,12 +1066,8 @@ integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpRegainTest.java|SLEE
 integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpSilentHolderTest.java|SLEEP|4ffc88b736dd
 integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpSilentHolderTest.java|SLEEP|4ffc88b736dd
 integrations/dht/src/test/java/org/pragmatica/dht/DHTDepartureSequentialAbsenceTest.java|SLEEP|4ffc88b736dd
-integrations/dht/src/test/java/org/pragmatica/dht/DHTDepartureSequentialAbsenceTest.java|SLEEP|67579e27adcd
-integrations/dht/src/test/java/org/pragmatica/dht/DHTDeposedWriterRollbackTest.java|SLEEP|d435bd61e73f
-integrations/dht/src/test/java/org/pragmatica/dht/DHTDeposedWriterRollbackTest.java|SLEEP|d435bd61e73f
 integrations/dht/src/test/java/org/pragmatica/dht/DHTDeposedWriterSameEpochTest.java|SLEEP|4ffc88b736dd
 integrations/dht/src/test/java/org/pragmatica/dht/DHTDeposedWriterSameEpochTest.java|SLEEP|4ffc88b736dd
-integrations/dht/src/test/java/org/pragmatica/dht/DHTDeposedWriterSameEpochTest.java|SLEEP|d435bd61e73f
 integrations/dht/src/test/java/org/pragmatica/dht/DHTPendingWriteMarkTest.java|SLEEP|5282a1cdad3a
 integrations/dht/src/test/java/org/pragmatica/dht/DHTPendingWriteMarkTest.java|SLEEP|5282a1cdad3a
 integrations/dht/src/test/java/org/pragmatica/dht/DHTRebalancerTest.java|WALL_CLOCK_BOUND|2e443593d9f7

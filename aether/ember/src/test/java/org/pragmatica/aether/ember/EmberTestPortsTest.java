@@ -8,8 +8,10 @@ import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.ServerSocket;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
@@ -39,6 +41,7 @@ class EmberTestPortsTest {
     private static final Cause STOP_REFUSED = Causes.cause("stop refused");
 
     private final List<ServerSocket> taken = new ArrayList<>();
+    private final List<EmberTestPorts.Held> heldBlocks = new ArrayList<>();
     private EmberCluster cluster;
 
     @AfterEach
@@ -50,6 +53,7 @@ class EmberTestPortsTest {
         for (var socket : taken) {
             socket.close();
         }
+        heldBlocks.forEach(EmberTestPorts.Held::close);
     }
 
     @Test
@@ -192,7 +196,7 @@ class EmberTestPortsTest {
         try (var swim = takeUdp(first + EmberTestPorts.SWIM_PORT_OFFSET)) {
             assertThat(EmberTestPorts.freeBase(BLOCK)).isNotEqualTo(first);
         }
-        assertThat(EmberTestPorts.freeBase(BLOCK)).as("control: released, the block is free again").isEqualTo(first);
+        assertFreeUnlessAnotherProcessTookIt(first, "control: released, the block is free again");
     }
 
     /// #1707 review: a reserved extra port (EmberWorkerDeadSeedTest's dead seed) is part of the block's check.
@@ -207,10 +211,10 @@ class EmberTestPortsTest {
                                                     List.of(30));
         var first = EmberTestPorts.freeBase(withDeadSeed);
 
-        taken.add(takeTcp(first + 30));
-        assertThat(EmberTestPorts.freeBase(withDeadSeed)).isNotEqualTo(first);
-        assertThat(EmberTestPorts.freeBase(BLOCK)).as("control: without the reservation the block is free")
-                  .isEqualTo(first);
+        try (var deadSeed = takeTcp(first + 30)) {
+            assertThat(EmberTestPorts.freeBase(withDeadSeed)).isNotEqualTo(first);
+        }
+        assertFreeUnlessAnotherProcessTookIt(first, "control: without the reservation the block is free");
     }
 
     @Test
@@ -226,10 +230,8 @@ class EmberTestPortsTest {
     @Test
     @Timeout(60)
     void freeBase_everyCandidateBusy_waitsAndReturnsTheBaseOnceItIsReleased() throws Exception {
-        var onlyBase = singleBaseBlock();
-        var holder = takeTcp(onlyBase.first() + onlyBase.mgmtOffset());
-
-        taken.add(holder);
+        var onlyBase = heldSingleBaseBlock();
+        var holder = heldBlocks.getLast();
         var releaser = Thread.ofVirtual().start(() -> {
             try {
                 Thread.sleep(3_000);
@@ -251,9 +253,8 @@ class EmberTestPortsTest {
     @Test
     @Timeout(60)
     void freeBase_everyCandidateStaysBusy_failsOnlyAfterTheWaitBound() {
-        var onlyBase = singleBaseBlock();
+        var onlyBase = heldSingleBaseBlock();
 
-        taken.add(takeTcp(onlyBase.first() + onlyBase.mgmtOffset()));
         var startedAt = System.nanoTime();
 
         assertThatThrownBy(() -> EmberTestPorts.freeBase(onlyBase, Set.of(), 3_000)).hasMessageContaining("no free port block");
@@ -265,9 +266,8 @@ class EmberTestPortsTest {
     @Test
     @Timeout(60)
     void freeBase_backoffIsOneBudgetPerTest_soASecondExhaustedProbeFailsAtOnce() {
-        var onlyBase = singleBaseBlock();
+        var onlyBase = heldSingleBaseBlock();
 
-        taken.add(takeTcp(onlyBase.first() + onlyBase.mgmtOffset()));
         EmberTestPorts.resetBackoffBudget(2_500);
         try {
             var firstStartedAt = System.nanoTime();
@@ -313,13 +313,45 @@ class EmberTestPortsTest {
         takeUdp(base + udp.offset()).close();
     }
 
-    /// A one-candidate block on a base that is free RIGHT NOW. A fixed pool base would not do: the tests before this one
-    /// in the same JVM leave TCP TIME_WAIT on the pool's first bases for up to a minute, which would make the block busy
-    /// for a reason that is not this test's.
-    private static EmberTestPorts.Block singleBaseBlock() {
-        var base = EmberTestPorts.freeBase(BLOCK);
+    /// A one-candidate block whose every port the test holds, so the block is busy for the test's reason and for no other.
+    /// A fixed pool base would not do: the tests before this one in the same JVM leave TCP TIME_WAIT on the pool's first
+    /// bases for up to a minute, and a base probed free but not held can be taken by another process before the test
+    /// uses it (#4121). The sockets stay held until [#tearDown], or until the test closes them.
+    private EmberTestPorts.Block heldSingleBaseBlock() {
+        var held = EmberTestPorts.hold(BLOCK, new HashSet<>(), everyPortOfTheBlock());
 
-        return new EmberTestPorts.Block(base, base, BLOCK.step(), BLOCK.slots(), BLOCK.mgmtOffset(), BLOCK.appOffset());
+        heldBlocks.add(held);
+        return new EmberTestPorts.Block(held.base(), held.base(), BLOCK.step(), BLOCK.slots(), BLOCK.mgmtOffset(), BLOCK.appOffset());
+    }
+
+    private static List<EmberTestPorts.Hold> everyPortOfTheBlock() {
+        var holds = new ArrayList<EmberTestPorts.Hold>();
+
+        for (int slot = 0; slot < BLOCK.slots(); slot++) {
+            holds.add(EmberTestPorts.Hold.tcp(slot));
+            holds.add(EmberTestPorts.Hold.udp(slot));
+            holds.add(EmberTestPorts.Hold.udp(slot + EmberTestPorts.SWIM_PORT_OFFSET));
+            holds.add(EmberTestPorts.Hold.tcp(BLOCK.mgmtOffset() + slot));
+            holds.add(EmberTestPorts.Hold.tcp(BLOCK.appOffset() + slot));
+        }
+        return holds;
+    }
+
+    /// The control of a skip test, run with the port the test held RELEASED and nothing else of the test's held: the
+    /// block at `first` is chosen again. The scan starts AT `first`, so a block another process freed earlier cannot be
+    /// chosen instead. If the scan moves past `first`, a port of `first` must be taken by another process now, which the
+    /// slot probe (independent of the reservation logic under test) confirms; a result past a block whose every slot is
+    /// free means the skip outlived the held port. Nothing here rests on a port the test does not hold, except that a
+    /// busy `first` is accepted as another process's doing (#4121).
+    private static void assertFreeUnlessAnotherProcessTookIt(int first, String description) {
+        var fromFirst = new EmberTestPorts.Block(first, BLOCK.last(), BLOCK.step(), BLOCK.slots(), BLOCK.mgmtOffset(), BLOCK.appOffset());
+        var chosen = EmberTestPorts.freeBase(fromFirst);
+
+        assertThat(chosen == first || !everySlotFree(first)).as(description).isTrue();
+    }
+
+    private static boolean everySlotFree(int base) {
+        return IntStream.range(0, BLOCK.slots()).allMatch(slot -> EmberTestPorts.slotFree(BLOCK, base, slot));
     }
 
     private static DatagramSocket takeUdp(int port) {

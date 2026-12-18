@@ -62,7 +62,6 @@ before calling `.build()`):
 | `timeouts` | `TimeoutsConfig.timeoutsConfig()` |
 | `workerConfig` | `Option.none()` |
 | `deploymentDefaults` | `DeploymentDefaults.DEFAULT` |
-| `clusterFormation` | `ClusterFormationConfig.defaults()` |
 
 Three fields have no builder stage at all — they're set on the built config, because their
 authoritative source is resolved outside the builder (see the `withAutoHeal`/`withClusterName`/
@@ -142,16 +141,11 @@ ControllerConfig.controllerConfig(
 ```bash
 # View current config
 curl http://localhost:8080/api/v1/controller/config
-
-# Update config
-curl -X POST http://localhost:8080/api/v1/controller/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "cpuScaleUpThreshold": 0.75,
-    "cpuScaleDownThreshold": 0.15,
-    "evaluationIntervalMs": 2000
-  }'
 ```
+
+`POST /api/v1/controller/config` refuses `cpuScaleUpThreshold`, `cpuScaleDownThreshold`, `callRateScaleUpThreshold` and
+`evaluationIntervalMs` with a 400: the control loop reads none of them (it reads `warmUpPeriodMs`, `sliceCooldownMs` and the scaling
+configuration). The response names the `scalingConfig` setting to use instead.
 
 ## Topology Configuration
 

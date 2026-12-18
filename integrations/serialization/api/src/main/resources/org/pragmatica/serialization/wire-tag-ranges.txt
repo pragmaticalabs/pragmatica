@@ -63,7 +63,7 @@
 2984..2985 fix834 2026-11-19 #834 SchemaVersionValue new shape (2984) and SchemaReach (2985); RQ-TAGS-3, moved off 2980..2981 (#2625's)
 2986..2989 restore-authority-3303 2026-11-20 #3303 restore authority: refusal kinds and markers (know d021c7b150)
 2990..2999 flag-day-420 2026-11-20 #420 artifact churn: ArtifactContentValue with its block manifest (2990), flag-day tag (know d2ce3461aa, wire-tag-allocations.md)
-3010..3017 stream-mem 2026-11-20 #3458 in-memory streams (know d0048c4f79)
+3010..3017 stream-mem 2026-11-20 #3458 in-memory streams (know d0048c4f79); 3011..3013, 3015, 3016 RETIRED 2026-12-17 (streams redesign, C-STR-1 Q15), never allocated
 3018..3037 arc-3303 2026-11-20 #3303 entity arc keys, values and codecs: A3a pins 3018 and 3019 (know f3033886ee)
 3038..3069 split-sp 2026-11-20 #3303 stream split and merge (SP lanes): SP1a 3038, SP1b 3039..3042, 3043..3045 held for lastAbort, SP7 3046..3047, SP3d events 3048..3063, spare 3064..3069
 3070..3109 s4b 2026-11-21 #3303 stream split row step: partition state, epoch floor, life outcome (S4b lanes)
@@ -71,3 +71,6 @@
 3120..3123 k3828 2026-11-27 #3828 directive receipt: DirectiveReceiptKey 3120 (lane 1), DirectiveReceiptValue 3121 (lane 2), 3122..3123 spare; 3110..3119 is j3389
 3124..3125 i3885 2026-11-29 #3885 M1c: FencedWrite 3124 (a leader-less all-or-nothing put list under its own id), 3125 spare
 3130..3169 membership-w1 2026-12-16 membership Wave 1: L1 value types 3130..3144 (NodeRecordValue and its parts), L2 keys and later membership types 3145..3169 (3126..3129 unallocated)
+3170..3239 streams-w1 2026-12-17 C-DHT-1 Q10 / C-STR-1 Q1 streams ground-up redesign: identity types, KV keys/values, StreamRpc, DlqEnvelope
+3240..3299 dht-w1 2026-12-17 C-DHT-1 Q10 DHT redesign types (integrations/dht-api and later DHT waves)
+3300..3339 rabia-w1 2026-12-17 C-SEAM-1 S13 Rabia redesign wire tags

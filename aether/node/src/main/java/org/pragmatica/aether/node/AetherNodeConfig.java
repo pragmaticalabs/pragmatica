@@ -31,7 +31,6 @@ import org.pragmatica.aether.slice.blueprint.DeploymentConfig;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.CanaryStageConfig;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.topology.BackoffConfig;
 import org.pragmatica.consensus.topology.TopologyConfig;
@@ -73,7 +72,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                Option<BackupConfig> backupConfig,
                                Option<MembershipConfig> membership,
                                StreamingConfig streaming,
-                               ClusterFormationConfig clusterFormation,
                                Option<ClusterName> clusterName,
                                Option<StorageEncryptionConfig> storageEncryption,
                                Option<AlertConfig> alerts,
@@ -110,7 +108,7 @@ public record AetherNodeConfig(TopologyConfig topology,
     }
 
     public static SelfStage builder() {
-        return self -> coreNodes -> managementPort -> sliceConfig -> artifactRepo -> coreMax -> appHttp -> tls -> quicTls -> certificateProvider -> configProvider -> environment -> managementHttpProtocol -> storageConfig -> backupConfig -> membership -> streaming -> protocol -> sliceAction -> cache -> controllerConfig -> autoHeal -> observability -> atomicity -> activationGated -> timeouts -> workerConfig -> deploymentDefaults -> clusterFormation -> {
+        return self -> coreNodes -> managementPort -> sliceConfig -> artifactRepo -> coreMax -> appHttp -> tls -> quicTls -> certificateProvider -> configProvider -> environment -> managementHttpProtocol -> storageConfig -> backupConfig -> membership -> streaming -> protocol -> sliceAction -> cache -> controllerConfig -> autoHeal -> observability -> atomicity -> activationGated -> timeouts -> workerConfig -> deploymentDefaults -> {
             // Capacity limits do not define the initial voting electorate.
             var effectiveClusterSize = Math.max(1,
                                                 (int) coreNodes.stream()
@@ -155,7 +153,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                         backupConfig,
                                         membership,
                                         streaming,
-                                        clusterFormation,
                                         Option.empty(),
                                         Option.empty(),
                                         Option.empty(),
@@ -206,7 +203,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     backupConfig,
                                     membership,
                                     streaming,
-                                    clusterFormation,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
@@ -242,7 +238,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     backupConfig,
                                     membership,
                                     streaming,
-                                    clusterFormation,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
@@ -276,7 +271,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     backupConfig,
                                     membership,
                                     streaming,
-                                    clusterFormation,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
@@ -314,7 +308,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     backupConfig,
                                     membership,
                                     streaming,
-                                    clusterFormation,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
@@ -352,7 +345,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     backupConfig,
                                     membership,
                                     streaming,
-                                    clusterFormation,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
@@ -396,7 +388,6 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     backupConfig,
                                     membership,
                                     streaming,
-                                    clusterFormation,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
@@ -448,7 +439,6 @@ public record AetherNodeConfig(TopologyConfig topology,
              + ", backupConfig=" + backupConfig
              + ", membership=" + membership
              + ", streaming=" + streaming
-             + ", clusterFormation=" + clusterFormation
              + ", clusterName=" + clusterName
              + ", storageEncryption=" + storageEncryption
              + ", alerts=" + alerts
@@ -673,18 +663,10 @@ public record AetherNodeConfig(TopologyConfig topology,
     }
 
     public interface WithDeploymentDefaults {
-        WithClusterFormation deploymentDefaults(DeploymentDefaults defaults);
+        AetherNodeConfig deploymentDefaults(DeploymentDefaults defaults);
 
         default AetherNodeConfig build() {
-            return deploymentDefaults(DeploymentDefaults.DEFAULT).build();
-        }
-    }
-
-    public interface WithClusterFormation {
-        AetherNodeConfig clusterFormation(ClusterFormationConfig config);
-
-        default AetherNodeConfig build() {
-            return clusterFormation(ClusterFormationConfig.defaults());
+            return deploymentDefaults(DeploymentDefaults.DEFAULT);
         }
     }
 

@@ -112,9 +112,7 @@ public sealed interface MembershipDecision extends Message.Local {
     record NodeFailedDrain(NodeId nodeId, List<NodeId> topology, long logIndex, HlcTimestamp stampedAt) implements MembershipDecision {}
 
     /// Lifecycle-projection variant retained for backward compatibility; no longer emitted by
-    /// the presence-derived membership path (membership-v2 finale). Distinct from
-    /// `TransportObservation.SelfShutdown` (the local-transport notification raised when the JVM
-    /// begins shutting down its own process).
+    /// the presence-derived membership path (membership-v2 finale).
     record NodeShuttingDown(NodeId nodeId, List<NodeId> topology, long logIndex, HlcTimestamp stampedAt) implements MembershipDecision {}
 
     static NodeJoined nodeJoined(NodeId nodeId, List<NodeId> view) {

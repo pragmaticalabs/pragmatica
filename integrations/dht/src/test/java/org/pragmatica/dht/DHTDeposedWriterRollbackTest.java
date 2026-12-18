@@ -121,13 +121,14 @@ class DHTDeposedWriterRollbackTest {
     /// with a typed retriable `writePending` refusal, never "superseded"; when its write times out the mark is CLEARED and the key
     /// answers normally again (no leak: it can never refuse forever).
     @Test
-    void pendingOwnWrite_refusesAnotherWriterTyped_andIsClearedWhenItTimesOut() throws Exception {
+    void pendingOwnWrite_refusesAnotherWriterTyped_andIsClearedWhenItTimesOut() {
         var cluster = new Cluster();
         var other = cluster.member(new NodeId("replica"));
 
         cluster.silent = java.util.Set.of(new NodeId("new-owner"), new NodeId("replica"));
         var put = cluster.member(DEPOSED).client().put(KEY, VALUE);
-        Thread.sleep(600);
+        // the evidence timer's consequence, not a duration: the own write is applied and marked pending
+        EventWait.until(() -> cluster.member(DEPOSED).node().localWritePending(KEY));
 
         assertThat(cluster.member(DEPOSED).node().localWritePending(KEY)).as("arming: applied on silence, unresolved").isTrue();
         var during = respondTo(cluster.member(DEPOSED).node(), "newer");
@@ -169,7 +170,7 @@ class DHTDeposedWriterRollbackTest {
     /// the deposed owner applies its write locally per the named limit, over a value its slot already held; the fence refusals
     /// then arrive late and sink the quorum. The rollback must put THAT prior value back exactly, not delete the key.
     @Test
-    void deposedOwnerWrite_appliedWithoutEvidence_thenFencedLate_isRestoredToThePrior_notDeleted() throws Exception {
+    void deposedOwnerWrite_appliedWithoutEvidence_thenFencedLate_isRestoredToThePrior_notDeleted() {
         var cluster = new Cluster();
         var prior = "prior".getBytes(StandardCharsets.UTF_8);
 
@@ -177,7 +178,8 @@ class DHTDeposedWriterRollbackTest {
         cluster.holding = true;
         var put = cluster.member(DEPOSED).client().put(KEY, VALUE);
         cluster.holding = false;
-        Thread.sleep(600);
+        // the evidence timer's consequence, not a duration: the write is applied locally on silence
+        EventWait.until(() -> "deposed".equals(cluster.entryValue(DEPOSED)));
 
         assertThat(cluster.entryValue(DEPOSED)).as("arming: no evidence within the wait, so the write was applied locally").isEqualTo("deposed");
 

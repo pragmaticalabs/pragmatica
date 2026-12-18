@@ -89,17 +89,20 @@ class Fsm2DeployE01Test {
     private final HttpOperations http = jdkHttpOperations();
     private EmberCluster cluster;
     private Fsm2Sensors sensors;
+    private Fsm2TxLedger ledger;
 
     @BeforeAll
     void setUp() {
         sensors = Fsm2Sensors.capture();
         cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "e01");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
+        ledger = Fsm2TxLedger.start(cluster::allNodes);
         await().atMost(WAIT_TIMEOUT)
              .pollInterval(Duration.ofMillis(500))
              .until(() -> cluster.currentLeader()
                                  .isPresent());
         await().atMost(WAIT_TIMEOUT).pollInterval(Duration.ofMillis(500)).until(this::allNodesHealthy);
+        ledger.mark("cluster up, leader present, nodes healthy");
     }
 
     @AfterAll
@@ -107,6 +110,10 @@ class Fsm2DeployE01Test {
         sensors.close();
         if (cluster != null) {
             LifecycleAwait.bestEffort("cluster stop in tearDown()", cluster, cluster.stop());
+        }
+
+        if (ledger != null) {
+            ledger.close();
         }
     }
 
@@ -148,9 +155,9 @@ class Fsm2DeployE01Test {
     void leaderRounds_withinTheSpecBudget() {
         deployOnce(Artifact.artifact(TestArtifacts.ECHO_SLICE).unwrap(),
                    BlueprintId.blueprintId(BLUEPRINT_ID).unwrap());
-        assertThat(submitted("cluster")).as("design 7.1 (+2 declared routes, #3836): leader, clean deploy, 2 + 2*S*I + 2 transactions")
+        assertThat(submitted("cluster")).as("design 7.1 (+2 declared routes, #3836): leader, clean deploy, 2 + 2*S*I + 2 transactions" + ledger.render())
                   .isEqualTo(SPEC_LEADER_TRANSACTIONS);
-        assertThat(leaderApplies()).as("design 7.1: leader, clean deploy, at least the 4 causal stages")
+        assertThat(leaderApplies()).as("design 7.1: leader, clean deploy, at least the 4 causal stages" + ledger.render())
                   .isGreaterThanOrEqualTo(SPEC_LEADER_FLOOR);
     }
 
@@ -163,7 +170,7 @@ class Fsm2DeployE01Test {
         var byKind = submittedByKind();
         var counted = CORE_KINDS.stream().mapToDouble(kind -> byKind.getOrDefault(kind, 0.0)).sum();
 
-        assertThat(counted).as("design 7.1: TARGETS + GOALS + SUCCEEDED transactions of a clean deploy, by kind: " + byKind)
+        assertThat(counted).as("design 7.1: TARGETS + GOALS + SUCCEEDED transactions of a clean deploy, by kind: " + byKind + ledger.render())
                   .isEqualTo(SPEC_CORE_TRANSACTIONS);
     }
 
@@ -176,7 +183,7 @@ class Fsm2DeployE01Test {
                    BlueprintId.blueprintId(BLUEPRINT_ID).unwrap());
         var byKind = submittedByKind();
 
-        assertThat(byKind.getOrDefault("ROUTES", 0.0)).as("ROUTES transactions of a clean deploy, by kind: " + byKind)
+        assertThat(byKind.getOrDefault("ROUTES", 0.0)).as("ROUTES transactions of a clean deploy, by kind: " + byKind + ledger.render())
                   .isEqualTo(SPEC_ROUTE_TRANSACTIONS);
     }
 
@@ -190,7 +197,7 @@ class Fsm2DeployE01Test {
         var outside = new TreeMap<>(submittedByKind());
 
         outside.keySet().removeAll(SPEC_KINDS);
-        assertThat(outside).as("design 7.1: leader transactions of a kind outside TARGETS/GOALS/SUCCEEDED/ROUTES, clean deploy")
+        assertThat(outside).as("design 7.1: leader transactions of a kind outside TARGETS/GOALS/SUCCEEDED/ROUTES, clean deploy" + ledger.render())
                   .isEmpty();
     }
 
@@ -216,8 +223,10 @@ class Fsm2DeployE01Test {
     /// Deploys once per class and waits for the stable SUCCEEDED; returns the outcome version.
     private long deployOnce(Artifact artifact, BlueprintId id) {
         if (deployedVersion < 0) {
+            ledger.mark("deploy sent");
             deployBlueprint();
             await().atMost(DEPLOY_TIMEOUT).pollInterval(Duration.ofMillis(250)).until(() -> succeeded(id));
+            ledger.mark("SUCCEEDED seen");
             await().atMost(DEPLOY_TIMEOUT)
                  .pollInterval(Duration.ofMillis(250))
                  .until(() -> activeRows(artifact) == NODES);
@@ -226,6 +235,7 @@ class Fsm2DeployE01Test {
             await().during(Duration.ofSeconds(8))
                  .atMost(Duration.ofSeconds(12))
                  .until(() -> succeeded(id) && outcomeVersion(id) == version);
+            ledger.mark("stable window over (8 s of SUCCEEDED at outcomeVersion " + version + ")");
             deployedVersion = version;
         }
 

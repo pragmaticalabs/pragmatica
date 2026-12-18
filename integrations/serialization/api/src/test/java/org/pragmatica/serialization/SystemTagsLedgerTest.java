@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// without a reservation it is found only by hand-checking every open PR.
 class SystemTagsLedgerTest {
     private static final String LEDGER = "wire-tag-ranges.txt";
+    /// Tombstoned stream-mem tags (C-STR-1 Q15): never allocated, so no class may be pinned to any of them. Wave 2 adds 3010, 3014, 3017.
+    private static final Set<Integer> RETIRED_STREAM_TAGS = Set.of(3011, 3012, 3013, 3015, 3016);
     private static final String ARTIFACT_CONTENT_VALUE = "org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue";
 
     /// One ledger line: `<from>..<to> <owner> <date> <note>`.
@@ -229,5 +232,16 @@ class SystemTagsLedgerTest {
 
         assertTrue(tag != SystemTags.NOT_PINNED, "PRECONDITION " + name + " is pinned in SystemTags.TAGS");
         assertTrue(reservation.contains(tag), name + " must lie in " + reservation.describe() + " but is " + tag);
+    }
+
+    /// C-STR-1 Q15: a tombstoned stream tag never gets a pin.
+    @Test
+    void retiredStreamTags_haveNoLiveClass() {
+        SystemTags.TAGS.forEach(SystemTagsLedgerTest::assertNotRetired);
+    }
+
+    private static void assertNotRetired(String name, int tag) {
+        assertFalse(RETIRED_STREAM_TAGS.contains(tag),
+                    "tag %d is RETIRED (never allocated) but %s is pinned to it".formatted(tag, name));
     }
 }

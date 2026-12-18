@@ -1,0 +1,4 @@
+### Removed (2026-12-17 — C-SRBa1-1 06 (a): `TransportObservation.SelfShutdown` and every consumer)
+- **`TransportObservation.SelfShutdown` and the factory `TransportObservation.selfShutdown(...)` are deleted.** No main code produced it since #2241, so no behaviour changes; the variant was a local message with no codec, so `WIRE_GENERATION` is untouched.
+- The consumer methods that took it are removed from `LeaderManager` (`selfShutdown`), `LoadBalancerManager`, `ClusterTopologyManager`, `ClusterDeploymentManager`, `HttpForwarder`, `SliceInvoker` and `AppHttpServer` (`onSelfShutdown`), together with `ClusterEventAggregator.onSelfShutdown`, `DHTTopologyListener.onSelfShutdown`, the `SelfShutdownReceived` deployment event and its handler, and every router route for it (`RabiaNode`, `ClusterFsmRouter`, `AetherNode`, `DhtAssembly`).
+- `SelfShutdownRemovalTest` is deleted with the type it pinned.

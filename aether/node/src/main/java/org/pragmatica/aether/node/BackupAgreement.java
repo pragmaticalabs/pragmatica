@@ -11,7 +11,6 @@ import java.util.Set;
 import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.cluster.node.rabia.NodeConfig;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.topology.TopologyConfig;
@@ -91,20 +90,14 @@ public sealed interface BackupAgreement {
 
     /// The consensus node configuration of an Aether node: its topology and protocol, and [#agreeingLabels] named to the join guard.
     static NodeConfig nodeConfig(AetherNodeConfig config) {
-        record agreeingNodeConfig(ProtocolConfig protocol,
-                                  TopologyConfig topology,
-                                  boolean activationGated,
-                                  ClusterFormationConfig clusterFormation) implements NodeConfig {
+        record agreeingNodeConfig(ProtocolConfig protocol, TopologyConfig topology, boolean activationGated) implements NodeConfig {
             @Override
             public Set<String> agreeingLabels() {
                 return BackupAgreement.agreeingLabels();
             }
         }
 
-        return new agreeingNodeConfig(config.protocol(),
-                                      config.topology(),
-                                      config.activationGated(),
-                                      config.clusterFormation());
+        return new agreeingNodeConfig(config.protocol(), config.topology(), config.activationGated());
     }
 
     record unused() implements BackupAgreement {}
