@@ -263,7 +263,7 @@ public class LogicalConnection implements Connection {
         /// LISTEN it named is gone, and the physical it pinned may be serving another logical connection by now.
         @Override
         public Promise<Unit> unlisten() {
-            return submit(Step.whileHeld(this::isLive,
+            return submit(Step.whileHeld(() -> true,
                                          this::unlistenOn,
                                          result -> result.onSuccess(_ -> liveSubscriptions.remove(this)),
                                          Result.unitResult()));
@@ -532,7 +532,7 @@ public class LogicalConnection implements Connection {
         private Unit popThrough(Result<Unit> ending) {
             openLevels.removeIf(this::isThisOrInside);
 
-            return discardIfFailed(ending);
+            return unit();
         }
 
         private boolean isThisOrInside(LogicalTransaction level) {
