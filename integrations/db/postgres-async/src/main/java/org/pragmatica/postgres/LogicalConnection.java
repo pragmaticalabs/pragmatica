@@ -318,7 +318,7 @@ public class LogicalConnection implements Connection {
                    .get()
                    .fold(cause -> refuseAndContinue(next, cause),
                          _ -> physical.fold(() -> () -> borrowFor(next),
-                                            held -> () -> Promise.async(() -> runStep(next, held))));
+                                            held -> () -> next.outcome().async(_ -> runStep(next, held))));
     }
 
     private <T> Runnable refuseAndContinue(Step<T> step, Cause refusal) {
@@ -411,7 +411,7 @@ public class LogicalConnection implements Connection {
 
         @Override
         public Promise<Transaction> begin() {
-            return submit(beginStep(this::open));
+            return submit(beginStep(this::open)).map(Transaction.class::cast);
         }
 
         @Override
