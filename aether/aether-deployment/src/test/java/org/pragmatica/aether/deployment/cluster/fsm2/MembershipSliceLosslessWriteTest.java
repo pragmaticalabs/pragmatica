@@ -51,6 +51,7 @@ class MembershipSliceLosslessWriteTest {
         assertThat(stepped.slice()).isEqualTo(slice);
     }
 
+    /// A core record carries no communityId by spec (membership.md:220), so a prior holding one is unprojectable by design.
     @Test
     void drafts_overAPriorTheWireCannotProject_writeNoTransaction() {
         var effect = Effect.RecordUpdate.recordUpdate(N, NodeRecord.admitted(42L, MembershipSlice.GLOBAL_RING, 7L));

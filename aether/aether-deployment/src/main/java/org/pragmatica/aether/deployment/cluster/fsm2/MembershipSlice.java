@@ -63,25 +63,25 @@ import static org.pragmatica.lang.Option.some;
 /// **The boundary pair.** [#toRecord] projects a wire value to the membership record; [#toValue] encodes a membership record
 /// back over the committed value it replaces. The step owns only phase, record epoch, boot token, drain outcome and
 /// `replacedBy`; every other wire field is carried from the prior value. A value with no projection (phase `UNKNOWN`, a
-/// live phase with no boot token, a community ring before S14) is **unprojectable**: the node stays in `committed`, is
+/// live phase with no boot token, a present `communityId`: a core record carries none by spec, membership.md:200-201, :220, and worker records get their own codec in Wave 4) is **unprojectable**: the node stays in `committed`, is
 /// absent from `state.records`, and every input naming it leaves the slice unchanged, so an `AdmitStatic` for it is
 /// refused exactly as for any node with a record (A-2).
 ///
 /// **LOSSLESS WRITE**, the one invariant of the write side: a step's record write is emitted only when the value it is
 /// encoded as projects back to the step's record on every field the step reads ([#READ_FIELDS]). Otherwise the step emits
 /// no transaction and the slice is unchanged, the same treatment as an unprojectable record. It is enforced once, on the
-/// path every `RecordUpdate` takes ([#recordMutation]). Until S14 it refuses every ring other than [#GLOBAL_RING], and
+/// path every `RecordUpdate` takes ([#recordMutation]). It refuses every ring other than [#GLOBAL_RING] (a core record is in the global ring by spec), and
 /// until lane L5b it refuses a `drainSeq` the carried wire drain does not hold.
 public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue> committed) {
-    /// The ring of every core record: a record whose `communityId` is none is in the global ring (S14 maps a community to
-    /// its wire ring id).
+    /// The ring of every core record: a record whose `communityId` is none is in the global ring (a core record carries no
+    /// `communityId` by spec, membership.md:200-201, :220; worker records get their own codec in Wave 4).
     static final RingId GLOBAL_RING = RingId.ringId(1);
 
     private static final Cause UNKNOWN_PHASE = Causes.cause("A node record in phase UNKNOWN has no membership projection");
 
     private static final Fn1<Cause, org.pragmatica.aether.slice.kvstore.NodePhase> NO_BOOT_TOKEN = Causes.forOneValue("A node record in live phase %s has no boot token");
 
-    private static final Fn1<Cause, String> COMMUNITY_RING = Causes.forOneValue("A node record of community %s has no membership projection before S14");
+    private static final Fn1<Cause, String> COMMUNITY_RING = Causes.forOneValue("A node record of community %s has no membership projection: a core record carries no communityId (membership.md:200-201, :220)");
 
     /// The reason an `AT_RISK` outcome is written with when the record it replaces holds no reason. No L5a transition
     /// writes `AT_RISK`; lane L5b replaces this with the drain's own reason.
