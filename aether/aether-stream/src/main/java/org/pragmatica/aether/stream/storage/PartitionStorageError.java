@@ -295,7 +295,6 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
-    /// A read asked for `requestedOffset`, below the lowest kept offset `lowOffset`: retention removed it (N-11). Never
     /// A memory partition was offered a storage instance that is not memory-only: `tiers` lists its tier levels. A memory
     /// stream never claims durability, so it refuses an instance that could be read as durable.
     record DurableInstanceRefused(String instance, String tiers, String message) implements PartitionStorageError {
