@@ -30,6 +30,15 @@ public final class StreamNames {
         return new UUID(streamUid.high(), streamUid.low()).toString();
     }
 
+    /// `streams/<streamUid>/p<partition>`: the name a partition's append log is opened under. It fits the one `openLog`
+    /// name grammar (`StorageInstance` LOG_NAME, segments of `[A-Za-z0-9_-][A-Za-z0-9._@:-]*` joined by `/`; the uid text is
+    /// lowercase hex and `-`) and its first segment, `streams`, is not one of the storage's reserved ones (`RESERVED_LOG_SEGMENTS`:
+    /// `storage_id`, `claim`, `lock`, `aside`); `StreamNamesTest` opens a real log under it.
+    public static Result<String> logName(StreamUid streamUid, int partition) {
+        return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO)
+                     .map(checked -> "streams/" + uidText(streamUid) + "/p" + checked);
+    }
+
     /// `stream/<streamUid>/p<partition>/b<baseOffset>-<endOffset>`
     public static String blockRefName(StreamUid streamUid, int partition, long baseOffset, long endOffset) {
         return "stream/" + uidText(streamUid) + "/p" + partition + "/b" + baseOffset + "-" + endOffset;

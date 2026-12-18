@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.stream.storage;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.aether.stream.storage.PartitionStorageError.RecordCountTooLarge;
+import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.Verify;
+import org.pragmatica.storage.Anchor;
+import org.pragmatica.storage.AnchorName;
+import org.pragmatica.storage.AppendLog;
+import org.pragmatica.storage.AppendLog.EpochKey;
+import org.pragmatica.storage.AppendLog.WalRecord;
+import org.pragmatica.storage.StorageInstance;
+
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.CursorExpired.cursorExpired;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.CutBelowSealed.cutBelowSealed;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.LIMIT_NOT_POSITIVE;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.OFFSET_BELOW_ZERO;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal.nothingToSeal;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordUnattributed.recordUnattributed;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealRangeIncomplete.sealRangeIncomplete;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealedBlockMissing.sealedBlockMissing;
+
+
+/// [PartitionStorage] over one `streams` storage instance (streams spec 4.1, 4.2): the live tail is the partition's
+/// append log, a sealed range is one immutable block, and the ordered block list lives in one durable anchor.
+///
+/// Edges. Every offset in [LogBounds] is an EXCLUSIVE edge, "the first offset not in": `lowOffset` is the lowest readable
+/// offset, `sealedOffset` the first unsealed one, `durableOffset` the first one not known durable, `highOffset` the next one
+/// to be appended, so an empty log reads `(0, 0, 0, 0)`. This is a marked choice, not the spec's: P1 left the edges open.
+///
+/// Order is the guarantee, one enforcer each:
+/// - A seal never loses the only copy ([#seal]): the block is durable (`StorageInstance#seal`), then the anchor naming it is
+///   durable, then, and only then, the log is truncated. All three are one Promise chain.
+/// - The anchor never names a deleted block ([#reclaimBefore]): the anchor without the dropped blocks is durable before any
+///   `deleteRef`. The in-memory mirror is published between the two, so a reader below the new low offset is refused and
+///   never reaches a block about to be deleted.
+/// - No silent skip below the low offset (N-11) ([#read]): an offset below `lowOffset` fails with
+///   [PartitionStorageError.CursorExpired].
+///
+/// Seals and reclaims share ONE anchor, so they run one at a time ([#exclusive]). An anchor version whose write failed may be
+/// visible on some tier ("treat the version of a failed put as possibly visible"), so it is burned: the next write goes to a
+/// higher version and never rewrites the burned one with another value.
+///
+/// Reads of the log tail surface a concurrent suffix cut as the log's `CutRaced` failure; the caller retries.
+/// A failed [#appendBatch] leaves the records it had already written in the log (written, never synced or acknowledged):
+/// the log's failures are fail-stops or refusals of the owner's own order, which end the owner's term.
+public final class AhsePartitionStorage implements PartitionStorage {
+    /// The sparse mini-index stride of the blocks this storage writes `[provisional: tuned with the block size by #3947]`.
+    static final int MINI_INDEX_STRIDE = 64;
+
+    private final StorageInstance storage;
+    private final AppendLog log;
+    private final StreamUid streamUid;
+    private final int partition;
+    private final AnchorName anchorName;
+    private final AtomicReference<SealedExtent> extent;
+    private final AtomicReference<Promise<Unit>> tail = new AtomicReference<>(Promise.success(Unit.unit()));
+    private final Object appendLock = new Object();
+
+    private AhsePartitionStorage(StorageInstance storage,
+                                 AppendLog log,
+                                 StreamUid streamUid,
+                                 int partition,
+                                 AnchorName anchorName,
+                                 AtomicReference<SealedExtent> extent) {
+        this.storage = storage;
+        this.log = log;
+        this.streamUid = streamUid;
+        this.partition = partition;
+        this.anchorName = anchorName;
+        this.extent = extent;
+    }
+
+    /// Opens partition `partition` of stream `streamUid` on `storage`: its log, and its anchor block index as the surviving
+    /// volumes hold it. Fails, closing the log, when the log's owner-epoch history holds a key this storage did not write or
+    /// when the anchor is unreadable.
+    static Promise<AhsePartitionStorage> open(StorageInstance storage, StreamUid streamUid, int partition) {
+        return Result.all(StreamNames.logName(streamUid, partition).flatMap(storage::openLog),
+                          StreamNames.anchorName(streamUid, partition))
+                     .map(Opened::opened)
+                     .async()
+                     .flatMap(opened -> recovered(storage, streamUid, partition, opened));
+    }
+
+    // ---- append
+    @Override
+    public Result<AppendResult> append(OwnerEpoch epoch, long timestampMs, byte[] payload) {
+        return OwnerEpochKeys.keyOf(epoch).flatMap(key -> appendOne(key, timestampMs, payload));
+    }
+
+    @Override
+    public Result<List<AppendResult>> appendBatch(OwnerEpoch epoch, List<RawRecord> records) {
+        return OwnerEpochKeys.keyOf(epoch).flatMap(key -> appendAll(key, records));
+    }
+
+    @Override
+    public Promise<Long> sync(long writeSeq) {
+        return log.commit(writeSeq).map(_ -> writeSeq);
+    }
+
+    @Override
+    public Result<Long> truncateFrom(long fromOffset) {
+        return Verify.ensure(fromOffset, Verify.Is::nonNegative, OFFSET_BELOW_ZERO)
+                     .flatMap(this::aboveSealed)
+                     .flatMap(this::cut);
+    }
+
+    @Override
+    public LogBounds bounds() {
+        var generation = log.cutGeneration();
+        var snapshot = snapshot(generation);
+
+        return generation % 2 == 0 && log.cutGeneration() == generation
+               ? snapshot
+               : bounds();
+    }
+
+    @Contract
+    @Override
+    public void close() {
+        log.close();
+    }
+
+    // ---- read
+    @Override
+    public Promise<ReadSlice> read(long fromOffset, int maxRecords, int maxBytes) {
+        return Result.all(Verify.ensure(fromOffset, Verify.Is::nonNegative, OFFSET_BELOW_ZERO),
+                          Verify.ensure(maxRecords, Verify.Is::positive, LIMIT_NOT_POSITIVE),
+                          Verify.ensure(maxBytes, Verify.Is::positive, LIMIT_NOT_POSITIVE))
+                     .map(Limits::limits)
+                     .async()
+                     .flatMap(limits -> readWith(extent.get(), limits));
+    }
+
+    private Promise<ReadSlice> readWith(SealedExtent current, Limits limits) {
+        return limits.fromOffset() < current.lowOffset()
+               ? cursorExpired(limits.fromOffset(), current.lowOffset()).promise()
+               : limits.fromOffset() <= current.sealedEnd()
+                 ? readSealed(current, limits)
+                 : Promise.promise(() -> readTail(limits));
+    }
+
+    private Result<ReadSlice> readTail(Limits limits) {
+        return log.readRange(limits.fromOffset(), limits.maxRecords(), 0L)
+                  .flatMap(page -> storedRecords(page.records()))
+                  .flatMap(records -> sliceOf(limits, records));
+    }
+
+    private Promise<ReadSlice> readSealed(SealedExtent current, Limits limits) {
+        return current.index()
+                      .blockFor(limits.fromOffset())
+                      .fold(() -> sealedBlockMissing(limits.fromOffset()).promise(),
+                            entry -> storage.get(entry.blockId()).flatMap(found -> sealedSlice(found, limits)));
+    }
+
+    private Promise<ReadSlice> sealedSlice(Option<byte[]> found, Limits limits) {
+        return found.toResult(sealedBlockMissing(limits.fromOffset()))
+                    .flatMap(StreamBlockCodec::decode)
+                    .flatMap(block -> sliceOf(limits, block.records().stream().filter(record -> record.offset() >= limits.fromOffset()).toList()))
+                    .async();
+    }
+
+    private static Result<ReadSlice> sliceOf(Limits limits, List<StoredRecord> candidates) {
+        var taken = candidates.subList(0, countWithin(candidates, limits));
+
+        return ReadSlice.readSlice(limits.fromOffset(),
+                                   taken,
+                                   taken.isEmpty()
+                                   ? limits.fromOffset()
+                                   : taken.getLast().offset() + 1);
+    }
+
+    /// At most `maxRecords`, and at most `maxBytes` of payload, but never none when one exists: a record larger than the byte
+    /// limit is still returned alone, or a reader could never pass it.
+    private static int countWithin(List<StoredRecord> candidates, Limits limits) {
+        var bytes = 0L;
+        var count = 0;
+
+        while (count < candidates.size() && count < limits.maxRecords()
+               && (count == 0 || bytes + candidates.get(count).payloadLength() <= limits.maxBytes())) {
+            bytes += candidates.get(count).payloadLength();
+            count++;
+        }
+
+        return count;
+    }
+
+    private Result<List<StoredRecord>> storedRecords(List<WalRecord> records) {
+        return Result.allOf(records.stream().map(this::storedRecord));
+    }
+
+    private Result<StoredRecord> storedRecord(WalRecord record) {
+        return log.attributedEpoch(record.offset())
+                  .toResult(recordUnattributed(record.offset()))
+                  .flatMap(OwnerEpochKeys::epochOf)
+                  .map(epoch -> StoredRecord.storedRecord(record.offset(), epoch, record.timestampMillis(), record.payload()));
+    }
+
+    // ---- seal
+    /// Seals `[sealedOffset, toOffset]` of the log into one block: the block is durable, then the anchor naming it is
+    /// durable, then the log is truncated through `toOffset`. Resolves with the index entry of the new block. `toOffset` must be
+    /// durable in the log; a seal of nothing fails with [PartitionStorageError.NothingToSeal].
+    ///
+    /// A failure before the anchor is durable leaves the records in the log, and so readable; a failure of the truncate
+    /// leaves the block indexed and the records in the log, which the next seal and any restart tolerate.
+    public Promise<BlockIndexEntry> seal(long toOffset) {
+        return exclusive(() -> sealFrom(extent.get(), toOffset));
+    }
+
+    private Promise<BlockIndexEntry> sealFrom(SealedExtent current, long toOffset) {
+        var fromOffset = current.sealedEnd() + 1;
+
+        return packed(fromOffset, toOffset).async()
+                                           .flatMap(packed -> storeBlock(current, packed))
+                                           .flatMap(entry -> log.truncate(toOffset)
+                                                                .async()
+                                                                .map(_ -> entry));
+    }
+
+    private Promise<BlockIndexEntry> storeBlock(SealedExtent current, PackedBlock packed) {
+        return storage.seal(log, packed.fromOffset(), packed.toOffset(), packed.refName(), packed.bytes())
+                      .flatMap(id -> BlockIndexEntry.blockIndexEntry(packed.fromOffset(),
+                                                                     packed.toOffset(),
+                                                                     packed.maxTimestampMs(),
+                                                                     id,
+                                                                     packed.refName(),
+                                                                     packed.bytes().length)
+                                                    .async())
+                      .flatMap(entry -> indexed(current, entry));
+    }
+
+    private Promise<BlockIndexEntry> indexed(SealedExtent current, BlockIndexEntry entry) {
+        return current.index()
+                      .append(entry)
+                      .async()
+                      .flatMap(index -> writeAnchor(current, index, current.lowFloor()))
+                      .map(_ -> entry);
+    }
+
+    private Result<PackedBlock> packed(long fromOffset, long toOffset) {
+        return Verify.ensure(toOffset, Verify.Is::lessThanOrEqualTo, log.durableOffset(), _ -> nothingToSeal(fromOffset, toOffset))
+                     .flatMap(_ -> count(fromOffset, toOffset))
+                     .flatMap(count -> log.readRange(fromOffset, count, 0L).flatMap(page -> sealRecords(count, page.records())))
+                     .flatMap(records -> PackedBlock.packedBlock(streamUid, partition, fromOffset, toOffset, records));
+    }
+
+    private static Result<Integer> count(long fromOffset, long toOffset) {
+        return fromOffset > toOffset
+               ? nothingToSeal(fromOffset, toOffset).result()
+               : OffsetRange.distance(fromOffset, toOffset)
+                            .flatMap(distance -> Verify.ensure(distance,
+                                                               Verify.Is::lessThan,
+                                                               (long) Integer.MAX_VALUE,
+                                                               RecordCountTooLarge.FACTORY))
+                            .map(distance -> distance.intValue() + 1);
+    }
+
+    private Result<List<StoredRecord>> sealRecords(int expected, List<WalRecord> found) {
+        return found.size() == expected
+               ? storedRecords(found)
+               : sealRangeIncomplete(expected, found.size()).result();
+    }
+
+    // ---- reclaim
+    @Override
+    public Promise<Long> reclaimBefore(long floorOffset) {
+        return Verify.ensure(floorOffset, Verify.Is::nonNegative, OFFSET_BELOW_ZERO)
+                     .async()
+                     .flatMap(floor -> exclusive(() -> reclaim(extent.get(), floor)));
+    }
+
+    private Promise<Long> reclaim(SealedExtent current, long floor) {
+        return Reclaim.reclaim(current, floor)
+                      .async()
+                      .flatMap(plan -> plan.dropped().isEmpty()
+                                       ? Promise.success(current.lowOffset())
+                                       : dropped(current, plan));
+    }
+
+    /// The anchor first, then the blocks: no anchor, durable or in memory, names a block once `deleteRef` is running for it.
+    private Promise<Long> dropped(SealedExtent current, Reclaim plan) {
+        return writeAnchor(current, plan.remaining(), plan.lowFloor())
+        .flatMap(published -> deleteAll(plan.dropped()).map(_ -> published.lowOffset()));
+    }
+
+    private Promise<Unit> deleteAll(List<BlockIndexEntry> dropped) {
+        return Promise.allOf(dropped.stream().map(entry -> storage.deleteRef(entry.refName())).toList())
+                      .flatMap(results -> Result.allOf(results.stream()).mapToUnit().async());
+    }
+
+    // ---- anchor
+    /// Writes `index` as the next anchor version, durably on every durable tier, and only then publishes it as the in-memory
+    /// mirror. A failure burns the version (see the type) and publishes nothing.
+    private Promise<SealedExtent> writeAnchor(SealedExtent current, AnchorBlockIndex index, long lowFloor) {
+        var version = current.anchorVersion() + 1;
+
+        return AnchorBlockIndexCodec.encode(index)
+                                    .async()
+                                    .flatMap(bytes -> storage.putAnchor(anchorName, version, bytes))
+                                    .onFailure(_ -> burn(version))
+                                    .map(_ -> SealedExtent.sealedExtent(index, version, lowFloor))
+                                    .onSuccess(this::publish);
+    }
+
+    @Contract
+    private void publish(SealedExtent next) {
+        extent.set(next);
+    }
+
+    @Contract
+    private void burn(long version) {
+        extent.updateAndGet(current -> current.burned(version));
+    }
+
+    /// Runs `operation` after every earlier exclusive operation has finished, whatever its outcome.
+    private <T> Promise<T> exclusive(Supplier<Promise<T>> operation) {
+        var done = Promise.<Unit>promise();
+
+        return tail.getAndSet(done)
+                   .recover(_ -> Unit.unit())
+                   .flatMap(_ -> operation.get())
+                   .onResultRun(() -> release(done));
+    }
+
+    @Contract
+    private static void release(Promise<Unit> done) {
+        done.succeed(Unit.unit());
+    }
+
+    // ---- log
+    private Result<AppendResult> appendOne(EpochKey key, long timestampMs, byte[] payload) {
+        synchronized (appendLock) {
+            return writeNext(key, timestampMs, payload);
+        }
+    }
+
+    private Result<List<AppendResult>> appendAll(EpochKey key, List<RawRecord> records) {
+        synchronized (appendLock) {
+            var written = new ArrayList<AppendResult>(records.size());
+
+            for (var record : records) {
+                var step = writeNext(key, record.timestampMs(), record.payload());
+
+                if (step.isFailure()) {
+                    return step.map(List::of);
+                }
+
+                step.onSuccess(written::add);
+            }
+
+            return Result.success(List.copyOf(written));
+        }
+    }
+
+    /// The caller holds `appendLock`: the next offset and its write are one step.
+    private Result<AppendResult> writeNext(EpochKey key, long timestampMs, byte[] payload) {
+        var offset = nextOffset();
+
+        return log.write(offset, payload, timestampMs, key, OwnerEpochKeys.ORDER)
+                  .flatMap(writeSeq -> AppendResult.appendResult(offset, writeSeq));
+    }
+
+    private long nextOffset() {
+        return Math.max(log.lastOffset(), extent.get().sealedEnd()) + 1;
+    }
+
+    private Result<Long> aboveSealed(long fromOffset) {
+        var sealedEnd = extent.get().sealedEnd();
+
+        return fromOffset > sealedEnd
+               ? Result.success(fromOffset)
+               : cutBelowSealed(fromOffset, sealedEnd).result();
+    }
+
+    private Result<Long> cut(long fromOffset) {
+        synchronized (appendLock) {
+            var high = nextOffset();
+
+            return log.truncateSuffix(fromOffset - 1).map(_ -> Math.min(fromOffset, high));
+        }
+    }
+
+    private LogBounds snapshot(long generation) {
+        var current = extent.get();
+        var sealedEnd = current.sealedEnd();
+        // Every key in the history was checked at open and every later one is written through OwnerEpochKeys, so a present key
+        // always decodes and the option below is never lossy.
+        var lastEpoch = log.lastEpochKey().flatMap(key -> OwnerEpochKeys.epochOf(key).option());
+
+        // Total by construction: every offset is max(.., -1) + 1, so at least 0, and a generation is never negative.
+        return LogBounds.logBounds(current.lowOffset(),
+                                   sealedEnd + 1,
+                                   Math.max(log.durableOffset(), sealedEnd) + 1,
+                                   Math.max(log.lastOffset(), sealedEnd) + 1,
+                                   lastEpoch,
+                                   generation)
+                        .unwrap();
+    }
+
+    // ---- open
+    private static Promise<AhsePartitionStorage> recovered(StorageInstance storage,
+                                                           StreamUid streamUid,
+                                                           int partition,
+                                                           Opened opened) {
+        return knownEpochs(opened.log()).async()
+                                        .flatMap(_ -> storage.latestAnchor(opened.anchorName()))
+                                        .flatMap(found -> anchored(found).async())
+                                        .flatMap(anchored -> extentOf(opened.log(), anchored).async())
+                                        .map(mirror -> assembled(storage, streamUid, partition, opened, mirror))
+                                        .onFailure(_ -> closeQuietly(opened.log()));
+    }
+
+    private static AhsePartitionStorage assembled(StorageInstance storage,
+                                                  StreamUid streamUid,
+                                                  int partition,
+                                                  Opened opened,
+                                                  SealedExtent mirror) {
+        var holder = new AtomicReference<>(mirror);
+
+        opened.log().withSealedFloor(() -> holder.get().sealedEnd());
+        return new AhsePartitionStorage(storage, opened.log(), streamUid, partition, opened.anchorName(), holder);
+    }
+
+    private static Result<Unit> knownEpochs(AppendLog log) {
+        return Result.allOf(log.epochHistory().stream().map(start -> OwnerEpochKeys.epochOf(start.key()))).mapToUnit();
+    }
+
+    private static Result<Anchored> anchored(Option<Anchor> found) {
+        return found.fold(() -> Result.success(Anchored.anchored(AnchorBlockIndex.empty(), 0L)),
+                          anchor -> AnchorBlockIndexCodec.decode(anchor.value())
+                                                         .map(index -> Anchored.anchored(index, anchor.version())));
+    }
+
+    /// With no block indexed the lowest readable offset is where the log's first record is (0 for a log that holds none).
+    private static Result<SealedExtent> extentOf(AppendLog log, Anchored anchored) {
+        return anchored.index().entries().isEmpty()
+               ? log.readRange(0L, 1, 0L)
+                    .map(page -> SealedExtent.sealedExtent(anchored.index(),
+                                                           anchored.version(),
+                                                           page.records().isEmpty() ? 0L : page.records().getFirst().offset()))
+               : Result.success(SealedExtent.sealedExtent(anchored.index(),
+                                                          anchored.version(),
+                                                          anchored.index().entries().getFirst().baseOffset()));
+    }
+
+    @Contract
+    private static void closeQuietly(AppendLog log) {
+        log.close();
+    }
+
+    private record Opened(AppendLog log, AnchorName anchorName) {
+        static Opened opened(AppendLog log, AnchorName anchorName) {
+            return new Opened(log, anchorName);
+        }
+    }
+
+    private record Anchored(AnchorBlockIndex index, long version) {
+        static Anchored anchored(AnchorBlockIndex index, long version) {
+            return new Anchored(index, version);
+        }
+    }
+
+    /// A read's validated arguments.
+    private record Limits(long fromOffset, int maxRecords, int maxBytes) {
+        static Limits limits(long fromOffset, int maxRecords, int maxBytes) {
+            return new Limits(fromOffset, maxRecords, maxBytes);
+        }
+    }
+}
