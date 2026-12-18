@@ -12,6 +12,8 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -42,9 +44,17 @@ class HeldWalEndClassificationTest {
     private static final int FRAME_HEADER_BYTES = 4 + 8 + 8 + 4;
     private static final int PAGE = 64;
     private static final String HELD = "held";
+    /// 40 events of 256 KiB cross `AppendLog`'s compaction threshold (8 MiB): a truncate to a sealed bound physically rewrites the file.
+    private static final int BIG_PAYLOAD_BYTES = 256 * 1024;
+    private static final int BIG_EVENTS = 40;
 
     @TempDir
     Path walDir;
+
+    @TempDir
+    Path storageDir;
+
+    private final AtomicLong sealed = new AtomicLong(-1L);
 
     private final ConcurrentHashMap<String, Role> roles = new ConcurrentHashMap<>();
     private StreamPartitionManager manager;
@@ -95,7 +105,7 @@ class HeldWalEndClassificationTest {
     }
 
     /// T-R1b: 9 published, the ring installed and released with no cut, then frame 7 of 0..9 is damaged. The release keeps the
-    /// process's promise (the closed log's synced head, 9): LogDamaged. Today the install drops the bound and 0..6 is served as the end.
+    /// process's promise (the closed log's synced head, 9): LogDamaged, never 0..6 served as the end.
     @Test
     void readHeldDurable_publishedThenInstalledAndReleasedWithNoCut_damageAtFrame7_failsLogDamaged() throws Exception {
         startWithEvents(10);
@@ -107,7 +117,7 @@ class HeldWalEndClassificationTest {
     }
 
     /// G2: a replica that was acknowledged records 0..9 through its own ring (never published a held watermark), released, then frame 7
-    /// is damaged. The records are this process's own: LogDamaged. Today nothing remembers them after the release.
+    /// is damaged. The records are this process's own, and the release remembers them: LogDamaged.
     @Test
     void readHeldDurable_ownAppendsThenReleased_damageAtFrame7_failsLogDamaged() throws Exception {
         start();
@@ -124,7 +134,8 @@ class HeldWalEndClassificationTest {
 
     /// F3 / T-R1: 9 published, the ring installed, cut back to 5 (a divergent tail), released: the promise is the 5 the closed log kept
     /// (SET at release, not the 9 published before the install). The WAL ends after frame 5 and is served through 5.
-    /// A guard for the fix: it passes today because the install drops the bound; it goes red under a release that keeps the 9 (max).
+    /// Pins SET: the install keeps the published 9, so only a release that SETs the closed log's head lowers it to the 5; a release that keeps
+    /// the 9 (max, or no SET) fails LogDamaged here (mutant d1).
     @Test
     void readHeldDurable_publishedInstalledCutAndReleased_servesThroughTheCut() throws Exception {
         startWithEvents(10);
@@ -143,12 +154,51 @@ class HeldWalEndClassificationTest {
         assertThat(read.unwrap().stream().map(OffHeapRingBuffer.RawEvent::offset).toList()).containsExactly(0L, 1L, 2L, 3L, 4L, 5L);
     }
 
+    /// T-R1a (C-A2-5-R1): 40 records published and sealed through 39, so compaction empties the WAL file. The release promises the WAL head
+    /// only (`promisedHead()` is none: the sealed offsets are not a promise about the file), so the partition materializes over the empty
+    /// WAL, and the held watermark answers the sealed bound. A release that kept the published 39 would refuse the healthy empty log.
+    @Test
+    void materialize_afterCompactionEmptiedTheWal_opens_andTheWatermarkAnswersTheSealedBound() throws Exception {
+        startWithEvents(BIG_EVENTS, HeldWalEndClassificationTest::bigPayload);
+        assertThat(manager.heldNotMaterializedWatermark(HELD, 0)).as("published").isEqualTo(Option.some(BIG_EVENTS - 1L));
+        manager.materializePartition(HELD, 0).onFailure(cause -> fail(cause.message()));
+        sealAndCompactThrough(BIG_EVENTS - 1L);
+        assertThat(Files.size(walFile())).as("compaction emptied the file").isLessThan(1024L);
+        release();
+
+        assertThat(manager.heldNotMaterializedWatermark(HELD, 0)).as("sealed bound").isEqualTo(Option.some(BIG_EVENTS - 1L));
+
+        var materialized = manager.materializePartition(HELD, 0);
+
+        assertThat(materialized.isSuccess()).as("materialize=%s", materialized).isTrue();
+    }
+
+    /// T-R1b (C-A2-5-R1): the same, sealed only through 19: compaction keeps 20..39, so the release promises 39. The file's tail is then cut
+    /// cleanly at a frame boundary, below the promise: LogDamaged, never a log that ends early.
+    @Test
+    void materialize_afterPartialCompaction_tailCutBelowThePromisedHead_failsLogDamaged() throws Exception {
+        startWithEvents(BIG_EVENTS, HeldWalEndClassificationTest::bigPayload);
+        manager.materializePartition(HELD, 0).onFailure(cause -> fail(cause.message()));
+        sealAndCompactThrough(19L);
+        release();
+        truncateTo(frameStart(Files.readAllBytes(walFile()), 10));
+
+        var materialized = manager.materializePartition(HELD, 0);
+
+        assertThat(materialized.isFailure()).as("materialize=%s", materialized).isTrue();
+        materialized.onFailure(cause -> assertThat(cause.message()).contains("cannot be read past byte"));
+    }
+
     private void startWithEvents(int count) {
+        startWithEvents(count, HeldWalEndClassificationTest::payload);
+    }
+
+    private void startWithEvents(int count, IntFunction<byte[]> payloads) {
         var previous = streamPartitionManager(Long.MAX_VALUE, Option.some(walDir), LastSealedOffsetSource.none());
 
         previous.createStream(config(HELD, 1)).onFailure(_ -> fail("previous run should create"));
         for (var i = 0; i < count; i++) {
-            previous.publishLocal(HELD, 0, payload(i), 1000L + i).onFailure(cause -> fail(cause.message()));
+            previous.publishLocal(HELD, 0, payloads.apply(i), 1000L + i).onFailure(cause -> fail(cause.message()));
         }
         previous.close();
         start();
@@ -157,10 +207,20 @@ class HeldWalEndClassificationTest {
     private void start() {
         manager = StreamPartitionManager.streamPartitionManagerOverLogs(Long.MAX_VALUE,
                                                                         Option.some(AppendLog.Opener.directory(walDir)),
-                                                                        (_, _) -> -1L);
+                                                                        (_, _) -> sealed.get());
         manager.placementRoleSupplier((stream, _) -> roles.getOrDefault(stream, Role.NONE));
         manager.onStreamConfigPut(configPut(config(HELD, 1)));
         roles.put(HELD, Role.REPLICA);
+    }
+
+    /// Seals offsets 0..`bound` of the live WAL through a real storage instance and runs the truncate tick: the log physically
+    /// compacts, so its promise (`promisedHead()`) is the last offset above the discarded prefix, or none when the prefix is all of it.
+    private void sealAndCompactThrough(long bound) throws Exception {
+        var storage = DurableTestStorage.durableStorage("held-compaction", storageDir);
+
+        DurableTestStorage.sealRange(storage, GatedWalFsync.walOf(manager, HELD, 0), 0, bound);
+        sealed.set(bound);
+        manager.truncateWalsToSealed();
     }
 
     private void installThenRelease() {
@@ -220,6 +280,13 @@ class HeldWalEndClassificationTest {
 
         assertThat(wal).as("the WAL of held partition 0").exists();
         return wal;
+    }
+
+    private static byte[] bigPayload(int i) {
+        var bytes = new byte[BIG_PAYLOAD_BYTES];
+
+        bytes[0] = (byte) i;
+        return bytes;
     }
 
     private static byte[] payload(int i) {

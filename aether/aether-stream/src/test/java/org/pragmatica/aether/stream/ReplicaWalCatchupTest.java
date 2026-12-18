@@ -174,7 +174,8 @@ class ReplicaWalCatchupTest {
         /// C-A2-4b: the published bound is a monotone max. After the damage the 10 s watermark cache expires and the watermark is
         /// recomputed from the damaged disk, but the bound this node has named (4) stays, so catch-up stays unavailable.
         /// CHANGED by C-A2-5 (table section 6, "author's TTL test after damage"): the recompute is no longer a lowered head of 3. The WAL
-        /// ends below the 4 this process named, so the inspect fails and the watermark is none (not local). The unavailable catch-up stands.
+        /// ends below the 4 this process named, so the inspect fails and the watermark is none (not local). The catch-up stays unavailable, and with
+        /// no watermark to name it answers PARTITION_NOT_LOCAL, never a partial range.
         @Test
         void catchupRead_afterTheWatermarkCacheExpires_theBoundIsNotLowered_stillUnavailable() throws Exception {
             assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published before the damage")
@@ -183,7 +184,12 @@ class ReplicaWalCatchupTest {
             manager.durableClockNanos(() -> System.nanoTime() + 11_000_000_000L);
             assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("recomputed from the damaged disk")
                       .isEqualTo(Option.none());
-            assertUnavailable(catchupRead(0L, PAGE));
+
+            var answer = catchupRead(0L, PAGE);
+
+            assertThat(answer.success()).isFalse();
+            assertThat(answer.events()).isEmpty();
+            assertThat(answer.errorMessage()).contains("not owned by this node");
         }
 
         private void damageTheLastFrame() throws Exception {
