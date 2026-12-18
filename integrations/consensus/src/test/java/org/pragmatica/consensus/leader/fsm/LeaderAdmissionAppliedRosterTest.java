@@ -46,8 +46,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// - ROW 1 (red at base, green after the fix): the old leader follows the committed successor in its applied roster.
 /// - ROW 2 (green before and after the fix): a committed leader absent from the applied roster is skipped, even when
-///   the stored transport view holds it. ENFORCER today: the eligibility gate of `observeCommittedLeader` (the applied
-///   roster); after the fix `admittedToView` reads the same roster, so the row pins that no rewrite admits by the view.
+///   the stored transport view holds it. ENFORCER (C-RV-LE-1 am.3): the one eligibility check of `observeCommittedLeader`
+///   (the applied roster); a copy of it in `admittedToView` was unreachable and is deleted. The push row and the two pull
+///   rows (entry pull, view-write pull; the pull reads the record unfiltered) go red when that one check always admits.
 /// - ROW 3 (red at base for the hold, green after the fix; C-RV-LE-1 amendment 1): once `Passive` has admitted the
 ///   leader, a later view write that lacks it (`NodeAdded` / `NodeGone`) does not drop it: the hold reads the same
 ///   applied roster as the admission, so the leader stays and no `LeaderChange(none)` is announced. The stored view
