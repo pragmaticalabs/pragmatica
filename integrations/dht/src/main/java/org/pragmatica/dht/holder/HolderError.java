@@ -23,7 +23,8 @@ import org.pragmatica.storage.BlockId;
 public sealed interface HolderError extends Cause {
     enum General implements HolderError {
         HOLDER_DOWN("Holder is down"),
-        HOLDER_UP("Holder is already up");
+        HOLDER_UP("Holder is already up"),
+        HOLDER_AWAITS_REPLAY("Holder is down after a store call of unknown outcome: only boot replay brings it up");
         private final String message;
         General(String message) {
             this.message = message;
@@ -143,6 +144,48 @@ public sealed interface HolderError extends Cause {
 
         public static BlockMissing blockMissing(BlockId blockId) {
             return FACTORY.apply(blockId);
+        }
+    }
+
+    /// A block store call that may or may not have taken effect: it timed out, or it failed on an operation the tier does
+    /// not document as all-or-nothing. The holder goes DOWN and leaves it only through boot replay (C-D9-PORT-1).
+    record OutcomeUnknown(String operation, BlockId blockId, String reason, String message) implements HolderError {
+        public static final Fn3<OutcomeUnknown, String, BlockId, String> FACTORY = Causes.forThreeValues("Store %s of block %s has an unknown outcome: %s",
+                                                                                                        OutcomeUnknown::new);
+
+        public static OutcomeUnknown outcomeUnknown(String operation, BlockId blockId, String reason) {
+            return FACTORY.apply(operation, blockId, reason);
+        }
+    }
+
+    /// A block store call that failed on an all-or-nothing operation: it committed nothing, and the holder stays up.
+    record StoreFailed(String operation, BlockId blockId, String reason, String message) implements HolderError {
+        public static final Fn3<StoreFailed, String, BlockId, String> FACTORY = Causes.forThreeValues("Store %s of block %s failed and changed nothing: %s",
+                                                                                                     StoreFailed::new);
+
+        public static StoreFailed storeFailed(String operation, BlockId blockId, String reason) {
+            return FACTORY.apply(operation, blockId, reason);
+        }
+    }
+
+    /// A block store call issued from the tier's own executor: refused, because awaiting the tier there can deadlock.
+    record StoreCalledOnTierExecutor(String operation, String message) implements HolderError {
+        public static final Fn1<StoreCalledOnTierExecutor, String> FACTORY = Causes.forOneValue("Store %s was called on the tier's executor and is refused",
+                                                                                                StoreCalledOnTierExecutor::new);
+
+        public static StoreCalledOnTierExecutor storeCalledOnTierExecutor(String operation) {
+            return FACTORY.apply(operation);
+        }
+    }
+
+    /// The tier list of a `dht-global` store is not the allowed one: only [org.pragmatica.storage.MemoryTier],
+    /// [org.pragmatica.storage.LocalDiskTier] and [org.pragmatica.storage.RemoteTier], with exactly one disk tier.
+    record TierListRefused(String reason, String message) implements HolderError {
+        public static final Fn1<TierListRefused, String> FACTORY = Causes.forOneValue("Tier list refused: %s",
+                                                                                      TierListRefused::new);
+
+        public static TierListRefused tierListRefused(String reason) {
+            return FACTORY.apply(reason);
         }
     }
 }
