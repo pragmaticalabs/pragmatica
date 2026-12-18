@@ -383,12 +383,14 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// paging the log sequentially reads it once rather than once per page. A hint is only a start position: a page read
     /// from it that does not begin at the expected offset is read again from the start of the file.
     private final ConcurrentHashMap<PartitionRef, ScanHint> heldScanHints = new ConcurrentHashMap<>();
-    /// The highest held watermark this process has PUBLISHED for a held-unmaterialized partition ([#heldNotMaterializedWatermark]),
-    /// kept as a monotone max: a recompute of the watermark from disk after the [#DURABLE_WATERMARK_TTL_NANOS] cache expires never
-    /// lowers it (C-A2-4). It is the durable bound a catch-up read passes to the WAL classifier: a bad frame at or below a record
-    /// this node has named durable is damage, never a torn end. Absent until the node has named a watermark; dropped with the
-    /// cached watermark when the ring is installed.
-    private final ConcurrentHashMap<PartitionRef, Long> publishedHeldBounds = new ConcurrentHashMap<>();
+    /// R(F): what this process promised for the WAL file F of a log it holds without a live [AppendLog], keyed by the log name
+    /// ([StreamEntry#logName]) because the promise is about the file, not the partition slot (C-A2-5-R1). It is the `processPromise` a
+    /// catch-up read, a watermark inspect and a materialize pass: a bad frame at or below a record this node has named durable is
+    /// damage, never a torn end. RAISED by the watermark publish ([#heldNotMaterializedWatermark]: the WAL head only, as a max under
+    /// the generation guard), SET at release to the closed log's [AppendLog#promisedHead] ([#setReleasedBound]: role loss and stream
+    /// close; a SET, not a max, because a cut made while materialized lowers it), and removed at destroy ([#forgetPublishedBounds]).
+    /// Absent until the node has named a watermark or released a log. The install keeps it: a materialized log promises W.
+    private final ConcurrentHashMap<String, Long> publishedHeldBounds = new ConcurrentHashMap<>();
     /// The clock of the watermark cache's TTL; a test replaces it to expire the cache without waiting.
     private volatile LongSupplier durableClockNanos = System::nanoTime;
     /// Source of the durable last-sealed offset per `(stream, partition)` (streaming-persistence W4).
@@ -2485,6 +2487,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                      committed.incarnation(),
                      local.config().incarnation());
             releaseEntry(local);
+            forgetPublishedBounds(local);
             local.deleteWals();
         }
         // Know 548514c110 Q1 / d9cd07cda1: the committed life inherits none of the per-partition state recorded under the
@@ -6564,32 +6567,39 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// range, or the log cannot be inspected: an unknown watermark is not reported as an empty one, and the
     /// caller answers `PARTITION_NOT_LOCAL` as before.
     ///
-    /// The watermark returned is PUBLISHED: it is folded into [#publishedHeldBounds] as a monotone max, so a later catch-up read
-    /// of this partition classifies a bad frame at or below it as damage (C-A2-4).
+    /// The WAL head of the answer is PUBLISHED into [#publishedHeldBounds] as a max (the answer itself keeps the higher of head and
+    /// sealed bound; the sealed bound is not a promise about the WAL file), so a later read of this partition's log classifies a bad
+    /// frame at or below it as damage (C-A2-5).
     public Option<Long> heldNotMaterializedWatermark(String streamName, int partition) {
         var generation = watermarkGeneration.get();
 
         return option(streams.get(streamName)).filter(entry -> isHeldWithoutRing(entry, streamName, partition))
-                     .flatMap(_ -> durableWatermark(streamName, partition))
-                     .onPresent(watermark -> publishUnlessSuperseded(new PartitionRef(streamName, partition),
-                                                                     watermark,
-                                                                     generation));
+                     .flatMap(entry -> publishedHeads(entry, partition, generation))
+                     .map(CachedWatermark::watermark);
     }
 
-    /// Atomic per key against [#dropDurableWatermark], as [#cacheUnlessSuperseded]: a publish that started before a ring install
-    /// does not put its bound back after the drop. Never lowers an existing bound.
+    private Option<CachedWatermark> publishedHeads(StreamEntry entry, int partition, long generation) {
+        return durableHeads(entry.config().name(),
+                            partition).onPresent(heads -> publishUnlessSuperseded(StreamEntry.logName(entry.config(),
+                                                                                                      partition),
+                                                                                  heads.walHead(),
+                                                                                  generation));
+    }
+
+    /// Atomic per key against [#dropDurableWatermark] and [#setReleasedBound]: a publish that started before a ring install or a
+    /// release does not put its head back after them.
     @Contract
-    private void publishUnlessSuperseded(PartitionRef ref, long watermark, long generation) {
-        publishedHeldBounds.compute(ref,
+    private void publishUnlessSuperseded(String logName, long walHead, long generation) {
+        publishedHeldBounds.compute(logName,
                                     (_, current) -> watermarkGeneration.get() == generation
-                                                    ? Long.valueOf(Math.max(watermark,
+                                                    ? Long.valueOf(Math.max(walHead,
                                                                             option(current).or(AppendLog.NO_HELD_BOUND)))
                                                     : current);
     }
 
-    /// The bound a catch-up read of `ref` passes to the WAL classifier: what this process has published, else none.
-    private long heldBound(PartitionRef ref) {
-        return option(publishedHeldBounds.get(ref)).or(AppendLog.NO_HELD_BOUND);
+    /// R(F) for the log `logName`: what this process has promised for its file, else none ([AppendLog#NO_HELD_BOUND]).
+    private long heldBound(String logName) {
+        return option(publishedHeldBounds.get(logName)).or(AppendLog.NO_HELD_BOUND);
     }
 
     /// Whether a held-but-unmaterialized partition of `streamName` is deferred for lack of off-heap budget (the same
@@ -6612,21 +6622,27 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// 2026-09-30), so an unmaterialized partition's answer is kept for [#DURABLE_WATERMARK_TTL_NANOS]: probes arrive
     /// every few seconds, and nothing writes an unmaterialized partition's log. Dropped when the ring is installed.
     private Option<Long> durableWatermark(String streamName, int partition) {
+        return durableHeads(streamName, partition).map(CachedWatermark::watermark);
+    }
+
+    /// [#durableWatermark] with the WAL head it was computed from: the answer is the higher of the head and the sealed bound, the
+    /// promise about the WAL file is the head alone.
+    private Option<CachedWatermark> durableHeads(String streamName, int partition) {
         var ref = new PartitionRef(streamName, partition);
         var now = durableClockNanos.getAsLong();
         var fresh = existingRingScoped(streamName).flatMap(rings -> option(rings.durableWatermarks().get(partition)))
                                       .filter(cached -> now - cached.atNanos() < DURABLE_WATERMARK_TTL_NANOS);
 
         if (fresh.isPresent()) {
-            return fresh.map(CachedWatermark::watermark);
+            return fresh;
         }
 
         var generation = watermarkGeneration.get();
 
-        return readDurableWatermark(streamName, partition).onPresent(watermark -> cacheUnlessSuperseded(ref,
-                                                                                                        new CachedWatermark(watermark,
-                                                                                                                            now),
-                                                                                                        generation));
+        return readDurableWatermark(streamName, partition).map(heads -> new CachedWatermark(heads.watermark(),
+                                                                                            heads.walHead(),
+                                                                                            now))
+                                   .onPresent(cached -> cacheUnlessSuperseded(ref, cached, generation));
     }
 
     /// Atomic per key against [#dropDurableWatermark]: the drop bumps the generation BEFORE removing, so a put that
@@ -6645,7 +6661,26 @@ public final class StreamPartitionManager implements AutoCloseable {
         watermarkGeneration.incrementAndGet();
         ringScoped(ref.streamName()).durableWatermarks().remove(ref.partition());
         heldScanHints.remove(ref);
-        publishedHeldBounds.remove(ref);
+    }
+
+    /// R1 (C-A2-5-R1) and X4: a log this process stops holding promises what it held when it closed, `promisedHead()`: a SET, not a
+    /// max, because a cut made while materialized lowers it and the release must carry the lowered value. The generation is bumped
+    /// first, so a publish that read the log before the release cannot raise it back. A partition with no log leaves R as it was.
+    @Contract
+    private void setReleasedBound(String logName, Option<AppendLog> wal) {
+        watermarkGeneration.incrementAndGet();
+        wal.onPresent(closed -> publishedHeldBounds.put(logName, closed.promisedHead()));
+    }
+
+    /// The log's files are about to be deleted (destroy, or a losing proposal's WALs): R of every partition's file goes first, so
+    /// no later read promises for a file that is gone. The generation is bumped first, as [#setReleasedBound].
+    @Contract
+    private void forgetPublishedBounds(StreamEntry entry) {
+        watermarkGeneration.incrementAndGet();
+        IntStream.range(0,
+                        entry.declaredPartitions())
+                 .forEach(partition -> publishedHeldBounds.remove(StreamEntry.logName(entry.config(),
+                                                                                      partition)));
     }
 
     /// Replaces the clock of the watermark cache's TTL (tests expire the cache without waiting).
@@ -6654,7 +6689,7 @@ public final class StreamPartitionManager implements AutoCloseable {
         durableClockNanos = clock;
     }
 
-    record CachedWatermark(long watermark, long atNanos) {}
+    record CachedWatermark(long watermark, long walHead, long atNanos) {}
 
     /// The next page of a held partition's WAL scan starts at byte `position`, with offset `nextOffset`.
     record ScanHint(long nextOffset, long position) {}
@@ -6711,7 +6746,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                         fromOffset,
                         maxEvents,
                         start,
-                        heldBound(ref)).onSuccess(page -> rememberHint(ref, page))
+                        heldBound(logName)).onSuccess(page -> rememberHint(ref, page))
                        .flatMap(page -> contiguousFrom(ref,
                                                        logName,
                                                        fromOffset,
@@ -6797,12 +6832,17 @@ public final class StreamPartitionManager implements AutoCloseable {
                : success(List.of());
     }
 
-    private Option<Long> readDurableWatermark(String streamName, int partition) {
-        return logs.fold(() -> Option.some(lastSealedOffset.lastSealedOffset(streamName, partition)),
-                         opener -> walHead(opener, streamName, partition).map(head -> Math.max(head,
-                                                                                               lastSealedOffset.lastSealedOffset(streamName,
-                                                                                                                                 partition))));
+    private Option<DurableHeads> readDurableWatermark(String streamName, int partition) {
+        var sealed = lastSealedOffset.lastSealedOffset(streamName, partition);
+
+        return logs.fold(() -> Option.some(new DurableHeads(AppendLog.NO_HELD_BOUND, sealed)),
+                         opener -> walHead(opener, streamName, partition).map(head -> new DurableHeads(head,
+                                                                                                       Math.max(head,
+                                                                                                                sealed))));
     }
+
+    /// The WAL head of a partition's log and the durable watermark answered for it (the higher of that head and the sealed bound).
+    private record DurableHeads(long walHead, long watermark) {}
 
     /// The head of the WAL of the stream's CURRENT life (#1278 review): no stream entry, no WAL of its to read.
     private Option<Long> walHead(AppendLog.Opener opener, String streamName, int partition) {
@@ -7356,6 +7396,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// deletes.
     private Result<Unit> closeAndRelease(StreamEntry entry) {
         releaseEntry(entry);
+        forgetPublishedBounds(entry);
         entry.deleteWals();
         evictionListener.onStreamDeleted(entry.config().name());
         forgetHeldBack(entry);
@@ -7685,11 +7726,17 @@ public final class StreamPartitionManager implements AutoCloseable {
     private void releaseEntry(StreamEntry entry) {
         release(entry.controlBytes());
         entry.close();
-        IntStream.range(0,
-                        entry.declaredPartitions())
-                 .forEach(partition -> forgetReplicatedWrites(entry.config().name(),
-                                                              partition,
-                                                              entry.walFor(partition)));
+        IntStream.range(0, entry.declaredPartitions()).forEach(partition -> releasePartitionLog(entry, partition));
+    }
+
+    /// The release of one partition of a closed stream: its replicated writes are forgotten and its log's promise is SET (X4).
+    @Contract
+    private void releasePartitionLog(StreamEntry entry, int partition) {
+        forgetReplicatedWrites(entry.config().name(),
+                               partition,
+                               entry.walFor(partition));
+        setReleasedBound(StreamEntry.logName(entry.config(), partition),
+                         entry.walFor(partition));
     }
 
     /// Held-floor = `perPartitionFloor × materializedCount` (#265 increment 2): the off-heap floor for
@@ -8210,11 +8257,11 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// to the pool and the ring `close()` seam-releases its data bytes; the per-partition WAL FILE is KEPT on
     /// disk (cheap re-hydration on flap-back + crash-recovery value — reaper cleanup is future work).
     private void releasePartitionRing(String name, StreamEntry entry, PartitionRef ref) {
-        entry.releasePartition(ref.partition()).onPresent(mp -> completeRelease(ref, mp));
+        entry.releasePartition(ref.partition()).onPresent(mp -> completeRelease(entry, ref, mp));
     }
 
     @Contract
-    private void completeRelease(PartitionRef ref, StreamEntry.MaterializedPartition mp) {
+    private void completeRelease(StreamEntry entry, PartitionRef ref, StreamEntry.MaterializedPartition mp) {
         var controlBytes = mp.ring().controlBytes();
 
         release(controlBytes);
@@ -8226,6 +8273,8 @@ public final class StreamPartitionManager implements AutoCloseable {
                          "this node no longer hosts the partition's replica");
         freeReshuffleSlot(ref);
         dropDurableWatermark(ref);
+        setReleasedBound(StreamEntry.logName(entry.config(), ref.partition()),
+                         mp.wal());
         releasedSinceBoot.incrementAndGet();
         log.info("Released stream partition {}[{}] on role loss — ring + {} control floor bytes freed, WAL retained on disk",
                  ref.streamName(),

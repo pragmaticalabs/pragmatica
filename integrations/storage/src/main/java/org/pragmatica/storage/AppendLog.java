@@ -321,9 +321,13 @@ public final class AppendLog implements AutoCloseable {
         var absolute = file.toAbsolutePath();
         var existed = Files.exists(absolute);
 
-        return missingFileEnd(absolute, existed, processPromise)
-        .flatMap(_ -> FileOps.createDirectoriesDurable(absolute.getParent()))
-        .flatMap(_ -> openDurably(absolute, existed, sink, sidecarWriter, markerWriter, processPromise));
+        return missingFileEnd(absolute, existed, processPromise).flatMap(_ -> FileOps.createDirectoriesDurable(absolute.getParent()))
+                             .flatMap(_ -> openDurably(absolute,
+                                                       existed,
+                                                       sink,
+                                                       sidecarWriter,
+                                                       markerWriter,
+                                                       processPromise));
     }
 
     /// A file that is not there ends every answer at `-1`, before any record ([#endAt]): under a published promise that is
