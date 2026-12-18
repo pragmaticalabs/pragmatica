@@ -98,15 +98,12 @@ public final class GlobalBlockStore implements BlockStore {
                                                             Path journalDirectory,
                                                             List<StorageTier> tiers,
                                                             TimeSpan callTimeout) {
-        return Result.allOf(tiers.stream()
-                                 .map(GlobalBlockStore::allowedTier)
-                                 .toList())
-                     .flatMap(GlobalBlockStore::theDiskTier)
-                     .flatMap(disk -> globalBlockStore(partition,
-                                                       journalDirectory,
-                                                       disk,
-                                                       callTimeout,
-                                                       StampJournal.forcing()));
+        return allowedTiers(tiers).flatMap(GlobalBlockStore::theDiskTier)
+                                  .flatMap(disk -> globalBlockStore(partition,
+                                                                    journalDirectory,
+                                                                    disk,
+                                                                    callTimeout,
+                                                                    StampJournal.forcing()));
     }
 
     /// The same over one tier of any type with the journal's forcer injectable: the seam of tests, which stand a fake tier
@@ -127,11 +124,17 @@ public final class GlobalBlockStore implements BlockStore {
         return String.format("p%03d.stamps", partition.value());
     }
 
-    private static Result<StorageTier> allowedTier(StorageTier tier) {
-        return switch (tier) {
-            case MemoryTier _, LocalDiskTier _, RemoteTier _ -> success(tier);
-            default -> tierListRefused("tier " + tier.getClass().getName() + " is not a memory, local disk or remote tier").result();
-        };
+    /// The first tier outside the allowlist refuses the whole list, as one [HolderError.TierListRefused].
+    private static Result<List<StorageTier>> allowedTiers(List<StorageTier> tiers) {
+        return Option.from(tiers.stream()
+                                .filter(GlobalBlockStore::notAllowed)
+                                .findFirst())
+                     .fold(() -> success(tiers),
+                           tier -> tierListRefused("tier " + tier.getClass().getName() + " is not a memory, local disk or remote tier").<List<StorageTier>> result());
+    }
+
+    private static boolean notAllowed(StorageTier tier) {
+        return !(tier instanceof MemoryTier || tier instanceof LocalDiskTier || tier instanceof RemoteTier);
     }
 
     private static Result<StorageTier> theDiskTier(List<StorageTier> tiers) {
