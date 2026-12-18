@@ -68,4 +68,41 @@ class EmberConfigForgePortTest {
                    .onSuccess(config -> fail("equal management_port and forge_port must refuse the load, loaded " + config))
                    .onFailure(cause -> assertThat(cause.message()).contains("forge_port"));
     }
+
+    /// C-DEL-1218 (3): Forge has no embedded H2. Today `[database] enabled = true` loads and starts nothing, so the
+    /// setting is silently ignored; the load refuses it instead and names the key.
+    @Test
+    void loadFromString_databaseEnabledTrue_isRefused() {
+        EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\nenabled = true\n")
+                   .onSuccess(config -> fail("[database] enabled = true must refuse the load, loaded " + config))
+                   .onFailure(cause -> assertThat(cause.message()).contains("enabled")
+                                                                  .contains("H2"));
+    }
+
+    @Test
+    void loadFromString_databasePersistent_isRefused() {
+        EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\npersistent = true\n")
+                   .onSuccess(config -> fail("[database] persistent must refuse the load, loaded " + config))
+                   .onFailure(cause -> assertThat(cause.message()).contains("persistent")
+                                                                  .contains("H2"));
+    }
+
+    @Test
+    void loadFromString_databaseInitScript_isRefused() {
+        EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\ninit_script = \"schema.sql\"\n")
+                   .onSuccess(config -> fail("[database] init_script must refuse the load, loaded " + config))
+                   .onFailure(cause -> assertThat(cause.message()).contains("init_script")
+                                                                  .contains("H2"));
+    }
+
+    /// The refusal is of the H2 keys only (#1047): the `[database]` section is also the datasource record, whose
+    /// `name`, `port`, `host` and `username` must keep loading, as must `enabled = false`.
+    @Test
+    void loadFromString_datasourceDatabaseSection_loads() {
+        assertThat(EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\nname = \"app\"\nport = 5432\n"
+                                              + "host = \"db.internal\"\nusername = \"app\"\n")
+                              .isSuccess()).isTrue();
+        assertThat(EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\nenabled = false\n")
+                              .isSuccess()).isTrue();
+    }
 }
