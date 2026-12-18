@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.stream.storage;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Supplier;
+
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.storage.AppendLog;
+import org.pragmatica.storage.BlockId;
+import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MetadataStore;
+import org.pragmatica.storage.StorageInstance;
+import org.pragmatica.storage.StorageTier;
+
+import static org.pragmatica.aether.stream.storage.BlockFixtures.UID;
+import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
+
+
+/// A real `streams` storage instance over a temp directory (one `LocalDiskTier`, the logs beside it), seen through a recording
+/// proxy: the proxy logs `putAnchor`, `seal` and `deleteRef` calls in order and lets a test replace the first two with a
+/// Promise it holds (failed, or resolved by hand). Everything else is the real instance.
+final class StreamsFixture {
+    static final int PARTITION = 0;
+    static final int MAX_BYTES = 1 << 20;
+
+    /// What `putAnchor`, `seal` and `deleteRef` were called with, in call order: `putAnchor`, `seal`, `deleteRef:<name>`.
+    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    volatile Supplier<Promise<Unit>> anchorOverride;
+    volatile Supplier<Promise<BlockId>> sealOverride;
+
+    private final StorageInstance instance;
+
+    private StreamsFixture(StorageInstance real) {
+        this.instance = instrumented(real);
+    }
+
+    /// A fixture over `root`; a second fixture over the same root is a restart (a fresh instance over the surviving volumes).
+    static StreamsFixture over(Path root) {
+        var disk = LocalDiskTier.localDiskTier(root.resolve("blocks"), MAX_BYTES).unwrap().open().unwrap();
+        var streams = StreamsInstance.streamsInstance("streams",
+                                                      List.<StorageTier>of(disk),
+                                                      MetadataStore.inMemoryMetadataStore("streams"),
+                                                      root.resolve("logs"))
+                                     .unwrap();
+
+        return new StreamsFixture(streams.storage());
+    }
+
+    /// The log `name` as the storage's `openLog` opens it.
+    Result<AppendLog> openLogUnder(String name) {
+        return instance.openLog(name);
+    }
+
+    AhsePartitionStorage open() {
+        return AhsePartitionStorage.open(instance, UID, PARTITION).await().unwrap();
+    }
+
+    /// Appends `count` records under epoch (1, 1), makes them durable, and returns the offset of the last one.
+    static long appendDurable(AhsePartitionStorage storage, int count) {
+        var last = 0L;
+        var writeSeq = 0L;
+
+        for (var index = 0; index < count; index++) {
+            var result = storage.append(epoch(1, 1), BlockFixtures.timestampOf(index), BlockFixtures.payloadOf(index, 4)).unwrap();
+
+            last = result.offset();
+            writeSeq = result.writeSeq();
+        }
+
+        storage.sync(writeSeq).await().unwrap();
+        return last;
+    }
+
+    static String refOf(long base, long end) {
+        return "deleteRef:" + StreamNames.blockRefName(UID, PARTITION, base, end);
+    }
+
+    private StorageInstance instrumented(StorageInstance real) {
+        return (StorageInstance) Proxy.newProxyInstance(StorageInstance.class.getClassLoader(),
+                                                        new Class<?>[]{StorageInstance.class},
+                                                        (_, method, args) -> handle(real, method, args));
+    }
+
+    private Object handle(StorageInstance real, Method method, Object[] args) throws Throwable {
+        var overridden = record(method, args);
+
+        return overridden != null
+               ? overridden
+               : delegate(real, method, args);
+    }
+
+    private Object record(Method method, Object[] args) {
+        return switch (method.getName()) {
+            case "putAnchor" -> recordedAnchor();
+            case "seal" -> recordedSeal();
+            case "deleteRef" -> recordedDelete(args);
+            default -> null;
+        };
+    }
+
+    private Object recordedAnchor() {
+        events.add("putAnchor");
+        return anchorOverride == null ? null : anchorOverride.get();
+    }
+
+    private Object recordedSeal() {
+        events.add("seal");
+        return sealOverride == null ? null : sealOverride.get();
+    }
+
+    private Object recordedDelete(Object[] args) {
+        events.add("deleteRef:" + args[0]);
+        return null;
+    }
+
+    private static Object delegate(StorageInstance real, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(real, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+}

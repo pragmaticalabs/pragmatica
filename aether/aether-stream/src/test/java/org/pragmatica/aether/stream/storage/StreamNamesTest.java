@@ -4,12 +4,15 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.storage.AnchorName;
+import org.pragmatica.storage.AppendLog;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.UID;
@@ -46,6 +49,24 @@ class StreamNamesTest {
         assertThat(StreamNames.anchorName(ZEROS, 0).unwrap().value()).isEqualTo("stream/00000000-0000-0000-0000-000000000000/p0.index");
         assertThat(StreamNames.anchorName(ONES, Integer.MAX_VALUE).unwrap().value())
             .isEqualTo("stream/ffffffff-ffff-ffff-ffff-ffffffffffff/p2147483647.index");
+    }
+
+    @Test
+    void logName_isAcceptedByTheStoragesOpenLog_forMintedZerosAndOnesUids(@TempDir Path root) {
+        var streams = StreamsFixture.over(root);
+
+        for (var uid : new StreamUid[]{MINTED, ZEROS, ONES}) {
+            var name = StreamNames.logName(uid, 0).unwrap();
+            var log = streams.openLogUnder(name);
+
+            assertThat(log.isSuccess()).isTrue();
+            log.onSuccess(AppendLog::close);
+        }
+    }
+
+    @Test
+    void logName_refusesANegativePartition() {
+        assertThat(failureOf(StreamNames.logName(UID, -1))).isEqualTo(PARTITION_BELOW_ZERO);
     }
 
     @Test
