@@ -283,7 +283,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
                              log.durableOffset(),
                              _ -> nothingToSeal(fromOffset, toOffset))
                      .flatMap(_ -> count(fromOffset, toOffset))
-                     .flatMap(count -> log.readRange(fromOffset, count, 0L)
+                     .flatMap(count -> log.readRange(fromOffset, count, AppendLog.NO_HELD_BOUND)
                                           .flatMap(page -> sealRecords(count,
                                                                        page.records())))
                      .flatMap(records -> PackedBlock.packedBlock(streamUid, partition, fromOffset, toOffset, records));
@@ -496,7 +496,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
         return anchored.index()
                        .entries()
                        .isEmpty()
-               ? log.readRange(0L, 1, 0L)
+               ? log.readRange(0L, 1, AppendLog.NO_HELD_BOUND)
                     .map(page -> SealedExtent.sealedExtent(anchored.index(),
                                                            anchored.version(),
                                                            firstOffset(page.records())))
