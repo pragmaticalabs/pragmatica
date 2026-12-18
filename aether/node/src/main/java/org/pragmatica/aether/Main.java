@@ -924,9 +924,7 @@ public record Main(String[] args) {
     /// their nodes. Deleted with the re-persist fence in RHc.
     @Contract
     private static void armOwnRestoreWatchdog(AetherNode node) {
-        ownRestoreWatchdog(node::restoredStateSaveFailure,
-                           Main::flushLogs,
-                           Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);
+        ownRestoreWatchdog(node::restoredStateSaveFailure, Main::flushLogs, Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);
     }
 
     /// The production watchdog with the flush and halt injected, so a test can read its bound and drive its exit

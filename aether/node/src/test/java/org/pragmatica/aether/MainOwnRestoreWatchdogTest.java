@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
@@ -20,6 +21,7 @@ import org.pragmatica.aether.node.OwnRestoreWatchdog;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -115,14 +117,15 @@ class MainOwnRestoreWatchdogTest {
     }
 
     @Test
-    void productionClock_advancesOneMillisecondPerMillisecond() throws InterruptedException {
+    void productionClock_advancesOneMillisecondPerMillisecond() {
         var watchdog = Main.ownRestoreWatchdog(Option::none, () -> {}, _ -> {});
         var before = watchdog.nowMillis().getAsLong();
 
-        Thread.sleep(200);
-        var elapsed = watchdog.nowMillis().getAsLong() - before;
+        var report = PollUntil.pollUntil(() -> watchdog.nowMillis().getAsLong() - before, ticked -> ticked >= 200L, Duration.ofSeconds(5))
+                              .assertMet("the watchdog's clock reads 200 ms");
 
-        assertThat(elapsed).as("a 200 ms sleep must read as about 200 ms on the watchdog's clock").isBetween(190L, 5_000L);
+        assertThat(report.elapsed().toMillis()).as("the clock must not run ahead of real time (a divisor that is too small)")
+                                               .isBetween(190L, 5_000L);
     }
 
     private static void throwingFlush() {
