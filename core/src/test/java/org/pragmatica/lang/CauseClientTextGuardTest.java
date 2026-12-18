@@ -258,6 +258,50 @@ class CauseClientTextGuardTest {
             """)).isEmpty();
     }
 
+    /// #4080: a static factory that passes one parameter into both the message and the client-text slot defaults the client text
+    /// exactly as `this(detail, detail)` does, so its sites are judged whatever client text the type declares.
+    @Test
+    void scanner_flagsADefaultingFactoryFedACauseMessage_control() {
+        assertThat(flagged("""
+            record Failure(String field, String message, String clientMessage) implements Cause {
+                static Failure failure(String field, String message) { return new Failure(field, message, message); }
+                static Failure failure(String field, Cause cause) { return new Failure(field, cause.message(), cause.clientMessage()); }
+            }
+            final class Use {
+                static Failure one(Cause cause) { return Failure.failure("f", cause.message()); }
+            }
+            """)).containsExactly("Failure");
+    }
+
+    @Test
+    void scanner_passesADefaultingFactoryGivenFixedTextTheCauseOrTheOtherForms_control() {
+        assertThat(flagged("""
+            record Failure(String field, String message, String clientMessage) implements Cause {
+                static Failure failure(String field, String message) { return new Failure(field, message, message); }
+                static Failure failure(String field, Cause cause) { return new Failure(field, cause.message(), cause.clientMessage()); }
+                static Failure fixed(String field, String message) { return new Failure(field, message, "fixed text"); }
+            }
+            final class Use {
+                static Failure text() { return Failure.failure("f", "fixed text"); }
+                static Failure held(Cause cause) { return Failure.failure("f", cause); }
+                static Failure split(Cause cause) { return Failure.fixed("f", cause.message()); }
+                static Failure canonical(Cause cause) { return new Failure("f", cause.message(), cause.clientMessage()); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToADefaultingFactory_control() {
+        assertThat(formsOf("""
+            record Failure(String field, String message, String clientMessage) implements Cause {
+                static Failure failure(String field, String message) { return new Failure(field, message, message); }
+            }
+            final class Use {
+                static Cause one(Exception e) { return Failure.failure("f", "read: " + e.getMessage()); }
+            }
+            """)).containsExactly("C");
+    }
+
     @Test
     void scanner_flagsAStoredMessageBuiltThroughTheFactoryAndTheTypeNamedFactory_control() {
         assertThat(flagged("""

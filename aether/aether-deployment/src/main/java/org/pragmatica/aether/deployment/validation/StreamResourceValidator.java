@@ -749,9 +749,7 @@ public sealed interface StreamResourceValidator {
     private static void guardStreamConfig(String alias, StreamConfig config, List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + "]";
 
-        InertKeyRules.inertStreamKeys(config).forEach(inert -> failures.add(StreamValidationFailure.streamValidationFailure(field,
-                                                                                                                            RULE_INERT_STREAM_CONFIG,
-                                                                                                                            inert.message())));
+        InertKeyRules.inertStreamKeys(config).forEach(inert -> failures.add(inertFailure(field, RULE_INERT_STREAM_CONFIG, inert)));
     }
 
     /// #3334: the keys of an inert storage-declaration sub-section ([InertKeyRules#inertDeclarationKeys]), read from the
@@ -759,9 +757,7 @@ public sealed interface StreamResourceValidator {
     private static void guardDeclarationTables(String alias, String toml, List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + "]";
 
-        inertDeclarationKeys(alias, toml).forEach(inert -> failures.add(StreamValidationFailure.streamValidationFailure(field,
-                                                                                                                        RULE_INERT_STREAM_CONFIG,
-                                                                                                                        inert.message())));
+        inertDeclarationKeys(alias, toml).forEach(inert -> failures.add(inertFailure(field, RULE_INERT_STREAM_CONFIG, inert)));
     }
 
     /// Design-out, not a dropped failure: the alias exists only because this text parsed, so the parse cannot fail here and
@@ -795,9 +791,13 @@ public sealed interface StreamResourceValidator {
                                             List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + ".consumers." + group + "]";
 
-        InertKeyRules.inertConsumerKeys(config).forEach(inert -> failures.add(StreamValidationFailure.streamValidationFailure(field,
-                                                                                                                              RULE_INERT_CONSUMER_CONFIG,
-                                                                                                                              inert.message())));
+        InertKeyRules.inertConsumerKeys(config).forEach(inert -> failures.add(inertFailure(field, RULE_INERT_CONSUMER_CONFIG, inert)));
+    }
+
+    /// An inert key's message is the table's own wording (the key names and the rule), a schema-only text no throwable supplies:
+    /// `InertKey` is a value record, so the failure keeps it in both texts (#4080, form c).
+    private static StreamValidationFailure inertFailure(String field, String rule, InertKeyRules.InertKey inert) {
+        return StreamValidationFailure.streamValidationFailure(field, rule, inert.message());
     }
 
     /// Spec §11.1.3 multi-version warning: when a blueprint declares two or more
