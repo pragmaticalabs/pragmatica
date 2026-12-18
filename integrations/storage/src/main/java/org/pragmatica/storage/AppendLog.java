@@ -351,21 +351,35 @@ public final class AppendLog implements AutoCloseable {
     /// file, or `0`; the caller checks that a page read from a remembered position begins where it expects.
     ///
     /// A bad frame -- a CRC mismatch, a negative length, a length that runs past the end of the file, a payload the file cannot
-    /// supply -- is classified by [#classifyBadFrame], the one rule [#open] and [#inspect] use (C-A2-3): below the highest
-    /// entry of the tail-index sidecar that the WAL confirms it is damage inside the log, and the scan fails with
-    /// [WalError.LogDamaged] rather than return the valid prefix as if it were the log's end; above it, or with no such entry, it
-    /// is the torn end of the log (#1759, CTO A2) and the intact prefix is the page, as [#replay] recovers it. A log that was
-    /// never created holds nothing: an empty page. Same validity rules and the same fixed
-    /// [#REPLAY_BUFFER_BYTES] buffer as [#replay]; only delivered payloads are allocated.
-    public static Result<RangePage> readRange(Path file, long fromOffset, int maxRecords, long startPosition) {
+    /// supply -- is classified by [#classifyBadFrame], the one rule [#open] and [#inspect] use (C-A2-4): it is the torn end of the
+    /// log, and the intact prefix is the page as [#replay] recovers it (#1759, CTO A2), only if it lies above every durable bound
+    /// the caller knows -- the highest tail-index entry the WAL confirms, and `heldBound`, the highest record offset the caller has
+    /// acknowledged as durable ([#NO_HELD_BOUND] when it has acknowledged none). At or below either it is damage inside the log and
+    /// the scan fails with [WalError.LogDamaged] rather than return the valid prefix as if it were the log's end. A scan resumed
+    /// from `startPosition` is taken to resume where `fromOffset` begins, so the record before it is `fromOffset - 1`. A log that
+    /// was never created holds nothing: an empty page. Same validity rules and the same fixed [#REPLAY_BUFFER_BYTES] buffer as
+    /// [#replay]; only delivered payloads are allocated.
+    public static Result<RangePage> readRange(Path file,
+                                              long fromOffset,
+                                              int maxRecords,
+                                              long startPosition,
+                                              long heldBound) {
         return Files.exists(file)
                ? Result.lift(t -> new FileError.ReadFailed(file,
                                                            String.valueOf(t.getMessage())),
-                             () -> rangeScan(file, fromOffset, maxRecords, startPosition))
+                             () -> rangeScan(file, fromOffset, maxRecords, startPosition, heldBound))
                        .flatMap(scan -> scan)
                : Result.success(RangePage.EMPTY);
     }
 
+    /// [#readRange(Path, long, int, long, long)] of a reader that has acknowledged no durable offset: boot semantics, only the
+    /// tail-index hint bounds the torn end ([#NO_HELD_BOUND]).
+    public static Result<RangePage> readRange(Path file, long fromOffset, int maxRecords, long startPosition) {
+        return readRange(file, fromOffset, maxRecords, startPosition, NO_HELD_BOUND);
+    }
+
+    /// The `heldBound` of a reader that has acknowledged no durable offset (offsets are never negative).
+    public static final long NO_HELD_BOUND = -1L;
     static final int INSPECT_BUFFER_BYTES = 64 * 1024;
     /// The [#replay] scan buffer. [guess: the size of the inspect buffer; nothing measured it]
     static final int REPLAY_BUFFER_BYTES = 64 * 1024;
@@ -413,7 +427,7 @@ public final class AppendLog implements AutoCloseable {
         var extent = new LogExtent(low, last, validEnd, size);
 
         return stopped
-               ? stopAt(file, validEnd, size).map(_ -> extent)
+               ? stopAt(file, validEnd, size, lastGoodOf(last), NO_HELD_BOUND).map(_ -> extent)
                : success(extent);
     }
 
@@ -1421,7 +1435,11 @@ public final class AppendLog implements AutoCloseable {
 
     /// The scan of [#readRange]. Imperative I/O leaf, as [#replayScan]; its one refusal is returned, not thrown.
     @SuppressWarnings("JBCT-EX-01")
-    private static Result<RangePage> rangeScan(Path file, long fromOffset, int maxRecords, long startPosition) throws IOException {
+    private static Result<RangePage> rangeScan(Path file,
+                                               long fromOffset,
+                                               int maxRecords,
+                                               long startPosition,
+                                               long heldBound) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
@@ -1429,6 +1447,9 @@ public final class AppendLog implements AutoCloseable {
         var position = startPosition;
         var stopped = false;
         var size = 0L;
+        var last = startPosition == 0
+                   ? -1L
+                   : fromOffset - 1;
 
         try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
             size = channel.size();
@@ -1469,51 +1490,92 @@ public final class AppendLog implements AutoCloseable {
                 }
 
                 position += HEADER_BYTES + payloadLen;
+                last = offset;
             }
         }
 
         var page = new RangePage(List.copyOf(records), position);
 
         return stopped
-               ? stopAt(file, position, size).map(_ -> page)
+               ? stopAt(file, position, size, lastGoodOf(last), heldBound).map(_ -> page)
                : success(page);
     }
 
     /// The one rule for a bad frame met by a reader that has no live write position -- [#open]'s recovery, [#inspect] and
-    /// [#readRange] (C-A2-3, E2): a bad frame that starts BELOW `hint`, the highest entry of the tail-index sidecar whose frame the
-    /// WAL confirms, is damage inside the log, [WalError.LogDamaged] at its byte position; a bad frame at or above the hint, and
-    /// every bad frame of a log with no confirmed hint, is the torn end of the log (success: the scan ends there). It looks at the
-    /// positions and at nothing in the bytes: no "bytes follow", no span size. A bad frame AT the hint is not below it: the WAL
-    /// does not confirm that hint, so open falls back to the full scan, which cuts there. The full-scan open, having no hint,
-    /// is this rule's torn-end branch and does not call it; [#replay] decides by the log's own written position instead (C-A2-1).
+    /// [#readRange] (C-A2-3, C-A2-4): a bad frame is the torn end of the log only if it lies above EVERY durable bound the
+    /// caller knows; at or below any such bound it is damage inside the log, [WalError.LogDamaged] at its byte position, and the
+    /// scan fails rather than return the valid prefix as if it were the log's end. The bounds are two, and a caller that has
+    /// only one passes the other as absent ([#NO_HELD_BOUND], [Option#none]); there is no overload without them:
+    ///
+    ///   - `hint`, the highest entry of the tail-index sidecar whose frame the WAL confirms: a bad frame that starts BELOW it is
+    ///     damage. A bad frame AT the hint is not below it: the WAL does not confirm that hint, so open falls back to the full
+    ///     scan, which cuts there. Compared by file position.
+    ///   - `heldBound`, the highest record offset the caller has acknowledged as durable (catch-up serving passes the highest held
+    ///     watermark its process has published, never lowered): a bad frame is at or below it when the record `heldBound` lies at
+    ///     or after the bad frame, i.e. when the offset `lastGood` of the last valid frame before it is below `heldBound` (the
+    ///     order rule puts records in offset order). `lastGood` absent means no valid frame precedes the bad one, so every record
+    ///     lies at or after it. Compared by offset; the bad frame's own offset is never read from its bytes.
+    ///
+    /// A log whose caller has published nothing and has no confirmed hint ends at its first bad frame (boot semantics). The
+    /// full-scan open, having neither bound, is the torn-end branch and does not call it; [#replay] decides by the log's own
+    /// written position instead (C-A2-1).
     private static Result<Unit> classifyBadFrame(Path file,
                                                  long position,
                                                  long fileBytes,
-                                                 Option<TailIndex.Entry> hint) {
+                                                 Option<TailIndex.Entry> hint,
+                                                 Option<Long> lastGood,
+                                                 long heldBound) {
+        return belowHint(hint, position) || atOrBelowHeldBound(lastGood, heldBound)
+               ? new WalError.LogDamaged(file, position, fileBytes).result()
+               : unitResult();
+    }
+
+    private static boolean belowHint(Option<TailIndex.Entry> hint, long position) {
         return hint.filter(entry -> position < entry.filePos())
-                   .fold(Result::unitResult,
-                         _ -> new WalError.LogDamaged(file, position, fileBytes).result());
+                   .isPresent();
+    }
+
+    private static boolean atOrBelowHeldBound(Option<Long> lastGood, long heldBound) {
+        return heldBound != NO_HELD_BOUND && lastGood.map(offset -> offset < heldBound)
+                                                     .or(true);
+    }
+
+    private static Option<Long> lastGoodOf(long lastOffset) {
+        return lastOffset < 0
+               ? Option.none()
+               : some(lastOffset);
     }
 
     /// [#classifyBadFrame] for the read-only readers: the hint is the last valid entry of the sidecar of `file`, kept only when
     /// the WAL frame at it decodes with a valid CRC and carries exactly the entry's offset, as open's `hintHolds` requires. A
     /// sidecar that cannot be read is no hint; a WAL that cannot be read fails the read.
-    private static Result<Unit> stopAt(Path file, long position, long fileBytes) {
+    private static Result<Unit> stopAt(Path file,
+                                       long position,
+                                       long fileBytes,
+                                       Option<Long> lastGood,
+                                       long heldBound) {
         return TailIndex.load(file)
                         .hint()
                         .fold(() -> classifyBadFrame(file,
                                                      position,
                                                      fileBytes,
-                                                     Option.none()),
-                              entry -> stopAtHint(file, position, fileBytes, entry));
+                                                     Option.none(),
+                                                     lastGood,
+                                                     heldBound),
+                              entry -> stopAtHint(file, position, fileBytes, entry, lastGood, heldBound));
     }
 
-    private static Result<Unit> stopAtHint(Path file, long position, long fileBytes, TailIndex.Entry entry) {
+    private static Result<Unit> stopAtHint(Path file,
+                                           long position,
+                                           long fileBytes,
+                                           TailIndex.Entry entry,
+                                           Option<Long> lastGood,
+                                           long heldBound) {
         return Result.lift(t -> new FileError.ReadFailed(file,
                                                          String.valueOf(t.getMessage())),
                            () -> frameHolds(file, entry))
                      .map(holds -> some(entry).filter(_ -> holds))
-                     .flatMap(hint -> classifyBadFrame(file, position, fileBytes, hint));
+                     .flatMap(hint -> classifyBadFrame(file, position, fileBytes, hint, lastGood, heldBound));
     }
 
     /// The frame at `entry.filePos()` is whole inside the file, has a valid CRC and carries exactly `entry.offset()`. Imperative
@@ -1747,7 +1809,9 @@ public final class AppendLog implements AutoCloseable {
                ? classifyBadFrame(file,
                                   entry.filePos() + scanned.validEnd(),
                                   entry.filePos() + tail.length,
-                                  Option.some(entry))
+                                  Option.some(entry),
+                                  Option.none(),
+                                  NO_HELD_BOUND)
                : unitResult();
     }
 
@@ -1963,8 +2027,13 @@ public final class AppendLog implements AutoCloseable {
         }
 
         /// A page of log `name`, READ-ONLY ([AppendLog#readRange], #1759): nothing is opened, recovered or cut, so it is
-        /// safe beside a materialization of the same log. An opener with no way to look refuses.
-        default Result<RangePage> readRange(String name, long fromOffset, int maxRecords, long startPosition) {
+        /// safe beside a materialization of the same log. `heldBound` is the highest offset the caller has acknowledged as
+        /// durable ([AppendLog#NO_HELD_BOUND] for none). An opener with no way to look refuses.
+        default Result<RangePage> readRange(String name,
+                                            long fromOffset,
+                                            int maxRecords,
+                                            long startPosition,
+                                            long heldBound) {
             return StorageError.InspectUnsupported.inspectUnsupported(name).result();
         }
 
@@ -1993,8 +2062,12 @@ public final class AppendLog implements AutoCloseable {
                 }
 
                 @Override
-                public Result<RangePage> readRange(String name, long fromOffset, int maxRecords, long startPosition) {
-                    return instance.readLogRange(name, fromOffset, maxRecords, startPosition);
+                public Result<RangePage> readRange(String name,
+                                                   long fromOffset,
+                                                   int maxRecords,
+                                                   long startPosition,
+                                                   long heldBound) {
+                    return instance.readLogRange(name, fromOffset, maxRecords, startPosition, heldBound);
                 }
 
                 @Override
@@ -2061,8 +2134,16 @@ public final class AppendLog implements AutoCloseable {
                 }
 
                 @Override
-                public Result<RangePage> readRange(String name, long fromOffset, int maxRecords, long startPosition) {
-                    return AppendLog.readRange(root.resolve(name + LOG_SUFFIX), fromOffset, maxRecords, startPosition);
+                public Result<RangePage> readRange(String name,
+                                                   long fromOffset,
+                                                   int maxRecords,
+                                                   long startPosition,
+                                                   long heldBound) {
+                    return AppendLog.readRange(root.resolve(name + LOG_SUFFIX),
+                                               fromOffset,
+                                               maxRecords,
+                                               startPosition,
+                                               heldBound);
                 }
 
                 @Override

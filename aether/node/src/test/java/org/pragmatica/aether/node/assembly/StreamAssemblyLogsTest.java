@@ -46,12 +46,12 @@ class StreamAssemblyLogsTest {
         var history = new ArrayList<AppendLog.EpochStart>();
 
         when(storage.logRoot()).thenReturn(Option.some(Path.of("/streams")));
-        when(storage.readLogRange("orders@7/0", 3L, 16, 0L)).thenReturn(Result.success(page));
+        when(storage.readLogRange("orders@7/0", 3L, 16, 0L, 5L)).thenReturn(Result.success(page));
         when(storage.readLogEpochHistory("orders@7/0")).thenReturn(Result.success(history));
 
         var opener = StreamAssembly.streamLogs(storage).unwrap();
 
-        assertThat(opener.readRange("orders@7/0", 3L, 16, 0L).unwrap()).isSameAs(page);
+        assertThat(opener.readRange("orders@7/0", 3L, 16, 0L, 5L).unwrap()).isSameAs(page);
         assertThat(opener.readEpochHistory("orders@7/0").unwrap()).isSameAs(history);
     }
 

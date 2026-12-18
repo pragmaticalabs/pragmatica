@@ -15,6 +15,7 @@ import java.util.zip.CRC32;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -126,6 +127,85 @@ class AppendLogDamageBelowHintTest {
         var page = AppendLog.readRange(file(), 0, 100, 0);
 
         assertThat(page.isFailure()).as("page=%s", page.map(p -> p.records().stream().map(AppendLog.WalRecord::offset).toList())).isTrue();
+    }
+
+    /// C-A2-4: a bad frame ABOVE the hint but at or below the highest offset the caller has acknowledged as durable is damage, not the
+    /// torn end: the read fails `LogDamaged` at the frame, never returns offsets 0..k.
+    @Test
+    void readRange_badFrameAboveTheHintBelowTheHeldBound_failsLogDamaged() {
+        var positions = hintedLogWithDamageAboveTheHint();
+        var page = AppendLog.readRange(file(), 0, 100, 0, 9);
+
+        assertDamagedAt(page, positions.get(7));
+    }
+
+    /// C-A2-4: the bound equal to the bad frame's own offset names a record at or after the bad frame: damage.
+    @Test
+    void readRange_heldBoundAtTheBadFramesOwnOffset_failsLogDamaged() {
+        var positions = hintedLogWithDamageAboveTheHint();
+        var page = AppendLog.readRange(file(), 0, 100, 0, 7);
+
+        assertDamagedAt(page, positions.get(7));
+    }
+
+    /// C-A2-4, the counter-pin: the bound at the last intact record (6) lies before the bad frame, so the bad frame is above every
+    /// bound: the torn end, the intact prefix is the page.
+    @Test
+    void readRange_badFrameAboveEveryBound_isTheTornEnd() {
+        var positions = hintedLogWithDamageAboveTheHint();
+        var page = AppendLog.readRange(file(), 0, 100, 0, 6);
+
+        assertThat(page.isSuccess()).as("page=%s", page).isTrue();
+        assertThat(page.unwrap().records()).extracting(AppendLog.WalRecord::offset)
+                  .containsExactly(0L, 1L, 2L, 3L, 4L, 5L, 6L);
+        assertThat(page.unwrap().endPosition()).isEqualTo(positions.get(7));
+    }
+
+    /// C-A2-4, boot semantics: a reader that has acknowledged nothing has only the hint, and the bad frame is above it.
+    @Test
+    void readRange_withNoHeldBound_theBadFrameAboveTheHintIsTheTornEnd() {
+        hintedLogWithDamageAboveTheHint();
+        var page = AppendLog.readRange(file(), 0, 100, 0, AppendLog.NO_HELD_BOUND);
+
+        assertThat(page.isSuccess()).as("page=%s", page).isTrue();
+        assertThat(page.unwrap().records()).hasSize(7);
+    }
+
+    /// C-A2-4: a scan resumed from a remembered position meets a torn frame at once. The record before it is `fromOffset - 1`, so a
+    /// bound at that record leaves the frame above every bound (the empty page that ends a paged catch-up), and a bound above it
+    /// makes the frame damage.
+    @Test
+    void readRange_resumedAtTheBadFrame_isJudgedByTheRecordBeforeIt() {
+        var positions = hintedLogWithDamageAboveTheHint();
+        var atTheEnd = AppendLog.readRange(file(), 7, 100, positions.get(7), 6);
+        var behindTheBound = AppendLog.readRange(file(), 7, 100, positions.get(7), 9);
+
+        assertThat(atTheEnd.isSuccess()).as("page=%s", atTheEnd).isTrue();
+        assertThat(atTheEnd.unwrap().records()).isEmpty();
+        assertDamagedAt(behindTheBound, positions.get(7));
+    }
+
+    /// Frame 7 of ten damaged above a hint at frame 5 that the WAL confirms, so the open-time rule alone calls it torn.
+    private List<Long> hintedLogWithDamageAboveTheHint() {
+        writeLog(10, 1000);
+        var positions = framePositions(file());
+
+        corruptFrame(file(), positions.get(7));
+        writeIdx(file(), entry(5, positions.get(5)));
+
+        return positions;
+    }
+
+    private void assertDamagedAt(Result<AppendLog.RangePage> page, long position) {
+        assertThat(page.isFailure()).as("page=%s",
+                                        page.map(p -> p.records()
+                                                       .stream()
+                                                       .map(AppendLog.WalRecord::offset)
+                                                       .toList()))
+                  .isTrue();
+        page.onFailure(cause -> assertThat(cause).isEqualTo(new AppendLog.WalError.LogDamaged(file(),
+                                                                                              position,
+                                                                                              sizeOf(file()))));
     }
 
     /// F4 (keptPrefix): a suffix cut over CRC damage below the hint fails `LogDamaged` and leaves the file as it was. Without the

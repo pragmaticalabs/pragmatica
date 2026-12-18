@@ -294,8 +294,13 @@ public interface StorageInstance {
     }
 
     /// A page of log `name` -- up to `maxRecords` records at or above `fromOffset`, scanned from byte `startPosition` --
-    /// READ-ONLY ([AppendLog#readRange]; #1759): nothing is opened, recovered or cut.
-    default Result<AppendLog.RangePage> readLogRange(String name, long fromOffset, int maxRecords, long startPosition) {
+    /// READ-ONLY ([AppendLog#readRange]; #1759): nothing is opened, recovered or cut. `heldBound` is the highest offset the
+    /// caller has acknowledged as durable ([AppendLog#NO_HELD_BOUND] for none).
+    default Result<AppendLog.RangePage> readLogRange(String name,
+                                                     long fromOffset,
+                                                     int maxRecords,
+                                                     long startPosition,
+                                                     long heldBound) {
         return StorageError.LogsUnsupported.logsUnsupported(name()).result();
     }
 
@@ -1170,10 +1175,11 @@ final class DefaultStorageInstance implements StorageInstance {
     public Result<AppendLog.RangePage> readLogRange(String logName,
                                                     long fromOffset,
                                                     int maxRecords,
-                                                    long startPosition) {
+                                                    long startPosition,
+                                                    long heldBound) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFile(root, logName))
-                      .flatMap(file -> AppendLog.readRange(file, fromOffset, maxRecords, startPosition));
+                      .flatMap(file -> AppendLog.readRange(file, fromOffset, maxRecords, startPosition, heldBound));
     }
 
     @Override

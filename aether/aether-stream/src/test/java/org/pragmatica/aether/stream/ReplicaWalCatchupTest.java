@@ -159,22 +159,44 @@ class ReplicaWalCatchupTest {
         }
 
         /// NT-150: a damaged record inside the range answers the held partition's watermark (unavailable), never the valid
-        /// prefix as if it were the log's end.
+        /// prefix as if it were the log's end. The record is at or below the watermark this node has published (4, C-A2-4), so it
+        /// is damage; the same bytes before any publication are a torn end (the cut-short-payload test below stays cold).
         @Test
         void catchupRead_ofAWalWithADamagedRecord_answersUnavailable_neverAPartialRange() throws Exception {
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published before the damage")
+                      .isEqualTo(Option.some(4L));
+            damageTheLastFrame();
+            var answer = catchupRead(0L, PAGE);
+
+            assertUnavailable(answer);
+        }
+
+        /// C-A2-4b: the published bound is a monotone max. After the damage the 10 s watermark cache expires and the watermark is
+        /// recomputed from the damaged disk (3), but the bound this node has named (4) stays, so catch-up stays unavailable.
+        @Test
+        void catchupRead_afterTheWatermarkCacheExpires_theBoundIsNotLowered_stillUnavailable() throws Exception {
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published before the damage")
+                      .isEqualTo(Option.some(4L));
+            damageTheLastFrame();
+            manager.durableClockNanos(() -> System.nanoTime() + 11_000_000_000L);
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("recomputed from the damaged disk")
+                      .isEqualTo(Option.some(3L));
+            assertUnavailable(catchupRead(0L, PAGE));
+        }
+
+        private void damageTheLastFrame() throws Exception {
             var bytes = Files.readAllBytes(walFile());
 
             bytes[bytes.length - 2] ^= 0x5A;
             Files.write(walFile(), bytes);
+        }
 
-            var answer = catchupRead(0L, PAGE);
-
+        private static void assertUnavailable(ReadForwardResponse answer) {
             assertThat(answer.success()).isFalse();
             assertThat(answer.events()).isEmpty();
-            assertThat(StreamError.PartitionHeldNotMaterialized.watermarkOf(new StreamForwardError.ReadForwardFailed(answer.errorMessage()))
-                                  .isPresent())
-                .as("named as the held partition, %s", answer.errorMessage())
-                .isTrue();
+            assertThat(StreamError.PartitionHeldNotMaterialized.watermarkOf(new StreamForwardError.ReadForwardFailed(answer.errorMessage())).isPresent()).as("named as the held partition, %s",
+                                                                                                                                                             answer.errorMessage())
+                      .isTrue();
         }
 
         /// A2 (CTO): a torn FINAL frame ends the log, as the held watermark counts it: the intact prefix is served.
@@ -495,10 +517,14 @@ class ReplicaWalCatchupTest {
                 }
 
                 @Override
-                public Result<AppendLog.RangePage> readRange(String name, long fromOffset, int maxRecords, long startPosition) {
+                public Result<AppendLog.RangePage> readRange(String name,
+                                                             long fromOffset,
+                                                             int maxRecords,
+                                                             long startPosition,
+                                                             long heldBound) {
                     scanStarts.add(startPosition);
 
-                    return delegate.readRange(name, fromOffset, maxRecords, startPosition);
+                    return delegate.readRange(name, fromOffset, maxRecords, startPosition, heldBound);
                 }
 
                 @Override

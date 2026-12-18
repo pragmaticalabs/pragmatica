@@ -383,6 +383,14 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// paging the log sequentially reads it once rather than once per page. A hint is only a start position: a page read
     /// from it that does not begin at the expected offset is read again from the start of the file.
     private final ConcurrentHashMap<PartitionRef, ScanHint> heldScanHints = new ConcurrentHashMap<>();
+    /// The highest held watermark this process has PUBLISHED for a held-unmaterialized partition ([#heldNotMaterializedWatermark]),
+    /// kept as a monotone max: a recompute of the watermark from disk after the [#DURABLE_WATERMARK_TTL_NANOS] cache expires never
+    /// lowers it (C-A2-4). It is the durable bound a catch-up read passes to the WAL classifier: a bad frame at or below a record
+    /// this node has named durable is damage, never a torn end. Absent until the node has named a watermark; dropped with the
+    /// cached watermark when the ring is installed.
+    private final ConcurrentHashMap<PartitionRef, Long> publishedHeldBounds = new ConcurrentHashMap<>();
+    /// The clock of the watermark cache's TTL; a test replaces it to expire the cache without waiting.
+    private volatile LongSupplier durableClockNanos = System::nanoTime;
     /// Source of the durable last-sealed offset per `(stream, partition)` (streaming-persistence W4).
     /// Bounds WAL replay when a partition ring is (re)built: sealed segments already serve
     /// `[0, lastSealedOffset]`, so a recovered ring is seeded above that bound and replays only the
@@ -6555,9 +6563,33 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// log ([AppendLog.Opener#inspect]). None when the partition is materialized, is not held here, is out of
     /// range, or the log cannot be inspected: an unknown watermark is not reported as an empty one, and the
     /// caller answers `PARTITION_NOT_LOCAL` as before.
+    ///
+    /// The watermark returned is PUBLISHED: it is folded into [#publishedHeldBounds] as a monotone max, so a later catch-up read
+    /// of this partition classifies a bad frame at or below it as damage (C-A2-4).
     public Option<Long> heldNotMaterializedWatermark(String streamName, int partition) {
+        var generation = watermarkGeneration.get();
+
         return option(streams.get(streamName)).filter(entry -> isHeldWithoutRing(entry, streamName, partition))
-                     .flatMap(_ -> durableWatermark(streamName, partition));
+                     .flatMap(_ -> durableWatermark(streamName, partition))
+                     .onPresent(watermark -> publishUnlessSuperseded(new PartitionRef(streamName, partition),
+                                                                     watermark,
+                                                                     generation));
+    }
+
+    /// Atomic per key against [#dropDurableWatermark], as [#cacheUnlessSuperseded]: a publish that started before a ring install
+    /// does not put its bound back after the drop. Never lowers an existing bound.
+    @Contract
+    private void publishUnlessSuperseded(PartitionRef ref, long watermark, long generation) {
+        publishedHeldBounds.compute(ref,
+                                    (_, current) -> watermarkGeneration.get() == generation
+                                                    ? Long.valueOf(Math.max(watermark,
+                                                                            option(current).or(AppendLog.NO_HELD_BOUND)))
+                                                    : current);
+    }
+
+    /// The bound a catch-up read of `ref` passes to the WAL classifier: what this process has published, else none.
+    private long heldBound(PartitionRef ref) {
+        return option(publishedHeldBounds.get(ref)).or(AppendLog.NO_HELD_BOUND);
     }
 
     /// Whether a held-but-unmaterialized partition of `streamName` is deferred for lack of off-heap budget (the same
@@ -6581,7 +6613,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// every few seconds, and nothing writes an unmaterialized partition's log. Dropped when the ring is installed.
     private Option<Long> durableWatermark(String streamName, int partition) {
         var ref = new PartitionRef(streamName, partition);
-        var now = System.nanoTime();
+        var now = durableClockNanos.getAsLong();
         var fresh = existingRingScoped(streamName).flatMap(rings -> option(rings.durableWatermarks().get(partition)))
                                       .filter(cached -> now - cached.atNanos() < DURABLE_WATERMARK_TTL_NANOS);
 
@@ -6613,6 +6645,13 @@ public final class StreamPartitionManager implements AutoCloseable {
         watermarkGeneration.incrementAndGet();
         ringScoped(ref.streamName()).durableWatermarks().remove(ref.partition());
         heldScanHints.remove(ref);
+        publishedHeldBounds.remove(ref);
+    }
+
+    /// Replaces the clock of the watermark cache's TTL (tests expire the cache without waiting).
+    @Contract
+    void durableClockNanos(LongSupplier clock) {
+        durableClockNanos = clock;
     }
 
     record CachedWatermark(long watermark, long atNanos) {}
@@ -6667,7 +6706,12 @@ public final class StreamPartitionManager implements AutoCloseable {
                           .map(ScanHint::position)
                           .or(0L);
 
-        return pageFrom(opener, logName, fromOffset, maxEvents, start).onSuccess(page -> rememberHint(ref, page))
+        return pageFrom(opener,
+                        logName,
+                        fromOffset,
+                        maxEvents,
+                        start,
+                        heldBound(ref)).onSuccess(page -> rememberHint(ref, page))
                        .flatMap(page -> contiguousFrom(ref,
                                                        logName,
                                                        fromOffset,
@@ -6680,14 +6724,15 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                         String logName,
                                                         long fromOffset,
                                                         int maxEvents,
-                                                        long start) {
-        var page = opener.readRange(logName, fromOffset, maxEvents, start);
+                                                        long start,
+                                                        long heldBound) {
+        var page = opener.readRange(logName, fromOffset, maxEvents, start, heldBound);
 
         return start == 0L
                ? page
                : page.filter(StreamError.General.PARTITION_NOT_LOCAL,
                              read -> startsAt(read, fromOffset))
-                     .orElse(() -> opener.readRange(logName, fromOffset, maxEvents, 0L));
+                     .orElse(() -> opener.readRange(logName, fromOffset, maxEvents, 0L, heldBound));
     }
 
     private static boolean startsAt(AppendLog.RangePage page, long fromOffset) {
