@@ -156,6 +156,7 @@ Statuses in the table:
 | integrations/db/postgres-r2dbc-adapter | postgres-r2dbc-adapter | default | yes | no | GATED |  |
 | integrations/db/r2dbc | r2dbc | default | yes | no | GATED |  |
 | integrations/dht | dht | default | yes | no | GATED |  |
+| integrations/dht-api | dht-api | default | yes | no | GATED |  |
 | integrations/email-http | email-http | default | yes | no | GATED |  |
 | integrations/http-routing | http-routing | default | yes | no | GATED |  |
 | integrations/json | json | default | - | - | NO-SOURCES |  |

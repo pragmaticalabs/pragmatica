@@ -6,14 +6,13 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.holdDrainer;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.contextOf;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -200,40 +199,12 @@ class LeaderHookFollowUpTest {
     private FsmBackedLeaderManager manager(boolean local) {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderHookFollowUpTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         var fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-follow-up",
                                                                  f -> context(f, router, local).dormant(),
                                                                  recorder());
 
         return LeaderInboundForTest.manager(fsm.current().ctx(), local);
-    }
-
-    /// A drainer held by another thread until [HeldDrainer#release].
-    private record HeldDrainer(Thread holder, CountDownLatch latch) {
-        void release() throws InterruptedException {
-            latch.countDown();
-            holder.join(TimeUnit.SECONDS.toMillis(10));
-            assertThat(holder.isAlive()).as("instrument: the holder finished draining").isFalse();
-        }
-    }
-
-    private static HeldDrainer holdDrainer(LeaderElectionContext ctx) throws InterruptedException {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var holder = Thread.ofPlatform().start(() -> inbound(ctx).serially(() -> block(entered, release)));
-
-        assertThat(entered.await(10, TimeUnit.SECONDS)).as("instrument: the holder owns the drainer").isTrue();
-
-        return new HeldDrainer(holder, release);
-    }
-
-    private static void block(CountDownLatch entered, CountDownLatch release) {
-        entered.countDown();
-        try {
-            release.await(10, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     private FsmObserver<LeaderElectionState, ClusterFsmEvent> recorder() {
@@ -253,8 +224,6 @@ class LeaderHookFollowUpTest {
             public void onHandled(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {}
         };
     }
-
-    private static void ignoreChange(LeaderChange change) {}
 
     /// Local mode is the absence of a proposal handler ([LeaderElectionContext#isLocalMode]); a cluster-mode node gets
     /// one that never settles.
