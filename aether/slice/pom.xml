@@ -39,6 +39,11 @@
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>cluster</artifactId>
         </dependency>
+        <!-- RingId and CommunityId (C-SEAM-2): the DHT ring types a node record's drain is ordered in. -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>dht-api</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>http-client</artifactId>

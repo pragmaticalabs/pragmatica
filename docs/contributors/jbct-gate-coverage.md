@@ -93,8 +93,6 @@ Statuses in the table:
 | aether/resource/db-jooq | resource-db-jooq | default | yes | no | GATED |  |
 | aether/resource/db-jooq-api | resource-db-jooq-api | default | yes | - | GATED |  |
 | aether/resource/db-jooq-async | resource-db-jooq-async | default | yes | no | GATED |  |
-| aether/resource/db-jooq-r2dbc | resource-db-jooq-r2dbc | default | yes | no | GATED |  |
-| aether/resource/db-r2dbc | resource-db-r2dbc | default | yes | no | GATED |  |
 | aether/resource/durable-entity | resource-durable-entity | default | yes | no | GATED |  |
 | aether/resource/durable-entity-pg | resource-durable-entity-pg | default | yes | no | GATED |  |
 | aether/resource/http | resource-http | default | yes | no | GATED |  |
@@ -151,12 +149,9 @@ Statuses in the table:
 | integrations/db | db | default | - | - | NO-SOURCES |  |
 | integrations/db/jdbc | jdbc | default | yes | no | GATED |  |
 | integrations/db/jooq | jooq | default | yes | no | GATED |  |
-| integrations/db/jooq-r2dbc | jooq-r2dbc | default | yes | no | GATED |  |
-| integrations/db/jpa | jpa | default | yes | no | GATED |  |
 | integrations/db/postgres-async | postgres-async | default | yes | no | GATED |  |
-| integrations/db/postgres-r2dbc-adapter | postgres-r2dbc-adapter | default | yes | no | GATED |  |
-| integrations/db/r2dbc | r2dbc | default | yes | no | GATED |  |
 | integrations/dht | dht | default | yes | no | GATED |  |
+| integrations/dht-api | dht-api | default | yes | no | GATED |  |
 | integrations/email-http | email-http | default | yes | no | GATED |  |
 | integrations/http-routing | http-routing | default | yes | no | GATED |  |
 | integrations/json | json | default | - | - | NO-SOURCES |  |

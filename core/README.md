@@ -134,7 +134,7 @@ public class Example {
     public static Result<Double> safeDivide(double a, double b) {
         return b == 0.0
                ? MathError.divisionByZero().result()
-               : Result.ok(a / b);
+               : Result.success(a / b);
     }
 
     // Chaining operations. JBCT-RET-01 requires business methods to return one of
@@ -213,10 +213,7 @@ Explore comprehensive examples in the [examples](../examples) directory:
 | **Config**        | [toml](../integrations/config/toml)              | Zero-dependency TOML parser       | [README](../integrations/config/toml/README.md)        |
 | **Consensus**     | [consensus](../integrations/consensus)           | Rabia consensus protocol (CFT)    | [README](../integrations/consensus/README.md)          |
 | **Database**      | [jdbc](../integrations/db/jdbc)                  | Promise-based JDBC with HikariCP  | [README](../integrations/db/jdbc/README.md)            |
-|                   | [jpa](../integrations/db/jpa)                    | JPA/Hibernate integration         | [README](../integrations/db/jpa/README.md)             |
-|                   | [r2dbc](../integrations/db/r2dbc)                | Reactive database access          | [README](../integrations/db/r2dbc/README.md)           |
 |                   | [jooq](../integrations/db/jooq)                  | Promise-based JOOQ with JDBC      | —                                                   |
-|                   | [jooq-r2dbc](../integrations/db/jooq-r2dbc)      | Promise-based JOOQ with R2DBC     | [README](../integrations/db/jooq-r2dbc/README.md)      |
 | **Distributed**   | [dht](../integrations/dht)                       | Distributed Hash Table            | [README](../integrations/dht/README.md)                |
 | **JSON**          | [jackson](../integrations/json/jackson)          | Jackson 3.0 serialization         | [README](../integrations/json/jackson/README.md)       |
 | **Messaging**     | [messaging](../integrations/messaging)           | Message queue abstractions        | [README](../integrations/messaging/README.md)          |
@@ -253,41 +250,6 @@ mapper.writeAsString(result)  // Result<String>
 // Type-safe deserialization
 mapper.readString(json, new TypeToken<List<User>>() {})
       .onSuccess(users -> processUsers(users));
-```
-
-### JPA Database Integration
-
-Promise-based JPA operations with typed errors:
-
-```xml
-<dependency>
-    <groupId>org.pragmatica-lite</groupId>
-    <artifactId>jpa</artifactId>
-    <version>1.0.0-rc5</version>
-</dependency>
-```
-
-```java
-var ops = JpaOperations.jpaOperations(entityManager);
-
-// Transactional operations
-// withTransaction decorates a function; applying it runs the operation inside the transaction
-var saveUser = Transactional.withTransaction(
-    entityManager,
-    JpaError::fromException,
-    (User user) -> ops.persist(JpaError::fromException, user)
-        .flatMap(saved -> ops.flush(JpaError::fromException).map(_ -> saved))
-);
-
-Promise<User> result = saveUser.apply(newUser);
-
-// Typed errors: ConstraintViolation, EntityExists, OptimisticLock, DatabaseFailure, etc.
-result.onFailure(error -> switch (error) {
-    case JpaError.ConstraintViolation violation -> handleConstraint(violation.constraint());
-    case JpaError.OptimisticLock lock -> handleConflict(lock.entityType());
-    case JpaError.DatabaseFailure db -> handleDatabaseError(db.cause());
-    default -> handleUnexpected(error);
-});
 ```
 
 ### Micrometer Metrics

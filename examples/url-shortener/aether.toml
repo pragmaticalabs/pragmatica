@@ -11,7 +11,6 @@ topic_name = "click-events"
 username = "forge"
 password = "forge"
 # jdbc_url = "jdbc:postgresql://localhost:5432/forge"
-# r2dbc_url = "r2dbc:postgresql://localhost:5432/forge"
 async_url = "postgresql://localhost:5432/forge"
 
 [database.pool_config]

@@ -94,7 +94,6 @@ class SchemaMigrationResolutionTest {
                                                                                             PoolConfig.DEFAULT,
                                                                                             Map.of(),
                                                                                             Option.none(),
-                                                                                            Option.none(),
                                                                                             Option.none());
 
     private static final String BLUEPRINT_TOML = """

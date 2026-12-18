@@ -114,7 +114,6 @@ class OptionBindingSupportGateTest {
                                                                          "DatabaseConnectorConfig.password : org.pragmatica.lang.Option<java.lang.String>",
                                                                          "DatabaseConnectorConfig.poolScope : org.pragmatica.lang.Option<org.pragmatica.aether.resource.db.PoolScope>",
                                                                          "DatabaseConnectorConfig.port : org.pragmatica.lang.Option<java.lang.Integer>",
-                                                                         "DatabaseConnectorConfig.r2dbcUrl : org.pragmatica.lang.Option<java.lang.String>",
                                                                          "DatabaseConnectorConfig.type : org.pragmatica.lang.Option<org.pragmatica.aether.resource.db.DatabaseType>",
                                                                          "DatabaseConnectorConfig.username : org.pragmatica.lang.Option<java.lang.String>",
                                                                          "DurableEntityConfig.confirmationFactor : org.pragmatica.lang.Option<java.lang.Integer>",
