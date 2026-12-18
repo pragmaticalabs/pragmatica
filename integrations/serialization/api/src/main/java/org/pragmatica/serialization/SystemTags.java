@@ -978,6 +978,7 @@ public interface SystemTags {
         pin(table, 3188, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState");
         pin(table, 3189, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator");
         pin(table, 3190, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind");
+        pin(table, 3191, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CheckpointBlockId");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

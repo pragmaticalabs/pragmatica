@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -61,8 +62,11 @@ import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Codec;
 import org.pragmatica.serialization.CodecFor;
 
@@ -5787,7 +5791,7 @@ public sealed interface AetherValue {
         /// One cursor of one consumer group on one partition (spec 3.2, `CursorKey`). The order is `(rewindGen, offset)` (A-STR-1 Q7): a commit
         /// is admitted iff `rewindGen` is higher, or equal with an offset that is not lower; `ownerEpoch` is recorded lineage and takes no part in
         /// it. [ScopedMonotonic] carries that order into the applier. [AssignmentTokenBearing]: the token is `groupGeneration`, compared by lane
-        /// K's `AssignmentGuarded` key with the token of the group's [ConsumerGroupValue] (A-STR-1 Q6).
+        /// K's `AssignmentGuarded` key with the token of the group's [Streams.ConsumerGroupValue] (A-STR-1 Q6).
         record CursorValue(long offset, OwnerEpoch ownerEpoch, long rewindGen, long updatedAtMs, long groupGeneration) implements AetherValue, ScopedMonotonic<Long>, AssignmentTokenBearing {
             public static CursorValue cursorValue(long offset,
                                                   OwnerEpoch ownerEpoch,
@@ -5854,14 +5858,44 @@ public sealed interface AetherValue {
             }
         }
 
+        /// The content id of a checkpoint block: a SHA-256 digest held as its 32 bytes in four longs (big-endian words), so EVERY value of this
+        /// type, including one decoded from the wire, is a well-formed id. A malformed frame is unrepresentable (parse, don't validate): the
+        /// generated codec rebuilds the record through its canonical constructor and has no `Result` channel for a check there (ruling #3019),
+        /// and none is needed, because no four longs are malformed. The only text entry is [#checkpointBlockId], which accepts exactly the form
+        /// `BlockId.hexString()` emits: 64 lowercase hex digits. `BlockId` lives in the storage module, which this module does not depend on,
+        /// and its `fromHex` accepts any even length and uppercase, so it is not reused.
+        @Codec
+        record CheckpointBlockId(long w0, long w1, long w2, long w3) {
+            private static final Pattern SHA256_LOWER_HEX = Pattern.compile("^[0-9a-f]{64}$");
+            private static final Fn1<Cause, String> NOT_A_BLOCK_ID = Causes.forOneValue("Checkpoint block id is not 64 lowercase hex digits: %s");
+
+            public static Result<CheckpointBlockId> checkpointBlockId(String hex) {
+                return Result.success(new CheckpointBlockId(0L, 0L, 0L, 0L)); // STUB (red-first, removed in the next commit)
+            }
+
+            /// The 64 lowercase hex digits; `checkpointBlockId(id.hex())` is `id`.
+            public String hex() {
+                return ""; // STUB
+            }
+
+            private static CheckpointBlockId ofValidHex(String hex) {
+                return new CheckpointBlockId(word(hex, 0), word(hex, 1), word(hex, 2), word(hex, 3));
+            }
+
+            private static long word(String hex, int index) {
+                return HexFormat.fromHexDigitsToLong(hex, index * 16, index * 16 + 16);
+            }
+        }
+
         /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). [MonotonicFenced]: `throughOffset` never
-        /// regresses, because the retention floor reclaims the log below it. `blockIdHex` is the hex SHA-256 of the checkpoint block, as in the
-        /// legacy [EntityFoldCheckpointValue]: `BlockId` lives in the storage module, which this module does not depend on, and has no codec.
-        record EntityCheckpointValue(long throughOffset, String blockIdHex, long timestampMs) implements AetherValue, MonotonicFenced {
+        /// regresses, because the retention floor reclaims the log below it. `blockId` is the SHA-256 of the checkpoint block as a parsed
+        /// [CheckpointBlockId], where the legacy [EntityFoldCheckpointValue] carries the hex text: a decoded value is therefore always a
+        /// well-formed id.
+        record EntityCheckpointValue(long throughOffset, CheckpointBlockId blockId, long timestampMs) implements AetherValue, MonotonicFenced {
             public static EntityCheckpointValue entityCheckpointValue(long throughOffset,
-                                                                      String blockIdHex,
+                                                                      CheckpointBlockId blockId,
                                                                       long timestampMs) {
-                return new EntityCheckpointValue(throughOffset, blockIdHex, timestampMs);
+                return new EntityCheckpointValue(throughOffset, blockId, timestampMs);
             }
 
             @Override

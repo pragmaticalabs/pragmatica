@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CheckpointBlockId;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.ConsumerGroupValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CursorValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.EntityCheckpointValue;
@@ -65,6 +66,7 @@ class StreamsAllValuesRoundTripTest {
     private static Stream<Row> table() {
         var starts = List.of(PartitionEpochStart.partitionEpochStart(E, 9L));
         var assignments = Map.of(0, GroupAssignment.groupAssignment(NODE), 3, GroupAssignment.groupAssignment(NODE));
+        var blockId = CheckpointBlockId.checkpointBlockId("ab".repeat(32)).unwrap();
         var someRetention = retention(Option.some(5L), Option.none(), Option.some(7L));
 
         return Stream.of(new Row("StreamNameIndexValue", StreamNameIndexValue.streamNameIndexValue(StreamUid.streamUid(11L, 22L))),
@@ -82,7 +84,8 @@ class StreamsAllValuesRoundTripTest {
                          new Row("GroupKind", GroupKind.READER),
                          new Row("GroupAssignment", GroupAssignment.groupAssignment(NODE)),
                          new Row("ConsumerGroupValue", ConsumerGroupValue.consumerGroupValue(4L, assignments, GroupKind.DECLARATIVE)),
-                         new Row("EntityCheckpointValue", EntityCheckpointValue.entityCheckpointValue(12L, "ab".repeat(32), 99L)),
+                         new Row("CheckpointBlockId", blockId),
+                         new Row("EntityCheckpointValue", EntityCheckpointValue.entityCheckpointValue(12L, blockId, 99L)),
                          new Row("StreamHolderValue", StreamHolderValue.streamHolderValue(5L, 6L)));
     }
 
