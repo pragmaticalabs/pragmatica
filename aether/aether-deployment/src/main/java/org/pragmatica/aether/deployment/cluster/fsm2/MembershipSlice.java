@@ -63,23 +63,40 @@ import static org.pragmatica.lang.Option.some;
 /// **The boundary pair.** [#toRecord] projects a wire value to the membership record; [#toValue] encodes a membership record
 /// back over the committed value it replaces. The step owns only phase, record epoch, boot token, drain outcome and
 /// `replacedBy`; every other wire field is carried from the prior value. A value with no projection (phase `UNKNOWN`, a
-/// live phase with no boot token, a community ring before DHT D1) is **unprojectable**: the node stays in `committed`, is
+/// live phase with no boot token, a community ring before S14) is **unprojectable**: the node stays in `committed`, is
 /// absent from `state.records`, and every input naming it leaves the slice unchanged, so an `AdmitStatic` for it is
 /// refused exactly as for any node with a record (A-2).
+///
+/// **LOSSLESS WRITE**, the one invariant of the write side: a step's record write is emitted only when the value it is
+/// encoded as projects back to the step's record on every field the step reads ([#READ_FIELDS]). Otherwise the step emits
+/// no transaction and the slice is unchanged, the same treatment as an unprojectable record. It is enforced once, on the
+/// path every `RecordUpdate` takes ([#recordMutation]). Until S14 it refuses every ring other than [#GLOBAL_RING], and
+/// until lane L5b it refuses a `drainSeq` the carried wire drain does not hold.
 public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue> committed) {
-    /// The ring of every core record: a record whose `communityId` is none is in the global ring (S14 swaps this for the
-    /// wire ring id with DHT D1).
+    /// The ring of every core record: a record whose `communityId` is none is in the global ring (S14 maps a community to
+    /// its wire ring id).
     static final RingId GLOBAL_RING = RingId.ringId(1);
 
     private static final Cause UNKNOWN_PHASE = Causes.cause("A node record in phase UNKNOWN has no membership projection");
 
     private static final Fn1<Cause, org.pragmatica.aether.slice.kvstore.NodePhase> NO_BOOT_TOKEN = Causes.forOneValue("A node record in live phase %s has no boot token");
 
-    private static final Fn1<Cause, String> COMMUNITY_RING = Causes.forOneValue("A node record of community %s has no membership projection before DHT D1");
+    private static final Fn1<Cause, String> COMMUNITY_RING = Causes.forOneValue("A node record of community %s has no membership projection before S14");
 
     /// The reason an `AT_RISK` outcome is written with when the record it replaces holds no reason. No L5a transition
     /// writes `AT_RISK`; lane L5b replaces this with the drain's own reason.
     static final String UNRECORDED_REASON = "unrecorded";
+
+    /// The [NodeRecord] fields the membership step reads, each of which a record write must carry (LOSSLESS WRITE). The
+    /// two others are excluded because nothing reads them: `term` is only stamped (the wire has no field for it), and
+    /// `atRiskLives` is derived from the outcome and boot and has no reader outside [NodeRecord].
+    private static final List<Fn1<Object, NodeRecord>> READ_FIELDS = List.of(NodeRecord::phase,
+                                                                             NodeRecord::ep,
+                                                                             NodeRecord::boot,
+                                                                             NodeRecord::ring,
+                                                                             NodeRecord::drainSeq,
+                                                                             NodeRecord::drainOutcome,
+                                                                             NodeRecord::replacedBy);
 
     public MembershipSlice {
         committed = Map.copyOf(committed);
@@ -146,21 +163,35 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     /// and its put comes back, so the next CAS expects what the KV holds.
     Stepped step(Input input, long nowMs) {
         return subjectOf(input).filter(this::isUnprojectable)
-                        .map(_ -> Stepped.stepped(this,
-                                                  List.of()))
+                        .map(_ -> unchanged())
                         .or(() -> stepped(NodeLifecycle.step(state, input),
                                           nowMs));
     }
 
-    private Stepped stepped(Transition transition, long nowMs) {
-        return Stepped.stepped(projectedFrom(transition.state(), committed), drafts(transition.effects(), nowMs));
+    /// A step that wrote nothing and changed nothing: an input naming an unprojectable node, or a lossy record write.
+    private Stepped unchanged() {
+        return Stepped.stepped(this, List.of());
     }
 
-    /// The ONE transaction of a step's effects (none when no effect writes): the step is the unit, never the effect.
-    List<TxDraft> drafts(List<Effect> effects, long nowMs) {
-        return Stream.of(effects)
-                     .map(step -> mutationsOf(step, nowMs))
-                     .filter(mutations -> !mutations.isEmpty())
+    private Stepped stepped(Transition transition, long nowMs) {
+        return drafts(transition.effects(),
+                      nowMs).map(drafts -> committing(transition, drafts))
+                     .or(this::unchanged);
+    }
+
+    private Stepped committing(Transition transition, List<TxDraft> drafts) {
+        return Stepped.stepped(projectedFrom(transition.state(), committed), drafts);
+    }
+
+    /// The ONE transaction of a step's effects (no transaction when no effect writes): the step is the unit, never the
+    /// effect. None when a record write is lossy (LOSSLESS WRITE): then the step writes nothing at all.
+    Option<List<TxDraft>> drafts(List<Effect> effects, long nowMs) {
+        return mutationsOf(effects, nowMs).map(MembershipSlice::draftsOver);
+    }
+
+    private static List<TxDraft> draftsOver(List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
+        return Stream.of(mutations)
+                     .filter(writes -> !writes.isEmpty())
                      .map(MembershipSlice::draftOver)
                      .toList();
     }
@@ -171,13 +202,11 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                              mutations);
     }
 
-    private List<KVCommand.Mutation<AetherKey, AetherValue>> mutationsOf(List<Effect> effects, long nowMs) {
-        return effects.stream()
-                      .flatMap(effect -> mutationsOf(effect, nowMs))
-                      .toList();
+    private Option<List<KVCommand.Mutation<AetherKey, AetherValue>>> mutationsOf(List<Effect> effects, long nowMs) {
+        return Option.allOf(effects.stream().flatMap(effect -> mutationsOf(effect, nowMs)).toList());
     }
 
-    private Stream<KVCommand.Mutation<AetherKey, AetherValue>> mutationsOf(Effect effect, long nowMs) {
+    private Stream<Option<KVCommand.Mutation<AetherKey, AetherValue>>> mutationsOf(Effect effect, long nowMs) {
         return switch (effect) {
             case Effect.RecordUpdate update -> Stream.of(recordMutation(update, nowMs));
             // Lane L5b: the ring view commit.
@@ -192,13 +221,19 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     }
 
     /// `node`'s record CAS: `expected` is the committed value verbatim (none when the node has no record), `replacement`
-    /// the step's record written over it.
-    private KVCommand.Mutation<AetherKey, AetherValue> recordMutation(Effect.RecordUpdate update, long nowMs) {
+    /// the step's record written over it. None when the write is lossy: this is the one place LOSSLESS WRITE is enforced.
+    private Option<KVCommand.Mutation<AetherKey, AetherValue>> recordMutation(Effect.RecordUpdate update, long nowMs) {
         var prior = committed(update.node());
 
-        return new KVCommand.Mutation<>(NodeRecordKey.nodeRecordKey(update.node()),
+        return losslessValue(update.record(), prior, nowMs).map(value -> recordCas(update.node(), prior, value));
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> recordCas(NodeId node,
+                                                                        Option<NodeRecordValue> prior,
+                                                                        NodeRecordValue value) {
+        return new KVCommand.Mutation<>(NodeRecordKey.nodeRecordKey(node),
                                         prior.map(AetherValue.class::cast),
-                                        some(toValue(update.record(), prior, nowMs)));
+                                        some(value));
     }
 
     private boolean isUnprojectable(NodeId node) {
@@ -282,6 +317,8 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     /// `record`; each is written as the prior's own wire value when that value projects to the same field, so a reason or
     /// an absent token survives unchanged. Every other field is carried from `prior`; a fresh record is a `CORE` record with
     /// every option none and no reap attempt. `phaseEnteredAtMs` is `nowMs` when the phase changes and carried otherwise.
+    /// The step's writes reach the KV only through [#losslessValue], which refuses a value this encoding cannot hold; the
+    /// partner [#toRecord] refuses a value with no projection in the same way (unprojectable).
     static NodeRecordValue toValue(NodeRecord record, Option<NodeRecordValue> prior, long nowMs) {
         return nodeRecordValue(record.ep(),
                                wirePhase(record.phase()),
@@ -296,6 +333,22 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                phaseEnteredAt(record, prior, nowMs),
                                prior.map(NodeRecordValue::reapAttempts).or(0),
                                prior.flatMap(NodeRecordValue::freedAtMs));
+    }
+
+    /// The value `record` is written as over `prior`, when it projects back to `record` on every [#READ_FIELDS] field;
+    /// none when the wire cannot hold one of them (an unprojectable value holds none).
+    private static Option<NodeRecordValue> losslessValue(NodeRecord record, Option<NodeRecordValue> prior, long nowMs) {
+        return some(toValue(record, prior, nowMs)).filter(value -> projectsBackTo(value, record));
+    }
+
+    private static boolean projectsBackTo(NodeRecordValue value, NodeRecord record) {
+        return toRecord(value).map(written -> carriesReadFields(written, record))
+                       .or(false);
+    }
+
+    private static boolean carriesReadFields(NodeRecord written, NodeRecord record) {
+        return READ_FIELDS.stream().allMatch(field -> field.apply(written)
+                                                           .equals(field.apply(record)));
     }
 
     private static NodeRecord projected(NodeRecordValue value, NodePhase phase, long boot, RingId ring) {

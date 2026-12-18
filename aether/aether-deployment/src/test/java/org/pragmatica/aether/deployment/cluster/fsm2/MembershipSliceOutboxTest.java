@@ -72,7 +72,9 @@ class MembershipSliceOutboxTest {
                                       Effect.RecordUpdate.recordUpdate(N3, record(3L)));
         var drafts = m.membership.drafts(effects, NOW);
 
-        drafts.forEach(draft -> Outbox.direct(m, draft));
+        assertThat(drafts.isPresent()).isTrue();
+        drafts.or(List.of())
+              .forEach(draft -> Outbox.direct(m, draft));
 
         var submits = flushed(m);
 
