@@ -172,7 +172,9 @@ class ReplicaWalCatchupTest {
         }
 
         /// C-A2-4b: the published bound is a monotone max. After the damage the 10 s watermark cache expires and the watermark is
-        /// recomputed from the damaged disk (3), but the bound this node has named (4) stays, so catch-up stays unavailable.
+        /// recomputed from the damaged disk, but the bound this node has named (4) stays, so catch-up stays unavailable.
+        /// CHANGED by C-A2-5 (table section 6, "author's TTL test after damage"): the recompute is no longer a lowered head of 3. The WAL
+        /// ends below the 4 this process named, so the inspect fails and the watermark is none (not local). The unavailable catch-up stands.
         @Test
         void catchupRead_afterTheWatermarkCacheExpires_theBoundIsNotLowered_stillUnavailable() throws Exception {
             assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published before the damage")
@@ -180,7 +182,7 @@ class ReplicaWalCatchupTest {
             damageTheLastFrame();
             manager.durableClockNanos(() -> System.nanoTime() + 11_000_000_000L);
             assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("recomputed from the damaged disk")
-                      .isEqualTo(Option.some(3L));
+                      .isEqualTo(Option.none());
             assertUnavailable(catchupRead(0L, PAGE));
         }
 
@@ -489,6 +491,35 @@ class ReplicaWalCatchupTest {
             Files.write(sidecar(), new byte[]{1, 2, 3, 4, 5, 6, 7});
 
             assertThat(manager.heldEpochHistory("held", 0).map(Result::isFailure)).isEqualTo(Option.some(true));
+        }
+
+        /// F2 (C-A2-5; v4097d probe P2): the sealed floor (9) lies above the WAL's head (4), so the watermark named to the owner is 9. A
+        /// sealed offset is never a promise about this file's bytes: a crash-torn final header after record 4 (a full header whose length
+        /// runs past EOF) is the torn end, and the WAL's own records 0..4 are served. Today the published bound is 9 and every read is LogDamaged.
+        @Test
+        void readHeldDurable_sealedFloorAboveTheWalHead_tornFinalFrame_servesTheWalsOwnRecords() throws Exception {
+            sealedFloor = 9L;
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published").isEqualTo(Option.some(9L));
+            var header = ByteBuffer.allocate(FRAME_HEADER_BYTES).putInt(0, 1000).array();
+
+            Files.write(walFile(), header, StandardOpenOption.APPEND);
+            var page = read2("held", 0, PAGE);
+
+            assertThat(page.isSuccess()).as("page=%s", page).isTrue();
+            assertThat(offsets(page.unwrap())).containsExactly(0L, 1L, 2L, 3L, 4L);
+        }
+
+        /// Control of F2, unchanged: the same torn frame with nothing sealed (the promise is the WAL head, 4) is the torn end.
+        @Test
+        void readHeldDurable_noSealedFloor_tornFinalFrame_servesTheWalsOwnRecords() throws Exception {
+            assertThat(manager.heldNotMaterializedWatermark("held", 0)).as("published").isEqualTo(Option.some(4L));
+            var header = ByteBuffer.allocate(FRAME_HEADER_BYTES).putInt(0, 1000).array();
+
+            Files.write(walFile(), header, StandardOpenOption.APPEND);
+            var page = read2("held", 0, PAGE);
+
+            assertThat(page.isSuccess()).as("page=%s", page).isTrue();
+            assertThat(offsets(page.unwrap())).containsExactly(0L, 1L, 2L, 3L, 4L);
         }
 
         private List<OffHeapRingBuffer.RawEvent> read(String stream, long from, int max) {
