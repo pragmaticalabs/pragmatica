@@ -231,7 +231,7 @@ Migration execution/history now lives in the shared [`db-migrations`](../../db-m
 | 210 | JBCT code formatter | Complete | CST-based Java code formatter (`jbct-format` module). Records, enums, switch expressions, text blocks, chain alignment, multiline parameters, ternary operators, lambdas, comments. 17 golden test files |
 | 211 | JBCT compliance scorer | Complete | Violation-density reporting (`jbct-core/score`) — violations per KLOC, lower is better, advisory STYLE category excluded from the total. ScoreCalculator, ScoreResult, ScoreCategory, RuleCategoryMapping, SourceScan, DensityGate |
 | 164 | JBCT project scaffolding | Complete | Full project initialization (`jbct-init` module). ProjectInitializer, SliceProjectInitializer, PersistenceAdder, EventAdder, AiToolsInstaller, self-upgrade mechanism. 17 classes, 4 test classes |
-| 165 | Property-based testing | Complete | Property-based testing library (`testing` module). PropertyTest, Arbitrary, Shrinkable, Shrinkers, RandomSource. 7 classes, 3 tests |
+| 165 | Property-based testing | Complete | **Removed (T2, 2026-12-18).** The property-testing framework (`PropertyTest`, `Arbitrary`, `Shrinkable`, `Shrinkers`, `RandomSource`, `PropertyResult`) was dropped from the `testing` module; the module keeps `PollUntil`, `Pause`, `RequiresDocker`. Preserved on branch `historical/property-testing`. Status label left as found pending the catalog legend ruling |
 
 ## Reusable Libraries
 
@@ -275,7 +275,7 @@ HTTP API-key and JWT/JWKS verification is shared with Terra through `aether/http
 
 | # | Feature | Status | Description |
 |---|---------|--------|-------------|
-| 73 | Ember in-process test and dev-loop cluster | Complete | Dev tool only (product ruling 2026-11-06): not an embeddable production runtime and not a strangler-fig path; incremental adoption starts with Pragmatica Terra. Headless cluster runtime extracted from Forge as `aether/ember/` module. Fluent builder API: `Ember.cluster(5).withH2().start()`. Programmatic lifecycle management via `EmberInstance` |
+| 73 | Ember in-process test and dev-loop cluster | Complete | Dev tool only (product ruling 2026-11-06): not an embeddable production runtime and not a strangler-fig path; incremental adoption starts with Pragmatica Terra. Headless cluster runtime extracted from Forge as `aether/ember/` module, driven through `EmberCluster`. **Removed (C-DEL-1218, 2026-12-18).** The `Ember` builder, `EmberInstance` and the embedded H2 server; Forge refuses `[database] enabled = true`, `persistent` and `init_script` at load |
 | 74 | Remote Maven repositories | Complete | Resolve slices from Maven Central or private Nexus. SHA-256 verification (SHA-1 fallback), mandatory checksums, XXE-hardened XML parsing, local `~/.m2/repository` cache, `settings.xml` auth |
 | 75 | Load Balancer | Complete | Standalone `aether/lb/` module. Round-robin routing, active health checking, automatic retry, X-Forwarded-* headers, hop-by-hop stripping |
 

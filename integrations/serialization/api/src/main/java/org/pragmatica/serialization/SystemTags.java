@@ -947,6 +947,13 @@ public interface SystemTags {
         pin(table, 3244, "org.pragmatica.dht.api.DelSeq");
         pin(table, 3245, "org.pragmatica.dht.api.RingVersion");
         pin(table, 3246, "org.pragmatica.dht.api.RingView");
+        // DHT Wave 1 D2: Core KV values (GC sweep, delete log, encryption marker, artifact pointer), inside the dht-w1 reservation 3240..3299
+        pin(table, 3248, "org.pragmatica.aether.slice.kvstore.AetherValue.GlobalGcSweepValue");
+        pin(table, 3249, "org.pragmatica.aether.slice.kvstore.AetherValue.GlobalDeleteLogValue");
+        pin(table, 3250, "org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue");
+        pin(table, 3251, "org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue");
+        pin(table, 3252, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.DeleteEvent");
+        pin(table, 3253, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.IncarnationClose");
         // streams W1 lane T: the identity value types of the streams redesign (spec 3.1). Inside the 3170..3239 streams-w1
         // reservation of wire-tag-ranges.txt (C-DHT-1 Q10); `ReadOrigin` itself is a sealed interface and carries no tag, its three variants do.
         pin(table, 3170, "org.pragmatica.aether.slice.stream.StreamUid");

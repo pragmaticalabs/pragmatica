@@ -10,15 +10,21 @@ import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Queue;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.ToIntFunction;
 
 import org.pragmatica.aether.ember.ports.BindProbe;
+import org.pragmatica.aether.ember.ports.EmberPortAllocator;
+import org.pragmatica.aether.ember.ports.PortSetClaim;
 import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -29,12 +35,19 @@ import org.slf4j.LoggerFactory;
 import static org.assertj.core.api.Assertions.fail;
 
 
-/// Port blocks for Ember cluster tests (#939, #1189, #1667).
+/// Port blocks for Ember cluster tests (#939, #1189, #1667, #4121, #4122, #4139).
 ///
-/// A probed block is only a GOOD GUESS: the probe releases each port before the cluster binds it, and CI runs a
-/// module-parallel reactor (`-T 1C`), so another process can take a port in between. [#startedCluster] therefore
-/// retries on a bind collision with a fresh block, a bounded number of times, instead of failing the test on a
-/// port it never chose. A start failure that is not a bind collision fails at once.
+/// A block is HELD from the moment it is selected: [#freeBase] claims every port of the candidate through
+/// [EmberPortAllocator#tryClaim] (a JVM-wide registry, then byte-range locks in one lock file under `/tmp`, which every JVM
+/// of the host that runs these tests shares) and keeps the claim until the test instance that owns the cluster ends
+/// ([EmberPortBudgetReset] calls [#releaseClaims] after the instance's own teardown: each test, or the class under `PER_CLASS`)
+/// or, for [#hold], until the [Held] closes. A port is therefore never "probed free, then released": a second allocator, in
+/// this JVM or another, cannot select it between the selection and the cluster's bind, nor between a stop and the restart of
+/// the same cluster on the same ports. The kernel drops the locks when the process dies.
+///
+/// The bind probe stays, after the claim, for what a lock cannot see: a process that does not use the lock directory, and a
+/// port still in TCP TIME_WAIT. [#startedCluster] retries on a bind collision with a fresh block, a bounded number of times,
+/// for that residue only; a start failure that is not a bind collision fails at once.
 ///
 /// A block is `slots` consecutive ports from `base` for QUIC, the same slots at `base + mgmtOffset` (management) and
 /// `base + appOffset` (app HTTP), all TCP, plus SWIM's UDP port at QUIC port + [#SWIM_PORT_OFFSET].
@@ -54,6 +67,11 @@ final class EmberTestPorts {
     private static final AtomicLong backoffBudgetMs = new AtomicLong(EXHAUSTION_WAIT_MS);
     /// True only while a test whose class carries [PortBudget] is running.
     private static volatile boolean armed;
+    /// The one allocator every selection claims through: the production default lock directory, so every test JVM of the host
+    /// meets in it.
+    private static final EmberPortAllocator ALLOCATOR = EmberPortAllocator.emberPortAllocator();
+    /// Every claim a selection took since the last [#releaseClaims]: the test's blocks, held until the test ends.
+    private static final Queue<PortSetClaim> testClaims = new ConcurrentLinkedQueue<>();
     /// The one probed pool every Ember test that scans for a free block draws from. Below the Linux ephemeral floor
     /// (32768): a base inside 32768-60999 can be taken by any concurrent module's outbound connection between probe and
     /// bind. The tests of this module run one after another and share it; a block still held, or in TCP TIME_WAIT from
@@ -80,7 +98,7 @@ final class EmberTestPorts {
 
     private EmberTestPorts() {}
 
-    /// The first block in range whose every port is free right now.
+    /// The first block in range whose every port is free right now, claimed for the running test.
     static int freeBase(Block block) {
         return freeBase(block, Set.of());
     }
@@ -88,19 +106,7 @@ final class EmberTestPorts {
     /// As [#freeBase(Block)], skipping `excluded` bases (#1707 review: a base that lost a bind is not retried, even if
     /// the port that collided has since been released).
     static int freeBase(Block block, Set<Integer> excluded) {
-        if (!armed) {
-            return fail("EmberTestPorts probed outside a test whose class carries @PortBudget: the back-off budget would"
-                        + " be stale (shared with the test before). Add @PortBudget to the test class.");
-        }
-
-        var allowed = backoffBudgetMs.get();
-        var startedAt = System.nanoTime();
-
-        try {
-            return freeBase(block, excluded, allowed);
-        } finally {
-            backoffBudgetMs.addAndGet(-Math.min(allowed, (System.nanoTime() - startedAt) / 1_000_000L));
-        }
+        return selectBudgeted(block, excluded).base();
     }
 
     static void arm(boolean value) {
@@ -111,16 +117,55 @@ final class EmberTestPorts {
         backoffBudgetMs.set(ms);
     }
 
-    /// As above. When EVERY candidate is busy (a port still held, or a TCP port in TIME_WAIT: the probe binds without
-    /// `SO_REUSEADDR`) the scan backs off and repeats until `waitMs` has passed, which must exceed TIME_WAIT's 60 s, and
-    /// only then fails: a pool shared by sequential tests runs dry for a moment, which is not a failure of the test.
+    /// Releases every claim the ended test instance's selections took. Called when the instance that owns the cluster has
+    /// ended (its cluster is stopped by then), by [EmberPortBudgetReset]; a repeated release is harmless.
+    static void releaseClaims() {
+        for (var claim = testClaims.poll(); claim != null; claim = testClaims.poll()) {
+            claim.close();
+        }
+    }
+
+    /// A claimed block: its base, and the claim that holds its ports.
+    private record Selected(int base, PortSetClaim claim) {}
+
+    private static Selected selectBudgeted(Block block, Set<Integer> excluded) {
+        if (!armed) {
+            return fail("EmberTestPorts probed outside a test whose class carries @PortBudget: the back-off budget would"
+                        + " be stale (shared with the test before). Add @PortBudget to the test class.");
+        }
+
+        var allowed = backoffBudgetMs.get();
+        var startedAt = System.nanoTime();
+
+        try {
+            return select(block, excluded, allowed);
+        } finally {
+            backoffBudgetMs.addAndGet(-Math.min(allowed, (System.nanoTime() - startedAt) / 1_000_000L));
+        }
+    }
+
+    /// As above, outside the per-test budget. When EVERY candidate is busy (a port still held, or a TCP port in TIME_WAIT: the
+    /// probe binds without `SO_REUSEADDR`) the scan backs off and repeats until `waitMs` has passed, which must exceed
+    /// TIME_WAIT's 60 s, and only then fails: a pool shared by sequential tests runs dry for a moment, which is not a failure
+    /// of the test.
     static int freeBase(Block block, Set<Integer> excluded, long waitMs) {
+        return select(block, excluded, waitMs).base();
+    }
+
+    private static Selected select(Block block, Set<Integer> excluded, long waitMs) {
         var deadline = System.nanoTime() + waitMs * 1_000_000L;
 
         while (true) {
             for (int base = block.first(); base <= block.last(); base += block.step()) {
-                if (!excluded.contains(base) && isFree(block, base)) {
-                    return base;
+                var claim = excluded.contains(base)
+                            ? Option.<PortSetClaim> none()
+                            : claimed(block, base);
+
+                if (claim.isPresent()) {
+                    var held = claim.unwrap();
+
+                    testClaims.add(held);
+                    return new Selected(base, held);
                 }
             }
 
@@ -137,6 +182,39 @@ final class EmberTestPorts {
         }
     }
 
+    /// The candidate's claim, when no claimant of the lock directory holds a port of it AND the bind probe finds every port
+    /// free; a claim whose probe finds a port busy is released at once.
+    private static Option<PortSetClaim> claimed(Block block, int base) {
+        return ALLOCATOR.tryClaim(portsOf(block, base))
+                        .fold(cause -> fail("port claim refused on base " + base + ": " + cause.message()),
+                              claim -> claim.flatMap(held -> probedFree(block, base, held)));
+    }
+
+    private static Option<PortSetClaim> probedFree(Block block, int base, PortSetClaim claim) {
+        if (isFree(block, base)) {
+            return Option.some(claim);
+        }
+
+        claim.close();
+        return Option.none();
+    }
+
+    /// Every port a cluster on `base` binds, sorted: the probe's set in [#isFree].
+    private static List<Integer> portsOf(Block block, int base) {
+        var ports = new TreeSet<Integer>();
+
+        for (int slot = 0; slot < block.slots(); slot++) {
+            var quic = base + slot;
+
+            ports.add(quic);
+            ports.add(quic + SWIM_PORT_OFFSET);
+            ports.add(base + block.mgmtOffset() + slot);
+            ports.add(base + block.appOffset() + slot);
+        }
+        block.reservedOffsets().forEach(offset -> ports.add(base + offset));
+        return List.copyOf(ports);
+    }
+
     /// One port a test occupies on purpose, at `base + offset`.
     record Hold(int offset, boolean udp) {
         static Hold tcp(int offset) {
@@ -148,8 +226,9 @@ final class EmberTestPorts {
         }
     }
 
-    /// The sockets a test holds on purpose, on a block that was free when they were bound.
-    record Held(int base, List<AutoCloseable> sockets) implements AutoCloseable {
+    /// The sockets a test holds on purpose, on a block that was claimed when they were bound; closing releases the sockets, then
+    /// the block's claim.
+    record Held(int base, List<AutoCloseable> sockets, PortSetClaim claim) implements AutoCloseable {
         @Override
         public void close() {
             sockets.forEach(socket -> {
@@ -159,14 +238,17 @@ final class EmberTestPorts {
                     log.warn("closing a held test socket failed: {}", e.getMessage());
                 }
             });
+            claim.close();
         }
     }
 
-    /// Binds `holds` on a free block. A test that occupies a port itself races the probe like any other bind, so a bind
-    /// that fails is retried on a fresh block (the failed base is added to `attempted`), a bounded number of times.
+    /// Binds `holds` on a claimed block. A test that occupies a port itself can still meet a binder that does not use the lock
+    /// directory, so a bind that fails is retried on a fresh block (the failed base is added to `attempted`), a bounded number
+    /// of times.
     static Held hold(Block block, Set<Integer> attempted, List<Hold> holds) {
         for (int attempt = 1; attempt <= START_ATTEMPTS; attempt++) {
-            var base = freeBase(block, attempted);
+            var selected = selectBudgeted(block, attempted);
+            var base = selected.base();
             var opened = new ArrayList<AutoCloseable>();
 
             attempted.add(base);
@@ -178,9 +260,9 @@ final class EmberTestPorts {
                     // collides with the node's bind on any interface.
                     opened.add(hold.udp() ? new DatagramSocket(port) : new ServerSocket(port));
                 }
-                return new Held(base, List.copyOf(opened));
+                return new Held(base, List.copyOf(opened), selected.claim());
             } catch (IOException e) {
-                new Held(base, opened).close();
+                new Held(base, opened, selected.claim()).close();
                 log.warn("Test port hold on base {} lost a port between probe and bind (attempt {}/{}): {}",
                          base,
                          attempt,

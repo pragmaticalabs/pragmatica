@@ -10,7 +10,7 @@ unpublished until somebody chooses otherwise.
 - **The set is the closure of what a user's generated project needs.** Seeds: the six template dependencies, `jbct-maven-plugin`,
   `pg-codegen` and `utility`, plus the libraries that applications built on Pragmatica consume directly (`http-server`, `postgres-async`); plus every module they reach at compile/runtime scope and every parent pom.
 - **Gates.** `tools/check-publish-closure.py` fails when a published module depends (compile/runtime, not optional) on an unpublished
-  one or has an unpublished parent. It runs in CI, and first in a `-DperformRelease=true` build (the `release` profile runs it at
+  one (a dependency listed in a `maven-shade-plugin` `artifactSet` with a dependency-reduced pom is not an edge) or has an unpublished parent. It runs in CI, and first in a `-DperformRelease=true` build (the `release` profile runs it at
   `validate`). The same script checks this table against the poms (`--check-table`), so a table that drifts from the poms fails CI.
 - **Changing the set:** edit the module's `pom.xml`, then this table (`python3 tools/check-publish-closure.py --table` prints the
   rows), then run the gate.
@@ -154,7 +154,7 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/cluster` | `org.pragmatica-lite:cluster` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/config` | `org.pragmatica-lite:config` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of toml) |
 | `integrations/config/config-service` | `org.pragmatica-lite:config-service` | jar | publish | compile/runtime dependency of slice-api |
-| `integrations/config/toml` | `org.pragmatica-lite:toml` | jar | publish | compile/runtime dependency of jbct-core |
+| `integrations/config/toml` | `org.pragmatica-lite:toml` | jar | publish | closure: compile dependency of `resource-api`, hence of `slice-processor` and `pg-codegen`; also shaded into jbct-maven-plugin |
 | `integrations/consensus` | `org.pragmatica-lite:consensus` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/db` | `org.pragmatica-lite:db` | pom | publish | closure: parent of `postgres-async` (its own entry only, `<inherited>false</inherited>`) |
 | `integrations/db/postgres-async` | `org.pragmatica-lite:postgres-async` | jar | publish | seed: a library that applications built on Pragmatica consume directly (published rc1-rc3, dropped in rc4 by mistake) |
@@ -169,7 +169,7 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/metrics` | `org.pragmatica-lite:metrics` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of micrometer) |
 | `integrations/metrics/micrometer` | `org.pragmatica-lite:micrometer` | jar | publish | optional integration published at GA (owner K3) |
 | `integrations/net` | `org.pragmatica-lite:net` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of http-client) |
-| `integrations/net/http-client` | `org.pragmatica-lite:http-client` | jar | publish | compile/runtime dependency of jbct-core |
+| `integrations/net/http-client` | `org.pragmatica-lite:http-client` | jar | publish | closure: compile dependency of `resource-api`, hence of `slice-processor` and `pg-codegen`; also shaded into jbct-maven-plugin |
 | `integrations/net/http-server` | `org.pragmatica-lite:http-server` | jar | publish | seed: a library that applications built on Pragmatica consume directly (published rc1-rc3, dropped in rc4 by mistake) |
 | `integrations/net/http-types` | `org.pragmatica-lite:http-types` | jar | publish | compile/runtime dependency of http-routing and resource-api |
 | `integrations/net/redis` | `org.pragmatica-lite:redis` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
@@ -184,19 +184,19 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/statemachine` | `org.pragmatica-lite:statemachine` | jar | publish | closure: compile dependency of `tcp` |
 | `integrations/storage` | `org.pragmatica-lite:storage` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/swim` | `org.pragmatica-lite:swim` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
-| `integrations/utility` | `org.pragmatica-lite:utility` | jar | publish | used by the in-repo example slices (banking, ecommerce, step-composition) as a provided dependency; not in the template. Kept: cheap (8 files) and a documented sample dependency |
+| `integrations/utility` | `org.pragmatica-lite:utility` | jar | publish | used by the in-repo example slices (banking, ecommerce, step-composition) as a provided dependency; not in the template. Kept: cheap (10 files) and a documented sample dependency |
 | `integrations/xml` | `org.pragmatica-lite:xml` | pom | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/xml/jackson-xml` | `org.pragmatica-lite:jackson-xml` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `jbct` | `org.pragmatica-lite:jbct-parent` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of jbct-maven-plugin) |
 | `jbct/jbct-cli` | `org.pragmatica-lite:jbct-cli` | jar | skip | the `jbct` CLI and its libraries reach users through the install script and GitHub releases, not as a dependency; `jbct init` and `jbct add-*` reference none of them |
 | `jbct/jbct-async-check` | `org.pragmatica-lite:jbct-async-check` | jar | publish | template dependency (provided) and the compiler `annotationProcessorPaths` entry beside `slice-processor` (JBCT-ASYNC-01, type-attributed `Promise` callback check); no dependencies of its own |
-| `jbct/jbct-core` | `org.pragmatica-lite:jbct-core` | jar | publish | compile/runtime dependency of jbct-maven-plugin |
+| `jbct/jbct-core` | `org.pragmatica-lite:jbct-core` | jar | skip | shaded into jbct-maven-plugin (owner T6) |
 | `jbct/jbct-derive` | `org.pragmatica-lite:jbct-derive` | jar | skip | the `jbct` CLI and its libraries reach users through the install script and GitHub releases, not as a dependency; `jbct init` and `jbct add-*` reference none of them |
-| `jbct/jbct-format` | `org.pragmatica-lite:jbct-format` | jar | publish | compile/runtime dependency of jbct-maven-plugin |
+| `jbct/jbct-format` | `org.pragmatica-lite:jbct-format` | jar | skip | shaded into jbct-maven-plugin (owner T6) |
 | `jbct/jbct-init` | `org.pragmatica-lite:jbct-init` | jar | skip | the `jbct` CLI and its libraries reach users through the install script and GitHub releases, not as a dependency; `jbct init` and `jbct add-*` reference none of them |
-| `jbct/jbct-lint` | `org.pragmatica-lite:jbct-lint` | jar | publish | compile/runtime dependency of jbct-maven-plugin |
+| `jbct/jbct-lint` | `org.pragmatica-lite:jbct-lint` | jar | skip | shaded into jbct-maven-plugin (owner T6) |
 | `jbct/jbct-maven-plugin` | `org.pragmatica-lite:jbct-maven-plugin` | maven-plugin | publish | template build plugin: `format-check`, `lint`, `collect-slice-deps`, `package-slices`, `generate-blueprint`, `install-slices`, `verify-slice` |
-| `jbct/jbct-parser` | `org.pragmatica-lite:jbct-parser` | jar | publish | compile/runtime dependency of jbct-lint |
+| `jbct/jbct-parser` | `org.pragmatica-lite:jbct-parser` | jar | skip | shaded into jbct-maven-plugin (owner T6) |
 | `jbct/slice-processor` | `org.pragmatica-lite:slice-processor` | jar | publish | template dependency (provided) and the compiler `annotationProcessorPaths` entry |
 | `jbct/slice-processor-tests` | `org.pragmatica-lite:slice-processor-tests` | jar | skip | build gate or build instrument; produces no consumer-facing artifact |
 | `port-bind-gate` | `org.pragmatica-lite:port-bind-gate` | jar | skip | build gate or build instrument; produces no consumer-facing artifact |
