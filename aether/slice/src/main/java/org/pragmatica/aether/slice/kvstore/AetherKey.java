@@ -19,6 +19,7 @@ import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.GlobalRing;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -204,8 +205,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     /// The delete log of one partition of the global ring (DHT Wave 1 D3), whose value is [AetherValue.GlobalDeleteLogValue]. Cluster state and
     /// backed up (the default): D-I5's lossy-restore exemption presumes the log survives a restore. A [LeaderAuthorizedKey] (single authority,
-    /// OD-13(a)), written by a leader transaction only, restore included. The key refuses a negative partition; the
-    /// upper bound is the ring's partition count, which lives in `integrations/dht` and is not visible from this module.
+    /// OD-13(a)), written by a leader transaction only, restore included. The factory refuses a partition outside
+    /// `0..GlobalRing.PARTITION_COUNT - 1` (C-D3-DLK-1): a log the sweep never visits would leak the blocks of every delete recorded in it.
     record GlobalDeleteLogKey(int partition) implements ClusterStateKey, LeaderAuthorizedKey {
         private static final String PREFIX = "global-delete-log/";
 
@@ -221,7 +222,9 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         public static Result<GlobalDeleteLogKey> globalDeleteLogKey(int partition) {
             return Verify.ensure(partition,
-                                 Verify.Is::nonNegative,
+                                 Verify.Is::between,
+                                 0,
+                                 GlobalRing.PARTITION_COUNT - 1,
                                  _ -> GLOBAL_DELETE_LOG_KEY_FORMAT_ERROR.apply(PREFIX + partition))
                          .map(GlobalDeleteLogKey::new);
         }
