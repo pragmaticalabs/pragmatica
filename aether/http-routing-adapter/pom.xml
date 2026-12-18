@@ -55,6 +55,13 @@
             <artifactId>serialization-codec-processor</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- JwtClaimsError answers as the 401 InvalidCredentials did (ruling C-4040-2): pinned in SliceRouterJwtClaimsErrorTest -->
+        <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>resource-api</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-api</artifactId>

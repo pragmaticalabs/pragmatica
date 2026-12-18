@@ -28,6 +28,7 @@ import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.http.security.HttpAuthenticator;
+import org.pragmatica.aether.resource.token.JwtClaims;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.config.ConfigurationProvider;
@@ -133,6 +134,7 @@ class TerraProblemJsonTest {
             failing("/invalid", new Invalid("name must not be blank")),
             failing("/plain", Causes.cause(SECRET)),
             failing("/conflict", new Conflicting("order already exists")),
+            failing("/claims", JwtClaims.jwtClaims(" ", Duration.ofMinutes(1), Map.of()).fold(c -> c, _ -> (Cause) null)),
             failing("/order", new OrderError.NotFound("order 7")),
             failing("/unexpected", UNEXPECTED),
             Route.<String>get("/boom").withoutParameters().to(_ -> Promise.success("never")).withSecurity(SecurityPolicy.publicRoute()).asJson(),
@@ -170,6 +172,14 @@ class TerraProblemJsonTest {
 
     @Test void causeFailureWithHttpStatusAware_isItsDeclaredStatusProblemJson() throws Exception {
         assertProblem(get("/conflict"), 409, "/conflict");
+    }
+
+    /// Ruling C-4040-2: an invalid JwtClaims keeps answering 401 and the invalid-credentials `type`, as the InvalidCredentials it replaced did.
+    @Test void invalidJwtClaims_is401ProblemJson_withTheFixedText() throws Exception {
+        var response = get("/claims");
+
+        assertProblem(response, 401, "/claims", "urn:pragmatica:problem:security-error.invalid-credentials");
+        assertThat(problem(response).detail().or("")).isEqualTo("JWT subject is blank");
     }
 
     /// #3723 flips the pin of the old text (the stack trace): a caught throwable answers the fixed text and nothing of the trace,

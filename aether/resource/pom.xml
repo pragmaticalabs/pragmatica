@@ -22,6 +22,7 @@
         <module>db-async</module>
         <module>db-jooq-async</module>
         <module>http</module>
+        <module>jwt</module>
         <module>interceptors</module>
         <module>json</module>
         <module>services</module>
