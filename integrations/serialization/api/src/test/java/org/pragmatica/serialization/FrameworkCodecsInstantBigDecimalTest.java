@@ -70,6 +70,15 @@ class FrameworkCodecsInstantBigDecimalTest {
         return new Quote(since, minTotal, customerId);
     }
 
+    /// The refusal must be the codec's own guard, not the missing-codec `IllegalArgumentException` that an
+    /// unregistered type also raises: the message names the guard.
+    private void assertRefused(ByteBuf buf, String messageStart) {
+        var refusal = assertThrows(IllegalArgumentException.class, () -> codec.read(buf));
+
+        assertTrue(refusal.getMessage().startsWith(messageStart),
+                   "expected the codec's own refusal starting '" + messageStart + "' but got: " + refusal.getMessage());
+    }
+
     private <T> T roundTrip(T value) {
         return codec.decode(codec.encode(value));
     }
@@ -127,7 +136,7 @@ class FrameworkCodecsInstantBigDecimalTest {
         buf.writeLong(0L);
         buf.writeInt(1_000_000_000);
 
-        assertThrows(IllegalArgumentException.class, () -> codec.read(buf));
+        assertRefused(buf, "Instant nano 1000000000");
     }
 
     @Test
@@ -138,7 +147,7 @@ class FrameworkCodecsInstantBigDecimalTest {
         buf.writeLong(0L);
         buf.writeInt(-1);
 
-        assertThrows(IllegalArgumentException.class, () -> codec.read(buf));
+        assertRefused(buf, "Instant nano -1");
     }
 
     // --- BigDecimal rows ---
@@ -214,7 +223,7 @@ class FrameworkCodecsInstantBigDecimalTest {
         buf.writeInt(0);
         SliceCodec.writeCompact(buf, 0);
 
-        assertThrows(IllegalArgumentException.class, () -> codec.read(buf));
+        assertRefused(buf, "BigDecimal unscaled length 0");
     }
 
     @Test
@@ -226,7 +235,7 @@ class FrameworkCodecsInstantBigDecimalTest {
         SliceCodec.writeCompact(buf, 1_000_000);
         buf.writeByte(1);
 
-        assertThrows(IllegalArgumentException.class, () -> codec.read(buf));
+        assertRefused(buf, "BigDecimal unscaled length 1000000");
     }
 
     // --- Inside a slice-shaped record (the #4140 path) ---
