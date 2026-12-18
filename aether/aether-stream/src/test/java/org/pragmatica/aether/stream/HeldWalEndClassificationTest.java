@@ -8,7 +8,6 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -213,17 +212,10 @@ class HeldWalEndClassificationTest {
     }
 
     private Path walFile() {
-        try (Stream<Path> files = Files.walk(walDir)) {
-            var wals = files.filter(file -> file.getFileName().toString().endsWith(".wal"))
-                            .filter(file -> file.toString().contains(HELD))
-                            .toList();
+        var wal = walDir.resolve(HELD).resolve("0.wal");
 
-            assertThat(wals).as("one WAL of held").hasSize(1);
-
-            return wals.getFirst();
-        } catch (Exception e) {
-            return fail(e);
-        }
+        assertThat(wal).as("the WAL of held partition 0").exists();
+        return wal;
     }
 
     private static byte[] payload(int i) {
