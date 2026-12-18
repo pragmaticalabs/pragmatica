@@ -14,8 +14,16 @@ import org.pragmatica.lang.Cause;
 /// pointer, `rule` is a stable machine-readable tag (e.g., `producer-version-must-be-exact`),
 /// and `message` is the human-readable diagnostic. Multiple of these are aggregated into a
 /// single [StreamValidationFailures] composite.
-public record StreamValidationFailure(String field, String rule, String message) implements Cause {
+///
+/// #4080: `clientMessage` is the text a client reads. A failure raised by a validator rule carries schema-only text
+/// (section and key names, the rule's own wording), so its client text is its message; a failure that reports a held
+/// cause derives the client text from that cause's `clientMessage()`, never from its `message()`.
+public record StreamValidationFailure(String field, String rule, String message, String clientMessage) implements Cause {
     public static StreamValidationFailure streamValidationFailure(String field, String rule, String message) {
-        return new StreamValidationFailure(field, rule, message);
+        return new StreamValidationFailure(field, rule, message, message);
+    }
+
+    public static StreamValidationFailure streamValidationFailure(String field, String rule, Cause cause) {
+        return new StreamValidationFailure(field, rule, cause.message(), cause.clientMessage());
     }
 }

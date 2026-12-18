@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.validation;
 
 import java.util.List;
+import java.util.function.Function;
 
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
@@ -40,6 +41,15 @@ public record StreamValidationFailures(List<StreamValidationFailure> failures, L
 
     @Override
     public String message() {
+        return render(StreamValidationFailure::message);
+    }
+
+    @Override
+    public String clientMessage() {
+        return render(StreamValidationFailure::clientMessage);
+    }
+
+    private String render(Function<StreamValidationFailure, String> text) {
         var builder = new StringBuilder("Stream resource validation failed (").append(failures.size())
                                                                               .append(" error")
                                                                               .append(failures.size() == 1
@@ -52,7 +62,7 @@ public record StreamValidationFailures(List<StreamValidationFailure> failures, L
                                            .append("] ")
                                            .append(failure.field())
                                            .append(" — ")
-                                           .append(failure.message()));
+                                           .append(text.apply(failure)));
 
         return builder.toString();
     }

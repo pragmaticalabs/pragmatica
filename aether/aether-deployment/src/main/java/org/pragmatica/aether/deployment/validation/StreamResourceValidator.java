@@ -521,7 +521,7 @@ public sealed interface StreamResourceValidator {
     private static void guardBlueprintNamespace(Artifact blueprintArtifact, List<StreamValidationFailure> failures) {
         BlueprintNamespace.deriveNamespace(blueprintArtifact).onFailure(cause -> failures.add(StreamValidationFailure.streamValidationFailure(blueprintArtifact.asString(),
                                                                                                                                               classifyNamespaceFailure(cause),
-                                                                                                                                              cause.message())));
+                                                                                                                                              cause)));
     }
 
     private static String classifyNamespaceFailure(Cause cause) {
@@ -563,14 +563,14 @@ public sealed interface StreamResourceValidator {
         return switch (cause) {
             case RefusedSection refused -> StreamValidationFailure.streamValidationFailure("[streams." + refused.alias() + "]",
                                                                                            ruleFor(refused.cause()),
-                                                                                           refused.message());
+                                                                                           refused);
             default -> documentFailure(cause);
         };
     }
 
     /// A cause with no section: the document itself did not parse.
     private static StreamValidationFailure documentFailure(Cause cause) {
-        return StreamValidationFailure.streamValidationFailure("[streams]", RULE_RESOURCES_PARSE, cause.message());
+        return StreamValidationFailure.streamValidationFailure("[streams]", RULE_RESOURCES_PARSE, cause);
     }
 
     /// Every per-section cause the parser can raise at this head, by type. An unknown type is
