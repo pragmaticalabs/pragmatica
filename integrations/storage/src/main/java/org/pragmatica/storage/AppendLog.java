@@ -290,6 +290,12 @@ public final class AppendLog implements AutoCloseable {
         EpochHistory.persistProbe = probe;
     }
 
+    /// [#open(Path, TornTailSink)] for a caller that has published `processPromise` for this file ([#NO_HELD_BOUND] for none): a log
+    /// that is not there, or whose valid prefix reaches less than the promise, fails [WalError.LogDamaged] (C-A2-5).
+    static Result<AppendLog> open(Path file, TornTailSink sink, long processPromise) {
+        return open(file, sink, FileOps::writeBytesForced, FileOps::writeBytesForced, processPromise);
+    }
+
     /// Test seam: `sidecarWriter` writes (and forces) the epoch history's temp file ([EpochHistory]).
     static Result<AppendLog> open(Path file, TornTailSink sink, Fn2<Result<Unit>, Path, byte[]> sidecarWriter) {
         return open(file, sink, sidecarWriter, FileOps::writeBytesForced);
@@ -313,13 +319,19 @@ public final class AppendLog implements AutoCloseable {
                                   Fn2<Result<Unit>, Path, byte[]> markerWriter,
                                   long processPromise) {
         var absolute = file.toAbsolutePath();
+        var existed = Files.exists(absolute);
 
-        return FileOps.createDirectoriesDurable(absolute.getParent()).flatMap(_ -> openDurably(absolute,
-                                                                                               Files.exists(absolute),
-                                                                                               sink,
-                                                                                               sidecarWriter,
-                                                                                               markerWriter,
-                                                                                               processPromise));
+        return missingFileEnd(absolute, existed, processPromise)
+        .flatMap(_ -> FileOps.createDirectoriesDurable(absolute.getParent()))
+        .flatMap(_ -> openDurably(absolute, existed, sink, sidecarWriter, markerWriter, processPromise));
+    }
+
+    /// A file that is not there ends every answer at `-1`, before any record ([#endAt]): under a published promise that is
+    /// [WalError.LogDamaged], under none (`processPromise` below zero) it is the log that was never created (C-A2-5-X2).
+    private static Result<Unit> missingFileEnd(Path file, boolean existed, long processPromise) {
+        return existed || processPromise < 0
+               ? unitResult()
+               : endAt(file, 0, 0, -1, processPromise);
     }
 
     /// What a log file holds, read without opening, recovering or writing it (#1569 A3/A4): the lowest and
@@ -337,18 +349,29 @@ public final class AppendLog implements AutoCloseable {
     /// continues in the sealed tier, and `low` depends on the compaction threshold. A caller ranking copies therefore combines
     /// this with what the sealed tier holds, and never ranks or compares on `low` alone (know 744c149fe4).
     public static Result<LogExtent> inspect(Path file) {
-        return inspect(file, INSPECT_BUFFER_BYTES);
+        return inspect(file, NO_HELD_BOUND);
+    }
+
+    /// [#inspect] for a caller that has published `processPromise` for this file ([#NO_HELD_BOUND] for none): a log that is not
+    /// there, or whose valid prefix reaches less than the promise, fails [WalError.LogDamaged] instead of reporting a lower head
+    /// (C-A2-5, [#endAt]).
+    public static Result<LogExtent> inspect(Path file, long processPromise) {
+        return inspect(file, INSPECT_BUFFER_BYTES, processPromise);
     }
 
     /// [#inspect] with an explicit scan buffer size (test seam for the bounded-memory pin).
     static Result<LogExtent> inspect(Path file, int bufferBytes) {
+        return inspect(file, bufferBytes, NO_HELD_BOUND);
+    }
+
+    private static Result<LogExtent> inspect(Path file, int bufferBytes, long processPromise) {
         return Files.exists(file)
                ? Result.lift(t -> new WalError.OpenFailed(file,
                                                           String.valueOf(t.getMessage())),
-                             () -> scanExtent(file, bufferBytes, NO_HELD_BOUND))
+                             () -> scanExtent(file, bufferBytes, processPromise))
                        .flatMap(scan -> scan)
                        .flatMap(extent -> withHistory(file, extent))
-               : Result.success(LogExtent.EMPTY);
+               : missingFileEnd(file, false, processPromise).map(_ -> LogExtent.EMPTY);
     }
 
     /// READ-ONLY (#1569 A3): the sidecar is read, never loaded for writing; a damaged one fails the look rather than
@@ -370,7 +393,8 @@ public final class AppendLog implements AutoCloseable {
     /// and the scan fails with [WalError.LogDamaged] rather than return the valid prefix as if it were the log's end; a page that
     /// fills is not an end. A scan resumed
     /// from `startPosition` is taken to resume where `fromOffset` begins, so the record before it is `fromOffset - 1`. A log that
-    /// was never created holds nothing: an empty page. Same validity rules and the same fixed [#REPLAY_BUFFER_BYTES] buffer as
+    /// was never created holds nothing, an empty page, unless `heldBound` is not [#NO_HELD_BOUND]: a log the caller has acknowledged
+    /// offsets of is not a log that was never created, and the missing file is [WalError.LogDamaged] (C-A2-5-X2). Same validity rules and the same fixed [#REPLAY_BUFFER_BYTES] buffer as
     /// [#replay]; only delivered payloads are allocated.
     public static Result<RangePage> readRange(Path file,
                                               long fromOffset,
@@ -382,7 +406,7 @@ public final class AppendLog implements AutoCloseable {
                                                            String.valueOf(t.getMessage())),
                              () -> rangeScan(file, fromOffset, maxRecords, startPosition, heldBound))
                        .flatMap(scan -> scan)
-               : Result.success(RangePage.EMPTY);
+               : missingFileEnd(file, false, heldBound).map(_ -> RangePage.EMPTY);
     }
 
     /// The `heldBound` of a reader that has acknowledged no durable offset (offsets are never negative).
@@ -592,13 +616,16 @@ public final class AppendLog implements AutoCloseable {
     /// [#readRange(Path, long, int, long, long)] of this log, fenced against a concurrent suffix cut (streams I-7): a read whose
     /// scan overlaps any part of a [#truncateSuffix] -- from its first state change to its last -- answers
     /// [WalError.CutRaced], never a record the cut removed and never a mix of bytes from before and after it. The caller retries.
-    /// A read that overlaps no cut answers exactly what the static read answers for the same arguments.
+    /// A read that overlaps no cut answers exactly what the static read answers for the same arguments, with the promise
+    /// `max(heldBound, promisedHead())` (C-A2-5-X3): the caller's bound can be below what this live log has appended, and a file
+    /// that ends below that is damage, never a short answer.
     public Result<RangePage> readRange(long fromOffset, int maxRecords, long startPosition, long heldBound) {
         var before = cutGeneration.get();
 
         return cutInProgress(before)
                ? new WalError.CutRaced(before, before).result()
-               : fenced(before, readRange(file, fromOffset, maxRecords, startPosition, heldBound));
+               : fenced(before,
+                        readRange(file, fromOffset, maxRecords, startPosition, Math.max(heldBound, promisedHead())));
     }
 
     private Result<RangePage> fenced(long before, Result<RangePage> scanned) {
@@ -1537,7 +1564,7 @@ public final class AppendLog implements AutoCloseable {
     /// nothing was appended (`lastOffset` is not above `lastCompactedUpto`). The one formula for the process promise -- the
     /// live readers ([#replay], the cut, compaction) pass it as `processPromise`, and the next lane passes it as the release value
     /// of a reader that holds no log (C-A2-5-R1).
-    long promisedHead() {
+    public long promisedHead() {
         return lastOffset > lastCompactedUpto
                ? lastOffset
                : -1L;
@@ -1990,13 +2017,25 @@ public final class AppendLog implements AutoCloseable {
     /// never learns where the storage instance keeps its logs.
     @FunctionalInterface
     public interface Opener {
-        Result<AppendLog> open(String name);
+        /// Opens log `name` for a caller whose process has published `processPromise`, the highest record offset it has acknowledged
+        /// as durable for this log ([AppendLog#NO_HELD_BOUND] for none): a log that holds less fails [WalError.LogDamaged] (C-A2-5).
+        Result<AppendLog> open(String name, long processPromise);
+
+        /// [#open(String, long)] at boot, before this process has published anything for the log.
+        default Result<AppendLog> open(String name) {
+            return open(name, NO_HELD_BOUND);
+        }
 
         /// The extent of log `name`, READ-ONLY ([AppendLog#inspect]): nothing is opened, recovered or cut,
-        /// so it is safe beside a materialization of the same log. An opener with no way to look refuses,
-        /// and the caller must treat that as "unknown", never as an empty log.
-        default Result<LogExtent> inspect(String name) {
+        /// so it is safe beside a materialization of the same log. `processPromise` is as in [#open(String, long)]. An opener
+        /// with no way to look refuses, and the caller must treat that as "unknown", never as an empty log.
+        default Result<LogExtent> inspect(String name, long processPromise) {
             return StorageError.InspectUnsupported.inspectUnsupported(name).result();
+        }
+
+        /// [#inspect(String, long)] at boot, before this process has published anything for the log.
+        default Result<LogExtent> inspect(String name) {
+            return inspect(name, NO_HELD_BOUND);
         }
 
         /// The names of the logs this opener can open, READ-ONLY: files are listed and none is opened or recovered. An opener with no way
@@ -2007,7 +2046,8 @@ public final class AppendLog implements AutoCloseable {
 
         /// A page of log `name`, READ-ONLY ([AppendLog#readRange], #1759): nothing is opened, recovered or cut, so it is
         /// safe beside a materialization of the same log. `heldBound` is the highest offset the caller has acknowledged as
-        /// durable ([AppendLog#NO_HELD_BOUND] for none). An opener with no way to look refuses.
+        /// durable ([AppendLog#NO_HELD_BOUND] for none); a log that holds less, or is not there, fails [WalError.LogDamaged] (C-A2-5). An opener
+        /// with no way to look refuses.
         default Result<RangePage> readRange(String name,
                                             long fromOffset,
                                             int maxRecords,
@@ -2026,13 +2066,13 @@ public final class AppendLog implements AutoCloseable {
         static Opener storage(StorageInstance instance) {
             return new Opener() {
                 @Override
-                public Result<AppendLog> open(String name) {
-                    return instance.openLog(name);
+                public Result<AppendLog> open(String name, long processPromise) {
+                    return instance.openLog(name, processPromise);
                 }
 
                 @Override
-                public Result<LogExtent> inspect(String name) {
-                    return instance.inspectLog(name);
+                public Result<LogExtent> inspect(String name, long processPromise) {
+                    return instance.inspectLog(name, processPromise);
                 }
 
                 @Override
@@ -2057,33 +2097,33 @@ public final class AppendLog implements AutoCloseable {
         }
 
         /// An opener that can also inspect, over the same log names.
-        static Opener opener(Fn1<Result<AppendLog>, String> open, Fn1<Result<LogExtent>, String> inspect) {
+        static Opener opener(Fn2<Result<AppendLog>, String, Long> open, Fn2<Result<LogExtent>, String, Long> inspect) {
             return new Opener() {
                 @Override
-                public Result<AppendLog> open(String name) {
-                    return open.apply(name);
+                public Result<AppendLog> open(String name, long processPromise) {
+                    return open.apply(name, processPromise);
                 }
 
                 @Override
-                public Result<LogExtent> inspect(String name) {
-                    return inspect.apply(name);
+                public Result<LogExtent> inspect(String name, long processPromise) {
+                    return inspect.apply(name, processPromise);
                 }
             };
         }
 
         /// An opener that can also inspect and list, over the same log names.
-        static Opener opener(Fn1<Result<AppendLog>, String> open,
-                             Fn1<Result<LogExtent>, String> inspect,
+        static Opener opener(Fn2<Result<AppendLog>, String, Long> open,
+                             Fn2<Result<LogExtent>, String, Long> inspect,
                              Supplier<Result<List<String>>> list) {
             return new Opener() {
                 @Override
-                public Result<AppendLog> open(String name) {
-                    return open.apply(name);
+                public Result<AppendLog> open(String name, long processPromise) {
+                    return open.apply(name, processPromise);
                 }
 
                 @Override
-                public Result<LogExtent> inspect(String name) {
-                    return inspect.apply(name);
+                public Result<LogExtent> inspect(String name, long processPromise) {
+                    return inspect.apply(name, processPromise);
                 }
 
                 @Override
@@ -2098,13 +2138,13 @@ public final class AppendLog implements AutoCloseable {
         static Opener directory(Path root) {
             return new Opener() {
                 @Override
-                public Result<AppendLog> open(String name) {
-                    return AppendLog.open(root.resolve(name + LOG_SUFFIX));
+                public Result<AppendLog> open(String name, long processPromise) {
+                    return AppendLog.open(root.resolve(name + LOG_SUFFIX), TornTailSink.logOnly(), processPromise);
                 }
 
                 @Override
-                public Result<LogExtent> inspect(String name) {
-                    return AppendLog.inspect(root.resolve(name + LOG_SUFFIX));
+                public Result<LogExtent> inspect(String name, long processPromise) {
+                    return AppendLog.inspect(root.resolve(name + LOG_SUFFIX), processPromise);
                 }
 
                 @Override

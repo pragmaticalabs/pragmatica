@@ -111,7 +111,7 @@ class AppendLogVolumeReadOnlyTest {
         prepareVolumeWithTornLog();
         var before = snapshot();
         var directory = AppendLog.Opener.directory(volume.resolve("logs"));
-        AppendLog.Opener bare = name -> AppendLog.open(volume.resolve("logs").resolve(name + ".wal"));
+        AppendLog.Opener bare = (name, _) -> AppendLog.open(volume.resolve("logs").resolve(name + ".wal"));
 
         assertThat(directory.readRange("orders/0", 0, 3, 0, AppendLog.NO_HELD_BOUND).unwrap().records()).extracting(AppendLog.WalRecord::offset)
                                                                           .containsExactly(0L, 1L, 2L);

@@ -277,6 +277,13 @@ public interface StorageInstance {
     /// the storage keeps for its own files (compared case-insensitively), and with [StorageError.LogsUnsupported] on an
     /// instance without a log root. See [AppendLog] for what a log is, and what it is never used for.
     default Result<AppendLog> openLog(String name) {
+        return openLog(name, AppendLog.NO_HELD_BOUND);
+    }
+
+    /// [#openLog(String)] for a caller whose process has published `processPromise`, the highest record offset it has acknowledged
+    /// as durable for the log ([AppendLog#NO_HELD_BOUND] for none): a log that holds less, or is not there, fails
+    /// [AppendLog.WalError.LogDamaged] (C-A2-5).
+    default Result<AppendLog> openLog(String name, long processPromise) {
         return StorageError.LogsUnsupported.logsUnsupported(name()).result();
     }
 
@@ -290,6 +297,11 @@ public interface StorageInstance {
     /// The extent of log `name` -- lowest and highest valid offsets, valid and total bytes -- READ-ONLY
     /// ([AppendLog#inspect]; #1569 A3/A4): a torn tail is reported, never cut.
     default Result<AppendLog.LogExtent> inspectLog(String name) {
+        return inspectLog(name, AppendLog.NO_HELD_BOUND);
+    }
+
+    /// [#inspectLog(String)] for a caller that has published `processPromise` for the log ([AppendLog#inspect(Path, long)]).
+    default Result<AppendLog.LogExtent> inspectLog(String name, long processPromise) {
         return StorageError.LogsUnsupported.logsUnsupported(name()).result();
     }
 
@@ -1152,10 +1164,10 @@ final class DefaultStorageInstance implements StorageInstance {
     }
 
     @Override
-    public Result<AppendLog> openLog(String logName) {
+    public Result<AppendLog> openLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFileUnlessReserved(root, logName))
-                      .flatMap(file -> AppendLog.open(file, tornTailSink));
+                      .flatMap(file -> AppendLog.open(file, tornTailSink, processPromise));
     }
 
     @Override
@@ -1165,10 +1177,10 @@ final class DefaultStorageInstance implements StorageInstance {
     }
 
     @Override
-    public Result<AppendLog.LogExtent> inspectLog(String logName) {
+    public Result<AppendLog.LogExtent> inspectLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFile(root, logName))
-                      .flatMap(AppendLog::inspect);
+                      .flatMap(file -> AppendLog.inspect(file, processPromise));
     }
 
     @Override

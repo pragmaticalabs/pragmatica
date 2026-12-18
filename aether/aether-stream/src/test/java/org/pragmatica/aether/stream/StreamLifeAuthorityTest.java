@@ -67,9 +67,9 @@ class StreamLifeAuthorityTest {
         var cluster = new RecordingClusterNode();
         var refuseOnce = new AtomicBoolean(true);
         var directory = AppendLog.Opener.directory(walDir);
-        AppendLog.Opener flaky = name -> refuseOnce.getAndSet(false)
+        AppendLog.Opener flaky = (name, promise) -> refuseOnce.getAndSet(false)
                                          ? Result.failure(() -> "WAL refused once")
-                                         : directory.open(name);
+                                         : directory.open(name, promise);
         var node = manager(cluster, flaky);
 
         node.onStreamConfigPut(committed(config().withIncarnation(COMMITTED_LIFE)));

@@ -533,13 +533,13 @@ class ReplicaWalCatchupTest {
         private AppendLog.Opener recording(AppendLog.Opener delegate) {
             return new AppendLog.Opener() {
                 @Override
-                public Result<AppendLog> open(String name) {
-                    return delegate.open(name);
+                public Result<AppendLog> open(String name, long processPromise) {
+                    return delegate.open(name, processPromise);
                 }
 
                 @Override
-                public Result<AppendLog.LogExtent> inspect(String name) {
-                    return delegate.inspect(name);
+                public Result<AppendLog.LogExtent> inspect(String name, long processPromise) {
+                    return delegate.inspect(name, processPromise);
                 }
 
                 @Override
