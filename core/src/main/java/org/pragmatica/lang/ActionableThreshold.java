@@ -14,26 +14,25 @@
  *  limitations under the License.
  *
  */
-package org.pragmatica.lang.utils;
+package org.pragmatica.lang;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
-import org.pragmatica.lang.Contract;
 
 
 /// Helper class used to track the number of events and trigger action once the threshold is reached. The action is triggered only once when the number of events
 /// exactly matches the configured threshold. It is a non-blocking version of [CountDownLatch] which executes the provided action
 /// when the counter reaches zero instead of waiting.
-public record ActionableThreshold(AtomicInteger counter, Runnable action) {
+record ActionableThreshold(AtomicInteger counter, Runnable action) {
     /// Create an instance configured for threshold and action.
     ///
     /// @param count  Number of events to register
     /// @param action Action to perform
     ///
     /// @return Created instance
-    public static ActionableThreshold threshold(int count, Runnable action) {
+    static ActionableThreshold threshold(int count, Runnable action) {
         return new ActionableThreshold(new AtomicInteger(count), action);
     }
 
