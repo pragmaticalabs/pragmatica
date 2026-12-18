@@ -25,12 +25,13 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn2;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Tuple.Tuple2;
 import org.pragmatica.lang.Verify.Is;
+import org.pragmatica.lang.parse.Number;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Tuple.tuple;
 
@@ -165,11 +166,10 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
     ///
     /// @return the parsed time span, or the typed parsing failure
     static Result<TimeSpan> timeSpan(String text) {
-        return Option.option(text)
-                     .toResult(TimeSpanError.General.NULL_INPUT)
+        return option(text).toResult(TimeSpanError.General.NULL_INPUT)
                      .map(String::strip)
-                     .map(TimeSpan::removeWhitespace)
-                     .flatMap(TimeSpan::parseNormalized);
+                     .map(TimeSpan::compact)
+                     .flatMap(TimeSpan::interpret);
     }
 
     /// Failures of [#timeSpan(String)].
@@ -232,23 +232,27 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
         }
     }
 
-    private static String removeWhitespace(String stripped) {
+    private static String compact(String stripped) {
         return stripped.replaceAll("\\s+", "");
     }
 
-    private static Result<TimeSpan> parseNormalized(String normalized) {
+    private static Result<TimeSpan> interpret(String normalized) {
         return Is.empty(normalized)
                ? TimeSpanError.General.EMPTY_INPUT.result()
-               : parseComponents(Is.matches(normalized, "\\d+")
-                                 ? normalized + "s"
-                                 : normalized);
+               : parseComponents(asComponents(normalized));
+    }
+
+    // A bare integer is one component with unit seconds, so it takes the same path as "<n>s".
+    private static String asComponents(String normalized) {
+        return Is.matches(normalized, "\\d+")
+               ? normalized + "s"
+               : normalized;
     }
 
     // One pass over the components. Each term goes through addTerm, so the bare-number form
     // (rewritten to "<n>s" above) and the explicit forms share one arithmetic path.
     private static Result<TimeSpan> parseComponents(String text) {
-        var matcher = Pattern.compile("(\\d+)(ns|us|ms|d|h|m|s)")
-                             .matcher(text);
+        var matcher = Pattern.compile("(\\d+)(ns|us|ms|d|h|m|s)").matcher(text);
         Result<Long> total = success(0L);
         var lastEnd = 0;
 
@@ -256,6 +260,7 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
             total = addComponent(total, text, lastEnd, matcher);
             lastEnd = matcher.end();
         }
+
         var consumed = lastEnd;
 
         return total.flatMap(sum -> finish(sum, text, consumed));
@@ -263,22 +268,23 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
 
     private static Result<Long> addComponent(Result<Long> total, String text, int lastEnd, Matcher matcher) {
         return matcher.start() != lastEnd
-               ? TimeSpanError.InvalidComponent.invalidComponent(text.substring(lastEnd, matcher.start()))
-                              .result()
+               ? TimeSpanError.InvalidComponent.invalidComponent(text.substring(lastEnd, matcher.start())).result()
                : total.flatMap(sum -> addTerm(sum, matcher.group(1), matcher.group(2), text));
     }
 
     private static Result<TimeSpan> finish(long sum, String text, int consumed) {
         return consumed == text.length()
                ? success(new TimeSpanImpl(sum))
-               : TimeSpanError.InvalidComponent.invalidComponent(text.substring(consumed))
-                              .result();
+               : TimeSpanError.InvalidComponent.invalidComponent(text.substring(consumed)).result();
     }
 
     private static Result<Long> addTerm(long sum, String count, String unit, String text) {
-        return Result.lift(_ -> TimeSpanError.InvalidValue.invalidValue(count, unit),
-                           () -> Long.parseLong(count))
-                     .flatMap(value -> exactSum(sum, value, unitNanos(unit), text));
+        return Number.parseLong(count)
+                     .mapError(_ -> TimeSpanError.InvalidValue.invalidValue(count, unit))
+                     .flatMap(value -> exactSum(sum,
+                                                value,
+                                                unitNanos(unit),
+                                                text));
     }
 
     // The one place both exact operations sit: any ArithmeticException here is the range refusal.
@@ -311,8 +317,8 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
     }
 
     private static String formatMagnitude(long unsignedNanos) {
-        var sizes = new long[] {86_400_000_000_000L, 3_600_000_000_000L, 60_000_000_000L, 1_000_000_000L, 1_000_000L, 1_000L, 1L};
-        var symbols = new String[] {"d", "h", "m", "s", "ms", "us", "ns"};
+        var sizes = new long[]{86_400_000_000_000L, 3_600_000_000_000L, 60_000_000_000L, 1_000_000_000L, 1_000_000L, 1_000L, 1L};
+        var symbols = new String[]{"d", "h", "m", "s", "ms", "us", "ns"};
         var builder = new StringBuilder();
         var rest = unsignedNanos;
 
@@ -321,10 +327,10 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
 
             rest = Long.remainderUnsigned(rest, sizes[i]);
             if (count != 0) {
-                builder.append(count)
-                       .append(symbols[i]);
+                builder.append(count).append(symbols[i]);
             }
         }
+
         return builder.isEmpty()
                ? "0s"
                : builder.toString();
