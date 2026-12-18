@@ -24,6 +24,11 @@ public sealed interface EntityProvisioningError extends Cause {
         public String message() {
             return "Durable entity replication refused: " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Durable entity replication refused: " + cause.clientMessage();
+        }
     }
 
     /// The node supplied no [org.pragmatica.aether.slice.ReplicationContext.Source], so the declared factors cannot be
@@ -49,6 +54,13 @@ public sealed interface EntityProvisioningError extends Cause {
         public String message() {
             return "Durable entity keyspace '" + keyspace
                  + "' cannot be provisioned: its durable log could not be created — " + reason.message()
+                 + "; refusing rather than serving an entity that persists nothing";
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Durable entity keyspace '" + keyspace
+                 + "' cannot be provisioned: its durable log could not be created — " + reason.clientMessage()
                  + "; refusing rather than serving an entity that persists nothing";
         }
     }

@@ -1444,6 +1444,11 @@ public final class StorageFactory {
                  + "be sealed and every WAL would grow without bound. Fix the mount, or opt in to non-durable "
                  + "streams explicitly with -Daether.allowNonDurableStreams=true";
         }
+
+        @Override
+        public String clientMessage() {
+            return "Stream segment directory cannot be created; refusing to boot";
+        }
     }
 
     private static Result<StorageSetup> assembleStreamSetup(List<StorageTier> tiers,
