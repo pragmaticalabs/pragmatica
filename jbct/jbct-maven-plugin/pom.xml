@@ -17,6 +17,12 @@
     <description>Maven plugin for JBCT formatting and linting</description>
 
     <dependencies>
+        <!-- The one JDK platform predicate, shared with the slice processor (C-4029-3) -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>jbct-platform</artifactId>
+        </dependency>
+
         <!-- Core module -->
         <dependency>
             <groupId>org.pragmatica-lite</groupId>

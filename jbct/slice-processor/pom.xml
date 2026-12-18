@@ -25,6 +25,12 @@
     </properties>
 
     <dependencies>
+        <!-- The one JDK platform predicate, shared with the Maven plugin's closure gate (C-4029-3) -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>jbct-platform</artifactId>
+        </dependency>
+
         <!-- Pragmatica Lite Core for Result types -->
         <dependency>
             <groupId>org.pragmatica-lite</groupId>

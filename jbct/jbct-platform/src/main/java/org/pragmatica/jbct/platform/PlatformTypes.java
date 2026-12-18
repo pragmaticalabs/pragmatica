@@ -14,7 +14,7 @@
  *  limitations under the License.
  *
  */
-package org.pragmatica.lang.type;
+package org.pragmatica.jbct.platform;
 
 import java.lang.module.ModuleDescriptor;
 import java.lang.module.ModuleFinder;
@@ -27,9 +27,6 @@ import java.net.URI;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
-
-import static org.pragmatica.lang.Option.option;
-
 
 /// The one answer to "is this class provided by the JDK platform?": the class is in the JDK image, in a package that
 /// a JDK platform module exports without qualification. Build-time tools that must agree with a slice's runtime
@@ -72,10 +69,8 @@ public sealed interface PlatformTypes {
 
         /// Whether the exported package holds the class; the rest of the name is a class, nested ones joined by `$`.
         private boolean declares(String packageName, String classPath) {
-            return option(exportedPackages.get(packageName)).map(moduleName -> hasClassFile(moduleName,
-                                                                                            classFile(packageName,
-                                                                                                      classPath)))
-                         .or(false);
+            return exportedPackages.containsKey(packageName) && hasClassFile(exportedPackages.get(packageName),
+                                                                             classFile(packageName, classPath));
         }
 
         private static String classFile(String packageName, String classPath) {

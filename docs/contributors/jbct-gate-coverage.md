@@ -194,6 +194,7 @@ Statuses in the table:
 | jbct/jbct-lint | jbct-lint | default | yes | no | GATED |  |
 | jbct/jbct-maven-plugin | jbct-maven-plugin | default | yes | no | GATED |  |
 | jbct/jbct-parser | jbct-parser | default | yes | no | GATED |  |
+| jbct/jbct-platform | jbct-platform | default | yes | no | GATED |  |
 | jbct/slice-processor | slice-processor | default | yes | no | GATED |  |
 | jbct/slice-processor-tests | slice-processor-tests | default | yes | no | GATED |  |
 | port-bind-gate | port-bind-gate | default | - | - | SKIPPED | `jbct.skip` inherited `true` from the root pom. 4 main files; rc4 forced run: 1 file needs formatting, 0 lint errors. Not gated yet; formatting it is the whole distance. |

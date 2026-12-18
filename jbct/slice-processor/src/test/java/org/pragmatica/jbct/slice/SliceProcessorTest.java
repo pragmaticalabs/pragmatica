@@ -1174,7 +1174,7 @@ class SliceProcessorTest {
     }
 
     /// #767 / C-4029-2: a platform class is provided by the runtime, so the manifest never declares it as a request
-    /// or response class; `isStandardType` shares the one platform predicate with the closure gate instead of keeping
+    /// or response class; `ProvidedTypes` shares the one platform predicate with the closure gate instead of keeping
     /// a java.lang / java.util list. A module class beside it is still declared.
     @Test
     void should_not_declare_platform_request_and_response_classes_in_the_manifest() throws Exception {

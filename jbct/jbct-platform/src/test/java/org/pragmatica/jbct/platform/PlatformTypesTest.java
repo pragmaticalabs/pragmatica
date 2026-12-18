@@ -1,4 +1,4 @@
-package org.pragmatica.lang.type;
+package org.pragmatica.jbct.platform;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;

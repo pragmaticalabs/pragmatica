@@ -41,7 +41,7 @@ import org.pragmatica.jbct.slice.SliceManifest;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.type.PlatformTypes;
+import org.pragmatica.jbct.platform.PlatformTypes;
 
 import org.apache.maven.archiver.MavenArchiveConfiguration;
 import org.apache.maven.archiver.MavenArchiver;
