@@ -239,8 +239,7 @@ slice.package=org.example.order
 # Classes for packaging
 api.classes=org.example.order.api.OrderService
 impl.classes=org.example.order.OrderService,\
-             org.example.order.OrderServiceFactory,\
-             org.example.order.OrderServiceFactory$orderServiceSlice
+             org.example.order.OrderServiceFactory
 
 request.classes=org.example.order.PlaceOrderRequest
 response.classes=org.example.order.OrderResult
