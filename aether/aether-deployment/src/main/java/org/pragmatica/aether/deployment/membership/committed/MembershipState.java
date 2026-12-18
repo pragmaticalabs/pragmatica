@@ -118,13 +118,13 @@ public record MembershipState(Map<NodeId, NodeRecord> records,
 
     /// `RingDrainHead(rec, r)`, absent for the model's `0` (no DRAINING member).
     public Option<NodeId> drainHead(RingId ring) {
-        return RingDrainQueue.drainHead(records, ring)
-                             .map(Life::node);
+        return RingDrainQueue.drainHead(records, ring).map(Life::node);
     }
 
     /// `life \in leaderPins[leader][r]`.
     public boolean isCommanded(RingId ring, Life life) {
-        return commanded.getOrDefault(ring, Set.of())
+        return commanded.getOrDefault(ring,
+                                      Set.of())
                         .contains(life);
     }
 

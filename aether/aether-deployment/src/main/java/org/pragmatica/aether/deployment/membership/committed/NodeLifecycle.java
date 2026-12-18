@@ -715,7 +715,9 @@ public sealed interface NodeLifecycle {
     /// window of the life it fences; a window of another node, life or drain does not end this one.
     static boolean isFencedLife(FenceRecord fence, Input.LeaseWindowElapsed elapsed) {
         return fence.node()
-                    .equals(elapsed.node()) && fence.boot() == elapsed.boot() && fence.drainSeq() == elapsed.drainSeq();
+                    .equals(elapsed.node())
+               && fence.boot() == elapsed.boot()
+               && fence.drainSeq() == elapsed.drainSeq();
     }
 
     /// `DRAINING -> DEPARTED(NONE_UNPLANNED_FAILURE)` on a confirmed failure of a queued (non-head) drain: the record is
@@ -830,11 +832,9 @@ public sealed interface NodeLifecycle {
     ///        /\ UNCHANGED nodeVars
     /// ```
     static Transition electReplacement(MembershipState state, Input.ElectReplacement elect) {
-        return !state.leaderReady() && state.committedVoters()
-                                            .contains(elect.newLeader())
-               ? Transition.transition(state.withLeader(elect.newLeader(),
-                                                        state.leaderTerm() + 1)
-                                            .withProjectedPins(),
+        return ! state.leaderReady() && state.committedVoters()
+                                             .contains(elect.newLeader())
+               ? Transition.transition(state.withLeader(elect.newLeader(), state.leaderTerm() + 1).withProjectedPins(),
                                        List.of())
                : Transition.unchanged(state);
     }
@@ -908,12 +908,14 @@ public sealed interface NodeLifecycle {
                                              ringView(next, record.ring())));
     }
 
-    private static Transition drainReported(MembershipState state, NodeId node, NodeRecord record, DrainOutcome outcome) {
+    private static Transition drainReported(MembershipState state,
+                                            NodeId node,
+                                            NodeRecord record,
+                                            DrainOutcome outcome) {
         var ring = record.ring();
         var departed = record.drainEnded(state.leaderTerm(), outcome);
         var base = state.withRecord(node, departed).withDeadLife(Life.life(node, record.boot()));
-        var next = withHeadPromoted(base, ring).withRingEpochBumped(ring)
-                                               .withProjectedPins();
+        var next = withHeadPromoted(base, ring).withRingEpochBumped(ring).withProjectedPins();
 
         return Transition.transition(next,
                                      effects(List.of(Effect.RecordUpdate.recordUpdate(node, departed),
@@ -940,7 +942,10 @@ public sealed interface NodeLifecycle {
         return Transition.transition(next,
                                      List.of(Effect.RecordUpdate.recordUpdate(node, departed),
                                              ringView(next, ring),
-                                             Effect.FenceRequest.fenceRequest(ring, node, record.boot(), record.drainSeq()),
+                                             Effect.FenceRequest.fenceRequest(ring,
+                                                                              node,
+                                                                              record.boot(),
+                                                                              record.drainSeq()),
                                              Effect.RemoveNodeLease.removeNodeLease(node),
                                              Effect.ClearOwnedEffects.clearOwnedEffects(node)));
     }
@@ -999,8 +1004,7 @@ public sealed interface NodeLifecycle {
                                                      NodeRecord record,
                                                      long ringEpoch) {
         return next.isCommanded(record.ring(),
-                                Life.life(node,
-                                          record.boot()))
+                                Life.life(node, record.boot()))
                ? some(drainCommandOf(node, record, ringEpoch))
                : none();
     }
@@ -1018,8 +1022,7 @@ public sealed interface NodeLifecycle {
     /// order carries no meaning; the slice commits them in one transaction.
     private static List<Effect> effects(List<Effect> always, List<Option<Effect>> when) {
         return Stream.concat(always.stream(),
-                             when.stream()
-                                 .flatMap(Option::stream))
+                             when.stream().flatMap(Option::stream))
                      .toList();
     }
 
