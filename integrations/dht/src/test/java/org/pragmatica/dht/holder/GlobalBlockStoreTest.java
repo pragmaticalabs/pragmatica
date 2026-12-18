@@ -4,8 +4,10 @@
 package org.pragmatica.dht.holder;
 
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -80,7 +82,7 @@ class GlobalBlockStoreTest {
     }
 
     private Result<GlobalBlockStore> built(List<StorageTier> tiers) {
-        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tiers, CALL_TIMEOUT);
+        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tiers, DISK_TIMEOUT);
     }
 
     // --- plan D9: the AlreadyPresent bump is durable before the ack
@@ -127,6 +129,22 @@ class GlobalBlockStoreTest {
         forces.incrementAndGet();
 
         return StampJournal.forcing().apply(channel);
+    }
+
+    // --- the journal's name is a durable name: a restart under another default locale must look for the same file
+
+    @Test
+    void journalName_isLocaleIndependent_underADefaultLocaleWithNonAsciiDigits() throws Exception {
+        var saved = Locale.getDefault();
+
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"));
+            succeeded(onDisk(disk()).put(X, bytes("x"), gs(1)));
+        } finally {
+            Locale.setDefault(saved);
+        }
+
+        assertThat(Files.exists(dir.resolve("journal").resolve("p007.stamps"))).isTrue();
     }
 
     // --- plan D9: no nested DHT tier (dht.md:195). DhtStorageTier lives in aether/aether-storage, which integrations/dht

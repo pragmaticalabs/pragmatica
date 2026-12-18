@@ -76,6 +76,36 @@ class StampJournalTest {
     }
 
     @Test
+    void tail_ofExactlyOneFrameOfGarbage_isCut() throws Exception {
+        var clean = twoRecords();
+
+        appendGarbage(FRAME);
+
+        assertThat(journal().replayed()).isEqualTo(Map.of(X, gs(2)));
+        assertThat(Files.size(journalFile())).isEqualTo(clean.length);
+    }
+
+    @Test
+    void tail_ofOneFramePlusOneByte_isRefusedAsDamaged_andTheFileIsNotTouched() throws Exception {
+        twoRecords();
+        appendGarbage(FRAME + 1);
+
+        var before = Files.readAllBytes(journalFile());
+        var refused = StampJournal.open(journalFile(), StampJournal.forcing());
+
+        assertThat(refusal(refused)).as("more than one frame of unreadable tail is damage, not a tear")
+                                    .isInstanceOf(JournalDamaged.class);
+        assertThat(Files.readAllBytes(journalFile())).isEqualTo(before);
+    }
+
+    private void appendGarbage(int length) throws Exception {
+        var garbage = new byte[length];
+
+        Arrays.fill(garbage, (byte) 0x7f);
+        Files.write(journalFile(), garbage, StandardOpenOption.APPEND);
+    }
+
+    @Test
     void midFileBadRecord_isRefusedAsDamaged_andTheFileIsNotTruncated() throws Exception {
         var first = journal();
 

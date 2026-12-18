@@ -5,6 +5,7 @@ package org.pragmatica.dht.holder;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -122,8 +123,9 @@ public final class GlobalBlockStore implements BlockStore {
                                                                 callTimeout));
     }
 
+    /// A durable name: `Locale.ROOT` keeps a restart under another default locale (non-ASCII digits) on the same file.
     private static String journalName(Partition partition) {
-        return String.format("p%03d.stamps", partition.value());
+        return String.format(Locale.ROOT, "p%03d.stamps", partition.value());
     }
 
     /// The first tier outside the allowlist refuses the whole list, as one [HolderError.TierListRefused].
