@@ -23,22 +23,16 @@ import org.pragmatica.lang.Result;
 public interface PartitionStorage extends AutoCloseable {
     /// Appends one record at the log's next offset under `epoch`.
     Result<AppendResult> append(OwnerEpoch epoch, long timestampMs, byte[] payload);
-
     /// Appends `records` in order, at consecutive offsets, under `epoch`.
     Result<List<AppendResult>> appendBatch(OwnerEpoch epoch, List<RawRecord> records);
-
     /// Resolves with the write sequence now durable, once `writeSeq` (an [AppendResult#writeSeq()]) is.
     Promise<Long> sync(long writeSeq);
-
     /// Up to `maxRecords` records, or `maxBytes` of payload, starting at `fromOffset`.
     Promise<ReadSlice> read(long fromOffset, int maxRecords, int maxBytes);
-
     /// Cuts the log from `fromOffset` (inclusive) up; resolves with the new high offset.
     Result<Long> truncateFrom(long fromOffset);
-
     /// Reclaims sealed data below `floorOffset`; resolves with the new low offset.
     Promise<Long> reclaimBefore(long floorOffset);
-
     /// An atomic snapshot of the six bounds: `(lowOffset, sealedOffset, durableOffset, highOffset, lastEpoch,
     /// cutGeneration)`.
     LogBounds bounds();

@@ -46,14 +46,13 @@ public record StreamBlockHeader(StreamUid streamUid,
 
     /// The number of records the range holds.
     public int recordCount() {
-        return (int) (endOffset - baseOffset + 1);
+        return (int)(endOffset - baseOffset + 1);
     }
 
     private static Result<Long> countable(long baseOffset, long endOffset) {
-        return OffsetRange.distance(baseOffset, endOffset)
-                          .flatMap(distance -> Verify.ensure(distance,
-                                                             Verify.Is::lessThan,
-                                                             (long) Integer.MAX_VALUE,
-                                                             RecordCountTooLarge.FACTORY));
+        return OffsetRange.distance(baseOffset, endOffset).flatMap(distance -> Verify.ensure(distance,
+                                                                                             Verify.Is::lessThan,
+                                                                                             (long) Integer.MAX_VALUE,
+                                                                                             RecordCountTooLarge.FACTORY));
     }
 }

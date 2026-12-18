@@ -37,7 +37,8 @@ public final class StreamNames {
 
     /// `stream/<streamUid>/p<partition>.index`: three segments, the most [AnchorName] allows.
     public static Result<AnchorName> anchorName(StreamUid streamUid, int partition) {
-        return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO)
-                     .flatMap(checked -> AnchorName.anchorName("stream/" + uidText(streamUid) + "/p" + checked + ".index"));
+        return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO).flatMap(checked -> AnchorName.anchorName("stream/" + uidText(streamUid)
+                                                                                                                              + "/p" + checked
+                                                                                                                              + ".index"));
     }
 }

@@ -26,7 +26,9 @@ public record RawRecord(long timestampMs, byte[] payload) {
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof RawRecord other && timestampMs == other.timestampMs && Arrays.equals(payload, other.payload);
+        return o instanceof RawRecord other
+               && timestampMs == other.timestampMs
+               && Arrays.equals(payload, other.payload);
     }
 
     @Override

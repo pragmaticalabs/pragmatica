@@ -47,7 +47,6 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.Trailin
 public final class StreamBlockCodec {
     /// The mini-index stride a writer picks unless it has a reason not to.
     public static final int DEFAULT_STRIDE = 64;
-
     static final String ARTIFACT = "stream block";
     static final byte FORMAT = 1;
     static final int HEADER_BYTES = 1 + 8 + 8 + 4 + 8 + 8 + 8 + 4;
@@ -63,8 +62,8 @@ public final class StreamBlockCodec {
     /// The block's bytes. Total for every block a [StreamBlock#streamBlock] built; refuses only a block too large for a
     /// Java array.
     public static Result<byte[]> encode(StreamBlock block) {
-        return Verify.ensure(sizeOf(block), Verify.Is::lessThanOrEqualTo, MAX_BLOCK_BYTES, BlockTooLarge.FACTORY)
-                     .map(size -> write(block, size.intValue()));
+        return Verify.ensure(sizeOf(block), Verify.Is::lessThanOrEqualTo, MAX_BLOCK_BYTES, BlockTooLarge.FACTORY).map(size -> write(block,
+                                                                                                                                    size.intValue()));
     }
 
     /// The block `bytes` hold, or the reason they do not.
@@ -96,11 +95,11 @@ public final class StreamBlockCodec {
     }
 
     // ---- encode
-
     private static long sizeOf(StreamBlock block) {
         var stride = block.header().miniIndexStride();
         var indexEntries = (block.records().size() + (long) stride - 1) / stride;
-        var recordBytes = block.records().stream()
+        var recordBytes = block.records()
+                               .stream()
                                .mapToLong(record -> RECORD_FIXED_BYTES + (long) record.payloadLength())
                                .sum();
 
@@ -114,7 +113,9 @@ public final class StreamBlockCodec {
         block.records().forEach(record -> putRecord(buffer, record));
         putMiniIndex(buffer, miniIndex(block));
 
-        return buffer.putInt(FrameIntegrity.crcOf(buffer.array(), buffer.position())).array();
+        return buffer.putInt(FrameIntegrity.crcOf(buffer.array(),
+                                                  buffer.position()))
+                     .array();
     }
 
     private static void putHeader(ByteBuffer buffer, StreamBlockHeader header) {
@@ -139,12 +140,12 @@ public final class StreamBlockCodec {
 
     private static void putMiniIndex(ByteBuffer buffer, List<MiniIndexEntry> entries) {
         buffer.putInt(entries.size());
-        entries.forEach(entry -> buffer.putLong(entry.offset()).putInt(entry.bytePosition()));
+        entries.forEach(entry -> buffer.putLong(entry.offset())
+                                       .putInt(entry.bytePosition()));
     }
 
     // ---- decode: fields. The reads below throw on a field that runs past the frame; `unreadable` is the boundary that
     // turns every such throw into a typed BlockUnreadable carrying the original failure.
-
     private static Result<StreamBlock> parse(byte[] bytes) {
         var buffer = ByteBuffer.wrap(bytes, 1, bytes.length - 1 - CRC_BYTES);
 
@@ -153,30 +154,32 @@ public final class StreamBlockCodec {
     }
 
     private static Result<StreamBlock> readBlock(ByteBuffer buffer, StreamBlockHeader header) {
-        return unreadable(() -> readFrames(buffer, header.recordCount())).flatMap(StreamBlockCodec::toRecords)
+        return unreadable(() -> readFrames(buffer,
+                                           header.recordCount())).flatMap(StreamBlockCodec::toRecords)
                          .flatMap(records -> StreamBlock.streamBlock(header, records))
                          .flatMap(block -> checkMiniIndex(buffer, block));
     }
 
     private static Result<List<StoredRecord>> toRecords(List<RawFrame> frames) {
-        return Result.allOf(frames.stream()
-                                  .map(RawFrame::storedRecord)
-                                  .toList());
+        return Result.allOf(frames.stream().map(RawFrame::storedRecord).toList());
     }
 
     private static Result<StreamBlock> checkMiniIndex(ByteBuffer buffer, StreamBlock block) {
         return unreadable(() -> readMiniIndex(buffer)).flatMap(stored -> Verify.ensure(stored,
-                                                                                      found -> found.equals(miniIndex(block)),
-                                                                                      MINI_INDEX_MISMATCH))
+                                                                                       found -> found.equals(miniIndex(block)),
+                                                                                       MINI_INDEX_MISMATCH))
                          .flatMap(stored -> fullyConsumed(buffer, block));
     }
 
     private static Result<StreamBlock> fullyConsumed(ByteBuffer buffer, StreamBlock block) {
-        return Verify.ensure(block, found -> !buffer.hasRemaining(), found -> trailingBytes(ARTIFACT, buffer.remaining()));
+        return Verify.ensure(block,
+                             found -> !buffer.hasRemaining(),
+                             found -> trailingBytes(ARTIFACT, buffer.remaining()));
     }
 
     private static <T> Result<T> unreadable(ThrowingFn0<T> reader) {
-        return Result.lift(thrown -> BlockUnreadable.FACTORY.apply(Causes.fromThrowable(thrown)), reader);
+        return Result.lift(thrown -> BlockUnreadable.FACTORY.apply(Causes.fromThrowable(thrown)),
+                           reader);
     }
 
     private static RawHeader readHeaderFields(ByteBuffer buffer) {
@@ -237,8 +240,10 @@ public final class StreamBlockCodec {
         }
 
         Result<StoredRecord> storedRecord() {
-            return OwnerEpoch.ownerEpoch(term, seq)
-                             .map(epoch -> StoredRecord.storedRecord(offset, epoch, timestampMs, payload));
+            return OwnerEpoch.ownerEpoch(term, seq).map(epoch -> StoredRecord.storedRecord(offset,
+                                                                                           epoch,
+                                                                                           timestampMs,
+                                                                                           payload));
         }
     }
 

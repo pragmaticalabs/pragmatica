@@ -23,7 +23,10 @@ public record ReadSlice(long fromOffset, List<StoredRecord> records, long nextOf
     /// `fromOffset` is at least 0 and `nextOffset` is not below it.
     public static Result<ReadSlice> readSlice(long fromOffset, List<StoredRecord> records, long nextOffset) {
         return Verify.ensure(fromOffset, Verify.Is::nonNegative, OFFSET_BELOW_ZERO)
-                     .flatMap(from -> Verify.ensure(nextOffset, Verify.Is::greaterThanOrEqualTo, from, NEXT_OFFSET_BELOW_FROM))
+                     .flatMap(from -> Verify.ensure(nextOffset,
+                                                    Verify.Is::greaterThanOrEqualTo,
+                                                    from,
+                                                    NEXT_OFFSET_BELOW_FROM))
                      .map(next -> new ReadSlice(fromOffset, records, next));
     }
 }

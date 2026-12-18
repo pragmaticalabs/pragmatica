@@ -42,12 +42,12 @@ public record StreamBlock(StreamBlockHeader header, List<StoredRecord> records) 
     private static Result<List<StoredRecord>> consecutive(StreamBlockHeader header, List<StoredRecord> records) {
         return firstBreak(header, records).fold(() -> Result.success(records),
                                                 index -> recordsNotConsecutive(header.baseOffset() + index,
-                                                                               records.get(index)
-                                                                                      .offset()).result());
+                                                                               records.get(index).offset()).result());
     }
 
     private static Option<Integer> firstBreak(StreamBlockHeader header, List<StoredRecord> records) {
-        return Option.from(IntStream.range(0, records.size())
+        return Option.from(IntStream.range(0,
+                                           records.size())
                                     .filter(index -> records.get(index)
                                                             .offset() != header.baseOffset() + index)
                                     .boxed()

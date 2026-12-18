@@ -49,7 +49,10 @@ public record StoredRecord(long offset, OwnerEpoch epoch, long timestampMs, byte
 
     @Override
     public String toString() {
-        return "StoredRecord[offset=" + offset + ", epoch=" + epoch + ", timestampMs=" + timestampMs
-               + ", payloadBytes=" + payload.length + "]";
+        return "StoredRecord[offset=" + offset
+             + ", epoch=" + epoch
+             + ", timestampMs=" + timestampMs
+             + ", payloadBytes=" + payload.length
+             + "]";
     }
 }
