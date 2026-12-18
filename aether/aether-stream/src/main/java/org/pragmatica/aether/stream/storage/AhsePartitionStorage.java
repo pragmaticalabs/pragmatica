@@ -124,7 +124,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     long anchorVersion() {
-        return extent.get().anchorVersion();
+        return extent.get()
+                     .anchorVersion();
     }
 
     @Override
