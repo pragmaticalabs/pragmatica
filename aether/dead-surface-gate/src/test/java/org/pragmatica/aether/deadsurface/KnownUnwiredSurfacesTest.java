@@ -56,10 +56,12 @@ class KnownUnwiredSurfacesTest {
         var reachability = BytecodeReachability.scan(PRODUCTION_ROOTS);
         var freshApply = MethodRef.of(ApplyOrchestrator.class.getDeclaredMethod("apply",
                                                                                 ClusterBootstrapConfig.class,
+                                                                                String.class,
                                                                                 ClusterBootstrapConfig.class,
                                                                                 boolean.class));
         var defaultedApply = MethodRef.of(ApplyOrchestrator.class.getDeclaredMethod("apply",
                                                                                     ClusterBootstrapConfig.class,
+                                                                                    String.class,
                                                                                     ClusterBootstrapConfig.class));
         var waves = MethodRef.of(WaveExecutor.class.getDeclaredMethod("execute",
                                                                       DiffPlan.class,
