@@ -400,6 +400,12 @@ public interface AetherNode extends ManageableNode {
     /// "drained" by exit status alone. 78 is `EX_CONFIG` in sysexits(3): the node's configured identity is
     /// unusable, and restarting it unchanged cannot succeed.
     int EXIT_IDENTITY_REFUSED = 78;
+    /// Process exit code when this node restored (or adopted) consensus state but could not persist it, and stayed
+    /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3).
+    /// Rabia is in memory, so the failure is `KVStore.makeSnapshot` (an encode error or an out-of-memory), not a
+    /// disk; a restart re-syncs from peers. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist
+    /// fence in RHc.
+    int EXIT_CONSENSUS_STATE_PERSIST_FAILED = 75;
     /// Process exit code when the SWIM gossip-key divergence gate refuses the boot (#683): gossip arrives
     /// under a key epoch this node does not hold and none has ever decrypted. Production reaches it through
     /// `System.exit` so the node's shutdown hooks run ([GossipKeyDivergenceGuard] measured that path); an
@@ -2453,6 +2459,13 @@ public interface AetherNode extends ManageableNode {
             @Override
             public org.pragmatica.consensus.rabia.VoterReconfigurationStatus voterReconfigurationStatus() {
                 return clusterNode.voterReconfigurationStatus();
+            }
+
+            /// Ruling C-RHa-2 (a), #4115: read by the exit-75 arm of [OwnRestoreWatchdog]; deleted with the re-persist
+            /// fence in RHc.
+            @Override
+            public Option<Cause> restoredStateSaveFailure() {
+                return clusterNode.restoredStateSaveFailure();
             }
 
             @Override

@@ -86,6 +86,13 @@ public interface ManageableNode {
         return org.pragmatica.consensus.rabia.VoterReconfigurationStatus.unavailable();
     }
 
+    /// Why the re-persist of a restored or adopted state failed, while that fences this node from activating
+    /// (#1516). [OwnRestoreWatchdog] bounds the stop this causes. Kept by ruling C-RHa-2 (a) on #4115 and deleted
+    /// with the re-persist fence in RHc.
+    default Option<org.pragmatica.lang.Cause> restoredStateSaveFailure() {
+        return Option.none();
+    }
+
     /// Workers retain a scoped committed projection and must forward cluster-wide reads.
     default boolean hasCompleteClusterView() {
         return coreNodeIds().contains(self());
