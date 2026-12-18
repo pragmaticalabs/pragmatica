@@ -5569,7 +5569,10 @@ public sealed interface AetherValue {
             }
 
             private boolean isFirstWrite() {
-                return state == StreamLifecycleState.ACTIVE && partitions >= 1 && rf >= 1 && cf >= 1;
+                return state == StreamLifecycleState.ACTIVE
+                       && partitions >= 1
+                       && rf >= 1
+                       && cf >= 1;
             }
 
             private boolean isStepFrom(StreamDefValue from) {
@@ -5650,11 +5653,7 @@ public sealed interface AetherValue {
         /// is admitted iff `rewindGen` is higher, or equal with an offset that is not lower; `ownerEpoch` is recorded lineage and takes no part in
         /// it. [ScopedMonotonic] carries that order into the applier. [AssignmentTokenBearing]: the token is `groupGeneration`, compared by lane
         /// K's `AssignmentGuarded` key with the token of the group's [ConsumerGroupValue] (A-STR-1 Q6).
-        record CursorValue(long offset,
-                           OwnerEpoch ownerEpoch,
-                           long rewindGen,
-                           long updatedAtMs,
-                           long groupGeneration) implements AetherValue, ScopedMonotonic<Long>, AssignmentTokenBearing {
+        record CursorValue(long offset, OwnerEpoch ownerEpoch, long rewindGen, long updatedAtMs, long groupGeneration) implements AetherValue, ScopedMonotonic<Long>, AssignmentTokenBearing {
             public static CursorValue cursorValue(long offset,
                                                   OwnerEpoch ownerEpoch,
                                                   long rewindGen,
@@ -5698,17 +5697,15 @@ public sealed interface AetherValue {
         /// The committed state of one consumer group (spec 3.2, `ConsumerGroupKey`). [VersionFenced]: `generation` advances by exactly one per
         /// write. [AssignmentTokenBearing]: the token is `generation`, the authority every cursor commit of the group is checked against
         /// (A-STR-1 Q6). [LeaderAuthorized]: only a leader transaction writes it.
-        record ConsumerGroupValue(long generation,
-                                  Map<Integer, GroupAssignment> assignments,
-                                  GroupKind kind) implements AetherValue, VersionFenced, LeaderAuthorized, AssignmentTokenBearing {
+        record ConsumerGroupValue(long generation, Map<Integer, GroupAssignment> assignments, GroupKind kind) implements AetherValue, VersionFenced, LeaderAuthorized, AssignmentTokenBearing {
             public ConsumerGroupValue {
                 assignments = Map.copyOf(assignments);
             }
 
-            public static ConsumerGroupValue consumerGroupValue(long generation,
-                                                                Map<Integer, GroupAssignment> assignments,
-                                                                GroupKind kind) {
-                return new ConsumerGroupValue(generation, assignments, kind);
+            public static Streams.ConsumerGroupValue consumerGroupValue(long generation,
+                                                                        Map<Integer, GroupAssignment> assignments,
+                                                                        GroupKind kind) {
+                return new Streams.ConsumerGroupValue(generation, assignments, kind);
             }
 
             @Override
@@ -5726,7 +5723,9 @@ public sealed interface AetherValue {
         /// regresses, because the retention floor reclaims the log below it. `blockIdHex` is the hex SHA-256 of the checkpoint block, as in the
         /// legacy [EntityFoldCheckpointValue]: `BlockId` lives in the storage module, which this module does not depend on, and has no codec.
         record EntityCheckpointValue(long throughOffset, String blockIdHex, long timestampMs) implements AetherValue, MonotonicFenced {
-            public static EntityCheckpointValue entityCheckpointValue(long throughOffset, String blockIdHex, long timestampMs) {
+            public static EntityCheckpointValue entityCheckpointValue(long throughOffset,
+                                                                      String blockIdHex,
+                                                                      long timestampMs) {
                 return new EntityCheckpointValue(throughOffset, blockIdHex, timestampMs);
             }
 

@@ -12,6 +12,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochSta
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.lang.Option;
 
+
 /// The ONE table of legal steps of a stream partition's committed metadata (streams spec 3.2, A-STR-1 Q8; the history-append actions of
 /// `StreamPartition.tla`), the decision `PartitionMetaValue.admitsFrom` takes inside the applier. It enforces I-6 (`epochStarts` never
 /// decreases), the P-1 CommitEpochStart compare-and-set, a strictly increasing `OwnerEpoch`, `|isr| >= cf` and an effective `cf` that only
@@ -33,104 +34,138 @@ final class PartitionMetaTransitions {
     private PartitionMetaTransitions() {}
 
     static boolean admits(Option<PartitionMetaValue> committed, PartitionMetaValue incoming) {
-        return committed.fold(() -> isFirstWrite(incoming),
-                              from -> isStep(from, incoming));
+        return committed.fold(() -> isFirstWrite(incoming), from -> isStep(from, incoming));
     }
 
     private static boolean isFirstWrite(PartitionMetaValue incoming) {
-        return incoming.activeOwner().equals(incoming.owner())
+        return incoming.activeOwner()
+                       .equals(incoming.owner())
                && incoming.cf() >= 1
-               && incoming.isr().contains(incoming.owner())
-               && incoming.isr().size() >= incoming.cf()
-               && incoming.replicas().containsAll(incoming.isr())
-               && incoming.pendingFence().isEmpty()
+               && incoming.isr()
+                          .contains(incoming.owner())
+               && incoming.isr()
+                          .size() >= incoming.cf()
+               && incoming.replicas()
+                          .containsAll(incoming.isr())
+               && incoming.pendingFence()
+                          .isEmpty()
                && isInitialLineage(incoming);
     }
 
     private static boolean isInitialLineage(PartitionMetaValue incoming) {
-        return incoming.epochStarts().isEmpty()
-               || incoming.epochStarts().equals(List.of(PartitionEpochStart.partitionEpochStart(incoming.epoch(), 0L)));
+        return incoming.epochStarts()
+                       .isEmpty() || incoming.epochStarts()
+                                             .equals(List.of(PartitionEpochStart.partitionEpochStart(incoming.epoch(),
+                                                                                                     0L)));
     }
 
     private static boolean isStep(PartitionMetaValue from, PartitionMetaValue to) {
-        return isOwnerMove(from, to)
-               || isRestartEpochBump(from, to)
-               || isIsrShrink(from, to)
-               || isFinishIsrExpand(from, to)
-               || isCommitEpochStart(from, to)
-               || isCfRaise(from, to);
+        return isOwnerMove(from, to) || isRestartEpochBump(from, to) || isIsrShrink(from, to) || isFinishIsrExpand(from,
+                                                                                                                   to) || isCommitEpochStart(from,
+                                                                                                                                             to) || isCfRaise(from,
+                                                                                                                                                              to);
     }
 
     private static boolean isOwnerMove(PartitionMetaValue from, PartitionMetaValue to) {
-        return isEpochBump(from, to) && !to.owner().equals(from.owner());
+        return isEpochBump(from, to) && !to.owner()
+                                           .equals(from.owner());
     }
 
     private static boolean isRestartEpochBump(PartitionMetaValue from, PartitionMetaValue to) {
-        return isEpochBump(from, to) && to.owner().equals(from.owner()) && hasStartForCurrentEpoch(from);
+        return isEpochBump(from, to)
+               && to.owner()
+                    .equals(from.owner())
+               && hasStartForCurrentEpoch(from);
     }
 
     /// Both bumps: the epoch rises, the body (lineage, ISR, placement, cf) is untouched, and the fence target is the committed `activeOwner`.
     private static boolean isEpochBump(PartitionMetaValue from, PartitionMetaValue to) {
-        return to.epoch().compareTo(from.epoch()) > 0
+        return to.epoch()
+                 .compareTo(from.epoch()) > 0
                && keepsBody(from, to)
-               && to.pendingFence().equals(fenceFor(from, to.owner()));
+               && to.pendingFence()
+                    .equals(fenceFor(from,
+                                     to.owner()));
     }
 
     private static boolean isIsrShrink(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
                && keepsAllButIsr(from, to)
-               && from.isr().size() > from.cf()
+               && from.isr()
+                      .size() > from.cf()
                && dropsOneNonOwner(from, to);
     }
 
     private static boolean isFinishIsrExpand(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
                && keepsAllButIsr(from, to)
-               && to.isr().size() == from.isr().size() + 1
-               && to.isr().containsAll(from.isr());
+               && to.isr()
+                    .size() == from.isr()
+                                   .size() + 1
+               && to.isr()
+                    .containsAll(from.isr());
     }
 
     private static boolean isCommitEpochStart(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
                && !hasStartForCurrentEpoch(from)
-               && to.activeOwner().equals(from.owner())
-               && to.replicas().equals(from.replicas())
+               && to.activeOwner()
+                    .equals(from.owner())
+               && to.replicas()
+                    .equals(from.replicas())
                && to.cf() == from.cf()
-               && to.pendingFence().equals(from.pendingFence())
-               && to.isr().equals(isrAfterCommit(from))
+               && to.pendingFence()
+                    .equals(from.pendingFence())
+               && to.isr()
+                    .equals(isrAfterCommit(from))
                && appendsOneStart(from, to);
     }
 
     private static boolean isCfRaise(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
                && keepsAllButIsr(from, to)
-               && to.isr().equals(from.isr())
+               && to.isr()
+                    .equals(from.isr())
                && to.cf() > from.cf()
-               && from.isr().size() >= to.cf();
+               && from.isr()
+                      .size() >= to.cf();
     }
 
     private static boolean sameTenure(PartitionMetaValue from, PartitionMetaValue to) {
-        return to.owner().equals(from.owner()) && to.epoch().equals(from.epoch());
+        return to.owner()
+                 .equals(from.owner()) && to.epoch()
+                                            .equals(from.epoch());
     }
 
     private static boolean keepsBody(PartitionMetaValue from, PartitionMetaValue to) {
-        return to.activeOwner().equals(from.activeOwner())
-               && to.epochStarts().equals(from.epochStarts())
-               && to.isr().equals(from.isr())
-               && to.replicas().equals(from.replicas())
+        return to.activeOwner()
+                 .equals(from.activeOwner())
+               && to.epochStarts()
+                    .equals(from.epochStarts())
+               && to.isr()
+                    .equals(from.isr())
+               && to.replicas()
+                    .equals(from.replicas())
                && to.cf() == from.cf();
     }
 
     private static boolean keepsAllButIsr(PartitionMetaValue from, PartitionMetaValue to) {
-        return to.activeOwner().equals(from.activeOwner())
-               && to.epochStarts().equals(from.epochStarts())
-               && to.replicas().equals(from.replicas())
+        return to.activeOwner()
+                 .equals(from.activeOwner())
+               && to.epochStarts()
+                    .equals(from.epochStarts())
+               && to.replicas()
+                    .equals(from.replicas())
                && to.cf() == from.cf()
-               && to.pendingFence().equals(from.pendingFence());
+               && to.pendingFence()
+                    .equals(from.pendingFence());
     }
 
     private static boolean hasStartForCurrentEpoch(PartitionMetaValue value) {
-        return value.epochStarts().stream().anyMatch(start -> start.epoch().equals(value.epoch()));
+        return value.epochStarts()
+                    .stream()
+                    .anyMatch(start -> start.epoch()
+                                            .equals(value.epoch()));
     }
 
     private static Option<FenceTarget> fenceFor(PartitionMetaValue from, StorageId newOwner) {
@@ -144,7 +179,8 @@ final class PartitionMetaTransitions {
 
         dropped.removeAll(to.isr());
 
-        return from.isr().containsAll(to.isr())
+        return from.isr()
+                   .containsAll(to.isr())
                && dropped.size() == 1
                && !dropped.contains(from.owner());
     }
@@ -164,19 +200,27 @@ final class PartitionMetaTransitions {
     }
 
     private static boolean appendsOneStart(PartitionMetaValue from, PartitionMetaValue to) {
-        return to.epochStarts().size() == from.epochStarts().size() + 1
-               && to.epochStarts().subList(0, from.epochStarts().size()).equals(from.epochStarts())
-               && isNextStart(from, to.epochStarts().getLast());
+        return to.epochStarts()
+                 .size() == from.epochStarts()
+                                .size() + 1
+               && to.epochStarts()
+                    .subList(0,
+                             from.epochStarts().size())
+                    .equals(from.epochStarts())
+               && isNextStart(from,
+                              to.epochStarts().getLast());
     }
 
     /// I-6: the new start belongs to the committed epoch and begins at or after the last committed start (0 when there is none).
     private static boolean isNextStart(PartitionMetaValue from, PartitionEpochStart appended) {
-        return appended.epoch().equals(from.epoch()) && appended.startOffset() >= lastStartOffset(from.epochStarts());
+        return appended.epoch()
+                       .equals(from.epoch()) && appended.startOffset() >= lastStartOffset(from.epochStarts());
     }
 
     private static long lastStartOffset(List<PartitionEpochStart> starts) {
         return starts.isEmpty()
                ? 0L
-               : starts.getLast().startOffset();
+               : starts.getLast()
+                       .startOffset();
     }
 }
