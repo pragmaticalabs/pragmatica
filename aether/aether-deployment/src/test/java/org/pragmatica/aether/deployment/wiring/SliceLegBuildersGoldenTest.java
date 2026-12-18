@@ -123,8 +123,11 @@ class SliceLegBuildersGoldenTest {
         ConfigService.clear();
     }
 
+    /// One sink for the builders, as AetherNode wires one per node: its single FIFO drain is what keeps a pair in raise order.
     private SliceLegBuilders newBuilders() {
-        return new SliceLegBuilders(new SliceLegBuilders.Sources(SELF, sliceStore, kv, () -> cluster, () -> CLOCK, () -> OperatorWarningSink.handingOffTo(this::publishHoldingTheRaiseUntilTheResolveArrives)));
+        var adapterSink = OperatorWarningSink.handingOffTo(this::publishHoldingTheRaiseUntilTheResolveArrives);
+
+        return new SliceLegBuilders(new SliceLegBuilders.Sources(SELF, sliceStore, kv, () -> cluster, () -> CLOCK, () -> adapterSink));
     }
 
     /// Forces the hazard #4144 only hit by luck: the first raise of a pair is held until the resolve has reached the publisher (or the bound passes), so a
