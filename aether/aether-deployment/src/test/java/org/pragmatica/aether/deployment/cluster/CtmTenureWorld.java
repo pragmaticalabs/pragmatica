@@ -523,7 +523,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var dropsBefore = dropsOf(node);
 
         listing.succeed(List.of(orphanInstance(node)));
-        awaitDropOf(node, dropsBefore);
+        awaitDropsOf(node, dropsBefore, 2);
 
         return countOf(terminations, node);
     }
@@ -551,7 +551,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var dropsBefore = dropsOf(node);
 
         relisting.succeed(List.of());
-        awaitDropOf(node, dropsBefore);
+        awaitDropsOf(node, dropsBefore, 2);
 
         return countOf(retirements, node);
     }
@@ -579,7 +579,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var dropsBefore = dropsOf(node);
 
         release.succeed(Unit.unit());
-        awaitDropOf(node, dropsBefore);
+        awaitDropsOf(node, dropsBefore, 2);
 
         return countOf(retirements, node);
     }
@@ -606,7 +606,8 @@ final class CtmTenureWorld implements AutoCloseable {
         var dropsBefore = dropsOf(node);
 
         last.fail(Causes.cause("test listing failure"));
-        awaitDropOf(node, dropsBefore);
+        // The failure of the last attempt reaches `reapUnconfirmed`'s fence directly: that is the chain's only answer.
+        awaitDropsOf(node, dropsBefore, 1);
 
         return unconfirmedEventsOf(node);
     }
@@ -628,7 +629,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var dropsBefore = dropsOf(node);
 
         termination.succeed(Unit.unit());
-        awaitDropOf(node, dropsBefore);
+        awaitDropsOf(node, dropsBefore, 2);
 
         return countOf(listings, node) - before;
     }
@@ -656,7 +657,8 @@ final class CtmTenureWorld implements AutoCloseable {
         var dropsBefore = dropsOf(node);
 
         termination.succeed(Unit.unit());
-        awaitDropOf(node, dropsBefore);
+        // The sourceless branch has no chain of steps: the success answer's fence in `reapOf` is its only one.
+        awaitDropsOf(node, dropsBefore, 1);
 
         return countOf(retirements, node);
     }
@@ -685,7 +687,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var dropsBefore = dropsOf(node);
 
         listing.succeed(List.of());
-        awaitDropOf(node, dropsBefore);
+        awaitDropsOf(node, dropsBefore, 2);
         ctm.setUnconfirmedMarks(Map::of);
 
         return unconfirmedEventsOf(node);
@@ -1027,12 +1029,16 @@ final class CtmTenureWorld implements AutoCloseable {
                       .count();
     }
 
-    /// Waits until the fence has answered the step a chain row resolved: a drop line for `node` beyond the `before` already logged. The count a row reads
-    /// after it is then the count AFTER the fence, not after a fixed pause; a fence that never answers fails here, naming the node and the missing drop.
-    private void awaitDropOf(NodeId node, long before) {
-        await("the fence's drop line for the reap of " + node.id()
-              + " (\"" + DROP_LINE + node + DROP_LINE_TAIL + "\"): the stale continuation was never dropped").atMost(Duration.ofSeconds(10))
-                                                                                                                  .until(() -> dropsOf(node) > before);
+    /// Waits until the stale chain of `node` has run out of fences: `expected` drop lines beyond the `before` already logged. A chain that began
+    /// under a replaced tenure meets the fence once per answer it still has to act on, so what it logs is fixed by its shape: the step's own
+    /// answer, and, when that answer is the failure the first drop makes, the failure handler's ([#reapUnconfirmed]). Nothing of the chain acts
+    /// after its last drop, so the count a row reads then is the count AFTER the fence, not after a fixed pause. A fence that is missing leaves the
+    /// chain short of that count, and the row fails here, naming the node and the drops seen, not on a count read too early.
+    private void awaitDropsOf(NodeId node, long before, int expected) {
+        await("the fence's drop lines for the reap of " + node.id() + " (" + expected + " expected after the step answered)")
+            .atMost(Duration.ofSeconds(10))
+            .untilAsserted(() -> assertThat(dropsOf(node) - before).as("drop lines of the reap of " + node.id() + " (\"" + DROP_LINE + node + DROP_LINE_TAIL + "\")")
+                                                                   .isGreaterThanOrEqualTo(expected));
     }
 
     private static void settle() {
