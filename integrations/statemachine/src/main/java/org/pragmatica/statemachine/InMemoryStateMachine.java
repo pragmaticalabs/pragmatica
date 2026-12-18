@@ -59,7 +59,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
 
     private Promise<StateInfo<S>> processEvent(MachineInstance<S, C> instance, E event) {
         var currentState = instance.stateInfo.currentState();
-        var transitionResult = definition.findTransition(currentState, event)
+        var transitionResult = definition.findTransition(currentState, event, instance.stateInfo.machineId(), instance.userContext)
                                          .toResult(StateMachineError.eventNotHandled(currentState.toString(),
                                                                                      event.toString()));
 
@@ -73,10 +73,6 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
                                                           transition.toState(),
                                                           transition.event(),
                                                           instance.userContext);
-
-        if (!transition.isAllowed(context)) {
-            return invalidTransitionError(transition);
-        }
 
         var isSelfTransition = transition.fromState().equals(transition.toState());
         Function<TransitionContext<S, E, C>, Promise<Unit>> noop = _ -> Promise.success(unit());
@@ -92,14 +88,6 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
                          .flatMap(_ -> entryAction.apply(context))
                          .flatMap(_ -> recordTransition(instance,
                                                         transition.toState()));
-    }
-
-    private Promise<StateInfo<S>> invalidTransitionError(Transition<S, E, C> transition) {
-        var error = StateMachineError.invalidTransition(transition.fromState().toString(),
-                                                        transition.toState().toString(),
-                                                        transition.event().toString());
-
-        return error.promise();
     }
 
     private Promise<StateInfo<S>> recordTransition(MachineInstance<S, C> read, S newState) {

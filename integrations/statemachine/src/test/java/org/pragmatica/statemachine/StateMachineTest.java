@@ -280,7 +280,7 @@ class StateMachineTest {
                       .flatMap(info -> guardedMachine.send("order-1", OrderEvent.PAY))
                       .await()
                       .onSuccessRun(Assertions::fail)
-                      .onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.InvalidTransition.class));
+                      .onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.EventNotHandled.class));
     }
 
     @Test

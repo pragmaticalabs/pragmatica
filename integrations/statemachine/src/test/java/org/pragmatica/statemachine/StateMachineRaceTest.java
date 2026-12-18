@@ -1,6 +1,5 @@
 package org.pragmatica.statemachine;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
@@ -25,17 +24,12 @@ import static org.pragmatica.statemachine.Transition.transitionGuarded;
 /// [StateInfo] the step read; a lost swap fails the step with a typed cause and records nothing; `create` is
 /// `putIfAbsent`; a transition is the first `(from, event)` candidate whose guard holds, none holding = `EventNotHandled`.
 ///
-/// Each input is a pair:
-/// - an ENABLED tripwire that asserts today's (defective) behaviour, whose failure message names the twin to enable;
-/// - the real assertion beside it, `@Disabled("T1 lane B")` until lane B's fix lands.
-///
 /// Interleavings are forced, never timed. A send race gates each transition action on a [Promise] the test resolves, so
 /// both steps have read the instance before either writes. The create race has no user code between its read and its
 /// write, so it hands the machine an `instances` map whose `get` holds both absent-readers at a barrier, through the
-/// package-private factory that takes the map (ruling C-AU3-T1-SEAM, no reflection). Every wait is bounded by [#BOUND_SECONDS], which
-/// turns a wrong interleaving into a failure rather than a hang; no outcome depends on it.
+/// package-private factory that takes the map (ruling C-AU3-T1-SEAM, no reflection). Every wait is bounded by
+/// [#BOUND_SECONDS], which turns a wrong interleaving into a failure rather than a hang; no outcome depends on it.
 class StateMachineRaceTest {
-    private static final String ENABLE = "ENABLE the @Disabled twin %s and DELETE this tripwire when the T1 fix lands (lane B, branch audit/statemachine-cas).";
     private static final String ID = "order-1";
     private static final long BOUND_SECONDS = 10;
 
@@ -97,31 +91,11 @@ class StateMachineRaceTest {
     // -- (d) two guarded candidates on one (from, event) -----------------------------------------------------------------------------
 
     @Test
-    void tripwire_guardedCandidates_firstFalseSecondTrue_isVetoed() {
-        var result = payWithGuards(false, true);
-
-        assertThat(result.isFailure()).as(ENABLE.formatted("guardedCandidates_firstFalseSecondTrue_takesSecond")).isTrue();
-        result.onFailure(cause -> assertThat(cause).as(ENABLE.formatted("guardedCandidates_firstFalseSecondTrue_takesSecond"))
-                                                   .isInstanceOf(StateMachineError.InvalidTransition.class));
-    }
-
-    @Disabled("T1 lane B")
-    @Test
     void guardedCandidates_firstFalseSecondTrue_takesSecond() {
         assertThat(payWithGuards(false, true).map(StateInfo::currentState)).as("the first candidate whose guard holds")
                                                                           .isEqualTo(Result.success(State.SHIPPED));
     }
 
-    @Test
-    void tripwire_guardedCandidates_bothFalse_isInvalidTransition() {
-        var result = payWithGuards(false, false);
-
-        assertThat(result.isFailure()).as(ENABLE.formatted("guardedCandidates_bothFalse_isEventNotHandled")).isTrue();
-        result.onFailure(cause -> assertThat(cause).as(ENABLE.formatted("guardedCandidates_bothFalse_isEventNotHandled"))
-                                                   .isInstanceOf(StateMachineError.InvalidTransition.class));
-    }
-
-    @Disabled("T1 lane B")
     @Test
     void guardedCandidates_bothFalse_isEventNotHandled() {
         var result = payWithGuards(false, false);
@@ -130,7 +104,7 @@ class StateMachineRaceTest {
         result.onFailure(cause -> assertThat(cause).as("none holding = EventNotHandled").isInstanceOf(StateMachineError.EventNotHandled.class));
     }
 
-    /// Passes today and after the fix: pins "FIRST candidate whose guard holds" against a chooser that picks any other.
+    /// Pins "FIRST candidate whose guard holds" against a chooser that picks any other.
     @Test
     void guardedCandidates_bothTrue_takesFirst() {
         assertThat(payWithGuards(true, true).map(StateInfo::currentState)).as("candidates are tried in declaration order")

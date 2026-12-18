@@ -9,14 +9,6 @@ import static org.pragmatica.lang.Option.option;
 
 /// Error types for state machine operations.
 public sealed interface StateMachineError extends Cause {
-    /// Invalid state transition attempted.
-    record InvalidTransition(String fromState, String toState, String event) implements StateMachineError {
-        @Override
-        public String message() {
-            return "Invalid transition from '" + fromState + "' to '" + toState + "' on event '" + event + "'";
-        }
-    }
-
     /// State not found in machine.
     record StateNotFound(String state) implements StateMachineError {
         @Override
@@ -76,10 +68,6 @@ public sealed interface StateMachineError extends Cause {
     }
 
     // Factory methods
-    static InvalidTransition invalidTransition(String fromState, String toState, String event) {
-        return new InvalidTransition(fromState, toState, event);
-    }
-
     static StateNotFound stateNotFound(String state) {
         return new StateNotFound(state);
     }
