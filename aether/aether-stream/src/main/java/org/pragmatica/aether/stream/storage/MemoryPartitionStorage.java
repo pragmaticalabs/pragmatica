@@ -106,17 +106,16 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                                                  int partition,
                                                                  long maxBytes,
                                                                  int chunkBytes) {
-        return Result.all(memoryOnly(instance),
-                          Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO),
-                          Verify.ensure(maxBytes, Verify.Is::positive, BYTE_CAP_NOT_POSITIVE),
-                          Verify.ensure(chunkBytes, Verify.Is::positive, CHUNK_BYTES_NOT_POSITIVE),
-                          Log.empty())
-                     .map((memory, checkedPartition, cap, chunkSize, empty) -> new MemoryPartitionStorage(memory,
-                                                                                                          streamUid,
-                                                                                                          checkedPartition,
-                                                                                                          cap,
-                                                                                                          chunkSize,
-                                                                                                          empty));
+        return memoryOnly(instance).flatMap(_ -> Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO))
+                         .flatMap(_ -> Verify.ensure(maxBytes, Verify.Is::positive, BYTE_CAP_NOT_POSITIVE))
+                         .flatMap(_ -> Verify.ensure(chunkBytes, Verify.Is::positive, CHUNK_BYTES_NOT_POSITIVE))
+                         .flatMap(_ -> Log.empty())
+                         .map(empty -> new MemoryPartitionStorage(instance,
+                                                                  streamUid,
+                                                                  partition,
+                                                                  maxBytes,
+                                                                  chunkBytes,
+                                                                  empty));
     }
 
     @Override
@@ -314,12 +313,13 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         return next;
     }
 
-    /// Releases one block ref. FER (degrade forward): a release that fails leaves the block in the memory tier, out of the
+    /// Releases one block ref, then deletes the block itself: a memory instance runs no collector, so a released block would
+    /// hold its bytes until the instance dies. FER (degrade forward): a release that fails leaves the block in the memory tier, out of the
     /// index and unreachable, until the instance shuts down; the stream goes on within its cap, which counts the index and
     /// not the tier. `close` is void, so it cannot report one either. Pinned by `cap_whoseReleaseFails_stillExpires...`
     /// and `close_whoseReleaseFails_stillClosesTheStorage`.
     private Unit release(BlockIndexEntry entry) {
-        return settle(instance.deleteRef(entry.refName())).or(unit());
+        return settle(instance.deleteRef(entry.refName()).flatMap(_ -> instance.delete(entry.blockId()))).or(unit());
     }
 
     /// Blocking is correct here: [PartitionStorage#append] answers `Result`, and a memory instance settles `putRef` and
