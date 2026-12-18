@@ -47,6 +47,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// - ROW 2 (green before and after the fix): a committed leader absent from the applied roster is skipped, even when
 ///   the stored transport view holds it. ENFORCER today: the eligibility gate of `observeCommittedLeader` (the applied
 ///   roster); after the fix `admittedToView` reads the same roster, so the row pins that no rewrite admits by the view.
+/// - ROW 3 (red at base for the hold, green after the fix; C-RV-LE-1 amendment 1): once `Passive` has admitted the
+///   leader, a later view write that lacks it (`NodeAdded` / `NodeGone`) does not drop it: the hold reads the same
+///   applied roster as the admission, so the leader stays and no `LeaderChange(none)` is announced. The stored view
+///   holds the leader at admission, so the base admits it too and only the drop on the later write can fail.
 class LeaderAdmissionAppliedRosterTest {
     private static final NodeId REPLACEMENT = new NodeId("node-0");
     private static final NodeId OLD_LEADER = new NodeId("node-1");
@@ -75,6 +79,27 @@ class LeaderAdmissionAppliedRosterTest {
                                                             + "applied roster, whatever its stored transport view lacks")
                   .isEqualTo(some(REPLACEMENT));
         assertThat(changes).as("the successor is announced").last().isEqualTo(some(REPLACEMENT));
+    }
+
+    @Test
+    void admittedLeader_survivesViewWritesLackingItWhileInAppliedRoster() {
+        removedOldLeaderInPassive();
+        OnDrainer.dispatch(harness,
+                           new ClusterFsmEvent.NodeAdded(REPLACEMENT, List.of(REPLACEMENT, PEER_2, PEER_3), seq()));
+        commitLeaderOnDrainer(harness, REPLACEMENT, N + 1);
+        assertThat(harness.state().ctx().currentLeader()).as("instrument: Passive admitted the replacement")
+                  .isEqualTo(some(REPLACEMENT));
+        changes.clear();
+        OnDrainer.dispatch(harness,
+                           new ClusterFsmEvent.NodeAdded(PEER_2, List.of(PEER_2, PEER_3), seq()));
+        assertThat(harness.state().ctx().currentTopology()).as("instrument: the write lacks the replacement")
+                  .doesNotContain(REPLACEMENT);
+        OnDrainer.dispatch(harness,
+                           new ClusterFsmEvent.NodeGone(PEER_3, List.of(PEER_2), seq()));
+        assertThat(harness.state().ctx().currentLeader()).as("C-RV-LE-1 amendment 1: a view write lacking an admitted leader "
+                                                            + "that is in the applied roster does not drop it")
+                  .isEqualTo(some(REPLACEMENT));
+        assertThat(changes).as("no LeaderChange(none) is announced by the view writes").isEmpty();
     }
 
     @Test
