@@ -310,6 +310,8 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
     // Human form: components d, h, m, s, ms, us, ns, zero components omitted, "0s" for zero. A negative
     // value is "-" followed by the form of its magnitude. Long.MIN_VALUE has no positive counterpart, so
     // magnitudes are handled as unsigned 64-bit values.
+    // Inverse of timeSpan(String) for non-negative values only, by design: the grammar has no sign, so the
+    // "-" form is output-only and the parser refuses it as an InvalidComponent.
     private static String format(long nanos) {
         return nanos < 0
                ? "-" + formatMagnitude(-nanos)
