@@ -3,8 +3,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht.holder;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -49,13 +49,10 @@ final class StampJournal {
         PUT((byte) 1),
         BUMP((byte) 2),
         DROP((byte) 3);
-
         private final byte code;
-
         Kind(byte code) {
             this.code = code;
         }
-
         static Option<Kind> ofCode(byte code) {
             for (var kind : values()) {
                 if (kind.code == code) {
@@ -104,44 +101,37 @@ final class StampJournal {
     /// The journal at `file`: created durably when missing, replayed otherwise, a torn tail cut off.
     static Result<StampJournal> open(Path file, Forcer forcer) {
         return FileOps.createDirectoriesDurable(file.toAbsolutePath().getParent())
-                      .flatMap(_ -> Result.lift(Causes::fromThrowable, () -> openChannel(file)))
+                      .flatMap(_ -> openChannel(file))
                       .flatMap(channel -> replayed(channel, forcer))
-                      .flatMap(journal -> FileOps.forceDirectory(file.toAbsolutePath().getParent())
-                                                 .map(_ -> journal));
+                      .flatMap(journal -> FileOps.forceDirectory(file.toAbsolutePath().getParent()).map(_ -> journal));
     }
 
-    private static FileChannel openChannel(Path file) throws IOException {
-        return FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+    private static Result<FileChannel> openChannel(Path file) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> FileChannel.open(file,
+                                                  StandardOpenOption.CREATE,
+                                                  StandardOpenOption.READ,
+                                                  StandardOpenOption.WRITE));
     }
 
     private static Result<StampJournal> replayed(FileChannel channel, Forcer forcer) {
-        return Result.lift(Causes::fromThrowable, () -> replayAll(channel))
+        return Result.lift(Causes::fromThrowable,
+                           () -> Channels.newInputStream(channel).readAllBytes())
+                     .map(content -> replayFrames(content, content.length))
                      .flatMap(replay -> cutTail(channel, forcer, replay).map(_ -> replay))
-                     .map(replay -> new StampJournal(channel, forcer, replay.stamps(), replay.validEnd()));
+                     .map(replay -> new StampJournal(channel,
+                                                     forcer,
+                                                     replay.stamps(),
+                                                     replay.validEnd()));
     }
 
     /// Only a journal with a torn tail is written at open: a clean one is left byte-identical.
     private static Result<Unit> cutTail(FileChannel channel, Forcer forcer, Replay replay) {
         return replay.hasTornTail()
-               ? Result.lift(Causes::fromThrowable, () -> truncated(channel, replay.validEnd()))
+               ? Result.lift(Causes::fromThrowable,
+                             () -> channel.truncate(replay.validEnd()))
                        .flatMap(_ -> forcer.apply(channel))
                : Result.unitResult();
-    }
-
-    private static Unit truncated(FileChannel channel, long validEnd) throws IOException {
-        channel.truncate(validEnd);
-
-        return unit();
-    }
-
-    private static Replay replayAll(FileChannel channel) throws IOException {
-        var content = ByteBuffer.allocate((int) channel.size());
-
-        while (content.hasRemaining() && channel.read(content, content.position()) > 0) {
-            // reading until the file is in memory
-        }
-
-        return replayFrames(content.array(), content.position());
     }
 
     private static Replay replayFrames(byte[] content, int length) {
@@ -183,8 +173,10 @@ final class StampJournal {
     }
 
     private static Option<Entry> decodeBody(ByteBuffer frame, int offset) {
-        return Kind.ofCode(frame.get(offset))
-                   .flatMap(kind -> blockIdAt(frame, offset).map(id -> Entry.entry(kind, id, stampAt(frame, offset))));
+        return Kind.ofCode(frame.get(offset)).flatMap(kind -> blockIdAt(frame, offset).map(id -> Entry.entry(kind,
+                                                                                                             id,
+                                                                                                             stampAt(frame,
+                                                                                                                     offset))));
     }
 
     private static Option<BlockId> blockIdAt(ByteBuffer frame, int offset) {
@@ -208,23 +200,16 @@ final class StampJournal {
     /// overwritten by the next one; a failed force may still have left the record on the disk.
     synchronized Result<Unit> append(Entry entry) {
         return encode(entry).flatMap(frame -> written(frame).flatMap(_ -> forcer.apply(channel))
-                                                            .onSuccess(_ -> advanced(frame.length)));
+                                                     .onSuccess(_ -> advanced(frame.length)));
     }
 
     private Result<Unit> written(byte[] frame) {
         var position = end;
 
-        return Result.lift(Causes::fromThrowable, () -> writeFully(ByteBuffer.wrap(frame), position));
-    }
-
-    private Unit writeFully(ByteBuffer frame, long position) throws IOException {
-        var at = position;
-
-        while (frame.hasRemaining()) {
-            at += channel.write(frame, at);
-        }
-
-        return unit();
+        return Result.lift(Causes::fromThrowable,
+                           () -> channel.position(position))
+                     .flatMap(_ -> Result.lift(Causes::fromThrowable,
+                                               () -> Channels.newOutputStream(channel).write(frame)));
     }
 
     private Unit advanced(int length) {
@@ -244,11 +229,7 @@ final class StampJournal {
     private static byte[] frameOf(Entry entry, byte[] hash) {
         var frame = ByteBuffer.allocate(FRAME_LENGTH);
 
-        frame.put(entry.kind().code)
-             .put(hash)
-             .putLong(entry.stamp().authInc())
-             .putLong(entry.stamp().gcEpoch());
-
+        frame.put(entry.kind().code).put(hash).putLong(entry.stamp().authInc()).putLong(entry.stamp().gcEpoch());
         var crc = new CRC32();
 
         crc.update(frame.array(), 0, BODY_LENGTH);

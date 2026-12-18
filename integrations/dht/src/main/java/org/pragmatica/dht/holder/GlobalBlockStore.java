@@ -99,11 +99,11 @@ public final class GlobalBlockStore implements BlockStore {
                                                             List<StorageTier> tiers,
                                                             TimeSpan callTimeout) {
         return allowedTiers(tiers).flatMap(GlobalBlockStore::theDiskTier)
-                                  .flatMap(disk -> globalBlockStore(partition,
-                                                                    journalDirectory,
-                                                                    disk,
-                                                                    callTimeout,
-                                                                    StampJournal.forcing()));
+                           .flatMap(disk -> globalBlockStore(partition,
+                                                             journalDirectory,
+                                                             disk,
+                                                             callTimeout,
+                                                             StampJournal.forcing()));
     }
 
     /// The same over one tier of any type with the journal's forcer injectable: the seam of tests, which stand a fake tier
@@ -113,7 +113,8 @@ public final class GlobalBlockStore implements BlockStore {
                                                      StorageTier disk,
                                                      TimeSpan callTimeout,
                                                      StampJournal.Forcer forcer) {
-        return StampJournal.open(journalDirectory.resolve(journalName(partition)), forcer)
+        return StampJournal.open(journalDirectory.resolve(journalName(partition)),
+                                 forcer)
                            .map(journal -> new GlobalBlockStore(disk,
                                                                 journal,
                                                                 new ConcurrentHashMap<>(journal.replayed()),
@@ -126,21 +127,18 @@ public final class GlobalBlockStore implements BlockStore {
 
     /// The first tier outside the allowlist refuses the whole list, as one [HolderError.TierListRefused].
     private static Result<List<StorageTier>> allowedTiers(List<StorageTier> tiers) {
-        return Option.from(tiers.stream()
-                                .filter(GlobalBlockStore::notAllowed)
-                                .findFirst())
-                     .fold(() -> success(tiers),
-                           tier -> tierListRefused("tier " + tier.getClass().getName() + " is not a memory, local disk or remote tier").<List<StorageTier>> result());
+        return Option.from(tiers.stream().filter(GlobalBlockStore::notAllowed).findFirst()).fold(() -> success(tiers),
+                                                                                                 tier -> tierListRefused("tier " + tier.getClass()
+                                                                                                                                       .getName()
+                                                                                                                        + " is not a memory, local disk or remote tier").<List<StorageTier>> result());
     }
 
     private static boolean notAllowed(StorageTier tier) {
-        return !(tier instanceof MemoryTier || tier instanceof LocalDiskTier || tier instanceof RemoteTier);
+        return ! (tier instanceof MemoryTier || tier instanceof LocalDiskTier || tier instanceof RemoteTier);
     }
 
     private static Result<StorageTier> theDiskTier(List<StorageTier> tiers) {
-        var disks = tiers.stream()
-                         .filter(LocalDiskTier.class::isInstance)
-                         .toList();
+        var disks = tiers.stream().filter(LocalDiskTier.class::isInstance).toList();
 
         return disks.size() == 1
                ? success(disks.getFirst())
@@ -154,8 +152,10 @@ public final class GlobalBlockStore implements BlockStore {
 
     @Override
     public Result<Unit> put(BlockId blockId, byte[] payload, GcStamp stamp) {
-        return awaited(PUT, blockId, () -> disk.put(blockId, payload), GlobalBlockStore::refusedForCapacity)
-                      .flatMap(_ -> journaled(PUT, Entry.entry(Kind.PUT, blockId, stamp)));
+        return awaited(PUT, blockId, () -> disk.put(blockId, payload), GlobalBlockStore::refusedForCapacity).flatMap(_ -> journaled(PUT,
+                                                                                                                                    Entry.entry(Kind.PUT,
+                                                                                                                                                blockId,
+                                                                                                                                                stamp)));
     }
 
     @Override
@@ -166,8 +166,7 @@ public final class GlobalBlockStore implements BlockStore {
 
     @Override
     public Result<Unit> drop(BlockId blockId) {
-        return awaited(DROP, blockId, () -> disk.delete(blockId), GlobalBlockStore::failedExplicitly)
-                      .flatMap(_ -> dropListed(blockId));
+        return awaited(DROP, blockId, () -> disk.delete(blockId), GlobalBlockStore::failedExplicitly).flatMap(_ -> dropListed(blockId));
     }
 
     private Result<Unit> dropListed(BlockId blockId) {
@@ -177,20 +176,20 @@ public final class GlobalBlockStore implements BlockStore {
 
     @Override
     public Result<byte[]> read(BlockId blockId) {
-        return stampOf(blockId).fold(() -> blockMissing(blockId).<byte[]> result(),
-                                     _ -> readListed(blockId));
+        return stampOf(blockId).fold(() -> blockMissing(blockId).<byte[]> result(), _ -> readListed(blockId));
     }
 
     private Result<byte[]> readListed(BlockId blockId) {
-        return awaited(READ, blockId, () -> disk.get(blockId), _ -> true)
-                      .flatMap(content -> content.toResult(blockMissing(blockId)));
+        return awaited(READ, blockId, () -> disk.get(blockId), _ -> true).flatMap(content -> content.toResult(blockMissing(blockId)));
     }
 
     /// The journal step of a call: the record is appended and forced, then the in-memory stamps follow it. A failed append
     /// is unknown, never plain: its record may be on the disk.
     private Result<Unit> journaled(String operation, Entry entry) {
-        return awaited(operation, entry.blockId(), () -> Promise.promise(() -> journal.append(entry)), _ -> false)
-                      .map(_ -> recorded(entry));
+        return awaited(operation,
+                       entry.blockId(),
+                       () -> Promise.promise(() -> journal.append(entry)),
+                       _ -> false).map(_ -> recorded(entry));
     }
 
     private Unit recorded(Entry entry) {
@@ -209,7 +208,7 @@ public final class GlobalBlockStore implements BlockStore {
 
     /// An explicit tier failure, as opposed to a wait that ended without the tier settling.
     private static boolean failedExplicitly(Cause cause) {
-        return !(cause instanceof CoreError.Timeout || cause instanceof CoreError.Interrupted);
+        return ! (cause instanceof CoreError.Timeout || cause instanceof CoreError.Interrupted);
     }
 
     /// THE await point of the store. `committedNothing` says, for a failure of this call, whether the operation is
@@ -222,8 +221,8 @@ public final class GlobalBlockStore implements BlockStore {
                                   Fn1<Boolean, Cause> committedNothing) {
         return refuseOnTierExecutor(operation).flatMap(_ -> call.apply()
                                                                 .await(callTimeout))
-                                              .fold(cause -> classified(operation, blockId, cause, committedNothing),
-                                                    Result::success);
+                                   .fold(cause -> classified(operation, blockId, cause, committedNothing),
+                                         Result::success);
     }
 
     private static Result<Unit> refuseOnTierExecutor(String operation) {
@@ -235,7 +234,8 @@ public final class GlobalBlockStore implements BlockStore {
     private static boolean onTierExecutor() {
         var thread = Thread.currentThread();
 
-        return thread.isVirtual() || thread.getName().startsWith(TIMEOUT_SCHEDULER_PREFIX);
+        return thread.isVirtual() || thread.getName()
+                                           .startsWith(TIMEOUT_SCHEDULER_PREFIX);
     }
 
     private static <T> Result<T> classified(String operation,

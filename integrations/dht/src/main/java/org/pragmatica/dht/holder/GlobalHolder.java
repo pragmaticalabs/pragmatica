@@ -564,7 +564,10 @@ public final class GlobalHolder {
 
     /// One atomic region under this holder's monitor; recorded as `action` when `fired` says the model takes it as a step.
     private synchronized <R> Result<R> region(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
-        return inRegion(action, () -> body.apply().onFailure(this::awaitReplayWhenUnknown), fired);
+        return inRegion(action,
+                        () -> body.apply()
+                                  .onFailure(this::awaitReplayWhenUnknown),
+                        fired);
     }
 
     private <R> Result<R> inRegion(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {

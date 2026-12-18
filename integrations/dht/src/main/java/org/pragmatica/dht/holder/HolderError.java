@@ -151,7 +151,7 @@ public sealed interface HolderError extends Cause {
     /// not document as all-or-nothing. The holder goes DOWN and leaves it only through boot replay (C-D9-PORT-1).
     record OutcomeUnknown(String operation, BlockId blockId, String reason, String message) implements HolderError {
         public static final Fn3<OutcomeUnknown, String, BlockId, String> FACTORY = Causes.forThreeValues("Store %s of block %s has an unknown outcome: %s",
-                                                                                                        OutcomeUnknown::new);
+                                                                                                         OutcomeUnknown::new);
 
         public static OutcomeUnknown outcomeUnknown(String operation, BlockId blockId, String reason) {
             return FACTORY.apply(operation, blockId, reason);
@@ -161,7 +161,7 @@ public sealed interface HolderError extends Cause {
     /// A block store call that failed on an all-or-nothing operation: it committed nothing, and the holder stays up.
     record StoreFailed(String operation, BlockId blockId, String reason, String message) implements HolderError {
         public static final Fn3<StoreFailed, String, BlockId, String> FACTORY = Causes.forThreeValues("Store %s of block %s failed and changed nothing: %s",
-                                                                                                     StoreFailed::new);
+                                                                                                      StoreFailed::new);
 
         public static StoreFailed storeFailed(String operation, BlockId blockId, String reason) {
             return FACTORY.apply(operation, blockId, reason);
