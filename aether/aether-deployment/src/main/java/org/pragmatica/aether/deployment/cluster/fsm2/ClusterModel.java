@@ -620,13 +620,10 @@ public final class ClusterModel {
         DERIVED("submitted"),
         /// Requeued unchanged after a refusal under this node's own stale witness (`Outbox.routeRefusal`): `outcome=resubmitted_witness_stale`.
         WITNESS_STALE("resubmitted_witness_stale");
-
         private final String outcome;
-
         Provenance(String outcome) {
             this.outcome = outcome;
         }
-
         /// The `outcome` tag of `aether_deployment_fsm_submissions_total` a submission of this provenance is counted under.
         public String outcome() {
             return outcome;
@@ -666,7 +663,18 @@ public final class ClusterModel {
                        Option<NodeId> node,
                        int attempt,
                        List<RoutedEvent> onAccepted) {
-            this(kind, key, mutations, guards, pairs, node, attempt, onAccepted, List.of(), 0L, Option.none(), Provenance.DERIVED);
+            this(kind,
+                 key,
+                 mutations,
+                 guards,
+                 pairs,
+                 node,
+                 attempt,
+                 onAccepted,
+                 List.of(),
+                 0L,
+                 Option.none(),
+                 Provenance.DERIVED);
         }
 
         public TxDraft(SubmitKind kind,
@@ -678,7 +686,18 @@ public final class ClusterModel {
                        int attempt,
                        List<RoutedEvent> onAccepted,
                        List<JudgmentOp> eventOps) {
-            this(kind, key, mutations, guards, pairs, node, attempt, onAccepted, eventOps, 0L, Option.none(), Provenance.DERIVED);
+            this(kind,
+                 key,
+                 mutations,
+                 guards,
+                 pairs,
+                 node,
+                 attempt,
+                 onAccepted,
+                 eventOps,
+                 0L,
+                 Option.none(),
+                 Provenance.DERIVED);
         }
 
         public TxDraft(SubmitKind kind,
@@ -692,7 +711,18 @@ public final class ClusterModel {
                        List<JudgmentOp> eventOps,
                        long window,
                        Option<RetirementUnit> unit) {
-            this(kind, key, mutations, guards, pairs, node, attempt, onAccepted, eventOps, window, unit, Provenance.DERIVED);
+            this(kind,
+                 key,
+                 mutations,
+                 guards,
+                 pairs,
+                 node,
+                 attempt,
+                 onAccepted,
+                 eventOps,
+                 window,
+                 unit,
+                 Provenance.DERIVED);
         }
 
         public static TxDraft draft(SubmitKind kind,
@@ -702,11 +732,33 @@ public final class ClusterModel {
         }
 
         public TxDraft withGuards(List<KVCommand.ReadWitness<AetherKey>> value) {
-            return new TxDraft(kind, key, mutations, value, pairs, node, attempt, onAccepted, eventOps, window, unit, provenance);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               value,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               window,
+                               unit,
+                               provenance);
         }
 
         public TxDraft withPairs(Set<SlicePair> value) {
-            return new TxDraft(kind, key, mutations, guards, value, node, attempt, onAccepted, eventOps, window, unit, provenance);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               value,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               window,
+                               unit,
+                               provenance);
         }
 
         public TxDraft withNode(NodeId value) {
@@ -725,13 +777,35 @@ public final class ClusterModel {
         }
 
         public TxDraft withOnAccepted(List<RoutedEvent> value) {
-            return new TxDraft(kind, key, mutations, guards, pairs, node, attempt, value, eventOps, window, unit, provenance);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               value,
+                               eventOps,
+                               window,
+                               unit,
+                               provenance);
         }
 
         /// The judgment operations this transaction carries that answer an event (see [JudgmentOp#eventOnly]): if the write is lost,
         /// failed or its judgment moved, they are decided again from here, since no sweep derives them.
         public TxDraft withEventOps(List<JudgmentOp> value) {
-            return new TxDraft(kind, key, mutations, guards, pairs, node, attempt, onAccepted, value, window, unit, provenance);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               value,
+                               window,
+                               unit,
+                               provenance);
         }
 
         /// The retirement unit a CLEANUP draft was built with (#3828, design 3.4): resubmission asks the unit, never the flat lists.
@@ -753,7 +827,18 @@ public final class ClusterModel {
         /// The community state-change write this draft belongs to (`ActivationWindow#write`), so that its refusal or failure can tell its
         /// own window from another write's. 0 for a draft that is not a community state change.
         public TxDraft withWindow(long value) {
-            return new TxDraft(kind, key, mutations, guards, pairs, node, attempt, onAccepted, eventOps, value, unit, provenance);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               value,
+                               unit,
+                               provenance);
         }
 
         public TxDraft nextAttempt() {
@@ -774,7 +859,18 @@ public final class ClusterModel {
         /// The same draft under `value`: [Provenance#WITNESS_STALE] when it is requeued unchanged after a stale-witness refusal,
         /// [Provenance#DERIVED] when the submission that carried it is recorded.
         public TxDraft withProvenance(Provenance value) {
-            return new TxDraft(kind, key, mutations, guards, pairs, node, attempt, onAccepted, eventOps, window, unit, value);
+            return new TxDraft(kind,
+                               key,
+                               mutations,
+                               guards,
+                               pairs,
+                               node,
+                               attempt,
+                               onAccepted,
+                               eventOps,
+                               window,
+                               unit,
+                               value);
         }
     }
 

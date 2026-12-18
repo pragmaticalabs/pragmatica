@@ -309,8 +309,7 @@ public sealed interface Outbox {
                           "kind",
                           draft.kind().name(),
                           "outcome",
-                          draft.provenance()
-                               .outcome()));
+                          draft.provenance().outcome()));
 
         return m;
     }
