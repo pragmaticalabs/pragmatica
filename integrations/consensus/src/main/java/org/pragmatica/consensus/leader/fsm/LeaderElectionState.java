@@ -1549,11 +1549,18 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
         return false;
     }
 
+    /// The skip log names the source that refused (C-RV-LE-1, as [#leaderInRoster] reads it): the stored view in local
+    /// mode, the applied roster (the installed voters, else the configured cluster) in cluster mode.
     private static void logAbsentFromView(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
-        log.info("{}: skipping LeaderCommitted({}) — absent from the applied roster {}",
+        log.info("{}: skipping LeaderCommitted({}) — absent from the applied {} {}",
                  stateLabel,
                  event.leader(),
-                 ctx.expectedCluster());
+                 ctx.isLocalMode()
+                 ? "view"
+                 : "roster",
+                 ctx.isLocalMode()
+                 ? ctx.currentTopology()
+                 : ctx.expectedCluster());
     }
 
     /// The one staleness rule of every sequenced adoption (#3588 finding A; `Passive`'s rule since #3581): a commit that
