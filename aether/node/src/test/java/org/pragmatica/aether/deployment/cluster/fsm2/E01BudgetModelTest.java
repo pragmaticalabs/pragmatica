@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -49,12 +50,18 @@ class E01BudgetModelTest {
         return AppBlueprintValue.appBlueprintValue(expanded, false, ATTEMPT, Map.of(ORDERS, List.of(LIST, GET_ONE)));
     }
 
+    /// The seams of a running cluster: membership reports the three cores (the core view the absence judgment reads; unwired it raises
+    /// `worker-absence-unjudgeable`, a WARNINGS transaction no clean deploy submits), and `ready` of them are in the placement audience.
+    private static Seams seamsOf(Set<NodeId> ready) {
+        return Seams.UNWIRED.withCountedCores(ALL).withReady(ready).withCoreView(Option.some(ALL));
+    }
+
     /// The leader with three counted cores and `ready` of them in the placement audience (the readiness view at that reconcile).
     private static FsmHarness leaderWithReady(Set<NodeId> ready) {
         var h = FsmHarness.harness();
 
         h.commitLeader(FsmHarness.SELF, 1L);
-        h.seams = Seams.UNWIRED.withCountedCores(ALL).withReady(ready);
+        h.seams = seamsOf(ready);
 
         return h.activate();
     }
@@ -120,7 +127,7 @@ class E01BudgetModelTest {
     /// The late pair becomes eligible: the next reconcile derives their LOAD goals. `held` leaves the GOALS in flight (submitted, not applied).
     private static void latePairEligible(FsmHarness h, boolean held) {
         h.holdKinds = held ? Set.of(ClusterModel.SubmitKind.GOALS) : Set.of();
-        h.seams = Seams.UNWIRED.withCountedCores(ALL).withReady(ALL);
+        h.seams = seamsOf(ALL);
         h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
     }
 
