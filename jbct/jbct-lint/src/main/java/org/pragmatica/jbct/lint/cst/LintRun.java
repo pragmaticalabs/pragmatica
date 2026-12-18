@@ -68,8 +68,7 @@ public final class LintRun {
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
 
-    private static final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> DEFAULT_FORMATTERS =
-        config -> JbctFormatter.jbctFormatter(config)::formatParsed;
+    private static final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> DEFAULT_FORMATTERS = config -> JbctFormatter.jbctFormatter(config)::formatParsed;
 
     private final List<Group> groups;
     private final Function<String, Result<Cursor>> parser;
