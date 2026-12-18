@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.testing.compile.Compiler.javac;
@@ -1243,7 +1244,7 @@ class SliceProcessorTest {
 
         candidates.addAll(unregistered);
 
-        var sweep = sweepOf(candidates.stream().map(SliceProcessorTest::parameterSource).toList());
+        var sweep = sweepOf(candidates.stream().map(SliceProcessorTest::parameterSource).map(SliceProcessorTest::single).toList());
         var skipped = candidates.stream()
                                 .map(Class::getCanonicalName)
                                 .filter(name -> !sweep.entries().contains(name) && !sweep.required().contains(name))
@@ -1254,12 +1255,15 @@ class SliceProcessorTest {
 
     /// C-4029-5b: a sealed framework type is provided through its registered variants (`Option` through `Some` and
     /// `None`, `Result` through `Success` and `Failure`), and a primitive through its box, so neither gets an entry.
+    /// A primitive reaches the sweep as one of several parameters (a lone primitive parameter is not a slice request
+    /// type the generator accepts), so the one entry is the request record of that method.
     @Test
     void codecSweep_skipsSealedFrameworkTypesAndPrimitives() throws Exception {
-        var sweep = sweepOf(List.of("org.pragmatica.lang.Option<String>", "org.pragmatica.lang.Result<String>", "long",
-                                    "boolean"));
+        var sweep = sweepOf(List.of(single("org.pragmatica.lang.Option<String>"),
+                                    single("org.pragmatica.lang.Result<String>"),
+                                    "long count, boolean flag"));
 
-        assertThat(sweep.entries()).isEmpty();
+        assertThat(sweep.entries()).containsExactly("test.SweepServiceFactory.M2Request");
         assertThat(sweep.required()).isEmpty();
     }
 
@@ -1281,8 +1285,10 @@ class SliceProcessorTest {
     /// check then resolves `ArrayList` through the `List` codec and refuses `UUID` by name.
     @Test
     void codecSweep_generatesPlatformEnumsAndListsConcreteClassesForTheLoadCheck() throws Exception {
-        var sweep = sweepOf(List.of("java.time.DayOfWeek", "java.time.temporal.ChronoUnit", "java.math.RoundingMode",
-                                    "java.util.UUID", "java.util.ArrayList<String>"));
+        var sweep = sweepOf(Stream.of("java.time.DayOfWeek", "java.time.temporal.ChronoUnit", "java.math.RoundingMode",
+                                      "java.util.UUID", "java.util.ArrayList<String>")
+                                  .map(SliceProcessorTest::single)
+                                  .toList());
 
         assertThat(sweep.entries()).containsExactly("java.time.DayOfWeek", "java.time.temporal.ChronoUnit",
                                                     "java.math.RoundingMode");
@@ -1291,7 +1297,7 @@ class SliceProcessorTest {
 
     private record Sweep(List<String> entries, List<String> required) {
         static Sweep sweep(List<String> entries, List<String> required) {
-            return Sweep.sweep(entries, required);
+            return new Sweep(entries, required);
         }
     }
 
@@ -1312,13 +1318,17 @@ class SliceProcessorTest {
                : type.getCanonicalName() + "<" + String.join(", ", Collections.nCopies(arity, "String")) + ">";
     }
 
-    /// Compile a slice with one single-parameter method per type and read the factory's codec sweep: the types it
+    private static String single(String parameterType) {
+        return parameterType + " value";
+    }
+
+    /// Compile a slice with one method `m<i>` per parameter list and read the factory's codec sweep: the types it
     /// generates an entry for, and the types it puts on the startup checklist.
-    private Sweep sweepOf(List<String> parameterTypes) throws Exception {
+    private Sweep sweepOf(List<String> parameterLists) throws Exception {
         var methods = new StringBuilder();
 
-        for (int i = 0; i < parameterTypes.size(); i++) {
-            methods.append("    Promise<String> m").append(i).append("(").append(parameterTypes.get(i)).append(" value);\n");
+        for (int i = 0; i < parameterLists.size(); i++) {
+            methods.append("    Promise<String> m").append(i).append("(").append(parameterLists.get(i)).append(");\n");
         }
 
         var slice = JavaFileObjects.forSourceString("test.SweepService",
@@ -1361,7 +1371,7 @@ class SliceProcessorTest {
                               .map(match -> match.group(1))
                               .toList();
 
-        return new Sweep(entries, required);
+        return Sweep.sweep(entries, required);
     }
 
     /// A cross-slice dependency coordinate must be keyed on the MODULE, never on package adjacency.
