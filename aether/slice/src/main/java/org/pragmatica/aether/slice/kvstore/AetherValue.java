@@ -5554,7 +5554,9 @@ public sealed interface AetherValue {
             /// as no value.
             @Override
             public boolean admitsFrom(Option<Object> committed) {
-                return true;
+                return committed.filter(StreamDefValue.class::isInstance)
+                                .map(StreamDefValue.class::cast)
+                                .fold(this::isFirstWrite, this::isStepFrom);
             }
 
             /// Removal is legal only once the stream is tombstoned: a live stream is retired through its lifecycle, never deleted from under it.

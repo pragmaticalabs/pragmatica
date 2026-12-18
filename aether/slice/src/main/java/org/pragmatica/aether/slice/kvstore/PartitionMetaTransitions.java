@@ -33,7 +33,8 @@ final class PartitionMetaTransitions {
     private PartitionMetaTransitions() {}
 
     static boolean admits(Option<PartitionMetaValue> committed, PartitionMetaValue incoming) {
-        return true;
+        return committed.fold(() -> isFirstWrite(incoming),
+                              from -> isStep(from, incoming));
     }
 
     private static boolean isFirstWrite(PartitionMetaValue incoming) {
