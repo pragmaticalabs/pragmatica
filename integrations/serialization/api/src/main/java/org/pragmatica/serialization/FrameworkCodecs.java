@@ -15,6 +15,9 @@
  */
 package org.pragmatica.serialization;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -60,6 +63,8 @@ public sealed interface FrameworkCodecs {
                                              floatCodec(),
                                              doubleCodec(),
                                              stringCodec(),
+                                             instantCodec(),
+                                             bigDecimalCodec(),
                                              listCodec(),
                                              setCodec(),
                                              mapCodec(),
@@ -162,6 +167,31 @@ public sealed interface FrameworkCodecs {
                                (_, buf) -> readString(buf));
     }
 
+    // --- Value types ---
+    /// `java.time.Instant`. Body layout, fixed 12 bytes, big-endian (Netty's default): `epochSecond` as a signed
+    /// 8-byte long, then `nano` as a 4-byte int in `[0, 999_999_999]` (always non-negative, also for instants before
+    /// the epoch: `Instant.ofEpochSecond(-1, 1)` is second -1, nano 1). The read refuses a nano outside that range
+    /// instead of letting `Instant.ofEpochSecond` normalise it into a different instant. Tag [SliceCodec#TAG_INSTANT].
+    private static TypeCodec<Instant> instantCodec() {
+        return new TypeCodec<>(Instant.class,
+                               TAG_INSTANT,
+                               (_, buf, val) -> writeInstant(buf, val),
+                               (_, buf) -> readInstant(buf));
+    }
+
+    /// `java.math.BigDecimal`. Body layout: `scale` as a signed 4-byte int (big-endian), then the unscaled value as a
+    /// compact-length-prefixed ([SliceCodec#writeCompact]) byte string of `BigInteger.toByteArray()`: two's-complement,
+    /// big-endian, minimal length, at least one byte (zero is `00`). The scale travels, so `1.0` and `1.00` stay
+    /// distinct values (they are not `equals`) and a negative scale survives. The read refuses a length of zero or one
+    /// larger than the bytes left in the frame, so a corrupt length cannot allocate more than the frame holds.
+    /// Tag [SliceCodec#TAG_BIG_DECIMAL].
+    private static TypeCodec<BigDecimal> bigDecimalCodec() {
+        return new TypeCodec<>(BigDecimal.class,
+                               TAG_BIG_DECIMAL,
+                               (_, buf, val) -> writeBigDecimal(buf, val),
+                               (_, buf) -> readBigDecimal(buf));
+    }
+
     // --- Collections ---
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static TypeCodec<List> listCodec() {
@@ -214,6 +244,47 @@ public sealed interface FrameworkCodecs {
     @SuppressWarnings({"rawtypes"})
     private static Failure readFailure(SliceCodec codec, ByteBuf buf) {
         return new Failure(codec.read(buf));
+    }
+
+    // --- Value type writers/readers ---
+    private static void writeInstant(ByteBuf buf, Instant value) {
+        buf.writeLong(value.getEpochSecond());
+        buf.writeInt(value.getNano());
+    }
+
+    private static Instant readInstant(ByteBuf buf) {
+        var epochSecond = buf.readLong();
+        var nano = buf.readInt();
+
+        if (nano < 0 || nano > 999_999_999) {
+            throw new IllegalArgumentException("Instant nano " + nano + " is outside [0, 999999999]");
+        }
+
+        return Instant.ofEpochSecond(epochSecond, nano);
+    }
+
+    private static void writeBigDecimal(ByteBuf buf, BigDecimal value) {
+        var unscaled = value.unscaledValue().toByteArray();
+
+        buf.writeInt(value.scale());
+        writeCompact(buf, unscaled.length);
+        buf.writeBytes(unscaled);
+    }
+
+    private static BigDecimal readBigDecimal(ByteBuf buf) {
+        var scale = buf.readInt();
+        var length = readCompact(buf);
+
+        if (length < 1 || length > buf.readableBytes()) {
+            throw new IllegalArgumentException("BigDecimal unscaled length " + length + " is not in [1, "
+                                               + buf.readableBytes() + "] bytes left in the frame");
+        }
+
+        var unscaled = new byte[length];
+
+        buf.readBytes(unscaled);
+
+        return new BigDecimal(new BigInteger(unscaled), scale);
     }
 
     // --- Collection writers/readers ---
