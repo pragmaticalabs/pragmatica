@@ -79,6 +79,9 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String DEFERRED_LINE = "DEFERRED";
     private static final String REAPING_LINE = "drain grace expired for ";
     private static final String REAPING_ACT = "reaping container";
+    /// The DEBUG line of `whileCurrent` (#4138) when a continuation of a node's reap reaches the fence under a tenure that was replaced: `DROP_LINE`, the node, `DROP_LINE_TAIL`.
+    private static final String DROP_LINE = "continuation of the reap of ";
+    private static final String DROP_LINE_TAIL = " dropped";
     /// Four times the span of one chain (150ms provisioning timeout, 12 re-checks): the margin an ABSENCE is asserted after.
     private static final Duration SETTLE = Duration.ofMillis(600);
     /// The margin an effect that follows a hook IMMEDIATELY on the same thread is awaited for, while the next tenure's own timer is parked.
@@ -140,9 +143,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
     private CtmTenureWorld() {
         capture = LogCapture.capture(LOGGER_NAME,
-                                     Level.INFO,
+                                     Level.DEBUG,
                                      false,
-                                     event -> fireHook(event.getMessage().getFormattedMessage()));
+                                     event -> fireHook(event.getLevel(),
+                                                       event.getMessage().getFormattedMessage()));
         ctm = newCtm();
         ctm.setTerminationRetirements(this::recordRetirement, TerminationRetirement.NONE);
     }
@@ -516,8 +520,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                   () -> countOf(listings, node) >= 1);
+        var dropsBefore = dropsOf(node);
+
         listing.succeed(List.of(orphanInstance(node)));
-        settle();
+        awaitDropOf(node, dropsBefore);
 
         return countOf(terminations, node);
     }
@@ -542,8 +548,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                   () -> countOf(terminations, node) >= 1 && countOf(listings, node) >= 2);
+        var dropsBefore = dropsOf(node);
+
         relisting.succeed(List.of());
-        settle();
+        awaitDropOf(node, dropsBefore);
 
         return countOf(retirements, node);
     }
@@ -568,8 +576,10 @@ final class CtmTenureWorld implements AutoCloseable {
         scriptedReleases.put(node, release);
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                   () -> countOf(releases, node) >= 1);
+        var dropsBefore = dropsOf(node);
+
         release.succeed(Unit.unit());
-        settle();
+        awaitDropOf(node, dropsBefore);
 
         return countOf(retirements, node);
     }
@@ -593,8 +603,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                   () -> countOf(listings, node) >= ClusterTopologyManagerRecord.FAILED_REAP_RETRIES + 1);
+        var dropsBefore = dropsOf(node);
+
         last.fail(Causes.cause("test listing failure"));
-        settle();
+        awaitDropOf(node, dropsBefore);
 
         return unconfirmedEventsOf(node);
     }
@@ -613,8 +625,10 @@ final class CtmTenureWorld implements AutoCloseable {
                                   () -> countOf(terminations, node) >= 1);
         var before = countOf(listings, node);
 
+        var dropsBefore = dropsOf(node);
+
         termination.succeed(Unit.unit());
-        settle();
+        awaitDropOf(node, dropsBefore);
 
         return countOf(listings, node) - before;
     }
@@ -639,8 +653,10 @@ final class CtmTenureWorld implements AutoCloseable {
         scriptedTerminations.put(node, termination);
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                   () -> countOf(terminations, node) >= 1);
+        var dropsBefore = dropsOf(node);
+
         termination.succeed(Unit.unit());
-        settle();
+        awaitDropOf(node, dropsBefore);
 
         return countOf(retirements, node);
     }
@@ -666,8 +682,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
         replaceTenureWhilePending(this::reactivate, () -> countOf(listings, node) >= 1);
         await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) >= 1);
+        var dropsBefore = dropsOf(node);
+
         listing.succeed(List.of());
-        settle();
+        awaitDropOf(node, dropsBefore);
         ctm.setUnconfirmedMarks(Map::of);
 
         return unconfirmedEventsOf(node);
@@ -717,7 +735,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long unconfirmedEventsOf(NodeId node) {
-        return capture.messages()
+        return infoMessages()
                       .stream()
                       .filter(message -> message.contains(node.id()) && message.contains(UNCONFIRMED_EVENT))
                       .count();
@@ -784,7 +802,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long formationLines() {
-        return capture.messages()
+        return infoMessages()
                       .stream()
                       .filter(message -> message.contains(FORMATION_EXPIRED_LINE) || message.contains(FORMATION_COMPLETE_LINE))
                       .count();
@@ -965,7 +983,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long reapsOf(NodeId node) {
-        return capture.messages()
+        return infoMessages()
                       .stream()
                       .filter(message -> message.contains(REAPING_LINE + node) && message.contains(REAPING_ACT))
                       .count();
@@ -981,18 +999,48 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long linesContaining(String text) {
-        return capture.messages()
+        return infoMessages()
                       .stream()
                       .filter(message -> message.contains(text))
                       .count();
+    }
+
+    /// The captured messages at INFO and more severe: the capture also holds the DEBUG line of the fence ([#dropsOf]), which no count of the world reads.
+    private List<String> infoMessages() {
+        return capture.entries()
+                      .stream()
+                      .filter(entry -> isInfoOrMore(entry.level()))
+                      .map(LogCapture.Entry::message)
+                      .toList();
+    }
+
+    private static boolean isInfoOrMore(Level level) {
+        return level.isMoreSpecificThan(Level.INFO);
+    }
+
+    /// The drop lines of the fence ([#DROP_LINE]) logged for the reap of `node`: a stale continuation of its chain reached the fence and was dropped.
+    private long dropsOf(NodeId node) {
+        return capture.entries()
+                      .stream()
+                      .filter(entry -> entry.level() == Level.DEBUG)
+                      .filter(entry -> entry.message().contains(DROP_LINE + node + DROP_LINE_TAIL))
+                      .count();
+    }
+
+    /// Waits until the fence has answered the step a chain row resolved: a drop line for `node` beyond the `before` already logged. The count a row reads
+    /// after it is then the count AFTER the fence, not after a fixed pause; a fence that never answers fails here, naming the node and the missing drop.
+    private void awaitDropOf(NodeId node, long before) {
+        await("the fence's drop line for the reap of " + node.id()
+              + " (\"" + DROP_LINE + node + DROP_LINE_TAIL + "\"): the stale continuation was never dropped").atMost(Duration.ofSeconds(10))
+                                                                                                                  .until(() -> dropsOf(node) > before);
     }
 
     private static void settle() {
         await().pollDelay(SETTLE).atMost(SETTLE.plusSeconds(5)).until(() -> true);
     }
 
-    private void fireHook(String message) {
-        if (message.contains(REARMING_LINE)) {
+    private void fireHook(Level level, String message) {
+        if (isInfoOrMore(level) && message.contains(REARMING_LINE)) {
             betweenGuardAndCapture.getAndSet(() -> {}).run();
         }
     }

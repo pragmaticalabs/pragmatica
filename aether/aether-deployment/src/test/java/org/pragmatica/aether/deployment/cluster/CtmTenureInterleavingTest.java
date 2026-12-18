@@ -35,12 +35,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// `terminateDeparted`. The code before the fix already captured the epoch once there, so these tests pass on it and on the fix alike: what they pin is the
 /// epoch staying fenced, a later edit that reads the tenure again for the act turns them red.
 ///
-/// Chains F1-F4 (#4138) put the tenure change inside an ASYNC step of `reapRetiredIn`'s chain instead of after a tenure read: the step is issued under
+/// Chains F1-F7 (#4138) put the tenure change inside an ASYNC step of `reapRetiredIn`'s chain instead of after a tenure read: the step is issued under
 /// e, the tenure is replaced while it is pending (the world's lifecycle double holds it), and then it answers. The act after the step must re-check
 /// the tenure there, at the act: F1 the listing -> `terminateNode`; F2 the listing after the terminate -> the confirmation (`reapConfirmed`, which
 /// retires the directive and departure record); F3 an external node's `releaseExternal` -> the confirmation; F4 the last attempt of the bounded
-/// retries -> `reapUnconfirmed`'s mark and operator event. The incarnation check that follows each step does not stand in for it: activation
-/// clears the incarnations, so a node that joined before tenure e is incarnation 0 in e and in e+1 alike.
+/// retries -> `reapUnconfirmed`'s mark and operator event; F5 an instance's termination -> the listing after it (`terminateThenConfirm`), which asks the
+/// provider nothing under e+1; F6 the mark re-check's listing -> its failure handler's second warning (`operatorOnlyOnceAbsent`); F7 a sourceless
+/// node's termination by id -> the confirmation in `reapOf`'s success answer. The incarnation check that follows each step does not stand in for it:
+/// activation clears the incarnations, so a node that joined before tenure e is incarnation 0 in e and in e+1 alike. Each row asserts an ABSENCE only
+/// after the fence of the node has answered: the world waits for the DEBUG line the fence logs when it drops the stale continuation, and a fence that
+/// never answers fails the row on that wait, naming the node, not on a count read too early.
 class CtmTenureInterleavingTest {
     private CtmTenureWorld world;
 
