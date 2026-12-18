@@ -97,7 +97,14 @@ class E01BudgetModelTest {
 
     /// The submissions in the order they were drafted, for the assertion messages.
     private static String ledger(FsmHarness h) {
-        return h.submits().stream().map(submit -> submit.kind().name()).collect(Collectors.joining(" ", " [ledger: ", "]"));
+        return h.submits().stream().map(E01BudgetModelTest::render).collect(Collectors.joining(" ", " [ledger: ", "]"));
+    }
+
+    /// A WARNINGS submission is rendered with the rows it writes, so a kind outside the budget names its cause.
+    private static String render(ClusterEffect.Submit submit) {
+        return submit.kind() == ClusterModel.SubmitKind.WARNINGS
+               ? "WARNINGS" + submit.transaction().mutations().stream().map(mutation -> mutation.key() + "=" + mutation.replacement()).toList()
+               : submit.kind().name();
     }
 
     /// Interleaving B up to the late pair's eligibility: ready = {CORE_1} at the first reconcile, SUCCEEDED on CORE_1's first ACTIVE row.
