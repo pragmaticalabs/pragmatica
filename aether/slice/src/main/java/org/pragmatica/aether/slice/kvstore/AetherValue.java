@@ -5867,6 +5867,7 @@ public sealed interface AetherValue {
         @Codec
         record CheckpointBlockId(long w0, long w1, long w2, long w3) {
             private static final Pattern SHA256_LOWER_HEX = Pattern.compile("^[0-9a-f]{64}$");
+
             private static final Fn1<Cause, String> NOT_A_BLOCK_ID = Causes.forOneValue("Checkpoint block id is not 64 lowercase hex digits: %s");
 
             public static Result<CheckpointBlockId> checkpointBlockId(String hex) {
