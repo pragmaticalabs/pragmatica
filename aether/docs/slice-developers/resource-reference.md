@@ -6,7 +6,7 @@ Slices access infrastructure — databases, HTTP clients, caches — through **r
 
 ### Built-In Qualifiers
 
-Aether ships four built-in qualifiers:
+Aether ships these built-in qualifiers:
 
 | Annotation | Resource Type | Config Section |
 |------------|--------------|----------------|
@@ -14,6 +14,7 @@ Aether ships four built-in qualifiers:
 | `@Sql` | `SqlConnector` | `"database"` |
 | `@Http` | `HttpClient` | `"http"` |
 | `@Notify` | `NotificationSender` | `"notification"` |
+| `@Jwt` | `JwtSigner` | `"jwt"` (no keys read) |
 
 ### Aether Persistence (AEP) — PostgreSQL Persistence (`@PgSql`)
 
@@ -247,6 +248,45 @@ password = "${secrets:database/orders/password}"
 | `AETHER_HTTP_PAYMENT_GATEWAY_BASE_URL` | `http.payment.gateway.base.url` |
 
 The system does **not** support `${env:...}` syntax. Environment variables are imported automatically via `EnvironmentConfigSource` and merged with other configuration sources by priority.
+
+---
+
+## JWT Signer
+
+**Resource type:** `JwtSigner` (package `org.pragmatica.aether.resource.token`, module `resource-api`; the runtime provider is `resource-jwt`)
+**Config prefix:** `jwt` (no keys are read)
+**Qualifier:** `@Jwt`
+**Factory:** `JwtSignerFactory`
+
+A slice that issues its own tokens declares `@Jwt JwtSigner signer` as a factory parameter. The signer is provisioned from an extension the runtime stamps from the **same `JwtConfig` its own authenticator is built from**, so a token the slice signs verifies on that runtime's HTTP endpoints, and a token signed with any other secret does not. The slice never receives the signing secret: `JwtSigner` has one operation, `sign(JwtClaims)`, which returns the compact JWS or the runtime's security failure; a slice compiles against `resource-api` only (`@Jwt`, `JwtSigner`, `JwtClaims`; `JwtClaims.jwtClaims(...)` refuses bad claims with a `JwtClaimsError`); no method, `toString` or serialization of the signer or the stamped extension yields key material, and the factory reads no configuration section.
+
+### When provisioning refuses
+
+The runtime stamps the extension only when the node's `[app-http]` security mode is `jwt` and its `JwtConfig` carries an HS256 shared secret. In every other case `@Jwt` provisioning fails at slice load with a `SecurityError` whose message names signing (a failure at provision, never a signer that throws on first use):
+
+| Runtime state | Refusal |
+|---------------|---------|
+| `security_mode` is `api_key` or `none`, or JWT mode without a JWT config | no signing source stamped |
+| JWKS mode (`jwks_url` only) | signing needs HS256 mode |
+| HS256 mode without a secret | no HS256 shared secret is configured |
+| Secret shorter than 32 bytes | secret shorter than the minimum |
+
+### Usage
+
+```java
+@Slice
+public interface TokenIssuer {
+    Promise<Token> issue(IssueRequest request);
+
+    static TokenIssuer tokenIssuer(@Jwt JwtSigner signer) {
+        return request -> issueWith(signer, request);
+    }
+}
+```
+
+On Terra, the application declares the runtime provider `resource-jwt` as a dependency (as it does `resource-db-jdbc`) and sets `[jwt] algorithm = "HS256"` with the secret supplied through `TERRA_JWT__SECRET`; see the launcher README.
+
+> The signing secret is not readable as configuration: `jwt.secret` is a runtime-owned key and is absent from the slice's configuration provider (`ctx.config()`, resource factories), together with the other secrets the runtime itself reads (cluster and API keys, cloud credentials, TLS key material). An application that read `jwt.secret` through its configuration facade must use `@Jwt` instead; secrets the application declares itself (its `resources.toml`, its own settings) stay readable.
 
 ---
 
