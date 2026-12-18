@@ -285,8 +285,12 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         /// A pointer key, or a refusal of a version or file the canonical string could not carry: every constructible key round-trips through
         /// [#asString()] and the parser, because one key that did not would make `BackupEntryCodec.encode` refuse the whole backup. A version
         /// holding `/` is cut short by the parser, a blank version or file names nothing. A file may hold `/` and `:`, a version may hold `:`.
-        public static Result<ArtifactPointerKey> artifactPointerKey(ArtifactBase artifactBase, String version, String file) {
-            var cause = ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(PREFIX + artifactBase.asString() + "/" + version + "/" + file);
+        public static Result<ArtifactPointerKey> artifactPointerKey(ArtifactBase artifactBase,
+                                                                    String version,
+                                                                    String file) {
+            var cause = ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(PREFIX + artifactBase.asString()
+                                                               + "/" + version
+                                                               + "/" + file);
 
             return Result.all(Verify.ensure(version, Verify.Is::notBlank, cause),
                               Verify.ensure(version, Verify.Is::notContains, "/", cause),
