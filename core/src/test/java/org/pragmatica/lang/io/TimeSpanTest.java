@@ -3,6 +3,8 @@ package org.pragmatica.lang.io;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.pragmatica.lang.io.TimeSpan.TimeSpanError;
 
 import java.time.Duration;
@@ -396,6 +398,77 @@ class TimeSpanTest {
                         assertInstanceOf(TimeSpanError.InvalidValue.class, cause);
                         assertTrue(cause.message().contains("99999999999999999999999"));
                     });
+        }
+    }
+
+    @Nested
+    class RangeRefusal {
+
+        @Test
+        void timeSpan_errorMessages_unchanged() {
+            assertEquals("Input cannot be null", TimeSpanError.General.NULL_INPUT.message());
+            assertEquals("Input cannot be empty", TimeSpanError.General.EMPTY_INPUT.message());
+            assertEquals("Invalid duration component: 100x", TimeSpanError.InvalidComponent.invalidComponent("100x").message());
+            assertEquals("Invalid value '99999999999999999999' for unit 'd'",
+                         TimeSpanError.InvalidValue.invalidValue("99999999999999999999", "d").message());
+            assertEquals("Duration exceeds ±292 years: 106752d", TimeSpanError.OutOfRange.outOfRange("106752d").message());
+        }
+
+        // floor(Long.MAX_VALUE / unit) succeeds with exactly count x unit ns; one more is refused.
+        @ParameterizedTest
+        @CsvSource({
+                "9223372036,         1000000000, 9223372037",
+                "9223372036s,        1000000000, 9223372037s",
+                "9223372036854ms,       1000000, 9223372036855ms",
+                "9223372036854775us,       1000, 9223372036854776us",
+                "153722867m,        60000000000, 153722868m",
+                "2562047h,        3600000000000, 2562048h",
+                "106751d,        86400000000000, 106752d"
+        })
+        void timeSpan_unitBoundary_table(String succeeds, long unitNanos, String fails) {
+            var count = Long.parseLong(succeeds.replaceAll("\\D", ""));
+
+            timeSpan(succeeds)
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals(Math.multiplyExact(count, unitNanos), ts.nanos()));
+
+            timeSpan(fails)
+                    .onSuccessRun(Assertions::fail)
+                    .onFailure(cause -> assertInstanceOf(TimeSpanError.OutOfRange.class, cause));
+        }
+
+        @Test
+        void timeSpan_unitBoundary_nanosecondsCountItselfOverflows() {
+            timeSpan("9223372036854775807ns")
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals(Long.MAX_VALUE, ts.nanos()));
+
+            timeSpan("9223372036854775808ns")
+                    .onSuccessRun(Assertions::fail)
+                    .onFailure(cause -> assertInstanceOf(TimeSpanError.InvalidValue.class, cause));
+        }
+
+        @Test
+        void timeSpan_fails_outOfRange_forCountOverflow() {
+            timeSpan("9223372036854775807d")
+                    .onSuccessRun(Assertions::fail)
+                    .onFailure(cause -> assertInstanceOf(TimeSpanError.OutOfRange.class, cause));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"106751d106751d", "9223372036854775807ns1ns"})
+        void timeSpan_fails_outOfRange_forSumOverflow(String text) {
+            timeSpan(text)
+                    .onSuccessRun(Assertions::fail)
+                    .onFailure(cause -> assertInstanceOf(TimeSpanError.OutOfRange.class, cause));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"99999999999999999999", "99999999999999999999d"})
+        void timeSpan_fails_invalidValue_forTwentyDigitCount(String text) {
+            timeSpan(text)
+                    .onSuccessRun(Assertions::fail)
+                    .onFailure(cause -> assertInstanceOf(TimeSpanError.InvalidValue.class, cause));
         }
     }
 }

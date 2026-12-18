@@ -18,14 +18,40 @@ package org.pragmatica.lang.io;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Tuple.Tuple2;
+import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Tuple.tuple;
 
 
 /// Representation of time span.
+///
+/// A time span can be built from numbers (see [#timeSpan(long)]) or parsed from human-friendly text
+/// (see [#timeSpan(String)]). Supported units:
+/// - `d` - days
+/// - `h` - hours
+/// - `m` - minutes
+/// - `s` - seconds
+/// - `ms` - milliseconds
+/// - `us` - microseconds
+/// - `ns` - nanoseconds
+///
+/// Examples:
+/// - "100ms" - 100 milliseconds
+/// - "1d16h10m18s" - 1 day, 16 hours, 10 minutes, 18 seconds
+/// - "1d 16h 10m 18s" - same as above (whitespace allowed between components)
+/// - "500us" - 500 microseconds
+/// - "1s500ms" - 1.5 seconds
 public sealed interface TimeSpan extends Comparable<TimeSpan> {
     /// Time span value represented as number of nanoseconds.
     ///
@@ -120,6 +146,163 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
     /// @return builder instance
     static TimeSpanBuilder timeSpan(long value) {
         return () -> value;
+    }
+
+    /// Parse a human-friendly duration string.
+    ///
+    /// The input is stripped and all inner whitespace is removed. A string of digits only is a number
+    /// of seconds (`"30"` is 30 s). Otherwise the input is a sequence of `(\d+)(ns|us|ms|d|h|m|s)`
+    /// components. Units are case-sensitive (`"100MS"` is an [TimeSpanError.InvalidComponent]),
+    /// repeated units add up (`"1s1s"` is 2 s) and the order is free (`"5s3d"`).
+    ///
+    /// The parse succeeds if and only if every count fits a `long` and the exact sum lies in
+    /// `[0, Long.MAX_VALUE]` nanoseconds (about 292 years). A count that does not fit a `long` is an
+    /// [TimeSpanError.InvalidValue]; any other overflow is an [TimeSpanError.OutOfRange]. The result is
+    /// never clamped.
+    ///
+    /// @param text the duration string to parse
+    ///
+    /// @return the parsed time span, or the typed parsing failure
+    static Result<TimeSpan> timeSpan(String text) {
+        return Option.option(text)
+                     .toResult(TimeSpanError.General.NULL_INPUT)
+                     .map(String::strip)
+                     .map(TimeSpan::removeWhitespace)
+                     .flatMap(TimeSpan::parseNormalized);
+    }
+
+    /// Failures of [#timeSpan(String)].
+    sealed interface TimeSpanError extends Cause {
+        /// Fixed-text failures.
+        enum General implements TimeSpanError {
+            NULL_INPUT("Input cannot be null"),
+            EMPTY_INPUT("Input cannot be empty");
+            private final String message;
+            General(String message) {
+                this.message = message;
+            }
+            @Override
+            public String message() {
+                return message;
+            }
+        }
+
+        /// The text between or after components is not a `count` + `unit` pair.
+        record InvalidComponent(String component, String message) implements TimeSpanError {
+            static final Fn1<InvalidComponent, String> FACTORY = Causes.forOneValue("Invalid duration component: %s",
+                                                                                    InvalidComponent::new);
+
+            /// Create the failure for an unparseable component.
+            ///
+            /// @param component the offending text
+            /// @return the typed failure
+            public static InvalidComponent invalidComponent(String component) {
+                return FACTORY.apply(component);
+            }
+        }
+
+        /// A component count does not fit a `long`.
+        record InvalidValue(String value, String unit, String message) implements TimeSpanError {
+            static final Fn2<InvalidValue, String, String> FACTORY = Causes.forTwoValues("Invalid value '%s' for unit '%s'",
+                                                                                         InvalidValue::new);
+
+            /// Create the failure for a count that is not a `long`.
+            ///
+            /// @param value the count text
+            /// @param unit the unit the count was given in
+            /// @return the typed failure
+            public static InvalidValue invalidValue(String value, String unit) {
+                return FACTORY.apply(value, unit);
+            }
+        }
+
+        /// The total does not lie in `[0, Long.MAX_VALUE]` nanoseconds.
+        record OutOfRange(String text, String message) implements TimeSpanError {
+            static final Fn1<OutOfRange, String> FACTORY = Causes.forOneValue("Duration exceeds ±292 years: %s",
+                                                                              OutOfRange::new);
+
+            /// Create the failure for a total beyond the representable range.
+            ///
+            /// @param text the normalised input
+            /// @return the typed failure
+            public static OutOfRange outOfRange(String text) {
+                return FACTORY.apply(text);
+            }
+        }
+    }
+
+    private static String removeWhitespace(String stripped) {
+        return stripped.replaceAll("\\s+", "");
+    }
+
+    private static Result<TimeSpan> parseNormalized(String normalized) {
+        return normalized.isEmpty()
+               ? TimeSpanError.General.EMPTY_INPUT.result()
+               : parseComponents(isPlainNumber(normalized)
+                                 ? normalized + "s"
+                                 : normalized);
+    }
+
+    private static boolean isPlainNumber(String normalized) {
+        return normalized.chars()
+                         .allMatch(c -> c >= '0' && c <= '9');
+    }
+
+    // One pass over the components. Each term goes through addTerm, so the bare-number form
+    // (rewritten to "<n>s" above) and the explicit forms share one arithmetic path.
+    private static Result<TimeSpan> parseComponents(String text) {
+        var matcher = Pattern.compile("(\\d+)(ns|us|ms|d|h|m|s)")
+                             .matcher(text);
+        Result<Long> total = success(0L);
+        var lastEnd = 0;
+
+        while (total.isSuccess() && matcher.find()) {
+            total = addComponent(total, text, lastEnd, matcher);
+            lastEnd = matcher.end();
+        }
+        var consumed = lastEnd;
+
+        return total.flatMap(sum -> finish(sum, text, consumed));
+    }
+
+    private static Result<Long> addComponent(Result<Long> total, String text, int lastEnd, Matcher matcher) {
+        return matcher.start() != lastEnd
+               ? TimeSpanError.InvalidComponent.invalidComponent(text.substring(lastEnd, matcher.start()))
+                              .result()
+               : total.flatMap(sum -> addTerm(sum, matcher.group(1), matcher.group(2), text));
+    }
+
+    private static Result<TimeSpan> finish(long sum, String text, int consumed) {
+        return consumed == text.length()
+               ? success(new TimeSpanImpl(sum))
+               : TimeSpanError.InvalidComponent.invalidComponent(text.substring(consumed))
+                              .result();
+    }
+
+    private static Result<Long> addTerm(long sum, String count, String unit, String text) {
+        return Result.lift(_ -> TimeSpanError.InvalidValue.invalidValue(count, unit),
+                           () -> Long.parseLong(count))
+                     .flatMap(value -> exactSum(sum, value, unitNanos(unit), text));
+    }
+
+    // The one place both exact operations sit: any ArithmeticException here is the range refusal.
+    // Never use TimeUnit.toNanos or the TimeSpanBuilder units here: both saturate at Long.MAX_VALUE.
+    private static Result<Long> exactSum(long sum, long count, long unitNanos, String text) {
+        return Result.lift(_ -> TimeSpanError.OutOfRange.outOfRange(text),
+                           () -> Math.addExact(sum, Math.multiplyExact(count, unitNanos)));
+    }
+
+    // The component pattern admits exactly these seven unit symbols; "ns" is the default arm.
+    private static long unitNanos(String unit) {
+        return switch (unit) {
+            case "d" -> 86_400_000_000_000L;
+            case "h" -> 3_600_000_000_000L;
+            case "m" -> 60_000_000_000L;
+            case "s" -> 1_000_000_000L;
+            case "ms" -> 1_000_000L;
+            case "us" -> 1_000L;
+            default -> 1L;
+        };
     }
 
     record TimeSpanImpl(long nanos) implements TimeSpan {
