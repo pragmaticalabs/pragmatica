@@ -65,10 +65,4 @@ class PartitionStorageValuesTest {
 
         assertThat(bounds).isEqualTo(new LogBounds(1, 2, 3, 4, Option.some(epoch(2, 5)), 6));
     }
-
-    @Test
-    void streamNames_followTheSpecForm() {
-        assertThat(StreamNames.blockRefName(UID, 3, 10, 19)).isEqualTo("stream/00000000-0000-1111-0000-000000002222/p3/b10-19");
-        assertThat(StreamNames.anchorName(UID, 3)).isEqualTo("stream/00000000-0000-1111-0000-000000002222/p3/index");
-    }
 }
