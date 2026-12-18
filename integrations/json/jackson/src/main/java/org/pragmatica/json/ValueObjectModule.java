@@ -266,7 +266,12 @@ public class ValueObjectModule extends SimpleModule {
     }
 
     private static Object refuseOrAccept(DeserializationContext context, Method factory, Object component) {
-        return construct(factory, component).fold(cause -> refuse(context, factory, component, cause), Functions::id);
+        // A refused construction is Jackson's own shape for a throwing constructor: the failure names the type and
+        // carries the factory's cause ("Cannot construct instance of ..., problem: <factory message>").
+        return construct(factory, component).fold(cause -> JsonRefusal.refuse(context,
+                                                                              factory.getDeclaringClass(),
+                                                                              cause),
+                                                  Functions::id);
     }
 
     private static Result<Object> asResult(Object returned) {
@@ -281,14 +286,6 @@ public class ValueObjectModule extends SimpleModule {
         return thrown instanceof InvocationTargetException invocation
                ? Causes.fromThrowable(invocation.getTargetException())
                : Causes.fromThrowable(thrown);
-    }
-
-    // Jackson's own path for a refused construction, as for a throwing constructor: the failure names the type
-    // and carries the factory's message ("Cannot construct instance of ..., problem: <factory message>").
-    private static Object refuse(DeserializationContext context, Method factory, Object component, Cause cause) {
-        return context.handleInstantiationProblem(factory.getDeclaringClass(),
-                                                  component,
-                                                  new IllegalArgumentException(cause.message()));
     }
 
     private static Object refuseWrite(SerializationContext context, Method accessor, Cause cause) {
@@ -436,19 +433,24 @@ public class ValueObjectModule extends SimpleModule {
             return none();
         }
 
+        // The text names the component and the type, which the schema fixes, never a value the caller sent, so it is
+        // the refusal's client text as well as its message.
         private Object missing(DeserializationContext context) {
-            return context.reportInputMismatch(factory.getDeclaringClass(),
-                                               "Missing member '%s' of value object %s",
-                                               componentName,
-                                               factory.getDeclaringClass().getSimpleName());
+            return refuseMember(context, "Missing");
+        }
+
+        private Object refuseMember(DeserializationContext context, String problem) {
+            return JsonRefusal.refuse(context,
+                                      factory.getDeclaringClass(),
+                                      Causes.cause("%s member '%s' of value object %s".formatted(problem,
+                                                                                                 componentName,
+                                                                                                 factory.getDeclaringClass()
+                                                                                                        .getSimpleName())));
         }
 
         private Object readComponent(JsonParser parser, DeserializationContext context) {
             return parser.hasToken(JsonToken.VALUE_NULL)
-                   ? context.reportInputMismatch(factory.getDeclaringClass(),
-                                                 "Null member '%s' of value object %s",
-                                                 componentName,
-                                                 factory.getDeclaringClass().getSimpleName())
+                   ? refuseMember(context, "Null")
                    : context.readValue(parser, componentType);
         }
     }

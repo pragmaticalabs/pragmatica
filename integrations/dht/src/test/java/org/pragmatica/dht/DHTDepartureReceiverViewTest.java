@@ -21,9 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -41,7 +39,6 @@ class DHTDepartureReceiverViewTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
-    private static final long ENUMERATION_STALL_MILLIS = 100;
     /// Fails only on a hang: an arm is read once every push has classified its keys, however long that takes.
     private static final TimeSpan RUN_CEILING = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan ATTEMPTS_WINDOW = TimeSpan.timeSpan(50).millis();
@@ -49,7 +46,8 @@ class DHTDepartureReceiverViewTest {
     /// #4027: the attempts window starts before enumeration (DHTRebalancer.pushOnDeparture takes t0 first), so an enumeration that
     /// outlasts it resolves NOT_ENUMERATED with nothing pushed. That is a CLASSIFIED outcome (at-risk, reported), and an arm
     /// counts losses only when every push enumerated. This pin keeps the classification honest: a drainer whose enumeration
-    /// stalls past the window must report NOT_ENUMERATED and data at risk, never a clean run.
+    /// stalls past the window must report NOT_ENUMERATED and data at risk, never a clean run. The stall is an ordering, not a margin
+    /// (#4088): the seam answers only once the deadline's timeout has already resolved the promise it handed out.
     @Test
     void slowEnumeration_isReportedAsNotEnumerated_neverAsClean() {
         var rnd = new Random(1820);
@@ -67,7 +65,7 @@ class DHTDepartureReceiverViewTest {
             var slow = topology.drainers().iterator().next();
             var outcome = losses(topology.names(), topology.drainers(), topology.drainers(), topology.drainers(), slow);
 
-            assertThat(outcome.reports().get(slow)).as("report of the drainer whose enumeration takes %d ms", ENUMERATION_STALL_MILLIS)
+            assertThat(outcome.reports().get(slow)).as("report of the drainer whose enumeration completes only after the attempts deadline")
                                                    .isEqualTo(DeparturePushReport.NOT_ENUMERATED);
             assertThat(outcome.reports().get(slow).dataAtRisk()).isTrue();
         }
@@ -180,7 +178,8 @@ class DHTDepartureReceiverViewTest {
         return losses(names, drainers, coDeparting, receiversKnow, null);
     }
 
-    /// `slowEnumerator`'s storage answers `stamps()` after ENUMERATION_STALL_MILLIS (the test-side seam of #4027).
+    /// `slowEnumerator`'s storage answers `stamps()` only after the caller's attempts deadline has fired (the test-side seam of #4027,
+    /// ordered by the promise's own resolution since #4088, never by a wall-clock delay racing the deadline timer).
     private static Outcome losses(List<String> names,
                                   Set<NodeId> drainers,
                                   Set<NodeId> coDeparting,
@@ -268,13 +267,13 @@ class DHTDepartureReceiverViewTest {
                                                                   }
                                                               }
 
-                                                              var delayed = Promise.<List<KeyStamp>>promise();
+                                                              // Happens-before, not a delay: the real answer is offered only after the caller's timeout
+                                                              // resolved this promise, so it is always late and a no-op, however loaded the host.
+                                                              var stalled = Promise.<List<KeyStamp>>promise();
 
-                                                              CompletableFuture.runAsync(() -> real.stamps().onSuccess(delayed::succeed),
-                                                                                         CompletableFuture.delayedExecutor(ENUMERATION_STALL_MILLIS,
-                                                                                                                           TimeUnit.MILLISECONDS));
+                                                              stalled.onResult(_ -> real.stamps().onSuccess(stalled::succeed));
 
-                                                              return delayed;
+                                                              return stalled;
                                                           });
         }
 

@@ -66,6 +66,11 @@ public sealed interface StorageError extends Cause {
     }
 
     record WriteError(String detail) implements StorageError {
+        @Override
+        public String clientMessage() {
+            return "Storage write failed";
+        }
+
         static WriteError writeError(String detail) {
             return new WriteError(detail);
         }
@@ -77,6 +82,11 @@ public sealed interface StorageError extends Cause {
     }
 
     record ReadError(String detail) implements StorageError {
+        @Override
+        public String clientMessage() {
+            return "Storage read failed";
+        }
+
         static ReadError readError(String detail) {
             return new ReadError(detail);
         }

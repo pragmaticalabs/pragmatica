@@ -1484,7 +1484,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     /// What one node observed for one (node, artifact) pair (spec R-1.6.2). While the owning node lives it is the
     /// only writer; the leader only Removes, and only after a recorded departure.
-    record SliceObservedKey(NodeId nodeId, Artifact artifact) implements RuntimeKey {
+    record SliceObservedKey(NodeId nodeId, Artifact artifact) implements RuntimeKey, HolderGuarded {
         private static final String PREFIX = "slice-observed/";
 
         @Override
@@ -1495,6 +1495,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         @Override
         public String toString() {
             return asString();
+        }
+
+        /// Membership Wave 1 (lane L2): a write bound to a holder is admitted only while that holder owns the node's record. INERT until
+        /// L10: [AetherValue.SliceObservedValue] is not a `HolderBound`, so no write is gated.
+        @Override
+        public Option<Object> holderKey() {
+            return Option.some(NodeRecordKey.nodeRecordKey(nodeId));
         }
 
         public static SliceObservedKey sliceObservedKey(NodeId nodeId, Artifact artifact) {
@@ -2272,7 +2279,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     /// The node lease renewal row of one node (#2981 §2.1): the node Puts [AetherValue.NodeLeaseValue] here every
     /// renewal period, and the ordered delivery of that Put is what extends its lease. One row per node.
-    record NodeLeaseKey(NodeId nodeId) implements RuntimeKey {
+    record NodeLeaseKey(NodeId nodeId) implements RuntimeKey, HolderGuarded {
         private static final String PREFIX = "node-lease/";
 
         @Override
@@ -2283,6 +2290,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         @Override
         public String toString() {
             return asString();
+        }
+
+        /// Membership Wave 1 (lane L2): a write bound to a holder is admitted only while that holder owns the node's record. INERT until
+        /// L10: [AetherValue.NodeLeaseValue] is not a `HolderBound`, so no write is gated.
+        @Override
+        public Option<Object> holderKey() {
+            return Option.some(NodeRecordKey.nodeRecordKey(nodeId));
         }
 
         public static NodeLeaseKey nodeLeaseKey(NodeId nodeId) {
@@ -2301,6 +2315,65 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             }
 
             return NodeId.nodeId(nodeIdPart).map(NodeLeaseKey::new);
+        }
+    }
+
+    /// Membership Wave 1 (lane L2): the node record of one node, whose value is [AetherValue.NodeRecordValue]. Runtime state: it names a node
+    /// of the running cluster, so a backup never carries it (ruling C-L2-1; the high-water mark survives, the record does not). A
+    /// [LeaderAuthorizedKey]: a bare `Put` is dropped, so only a leader transaction writes a node record. One row per node, replicated to workers
+    /// (O(cores)).
+    record NodeRecordKey(NodeId nodeId) implements RuntimeKey, LeaderAuthorizedKey {
+        private static final String PREFIX = "node-record/";
+
+        @Override
+        public String asString() {
+            return PREFIX + nodeId.id();
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        public static NodeRecordKey nodeRecordKey(NodeId nodeId) {
+            return new NodeRecordKey(nodeId);
+        }
+
+        public static Result<NodeRecordKey> nodeRecordKey(String key) {
+            if (!key.startsWith(PREFIX)) {
+                return NODE_RECORD_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            var nodeIdPart = key.substring(PREFIX.length());
+
+            if (nodeIdPart.isEmpty()) {
+                return NODE_RECORD_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return NodeId.nodeId(nodeIdPart).map(NodeRecordKey::new);
+        }
+    }
+
+    /// Membership Wave 1 (lane L2): the one cluster-wide quorum heartbeat row. Runtime state, never backed up, and core-only: the worker
+    /// replica does not carry it. No value type yet (lane L9 adds it).
+    record QuorumHeartbeatKey() implements RuntimeKey {
+        public static final QuorumHeartbeatKey INSTANCE = new QuorumHeartbeatKey();
+        private static final String KEY = "quorum-heartbeat/current";
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return KEY;
+        }
+
+        public static Result<QuorumHeartbeatKey> quorumHeartbeatKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : QUORUM_HEARTBEAT_KEY_FORMAT_ERROR.apply(key).result();
         }
     }
 
@@ -2385,6 +2458,9 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     Fn1<Cause, String> SPOKESMAN_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid spokesman key format: %s");
     Fn1<Cause, String> NODE_LEASE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid node-lease key format: %s");
+    Fn1<Cause, String> NODE_RECORD_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid node-record key format: %s");
+
+    Fn1<Cause, String> QUORUM_HEARTBEAT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid quorum-heartbeat key format: %s");
 
     Fn1<Cause, String> PROVISIONING_SLOT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid provisioning-slot key format: %s");
 

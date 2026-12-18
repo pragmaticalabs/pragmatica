@@ -16,6 +16,7 @@ import org.pragmatica.aether.http.HttpRoutePublisher.LocalRouteInfo;
 import org.pragmatica.aether.http.adapter.ErrorMapper;
 import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
+import org.pragmatica.aether.resource.token.JwtClaims;
 import org.pragmatica.aether.slice.ObservabilityCellRegistrar;
 import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
@@ -53,7 +54,8 @@ import static org.pragmatica.lang.Unit.unit;
 /// as a [ProblemDetail] carrying the response status. Each case runs over the real Netty path with a REAL [SliceRouter]
 /// behind the local route, so a router row (route miss, validation, Cause failure, unexpected exception) and an
 /// AppHttpServer row (auth refusal) are asserted on the wire, status + content type + parsed body. The `type` member is
-/// part 2 and stays `about:blank`.
+/// derived from the Cause that caused the answer (#2791 part 2, ONE function `ProblemType.of`); a row with no cause or
+/// an untyped one stays `about:blank`.
 class AppHttpServerProblemJsonTest {
     private static final NodeId SELF_NODE = NodeId.nodeId("problem-node").unwrap();
     private static final Artifact TEST_ARTIFACT = Artifact.artifact("com.example:svc:1.0.0").unwrap();
@@ -93,12 +95,16 @@ class AppHttpServerProblemJsonTest {
     }
 
     private static void assertProblem(Answer answer, int status, String path) {
+        assertProblem(answer, status, path, "about:blank");
+    }
+
+    private static void assertProblem(Answer answer, int status, String path, String type) {
         assertThat(answer.http().statusCode()).isEqualTo(status);
         assertThat(answer.contentType()).startsWith("application/problem+json");
         var problem = answer.problem();
 
         assertThat(problem.status()).isEqualTo(status);
-        assertThat(problem.type()).as("part 2 owns `type`; part 1 leaves it as it is").isEqualTo("about:blank");
+        assertThat(problem.type()).as("type derived from the cause, about:blank when none or untyped").isEqualTo(type);
         assertThat(problem.instance().or("")).isEqualTo(path);
     }
 
@@ -126,6 +132,17 @@ class AppHttpServerProblemJsonTest {
         assertProblem(answer(failing(new Conflicting("order already exists")), "/local/thing"), 409, "/local/thing");
     }
 
+    /// Ruling C-4040-2: an invalid [JwtClaims] keeps answering 401 and the invalid-credentials `type` over the real transport, as the
+    /// `SecurityError.InvalidCredentials` it replaced did.
+    @Test
+    void invalidJwtClaims_is401ProblemJson_withTheFixedText() throws Exception {
+        var failure = JwtClaims.jwtClaims(" ", Duration.ofMinutes(1), Map.of()).fold(c -> c, _ -> (Cause) null);
+        var answer = answer(failing(failure), "/local/thing");
+
+        assertProblem(answer, 401, "/local/thing", "urn:pragmatica:problem:security-error.invalid-credentials");
+        assertThat(answer.problem().detail().or("")).isEqualTo("JWT subject is blank");
+    }
+
     @Test
     void unexpectedException_is500ProblemJson_withTodaysClientText() throws Exception {
         var failure = Causes.fromThrowable(new IllegalStateException(SECRET));
@@ -135,14 +152,59 @@ class AppHttpServerProblemJsonTest {
         assertThat(answer.problem().detail().or("")).as("no text beyond HttpError.clientMessage").isEqualTo(HttpError.clientMessage(failure));
     }
 
-    /// The AppHttpServer row: a refusal before any slice runs. Already `application/problem+json` at the base; kept as the
-    /// guard that the encoder change did not move it.
+    sealed interface OrderError extends Cause, HttpStatusAware {
+        record NotFound(String message) implements OrderError {
+            @Override
+            public HttpStatus httpStatus() {
+                return HttpStatus.NOT_FOUND;
+            }
+        }
+    }
+
+    /// #2791 part 2 (red at base, about:blank): a typed cause out of a slice route answers a derived URN `type` on the AppHttpServer path.
+    @Test
+    void typedCauseFailure_answersTheDerivedUrnType() throws Exception {
+        var answer = answer(failing(new OrderError.NotFound("order 7")), "/local/thing");
+
+        assertThat(answer.http().statusCode()).isEqualTo(404);
+        assertThat(answer.problem().type()).isEqualTo("urn:pragmatica:problem:order-error.not-found");
+    }
+
+    /// Green guard, ruling condition (3): an unexpected exception is an untyped cause and stays about:blank.
+    @Test
+    void unexpectedException_staysAboutBlankType() throws Exception {
+        var answer = answer(failing(Causes.fromThrowable(new IllegalStateException(SECRET))), "/local/thing");
+
+        assertThat(answer.problem().type()).isEqualTo("about:blank");
+    }
+
+    /// #2791 part 2 (red at base, about:blank): the AppHttpServer's OWN refusal (sendProblem, a SecurityError cause that the server
+    /// itself answers before any slice runs) carries the derived URN: the cause is available at the site (:1829) and today
+    /// is reduced to a status and text.
+    @Test
+    void authRefusal_answersTheDerivedUrnType() throws Exception {
+        var server = server(AppHttpConfig.appHttpConfig(0, Set.of("some-valid-key")), okRoute(), SecurityPolicy.apiKeyRequired());
+
+        try {
+            var answer = new Answer(send(server, "/local/thing", "GET", ""));
+
+            assertThat(answer.http().statusCode()).isEqualTo(401);
+            assertThat(answer.problem().type()).isEqualTo("urn:pragmatica:problem:security-error.missing-credentials");
+        } finally {
+            server.stop().await();
+        }
+    }
+
+    /// The AppHttpServer row: a refusal before any slice runs, `application/problem+json`, now typed by its SecurityError.
     @Test
     void authRefusal_is401ProblemJson() throws Exception {
         var server = server(AppHttpConfig.appHttpConfig(0, Set.of("some-valid-key")), okRoute(), SecurityPolicy.apiKeyRequired());
 
         try {
-            assertProblem(new Answer(send(server, "/local/thing", "GET", "")), 401, "/local/thing");
+            assertProblem(new Answer(send(server, "/local/thing", "GET", "")),
+                          401,
+                          "/local/thing",
+                          "urn:pragmatica:problem:security-error.missing-credentials");
         } finally {
             server.stop().await();
         }

@@ -10,7 +10,6 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
-import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -20,7 +19,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
-import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ElectionTick;
@@ -32,16 +30,11 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.messaging.MessageRouter;
-import org.pragmatica.statemachine.FsmTestHarness;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -50,7 +43,6 @@ import java.util.stream.Stream;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeaderOnDrainer;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted.leaderCommitted;
 
 /// #3092 + #3426 (ruling d73377451d): view application in the leader-election FSM, pinned cell by cell as
 /// (state x view event x mode) -> (resulting state, leader). The leader column is [LeaderElectionContext#currentLeader()],
@@ -69,8 +61,12 @@ import static org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCom
 /// - I3: a leaderless electing state progresses on its own tick in local mode (it elects the first node of the
 ///   view); in cluster mode a tick submits a proposal and the leader comes from the consensus commit.
 /// States that hold no leader and do not adopt one (`Dormant`, `QuorumLost`, `Stopped`) only store the view, in both
-/// modes; `Passive` stores it, drops an observed leader the view lacks (I2, F-a4), and re-runs the pull of the committed
-/// record after the write, so it holds the committed leader iff the view holds it (#3581: `REJOIN` re-admits N1).
+/// modes; `Passive` stores it, drops an observed leader its membership lacks (I2, F-a4), and re-runs the pull of the
+/// committed record after the write, so it holds the committed leader iff its membership holds it (#3581). The membership
+/// of a `Passive` node is the applied voter roster in cluster mode (C-RV-LE-1, amendments 1 and 2: the roster `ALL` here
+/// holds N1, so a cluster view write that lacks N1 keeps it; only the view-free removal that names N1 failed drops it)
+/// and the stored view in local mode (no roster). A cluster `Led` is the exception: its leader leaving the view is a
+/// failure-detector signal, so it loses a leader the view lacks (amendment 2).
 /// (`Stopped` and `Passive` used to ignore views in cluster mode, so a readmitted worker read a replaced view.)
 @Timeout(30)
 class ViewApplicationTableTest {
@@ -87,7 +83,8 @@ class ViewApplicationTableTest {
     /// evicted, view [N2] (#3426, Led :600); EMPTY = N1 evicted, view [] (#3092); REJOIN = EMPTY, then N1 rejoins
     /// with view [N1 N2] at sequence 3 (#3092, v3436a P1a); TICK = an election tick; REMOVED_LEADER = SWIM marks N1
     /// faulty, the view-free removal (`PeerRemovedFromView`), view [N2] (#3436 F-a2). `Passive` starts observing the
-    /// committed N1 (the KV-Store holds its record) and drops it when a view lacks it (I2 binds every state, F-a4).
+    /// committed N1 (the KV-Store holds its record) and, in local mode, drops it when a view lacks it (I2 binds every
+    /// state, F-a4); in cluster mode only the roster or a removal naming it drops it.
     private static final String TABLE = """
         DORMANT          NODE_ADDED           LOCAL   Dormant         -
         DORMANT          NODE_ADDED_NO_LEADER LOCAL   Dormant         -
@@ -242,11 +239,11 @@ class ViewApplicationTableTest {
         PASSIVE          REJOIN               LOCAL   Passive         N1
         PASSIVE          TICK                 LOCAL   Passive         N1
         PASSIVE          NODE_ADDED           CLUSTER Passive         N1
-        PASSIVE          NODE_ADDED_NO_LEADER CLUSTER Passive         -
-        PASSIVE          GONE_LEADER          CLUSTER Passive         -
+        PASSIVE          NODE_ADDED_NO_LEADER CLUSTER Passive         N1
+        PASSIVE          GONE_LEADER          CLUSTER Passive         N1
         PASSIVE          GONE_OTHER           CLUSTER Passive         N1
-        PASSIVE          GONE_OTHER_NO_LEADER CLUSTER Passive         -
-        PASSIVE          EMPTY                CLUSTER Passive         -
+        PASSIVE          GONE_OTHER_NO_LEADER CLUSTER Passive         N1
+        PASSIVE          EMPTY                CLUSTER Passive         N1
         PASSIVE          REJOIN               CLUSTER Passive         N1
         PASSIVE          TICK                 CLUSTER Passive         N1
         PASSIVE          REMOVED_LEADER       LOCAL   Passive         -
@@ -303,25 +300,25 @@ class ViewApplicationTableTest {
         TICK(node -> OnDrainer.dispatch(node.harness, new ElectionTick()), ElectionTick.class),
         REMOVED_LEADER(node -> node.manager.peerObservedFaulty(new PeerObservedFaulty(N1, ALL, ObservationSource.QUIC)), PeerRemovedFromView.class);
 
-        final Consumer<Node> apply;
+        final Consumer<FollowerNode> apply;
         final Set<Class<?>> delivers;
 
-        ViewEvent(Consumer<Node> apply, Class<?>... delivers) {
+        ViewEvent(Consumer<FollowerNode> apply, Class<?>... delivers) {
             this.apply = apply;
             this.delivers = Set.of(delivers);
         }
 
-        private static void evictIntoAnEmptyView(Node node) {
+        private static void evictIntoAnEmptyView(FollowerNode node) {
             node.manager.peerDisconnected(new PeerDisconnected(N1, List.of(), ObservationSource.QUIC, 2L));
         }
 
-        private static void evictThenRejoin(Node node) {
+        private static void evictThenRejoin(FollowerNode node) {
             evictIntoAnEmptyView(node);
             node.manager.peerJoined(new PeerJoined(N1, INITIAL_VIEW, ObservationSource.QUIC, 3L));
         }
     }
 
-    private Node node;
+    private FollowerNode node;
 
     @AfterEach
     void tearDown() {
@@ -330,86 +327,32 @@ class ViewApplicationTableTest {
         }
     }
 
-    /// Node 2 with the real FSM and context, started in `start` (no entry action runs for a directly started state).
-    private static final class Node {
-        final FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness;
-        final LeaderElectionContext ctx;
-        final FsmBackedLeaderManager manager;
+    /// Node 2 started in `start` (no entry action runs for a directly started state), brought to the state it names.
+    private static FollowerNode startedIn(StartState start, Mode mode) {
+        var node = start == StartState.PASSIVE
+                   ? newNode(start, mode, () -> Option.some(N1), LONG)
+                   : newNode(start, mode, Option::none, LONG);
 
-        Node(Function<LeaderElectionContext, LeaderElectionState> initial, Mode mode) {
-            this(initial, mode, Option::none, LONG);
+        if (start == StartState.LED) {
+            OnDrainer.dispatch(node.harness, new ClusterFsmEvent.QuorumEstablished());
+            OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N2, INITIAL_VIEW, 1L));
+            OnDrainer.dispatch(node.harness, new ConsensusReady());
+            commitLeaderOnDrainer(node.harness, N1, 1L);
+        } else {
+            node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N2, INITIAL_VIEW, 1L));
+        }
+        if (start == StartState.PASSIVE) {
+            commitLeaderOnDrainer(node.harness, N1, 1L);
         }
 
-        Node(Function<LeaderElectionContext, LeaderElectionState> initial,
-             Mode mode,
-             Supplier<Option<NodeId>> kvLeader,
-             TimeSpan retryDelay) {
-            var router = MessageRouter.mutable();
-            var holder = new AtomicReference<LeaderElectionContext>();
-            LeaderManager.LeaderProposalHandler handler = (candidate, viewSequence) -> Promise.success(Unit.unit());
-            var proposalHandler = mode == Mode.LOCAL
-                                  ? Option.<LeaderManager.LeaderProposalHandler>none()
-                                  : Option.some(handler);
-
-            harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness("t3092-node", fsm -> {
-                var context = new LeaderElectionContext(fsm,
-                                                        N2,
-                                                        proposalHandler,
-                                                        ALL,
-                                                        router,
-                                                        retryDelay,
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
-                                                        () -> true,
-                                                        () -> kvLeader.get().map(leader -> leaderCommitted(leader, 1L)),
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        _ -> true,
-                                                        LONG);
-
-                holder.set(context);
-                return initial.apply(context);
-            });
-            ctx = holder.get();
-            manager = LeaderInboundForTest.manager(ctx, mode == Mode.LOCAL);
-        }
-
-        static Node startedIn(StartState start, Mode mode) {
-            var node = start == StartState.PASSIVE
-                       ? new Node(start.initial, mode, () -> Option.some(N1), LONG)
-                       : new Node(start.initial, mode);
-
-            if (start == StartState.LED) {
-                OnDrainer.dispatch(node.harness, new ClusterFsmEvent.QuorumEstablished());
-                OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N2, INITIAL_VIEW, 1L));
-                OnDrainer.dispatch(node.harness, new ConsensusReady());
-                commitLeaderOnDrainer(node.harness, N1, 1L);
-            } else {
-                node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N2, INITIAL_VIEW, 1L));
-            }
-            if (start == StartState.PASSIVE) {
-                commitLeaderOnDrainer(node.harness, N1, 1L);
-            }
-
-            return node;
-        }
-
-        String state() {
-            return harness.state().getClass().getSimpleName();
-        }
-
-        String leader() {
-            return ctx.currentLeader().map(NodeId::id).map(ViewApplicationTableTest::shortName).or("-");
-        }
+        return node;
     }
 
-    private static String shortName(String id) {
-        return "N" + id.substring(id.lastIndexOf('-') + 1);
+    private static FollowerNode newNode(StartState start,
+                                        Mode mode,
+                                        Supplier<Option<NodeId>> kvLeader,
+                                        TimeSpan retryDelay) {
+        return new FollowerNode(start.initial, mode == Mode.LOCAL, kvLeader, retryDelay, false);
     }
 
     static Stream<Arguments> cells() {
@@ -427,7 +370,7 @@ class ViewApplicationTableTest {
                                                       Mode mode,
                                                       String expectedState,
                                                       String expectedLeader) {
-        node = Node.startedIn(start, mode);
+        node = startedIn(start, mode);
         assertThat(node.state() + " " + node.leader()).as("control: started in %s", start).isEqualTo(start.started);
         assertThat(node.ctx.isLocalMode()).as("control: mode %s", mode).isEqualTo(mode == Mode.LOCAL);
 
@@ -437,9 +380,34 @@ class ViewApplicationTableTest {
                                                       .isEqualTo(expectedState + " " + expectedLeader);
         assertThat(node.ctx.currentTopology()).as("I1: the applied view after %s", event)
                                               .containsExactlyElementsOf(viewAfter(event));
-        assertThat(node.leader().equals("-") || viewAfter(event).stream().map(NodeId::id).map(ViewApplicationTableTest::shortName).toList().contains(node.leader()))
-            .as("I2: leader %s is in the applied view or none", node.leader())
+        assertThat(leaderIsHeldLegitimately(node.leader(), node.state(), mode, event))
+            .as("I2: leader %s is in the %s or none", node.leader(), i2Source(node.state(), mode))
             .isTrue();
+    }
+
+    /// I2 by the one rule of C-RV-LE-1: a `Led` use (and local mode) reads the transport view, every other use in cluster
+    /// mode (Passive, admission) reads the applied voter roster, which is `ALL` here.
+    private static boolean leaderIsHeldLegitimately(String leader, String state, Mode mode, ViewEvent event) {
+        return leader.equals("-") || i2Members(state, mode, event).stream()
+                                                                  .map(NodeId::id)
+                                                                  .map(FollowerNode::shortName)
+                                                                  .anyMatch(leader::equals);
+    }
+
+    private static List<NodeId> i2Members(String state, Mode mode, ViewEvent event) {
+        return readsTheView(state, mode)
+               ? viewAfter(event)
+               : ALL;
+    }
+
+    private static String i2Source(String state, Mode mode) {
+        return readsTheView(state, mode)
+               ? "applied view"
+               : "applied voter roster";
+    }
+
+    private static boolean readsTheView(String state, Mode mode) {
+        return mode == Mode.LOCAL || state.equals("Led");
     }
 
     @Test
@@ -530,7 +498,7 @@ class ViewApplicationTableTest {
     // ---- v3436a probes P1a-P1d, replayed (the shape the verifier used: the eligible set narrowed to N1, local mode) ----
 
     private FsmBackedLeaderManager evictTheOnlyEligibleLeader() {
-        node = Node.startedIn(StartState.LED, Mode.LOCAL);
+        node = startedIn(StartState.LED, Mode.LOCAL);
         node.ctx.installVoters(List.of(N1));
         node.manager.peerDisconnected(new PeerDisconnected(N1, List.of(N2, N3), ObservationSource.QUIC, 2L));
         assertThat(node.state()).as("control: the empty eligible view loses the leader").isEqualTo("ReElecting");
@@ -585,8 +553,8 @@ class ViewApplicationTableTest {
 
     // ---- #3436 fix round: the one I2 site and its admission (F-a1, item 5) and the sites item 6 names ----
 
-    private Node localNode(StartState start, Supplier<Option<NodeId>> kvLeader, TimeSpan retryDelay) {
-        node = new Node(start.initial, Mode.LOCAL, kvLeader, retryDelay);
+    private FollowerNode localNode(StartState start, Supplier<Option<NodeId>> kvLeader, TimeSpan retryDelay) {
+        node = newNode(start, Mode.LOCAL, kvLeader, retryDelay);
         node.ctx.applyTopology(new ClusterFsmEvent.NodeAdded(N2, INITIAL_VIEW, 1L));
 
         return node;
@@ -601,7 +569,7 @@ class ViewApplicationTableTest {
     /// leader outside the view; the one I2 site on the local `Led` entry drops that tenure before it is published.
     @Test
     void f_a1_localLed_staleCommitOfANodeOutsideTheView_neverFollowsIt() {
-        node = Node.startedIn(StartState.LED, Mode.LOCAL);
+        node = startedIn(StartState.LED, Mode.LOCAL);
 
         commitLeaderOnDrainer(node.harness, N3);
 
@@ -612,7 +580,7 @@ class ViewApplicationTableTest {
     /// other than the current one) is discarded in `Led`; the state and the published leader are unchanged.
     @Test
     void staleLeaderOutOfView_namingAnotherLeader_isDiscardedInLed() {
-        node = Node.startedIn(StartState.LED, Mode.LOCAL);
+        node = startedIn(StartState.LED, Mode.LOCAL);
 
         OnDrainer.dispatch(node.harness, new LeaderElectionEvents.LeaderOutOfView(N3));
 
@@ -705,7 +673,7 @@ class ViewApplicationTableTest {
     /// `LeaderManagerLocalModeOrderTest.localMode_staleEvictionAfterLowerNodeReconnect_keepsTheAdoptedLeader`).
     @Test
     void item6_localReconnectRestoringTheView_storesItAndKeepsTheLeader() {
-        node = Node.startedIn(StartState.LED, Mode.LOCAL);
+        node = startedIn(StartState.LED, Mode.LOCAL);
         node.manager.peerDisconnected(new PeerDisconnected(N1, List.of(N2), ObservationSource.QUIC, 2L));
         assertThat(node.state() + " " + node.leader()).as("control").isEqualTo("Led N2");
 

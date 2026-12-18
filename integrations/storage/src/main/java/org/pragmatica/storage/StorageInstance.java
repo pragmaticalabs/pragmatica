@@ -1738,7 +1738,7 @@ final class DefaultStorageInstance implements StorageInstance {
 
     /// A required write that failed, and the tiers on which it had already CREATED the block. Internal to
     /// the write path: the caller sees `origin`.
-    record RequiredTierFailed(List<StorageTier> created, Cause origin, String message) implements Cause {
+    record RequiredTierFailed(List<StorageTier> created, Cause origin, String message) implements Cause.Wrapped {
         static RequiredTierFailed requiredTierFailed(List<StorageTier> created, Cause origin) {
             return new RequiredTierFailed(created, origin, origin.message());
         }

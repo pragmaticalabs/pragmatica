@@ -71,7 +71,7 @@ class ClusterSecretGenerationTest {
 
     @Test
     void buildContext_generatesNonEmptyClusterSecret_inValidatePhase() {
-        var result = BootstrapPhaseValidate.execute(minimalConfig());
+        var result = BootstrapPhaseValidate.execute(minimalConfig(), false, "");
 
         var ctx = result.unwrap();
         assertFalse(ctx.clusterSecret().isEmpty(),
@@ -80,7 +80,7 @@ class ClusterSecretGenerationTest {
 
     @Test
     void buildContext_persistsClusterSecret_inState_forResumeSurvival() {
-        var result = BootstrapPhaseValidate.execute(minimalConfig());
+        var result = BootstrapPhaseValidate.execute(minimalConfig(), false, "");
 
         var ctx = result.unwrap();
         assertEquals(ctx.clusterSecret(), ctx.state().clusterSecret(),
@@ -92,8 +92,8 @@ class ClusterSecretGenerationTest {
     void buildContext_generatesIndependentSecrets_acrossInvocations() {
         // Tightening the contract: each fresh bootstrap gets a fresh secret. Two calls must NOT
         // collide (otherwise SecureRandom is broken or someone hardcoded a constant).
-        var ctx1 = BootstrapPhaseValidate.execute(minimalConfig()).unwrap();
-        var ctx2 = BootstrapPhaseValidate.execute(minimalConfig()).unwrap();
+        var ctx1 = BootstrapPhaseValidate.execute(minimalConfig(), false, "").unwrap();
+        var ctx2 = BootstrapPhaseValidate.execute(minimalConfig(), false, "").unwrap();
 
         assertNotEquals(ctx1.clusterSecret(), ctx2.clusterSecret(),
                         "Each bootstrap must generate a unique cluster secret (SecureRandom-derived)");

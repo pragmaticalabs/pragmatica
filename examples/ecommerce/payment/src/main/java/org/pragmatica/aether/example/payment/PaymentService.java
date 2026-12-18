@@ -209,6 +209,11 @@ public interface PaymentService {
 
         record ProcessingFailed(Throwable cause) implements PaymentError {
             @Override
+            public String clientMessage() {
+                return "Payment processing failed";
+            }
+
+            @Override
             public String message() {
                 return "Payment processing failed: " + cause.getMessage();
             }

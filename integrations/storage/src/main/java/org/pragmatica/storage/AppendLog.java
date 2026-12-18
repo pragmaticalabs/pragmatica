@@ -1355,7 +1355,7 @@ public final class AppendLog implements AutoCloseable {
     private void failStop(Cause cause) {
         var first = syncFailure.isEmpty();
 
-        syncFailure = some(new WalError.FailStopped(cause.message()));
+        syncFailure = some(new WalError.FailStopped(cause.message(), cause.clientMessage()));
         log.error("AppendLog fail-stopped for {} — appends refused; "
                  + "reopen (node restart) recovers the valid prefix: {}",
                   file,
@@ -2368,12 +2368,22 @@ public final class AppendLog implements AutoCloseable {
 
         record OpenFailed(Path file, String detail) implements WalError {
             @Override
+            public String clientMessage() {
+                return "Log open failed";
+            }
+
+            @Override
             public String message() {
                 return "WAL open failed for %s: %s".formatted(file, detail);
             }
         }
 
         record AppendFailed(String detail) implements WalError {
+            @Override
+            public String clientMessage() {
+                return "Log append failed";
+            }
+
             @Override
             public String message() {
                 return "WAL append failed: " + detail;
@@ -2395,14 +2405,27 @@ public final class AppendLog implements AutoCloseable {
         /// Permanent per-instance state after a failed group-commit fsync, a failed frame write, or a
         /// failed post-compaction reopen (see the fail-stop section of the class doc). Clears on reopen:
         /// recovery re-scans the file and trims the unacked tail.
-        record FailStopped(String detail) implements WalError {
+        ///
+        /// `detail` is the failure's log text; `clientDetail` is its client-safe counterpart, built from the failure's
+        /// `clientMessage()` so a client never reads what the failure hides (#2108).
+        record FailStopped(String detail, String clientDetail) implements WalError {
             @Override
             public String message() {
                 return "WAL is fail-stopped, appends refused" + " (reopen recovers the valid prefix): " + detail;
             }
+
+            @Override
+            public String clientMessage() {
+                return "WAL is fail-stopped, appends refused" + " (reopen recovers the valid prefix): " + clientDetail;
+            }
         }
 
         record TruncateFailed(String detail) implements WalError {
+            @Override
+            public String clientMessage() {
+                return "Log truncate failed";
+            }
+
             @Override
             public String message() {
                 return "WAL truncate failed: " + detail;
@@ -2410,6 +2433,11 @@ public final class AppendLog implements AutoCloseable {
         }
 
         record CloseFailed(String detail) implements WalError {
+            @Override
+            public String clientMessage() {
+                return "Log close failed";
+            }
+
             @Override
             public String message() {
                 return "WAL close failed: " + detail;
@@ -2457,10 +2485,16 @@ public final class AppendLog implements AutoCloseable {
             }
         }
 
-        record EpochWriteFailed(Path sidecar, String detail) implements WalError {
+        /// `detail` is the failure's log text; `clientDetail` is its client-safe counterpart (#2108).
+        record EpochWriteFailed(Path sidecar, String detail, String clientDetail) implements WalError {
             @Override
             public String message() {
                 return "Epoch history %s could not be written durably: %s".formatted(sidecar, detail);
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Epoch history %s could not be written durably: %s".formatted(sidecar, clientDetail);
             }
         }
 

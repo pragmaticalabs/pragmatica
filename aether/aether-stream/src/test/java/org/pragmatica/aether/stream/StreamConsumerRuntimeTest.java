@@ -908,14 +908,12 @@ class StreamConsumerRuntimeTest {
                                                       .describedAs("inside the retry backoff (>= 100ms base, jittered) the hold is visible")
                                                       .isTrue());
 
-            var deadline = System.currentTimeMillis() + 3_000;
-
-            while (runtime.cursorPosition("orders", 0, "group-r").or(-1L) < 1L && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10);
-            }
+            awaitHoldReleased(runtime);
             assertThat(runtime.subscriptions()).singleElement()
                       .satisfies(snapshot -> assertThat(snapshot.retryInFlight()).describedAs("released once the retry succeeded")
                                                                                  .isFalse());
+            assertThat(runtime.cursorPosition("orders", 0, "group-r").or(-1L)).describedAs("a released hold is seen only after the cursor advance")
+                                                                              .isGreaterThanOrEqualTo(1L);
         }
 
         private Promise<Unit> failFirst(List<Long> delivered, long offset) {
@@ -945,6 +943,69 @@ class StreamConsumerRuntimeTest {
             delivered.add(offset);
 
             return Promise.unitPromise();
+        }
+
+        /// #4048: the runtime advances the cursor, THEN releases the retry hold, so the release is observed
+        /// only after the advance; the converse is not promised. The retry thread is parked in the window
+        /// between the two (the cursor checkpoint probe runs inside the advance), where the cursor is
+        /// already read as advanced and the hold is still visible.
+        @Test
+        void retryRelease_followsTheCursorAdvance_notTheOtherWayRound() throws Exception {
+            createTestStream("orders");
+            var attempts = new AtomicInteger();
+            var parked = new CountDownLatch(1);
+            var proceed = new CountDownLatch(1);
+            var parking = (ConsumerRuntimeState) streamConsumerRuntime(manager);
+
+            parking.checkpointIssueProbe(point -> parkOnce(point, parked, proceed));
+            try {
+                parking.subscribe("orders",
+                                  0,
+                                  ConsumerConfig.consumerConfig("group-p", 1, ProcessingMode.ORDERED, ErrorStrategy.RETRY, 10, 3, "orders-dlq"),
+                                  (offset, payload, ts) -> attempts.incrementAndGet() == 1
+                                                           ? StreamError.General.BUFFER_EMPTY.promise()
+                                                           : Promise.unitPromise());
+                manager.publishLocal("orders", 0, "flaky".getBytes(UTF_8), 1000L);
+                assertThat(parked.await(5, TimeUnit.SECONDS)).describedAs("the retry thread parked after the cursor advance").isTrue();
+                assertThat(parking.cursorPosition("orders", 0, "group-p").or(-1L)).describedAs("the cursor is advanced inside the window")
+                                                                                 .isGreaterThanOrEqualTo(1L);
+                assertThat(parking.subscriptions()).singleElement()
+                          .satisfies(snapshot -> assertThat(snapshot.retryInFlight()).describedAs("the hold is not yet released inside the window")
+                                                                                     .isTrue());
+                proceed.countDown();
+                awaitHoldReleased(parking);
+                assertThat(parking.subscriptions()).singleElement()
+                          .satisfies(snapshot -> assertThat(snapshot.retryInFlight()).describedAs("released once the retry succeeded")
+                                                                                     .isFalse());
+                assertThat(parking.cursorPosition("orders", 0, "group-p").or(-1L)).describedAs("a released hold is seen only after the cursor advance")
+                                                                                 .isGreaterThanOrEqualTo(1L);
+            } finally {
+                proceed.countDown();
+                parking.close();
+            }
+        }
+
+        private static void awaitHoldReleased(StreamConsumerRuntime rt) throws InterruptedException {
+            var deadline = System.currentTimeMillis() + 3_000;
+
+            while (rt.subscriptions().stream().anyMatch(StreamConsumerRuntime.SubscriptionSnapshot::retryInFlight) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10);
+            }
+        }
+
+        private static void parkOnce(ConsumerRuntimeState.CheckpointIssuePoint point, CountDownLatch parked, CountDownLatch proceed) {
+            if (point == ConsumerRuntimeState.CheckpointIssuePoint.SLOT_ASSIGNED && parked.getCount() > 0) {
+                parked.countDown();
+                awaitQuietly(proceed);
+            }
+        }
+
+        private static void awaitQuietly(CountDownLatch latch) {
+            try {
+                latch.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
 
         private void awaitContains(List<Long> delivered, long offset) throws InterruptedException {

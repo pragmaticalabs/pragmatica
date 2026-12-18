@@ -14,7 +14,8 @@ import org.pragmatica.lang.Promise;
 /// @param <E> Event type (typically an enum)
 /// @param <C> User context type
 public interface StateMachine<S, E, C> {
-    /// Creates a new state machine instance with the given ID.
+    /// Creates a new state machine instance with the given ID. Creation is atomic per ID: of concurrent creates, exactly
+    /// one succeeds and the others fail with [StateMachineError.AlreadyStarted].
     ///
     /// @param machineId  Unique identifier for this instance
     /// @param context    User context data
@@ -22,6 +23,15 @@ public interface StateMachine<S, E, C> {
     Promise<StateInfo<S>> create(String machineId, C context);
 
     /// Sends an event to trigger a state transition.
+    ///
+    /// The transition taken is the first one declared for the current state and this event whose guard holds; when none
+    /// holds, the send fails with [StateMachineError.EventNotHandled].
+    ///
+    /// The step reads the instance, runs the exit, transition and entry actions, then records the new state by
+    /// compare-and-swap against the instance it read. If a concurrent send or reset changed the instance meanwhile, the
+    /// send fails with [StateMachineError.ConcurrentTransition]; if a concurrent delete removed it, the send fails with
+    /// [StateMachineError.NotStarted]. In both cases the send records nothing, but its actions have already run: they
+    /// are not undone.
     ///
     /// @param machineId Machine instance ID
     /// @param event     Event to process
@@ -32,7 +42,7 @@ public interface StateMachine<S, E, C> {
     ///
     /// @param machineId Machine instance ID
     /// @return Current state info, or empty if not found
-    Promise<Option<StateInfo<S>>> getState(String machineId);
+    Promise<Option<StateInfo<S>>> state(String machineId);
 
     /// Checks if a machine instance exists.
     ///
@@ -50,9 +60,11 @@ public interface StateMachine<S, E, C> {
     ///
     /// @param machineId Machine instance ID
     /// @return Set of valid events
-    Promise<Set<E>> getAvailableEvents(String machineId);
+    Promise<Set<E>> availableEvents(String machineId);
 
-    /// Resets a machine instance to its initial state.
+    /// Resets a machine instance to its initial state, by compare-and-swap against the instance it read. A reset that
+    /// loses to a concurrent send fails with [StateMachineError.ConcurrentTransition], one that loses to a delete with
+    /// [StateMachineError.NotStarted]; either way it records nothing.
     ///
     /// @param machineId Machine instance ID
     /// @return Updated state info
@@ -72,7 +84,7 @@ public interface StateMachine<S, E, C> {
     /// Gets the state machine definition.
     ///
     /// @return The definition
-    StateMachineDefinition<S, E, C> getDefinition();
+    StateMachineDefinition<S, E, C> definition();
 
     /// Factory method to create a state machine from a definition.
     static <S, E, C> StateMachine<S, E, C> stateMachine(StateMachineDefinition<S, E, C> definition) {

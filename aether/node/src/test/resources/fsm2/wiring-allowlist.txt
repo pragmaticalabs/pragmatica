@@ -52,7 +52,6 @@
 1|AetherNode.java|a LEGACY target handed to DeploymentWiring, which binds it under LEGACY and replaces it with the cluster FSM2 WorkerLeave under FSM2 (B9, #2762)|deploymentWiring.workerLeave(clusterDeploymentManager::onWorkerLeave)));
 1|AetherNode.java|a comment: names the legacy manager, binds nothing|// RC1 Step 2: NodeDeploymentManager consumes MembershipDecision.NodeShuttingDown
 1|AetherNode.java|a LEGACY target handed to DeploymentWiring (the line continues the call), bound only under LEGACY (B1..B12)|nodeDeploymentManager::onMembershipDecision)));
-1|AetherNode.java|a LEGACY target handed to DeploymentWiring (the line continues the call), bound only under LEGACY (B1..B12)|clusterDeploymentManager::onSelfShutdown)));
 # The AetherNode split (#2379) moved assembly code into node/assembly units. The references below are the ones the list carried for AetherNode.java,
 # re-attributed to the unit that now holds the same line, plus that unit's phase glue (the import, the input component and its unpack) carrying
 # the manager to the moved line. No reference here is a new binding: each moved line keeps its reason; the glue only transports the manager.

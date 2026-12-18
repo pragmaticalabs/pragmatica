@@ -13,11 +13,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
-import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
@@ -26,7 +26,6 @@ import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteResponse;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.topology.TransportView;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
@@ -61,9 +60,6 @@ class LeaderRunTimeRowsTest {
     private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan SHORT = TimeSpan.timeSpan(50).millis();
     private static final long POLL_WITHIN_SECONDS = 15;
-
-    /// Cluster mode (a proposal handler is present): a committed KV leader absent from the view is adopted only there.
-    private static final LeaderProposalHandler CLUSTER_HANDLER = (candidate, viewSequence) -> Promise.success(Unit.unit());
 
     // ---------------------------------------------------------------------------------------------------------------
     // Group 1: R-4 (P3), the QuorumWaiting poll task.
@@ -764,39 +760,25 @@ class LeaderRunTimeRowsTest {
     // ---------------------------------------------------------------------------------------------------------------
     // Shared harness.
     // ---------------------------------------------------------------------------------------------------------------
+    /// The pings are always fresh: a lease check never ends a tenure inside a test.
+    private static final Predicate<NodeId> FRESH = leader -> true;
+
     /// `Led(PEER_A)` reached the way production reaches it: view, quorum, then the leader commit on the drainer.
     private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> ledUnderPeerA(MessageRouter router) {
-        return ledUnderPeerA(router, LONG);
+        return PinNode.ledUnderPeerA(router, FRESH);
     }
 
     private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> ledUnderPeerA(MessageRouter router,
                                                                                       TimeSpan retryDelay) {
-        var h = awaitingKvSync(router, retryDelay);
-
-        LeaderCommits.commitLeaderOnDrainer(h, PEER_A, 1L);
-        assertThat(h.state()).as("instrument: the commit moved the node to Led(PEER_A)")
-                  .isInstanceOf(LeaderElectionState.Led.class);
-
-        return h;
+        return PinNode.ledUnderPeerA(router, FRESH, retryDelay);
     }
 
     /// Consensus ready and no KV leader: the view, then `QuorumEstablished`, leave the node in `AwaitingKvSync` (long grace).
     private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> awaitingKvSync(MessageRouter router) {
-        return awaitingKvSync(router, LONG);
+        return PinNode.awaitingKvSync(router, FRESH);
     }
 
-    private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> awaitingKvSync(MessageRouter router,
-                                                                                       TimeSpan retryDelay) {
-        var h = harness(() -> true, Option::none, LONG, router, retryDelay);
-
-        OnDrainer.dispatch(h, new ClusterFsmEvent.NodeAdded(PEER_A, ALL, seq()));
-        OnDrainer.dispatch(h, new ClusterFsmEvent.QuorumEstablished());
-        assertThat(h.state()).as("instrument: ready consensus and no KV leader wait in AwaitingKvSync")
-                  .isInstanceOf(LeaderElectionState.AwaitingKvSync.class);
-
-        return h;
-    }
-
+    /// The lease and its checks are long (a lease check never ends a tenure inside a test); the grace is the caller's.
     private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness(BooleanSupplier consensusReady,
                                                                                 Supplier<Option<LeaderCommitted>> kv,
                                                                                 TimeSpan grace) {
@@ -807,48 +789,6 @@ class LeaderRunTimeRowsTest {
                                                                                 Supplier<Option<LeaderCommitted>> kv,
                                                                                 TimeSpan grace,
                                                                                 MessageRouter router) {
-        return harness(consensusReady, kv, grace, router, LONG);
-    }
-
-    /// `retryDelay` is the context's proposal retry delay, which is also the pre-vote's back-off between two rounds.
-    private static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness(BooleanSupplier consensusReady,
-                                                                                Supplier<Option<LeaderCommitted>> kv,
-                                                                                TimeSpan grace,
-                                                                                MessageRouter router,
-                                                                                TimeSpan retryDelay) {
-        return FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("run-time-rows",
-                                                                             fsm -> context(fsm,
-                                                                                            consensusReady,
-                                                                                            kv,
-                                                                                            grace,
-                                                                                            router,
-                                                                                            retryDelay).dormant());
-    }
-
-    /// The lease and its checks are long (a lease check never ends a tenure inside a test); the grace is the caller's.
-    private static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
-                                                 BooleanSupplier consensusReady,
-                                                 Supplier<Option<LeaderCommitted>> kv,
-                                                 TimeSpan grace,
-                                                 MessageRouter router,
-                                                 TimeSpan retryDelay) {
-        return new LeaderElectionContext(fsm,
-                                         SELF,
-                                         some(CLUSTER_HANDLER),
-                                         ALL,
-                                         router,
-                                         retryDelay,
-                                         LONG,
-                                         LONG,
-                                         LONG,
-                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
-                                         consensusReady::getAsBoolean,
-                                         kv,
-                                         grace,
-                                         LONG,
-                                         LONG,
-                                         leader -> true);
+        return PinNode.dormant(router, FRESH, consensusReady, kv, grace, LONG);
     }
 }

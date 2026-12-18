@@ -15,7 +15,7 @@
 | C3 | Stream metadata and listing are reachable on the governor (lead-routing entry point) and replicated to non-governor nodes. | `streaming-spec.md §5` (Replication); `streaming-read-forwarding-spec.md` |
 | C4 | A sustained publish workload at the documented RPS keeps the strict-2xx success rate within budget (≥ 95%). | `streaming-spec.md §6` (Throughput / error-rate budget) |
 | C5 | The cluster remains healthy and at full membership after a stream-heavy workload. | `test-readiness-contract.md §1.1`; `streaming-spec.md §6` |
-| C6 | The CLI `aether streams …` family routes correctly through the management API and returns structured output. | `aether/docs/reference/cli.md` (streams subcommand) |
+| C6 | The CLI `aether stream …` family routes correctly through the management API and returns structured output. | `aether/docs/reference/cli.md` (stream subcommand) |
 
 ---
 
@@ -27,7 +27,7 @@
 | TC-04-STREAMING-002 | `test_create_stream` | `test-stream-replication.sh:18` | C1 | core | `assert_contains $STREAM_NAME` substring check (narrow). Audit §1.6 NARROW. |
 | TC-04-STREAMING-003 | `test_publish_events_for_replication` | `test-stream-replication.sh:25` | C2 | core | Strict `assert_eq success 10`; per-publish rc tracked. |
 | TC-04-STREAMING-004 | `test_stream_visible_on_governor` | `test-stream-replication.sh:36` | C3 | regression-net | Non-empty-as-success; admits error JSON. Audit §1.6 TAUTOLOGY (RC2). |
-| TC-04-STREAMING-005 | `test_read_events_from_partition` | `test-stream-replication.sh:42` | C2, C6 | core | RC1-blocker #1 CLOSED in 3a61fef27 — now uses `aether streams read` and asserts ≥ published count. |
+| TC-04-STREAMING-005 | `test_read_events_from_partition` | `test-stream-replication.sh:42` | C2, C6 | core | RC1-blocker #1 CLOSED in 3a61fef27 — now uses `aether stream read` and asserts ≥ published count. |
 | TC-04-STREAMING-006 | `test_read_from_non_governor_node` | `test-stream-replication.sh:77` | C3 | core | Strict-asserts non-empty body + `$STREAM_NAME` on a non-leader endpoint. Metadata only (no data read). Audit §1.6 RC2 coverage gap. |
 | TC-04-STREAMING-007 | `test_stream_in_list_after_replication` | `test-stream-replication.sh:130` | C1, C6 | regression-net | Substring on `stream_list`; no replication-factor assertion. |
 | TC-04-STREAMING-008 | `test_cluster_ready` | `test-stream-consumer.sh:11` | C5 | smoke | Same warn-demoted task readiness as 001. |

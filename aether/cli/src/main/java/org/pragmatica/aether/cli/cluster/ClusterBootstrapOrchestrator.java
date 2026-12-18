@@ -3,12 +3,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,6 +21,7 @@ import org.pragmatica.aether.environment.ProvisionedNode;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -52,29 +50,21 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         CLEANUP_HOOK.set(hook);
     }
 
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config) {
-        return bootstrap(config, false, false, List.of(), false, "");
+    /// #4074 — the phase runner [#resumeBootstrap] hands the resumed context to, a seam like [#CLEANUP_HOOK] so a test
+    /// can drive a phase failure through the production resume entry point and observe that it reaches the cleanup.
+    AtomicReference<Function<BootstrapContext, Result<BootstrapResult>>> RESUMED_PHASE_CHAIN = new AtomicReference<>(ClusterBootstrapOrchestrator::runPhaseChain);
+
+    static Function<BootstrapContext, Result<BootstrapResult>> resumedPhaseChain() {
+        return RESUMED_PHASE_CHAIN.get();
     }
 
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config, boolean resume, boolean fullCheck) {
-        return bootstrap(config, resume, fullCheck, List.of(), false, "");
+    @Contract
+    static void setResumedPhaseChain(Function<BootstrapContext, Result<BootstrapResult>> chain) {
+        RESUMED_PHASE_CHAIN.set(chain);
     }
 
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
-                                             boolean resume,
-                                             boolean fullCheck,
-                                             List<SshPublicKey> sshPublicKeys) {
-        return bootstrap(config, resume, fullCheck, sshPublicKeys, false, "");
-    }
-
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
-                                             boolean resume,
-                                             boolean fullCheck,
-                                             List<SshPublicKey> sshPublicKeys,
-                                             boolean keepOnFailure) {
-        return bootstrap(config, resume, fullCheck, sshPublicKeys, keepOnFailure, "");
-    }
-
+    /// `rawTomlContent` is the committed config text: the bootstrap ledger's identity is its [ConfigDigest] (R-BOOT), on the
+    /// fresh path and on the resume path, so it is required on every entry.
     static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
                                              boolean resume,
                                              boolean fullCheck,
@@ -119,9 +109,8 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                           List<SshPublicKey> sshPublicKeys,
                                                           boolean keepOnFailure,
                                                           String rawTomlContent) {
-        return BootstrapPhaseValidate.execute(config, fullCheck)
+        return BootstrapPhaseValidate.execute(config, fullCheck, rawTomlContent)
                                      .map(ctx -> ctx.withSshPublicKeys(sshPublicKeys))
-                                     .map(ctx -> ctx.withRawTomlContent(rawTomlContent))
                                      .flatMap(ClusterBootstrapOrchestrator::runPhaseChain)
                                      .fold(cause -> Result.<BootstrapResult> failure(decorateAfterCleanup(config.cluster()
                                                                                                                 .name(),
@@ -135,35 +124,87 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                            List<SshPublicKey> sshPublicKeys,
                                                            boolean keepOnFailure,
                                                            String rawTomlContent) {
+        return refuseUnresumable(config, rawTomlContent).flatMap(state -> runResumedPhases(config,
+                                                                                           state,
+                                                                                           sshPublicKeys,
+                                                                                           keepOnFailure,
+                                                                                           rawTomlContent,
+                                                                                           resumedPhaseChain()));
+    }
+
+    /// #4074 — every refusal of a resume is PRE-FLIGHT, so it runs OUTSIDE the cleanup fold of [#runResumedPhases]
+    /// (the same arrangement as the existing-cluster guard of [#freshBootstrap]): an unreadable ledger, no stored
+    /// state and a config-hash mismatch each refuse before any ledger write, cloud call or cleanup. The ledger a
+    /// refusal leaves behind records the cluster that is still running, and the cleanup would reap it.
+    ///
+    /// C-4074-2 — every refusal names a next step that succeeds from the state it leaves behind.
+    private static Result<BootstrapState> refuseUnresumable(ClusterBootstrapConfig config, String rawTomlContent) {
         var clusterName = config.cluster().name();
 
         return BootstrapStatePersistence.read(clusterName)
+                                        .mapError(cause -> unreadableLedgerRefusal(clusterName, cause))
                                         .flatMap(state -> state.toResult(new BootstrapError.ProvisionFailed(clusterName.value(),
-                                                                                                            "No bootstrap state found for resume")))
-                                        .flatMap(state -> validateResumeState(state, config))
-                                        .flatMap(state -> resumeFromState(config, state, sshPublicKeys, rawTomlContent))
-                                        .fold(cause -> Result.<BootstrapResult> failure(decorateAfterCleanup(clusterName,
-                                                                                                             cause,
-                                                                                                             keepOnFailure)),
-                                              Result::success);
+                                                                                                            "No bootstrap state found for resume; nothing was touched."
+                                                                                                           + " Nothing is recorded for this cluster on this machine:"
+                                                                                                           + " run bootstrap without --resume.")))
+                                        .flatMap(state -> validateResumeState(state, rawTomlContent));
     }
 
-    private static Result<BootstrapState> validateResumeState(BootstrapState state, ClusterBootstrapConfig config) {
-        var currentHash = computeConfigHash(config);
+    /// R1 — every CLI path refuses while an unreadable ledger exists (the existing-cluster guard, and destroy, which
+    /// cannot tell from it what is billing), so the exit has to leave this command: reap the cluster's labelled
+    /// resources with the reaper, which never reads the ledger, then remove the file.
+    private static Cause unreadableLedgerRefusal(ClusterName clusterName, Cause cause) {
+        var ledger = BootstrapStatePersistence.statePath(clusterName);
+
+        return new BootstrapError.ProvisionFailed(clusterName.value(),
+                                                  "the bootstrap state " + ledger
+                                                 + " exists but cannot be read (" + cause.message()
+                                                 + "); nothing was touched. Repair the file and"
+                                                 + " resume, or finish teardown with tools/cloud-reaper.sh --cluster " + clusterName.value()
+                                                 + " --destroy, then remove " + ledger
+                                                 + " and run bootstrap without --resume.");
+    }
+
+    /// The resumed phases have side effects, so their failure keeps its cleanup of what the ledger records.
+    /// `chain` is the phase runner — production passes [#runPhaseChain]; a test passes a failing one.
+    static Result<BootstrapResult> runResumedPhases(ClusterBootstrapConfig config,
+                                                    BootstrapState state,
+                                                    List<SshPublicKey> sshPublicKeys,
+                                                    boolean keepOnFailure,
+                                                    String rawTomlContent,
+                                                    Function<BootstrapContext, Result<BootstrapResult>> chain) {
+        return resumeFromState(config, state, sshPublicKeys, rawTomlContent, chain).mapError(cause -> decorateAfterCleanup(config.cluster()
+                                                                                                                                 .name(),
+                                                                                                                           cause,
+                                                                                                                           keepOnFailure));
+    }
+
+    /// R-BOOT: the ledger records the [ConfigDigest] of the raw TOML text, so a byte-different file is refused.
+    /// The refusal keeps the ledger, so a plain fresh bootstrap over it is refused by the existing-cluster guard:
+    /// the way forward is to restore the config, or to destroy the cluster and then bootstrap it.
+    /// R-TAG: a ledger under another identity format is refused before the compare, pre-flight like a mismatch.
+    private static Result<BootstrapState> validateResumeState(BootstrapState state, String rawTomlContent) {
+        var clusterName = state.clusterName().value();
+
+        return ConfigDigest.foreignLedgerRefusal(state.configHash())
+                           .map(refusal -> new BootstrapError.ProvisionFailed(clusterName, refusal).<BootstrapState> result())
+                           .or(() -> validateSameDigest(state, rawTomlContent, clusterName));
+    }
+
+    private static Result<BootstrapState> validateSameDigest(BootstrapState state,
+                                                             String rawTomlContent,
+                                                             String clusterName) {
+        var currentHash = ConfigDigest.configDigest(rawTomlContent);
 
         if (!currentHash.equals(state.configHash())) {
-            return new BootstrapError.ProvisionFailed(state.clusterName().value(),
-                                                      "Config has changed since last bootstrap (hash mismatch). Use fresh bootstrap or restore the original config.").result();
+            return new BootstrapError.ProvisionFailed(clusterName,
+                                                      "Config has changed since last bootstrap (hash mismatch); nothing was touched."
+                                                     + " Restore the original config and resume, or destroy the cluster"
+                                                     + " (aether cluster destroy --cluster " + clusterName
+                                                     + ") and then bootstrap it again.").result();
         }
 
         return success(state);
-    }
-
-    private static Result<BootstrapResult> resumeFromState(ClusterBootstrapConfig config,
-                                                           BootstrapState state,
-                                                           List<SshPublicKey> sshPublicKeys,
-                                                           String rawTomlContent) {
-        return resumeFromState(config, state, sshPublicKeys, rawTomlContent, ClusterBootstrapOrchestrator::runPhaseChain);
     }
 
     /// `chain` is the phase runner the resumed context is handed to — production passes [#runPhaseChain];
@@ -468,19 +509,6 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                     .orElse("UNKNOWN");
     }
 
-    @SuppressWarnings("JBCT-EX-01")
-    static String computeConfigHash(ClusterBootstrapConfig config) {
-        return Result.lift(() -> sha256(config.toString())).or(Integer.toHexString(config.hashCode()));
-    }
-
-    @SuppressWarnings("JBCT-EX-01")
-    private static String sha256(String input) throws Exception {
-        var digest = MessageDigest.getInstance("SHA-256");
-        var hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-
-        return HexFormat.of().formatHex(hash);
-    }
-
     static String generateApiKey() {
         var bytes = new byte[API_KEY_BYTES];
 
@@ -745,10 +773,27 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
     }
 
     sealed interface BootstrapError extends Cause {
-        record ProvisionFailed(String sourceName, String detail) implements BootstrapError {
+        /// `clientDetail` is the client-safe text of `detail` (#2108): a detail framed around another cause is built with
+        /// [#framing], which derives it from that cause's `clientMessage()`, never its `message()`.
+        record ProvisionFailed(String sourceName, String detail, String clientDetail) implements BootstrapError {
+            public ProvisionFailed(String sourceName, String detail) {
+                this(sourceName, detail, detail);
+            }
+
+            public static ProvisionFailed framing(String sourceName, Cause cause, Fn1<String, String> frame) {
+                return new ProvisionFailed(sourceName,
+                                           frame.apply(cause.message()),
+                                           frame.apply(cause.clientMessage()));
+            }
+
             @Override
             public String message() {
                 return "Provisioning failed for source '" + sourceName + "': " + detail;
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Provisioning failed for source '" + sourceName + "': " + clientDetail;
             }
         }
 
@@ -804,6 +849,11 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
             public String message() {
                 return "Runtime deployment failed for node '" + nodeId + "': " + detail;
             }
+
+            @Override
+            public String clientMessage() {
+                return "Runtime deployment failed";
+            }
         }
 
         /// What became of the VMs, known only AFTER the cleanup ran: the advice states this outcome, never the
@@ -824,6 +874,11 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
             @Override
             public String message() {
                 return failure.message();
+            }
+
+            @Override
+            public String clientMessage() {
+                return failure.clientMessage();
             }
 
             static Cause resolve(Cause cause, VmFate fate) {
@@ -898,7 +953,16 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         record BootstrapFailedWithOrphans(Cause originalCause, String cleanupDetail) implements BootstrapError {
             @Override
             public String message() {
-                return originalCause.message() + " — cleanup failed, resources were left behind: " + cleanupDetail;
+                return describe(originalCause.message());
+            }
+
+            @Override
+            public String clientMessage() {
+                return describe(originalCause.clientMessage());
+            }
+
+            private String describe(String original) {
+                return original + " — cleanup failed, resources were left behind: " + cleanupDetail;
             }
         }
 

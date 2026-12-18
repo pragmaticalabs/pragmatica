@@ -301,6 +301,7 @@ class UnreachableClusterExitTest {
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         command.add("-XX:+UseCompactObjectHeaders");
         command.add("-Duser.home=" + home);
+        command.add("-Djava.io.tmpdir=" + home);
         command.add("-cp");
         command.add(System.getProperty("java.class.path"));
         command.add(AetherCli.class.getName());
@@ -314,6 +315,10 @@ class UnreachableClusterExitTest {
                                                  .redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")));
 
         builder.environment().remove("AETHER_API_KEY");
+        // The child's JVM flags are the ones above, nothing inherited: a launcher option variable makes the JVM print
+        // "Picked up ..." on stderr, which scale_200_printsSuccessLine_andExitsSuccess asserts is empty (temper#471).
+        builder.environment().remove("JAVA_TOOL_OPTIONS");
+        builder.environment().remove("JDK_JAVA_OPTIONS");
         var process = builder.start();
 
         if (!process.waitFor(60, TimeUnit.SECONDS)) {

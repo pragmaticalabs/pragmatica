@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -63,6 +64,14 @@ public sealed interface ClusterInput {
 
     /// CI-10: a DRAINING pong report.
     record NodeDraining(NodeId node) implements ClusterInput {}
+
+    /// Lane L5a: a node's `NodeReady` message `[from, boot, ep]`, the membership step's `ADMITTED -> ACTIVE` input. Nothing in
+    /// production sends it until lane L7 wires the node sender (ruling C-L5A-1).
+    record NodeReady(NodeId from, long boot, long ep) implements ClusterInput {}
+
+    /// Lane L5a: a static seed offers its boot token for `ring` (`AdmitBootOffer`, membership spec 7.2.1 row `∅ -> ADMITTED`), the
+    /// membership step's `AdmitStatic` input. Nothing in production constructs it until lane L7 (ruling C-L5A-1).
+    record AdmitBootOffer(NodeId node, long boot, RingId ring) implements ClusterInput {}
 
     /// CI-15, CI-15c: a fresh sample of the read seams; delivered on every tick and whenever a seam changes.
     record SeamsRefreshed(Seams seams) implements ClusterInput {}

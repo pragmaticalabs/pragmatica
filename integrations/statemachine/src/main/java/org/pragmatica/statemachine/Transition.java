@@ -1,6 +1,7 @@
 package org.pragmatica.statemachine;
 
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -19,7 +20,7 @@ public record Transition<S, E, C>(S fromState,
                                   E event,
                                   S toState,
                                   Option<Function<TransitionContext<S, E, C>, Promise<Unit>>> action,
-                                  Option<Function<TransitionContext<S, E, C>, Boolean>> guard) {
+                                  Option<Predicate<TransitionContext<S, E, C>>> guard) {
     /// Creates a simple transition without action or guard.
     public static <S, E, C> Transition<S, E, C> transition(S fromState, E event, S toState) {
         return new Transition<>(fromState, event, toState, none(), none());
@@ -37,7 +38,7 @@ public record Transition<S, E, C>(S fromState,
     public static <S, E, C> Transition<S, E, C> transitionGuarded(S fromState,
                                                                   E event,
                                                                   S toState,
-                                                                  Function<TransitionContext<S, E, C>, Boolean> guard) {
+                                                                  Predicate<TransitionContext<S, E, C>> guard) {
         return new Transition<>(fromState, event, toState, none(), option(guard));
     }
 
@@ -46,13 +47,13 @@ public record Transition<S, E, C>(S fromState,
                                                                E event,
                                                                S toState,
                                                                Function<TransitionContext<S, E, C>, Promise<Unit>> action,
-                                                               Function<TransitionContext<S, E, C>, Boolean> guard) {
+                                                               Predicate<TransitionContext<S, E, C>> guard) {
         return new Transition<>(fromState, event, toState, option(action), option(guard));
     }
 
     /// Checks if the guard allows this transition.
     public boolean isAllowed(TransitionContext<S, E, C> context) {
-        return guard.fold(() -> true, g -> g.apply(context));
+        return guard.fold(() -> true, g -> g.test(context));
     }
 
     /// Executes the transition action if present.

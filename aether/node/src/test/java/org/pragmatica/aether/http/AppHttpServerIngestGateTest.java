@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import io.netty.buffer.Unpooled;
@@ -60,6 +61,7 @@ import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.storage.LocalDiskTier;
 import org.pragmatica.storage.StorageInstance;
+import org.pragmatica.storage.StorageTier;
 import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.slice.ObservabilityCellRegistrar;
@@ -135,6 +137,9 @@ class AppHttpServerIngestGateTest {
     /// decides whether upload routes write to it. Bound with the flag off too, so the U1 tests here also pin that the flag,
     /// not the binding, selects the streaming path.
     StorageInstance contentStorage;
+    /// What the content storage's one tier is made of: the local disk itself, unless a test wraps it (#4072: a disk whose
+    /// writes stall). Read when the storage is created, on the test's first start.
+    UnaryOperator<StorageTier> contentTier = UnaryOperator.identity();
     private Path contentDir;
     /// The last request a slice was handed.
     final AtomicReference<HttpRequestContext> lastServed = new AtomicReference<>();
@@ -161,7 +166,7 @@ class AppHttpServerIngestGateTest {
         if (contentStorage == null) {
             contentDir = Files.createTempDirectory("u2-content");
             contentStorage = StorageInstance.storageInstance("content",
-                                                             List.of(LocalDiskTier.localDiskTier(contentDir, 8L * 1024 * MIB).unwrap()));
+                                                             List.of(contentTier.apply(LocalDiskTier.localDiskTier(contentDir, 8L * 1024 * MIB).unwrap())));
         }
         return contentStorage;
     }
@@ -422,6 +427,19 @@ class AppHttpServerIngestGateTest {
         }
     }
 
+    /// #2791 site `retryLater`: the 429 an admission cap answers carries the `type` of its cause. The admission causes are untyped
+    /// (`Causes.cause`), so the answer stays `about:blank`; the Retry-After header proves the answer came through `retryLater`.
+    @Test
+    void perPrincipalCapRefusal_answersAboutBlankType_untypedAdmissionCause_overHttp1() throws Exception {
+        start(Protocol.H1, defaults().withMaxConcurrentPerPrincipal(1), 10 * MIB);
+
+        var run = client(Protocol.H1).holdOne("/api/upload/", KEY_A, List.of(KEY_A));
+
+        assertThat(run.duringStatuses()).containsExactly(429);
+        assertThat(run.firstRefusalText()).containsIgnoringCase("retry-after: 5");
+        assertProblemType(run.firstRefusalText(), "about:blank");
+    }
+
     @Test
     void nodeCap_refusesAnyPrincipalsUploadPastIt_overHttp1() throws Exception {
         nodeCap_refusesAnyPrincipalsUploadPastIt(Protocol.H1);
@@ -600,6 +618,12 @@ class AppHttpServerIngestGateTest {
     }
 
     record Reply(int status, String text) {}
+
+    /// The problem `type` member the wire text carries (whitespace-tolerant), for the sites that answer a problem from a Cause (#2791).
+    static void assertProblemType(String wireText, String expectedType) {
+        assertThat(wireText).as("the problem `type` member of the answer")
+                            .containsPattern(Pattern.compile("\"type\"\\s*:\\s*\"" + Pattern.quote(expectedType) + "\""));
+    }
 
     private record Streamed(int status, long sent) {}
 
@@ -1120,6 +1144,27 @@ class AppHttpServerIngestGateTest {
         assertThat(served.get()).as("the refused request never reached the slice").isEqualTo(1);
     }
 
+    /// The problem `type` the over-limit file count is answered with: the route's part-limit check names a [org.pragmatica.http.routing.MultipartError]
+    /// (site `dispatchWithinPartLimits`); the streaming subclass answers it from the ingest sink (site `refuseUpload`, an `UploadIngestError`).
+    String maxFilesRefusalType() {
+        return "urn:pragmatica:problem:multipart-error.limit-exceeded";
+    }
+
+    /// #2791: the 413 for a third file on a `max_files = 2` route is a problem whose `type` is derived from the Cause that refused it.
+    @Test
+    void maxFilesRefusal_answersTheTypeDerivedFromTheCause_overHttp1() throws Exception {
+        start(Protocol.H1, defaults(), 10 * MIB);
+
+        var reply = client(Protocol.H1).postBody("/api/files/",
+                                                 KEY_A,
+                                                 MULTIPART,
+                                                 multipart(Part.file("a", 10), Part.file("b", 10), Part.file("c", 10)));
+
+        assertThat(reply.status()).isEqualTo(413);
+        assertProblemType(reply.text(), maxFilesRefusalType());
+        assertThat(served.get()).as("the refused request never reached the slice").isZero();
+    }
+
     @Test
     void maxFileSize_allowsTheLimitAndRefuses413OneByteMore_overHttp1() throws Exception {
         maxFileSize_allowsTheLimitAndRefuses413OneByteMore(Protocol.H1);
@@ -1215,7 +1260,7 @@ class AppHttpServerIngestGateTest {
         assertThat(served.get()).isEqualTo(1);
     }
 
-    private static Part[] filesOf(int count) {
+    static Part[] filesOf(int count) {
         var parts = new Part[count];
 
         for (int index = 0; index < count; index++) {
