@@ -132,6 +132,16 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// An encoded anchor block index would not fit a Java array.
+    record IndexTooLarge(long bytes, String message) implements PartitionStorageError {
+        static final Fn1<IndexTooLarge, Long> FACTORY = Causes.forOneValue("An anchor block index of %d bytes cannot be encoded",
+                                                                           IndexTooLarge::new);
+
+        static IndexTooLarge indexTooLarge(long bytes) {
+            return FACTORY.apply(bytes);
+        }
+    }
+
     /// The header's range holds `expected` records and the block carries `actual`.
     record RecordCountMismatch(int expected, int actual, String message) implements PartitionStorageError {
         static final Fn2<RecordCountMismatch, Integer, Integer> FACTORY = Causes.forTwoValues("The block header counts %d records and the block carries %d",
