@@ -919,26 +919,24 @@ public record Main(String[] args) {
         waitForInterrupt();
     }
 
-    /// #1468: `start()` does not resolve while the node cannot restore its own persisted consensus history, so the
-    /// bound on that stop has to be armed BEFORE `start()` is awaited. Production only; in-JVM hosts own their nodes.
+    /// #1516, ruling C-RHa-2 (a) on #4115: `start()` does not resolve while the node cannot persist a restored or adopted
+    /// state, so the bound on that stop has to be armed BEFORE `start()` is awaited. Production only; in-JVM hosts own
+    /// their nodes. Deleted with the re-persist fence in RHc.
     @Contract
     private static void armOwnRestoreWatchdog(AetherNode node) {
-        ownRestoreWatchdog(node::ownRestoreFailure,
-                           node::restoredStateSaveFailure,
-                           Main::flushLogs,
-                           Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);
+        ownRestoreWatchdog(node::restoredStateSaveFailure, Main::flushLogs, Runtime.getRuntime()::halt).arm(OwnRestoreWatchdog.CHECK_INTERVAL);
     }
 
     /// The production watchdog with the flush and halt injected, so a test can read its bound and drive its exit
-    /// without killing the JVM. Package-private for that reason only.
-    static OwnRestoreWatchdog ownRestoreWatchdog(Supplier<Option<Cause>> ownRestore,
-                                                 Supplier<Option<Cause>> statePersist,
+    /// without killing the JVM. Package-private for that reason only. Deleted with the re-persist fence in RHc
+    /// (C-RHa-2).
+    static OwnRestoreWatchdog ownRestoreWatchdog(Supplier<Option<Cause>> statePersist,
                                                  Runnable flushLogs,
                                                  IntConsumer haltFn) {
-        return OwnRestoreWatchdog.ownRestoreWatchdog(OwnRestoreWatchdog.fence(ownRestore, statePersist),
+        return OwnRestoreWatchdog.ownRestoreWatchdog(statePersist,
                                                      Main::monotonicMillis,
                                                      OwnRestoreWatchdog.BOUND,
-                                                     cause -> exitFenced(cause, flushLogs, haltFn));
+                                                     cause -> exitConsensusStatePersistFailed(cause, flushLogs, haltFn));
     }
 
     static long monotonicMillis() {
@@ -949,25 +947,18 @@ public record Main(String[] args) {
         return nanos / 1_000_000L;
     }
 
-    /// The exit for either fence: the type of the failure picks the FATAL text and the code. Anything that is not
-    /// the re-persist fence takes the own-restore exit, as before.
-    @Contract
-    static void exitFenced(Cause cause, Runnable flushLogs, IntConsumer haltFn) {
-        switch (cause) {
-            case OwnRestoreWatchdog.Fence.StatePersistFailed persist -> exitConsensusStatePersistFailed(persist,
-                                                                                                        flushLogs,
-                                                                                                        haltFn);
-            default -> exitConsensusRestoreFailed(cause, flushLogs, haltFn);
-        }
-    }
-
-    /// Same shape as [#exitConsensusRestoreFailed]: FATAL first, flush, halt in `finally`. The text differs because the
-    /// guidance does: the fault is the node's storage, and a restart after it is fixed can succeed (code 75).
+    /// FATAL first, flush, halt in `finally`, the shape of [#exitKvDispatcherFailed]. `halt`, not `exit`: the node is
+    /// fenced and holds nothing worth a graceful stop, and `System.exit` from a scheduler thread can park on the
+    /// shutdown hooks (#838). `halt` flushes no appender of its own (see [#registerShutdownHook]), so the FATAL line is
+    /// flushed explicitly first, bounded by [#FLUSH_TIMEOUT]; the halt is in `finally` so a throwing flush cannot keep
+    /// the process alive. The cause is in-memory: `KVStore.makeSnapshot` failed, so there is no storage to repair.
+    /// Deleted with the re-persist fence in RHc (C-RHa-2).
     @Contract
     static void exitConsensusStatePersistFailed(Cause cause, Runnable flushLogs, IntConsumer haltFn) {
         log.error("FATAL: this node restored consensus state but could not persist it, and stayed JOINING for {}: {}. "
-                 + "It never started on state its disk does not hold. Exiting with code {}; fix the node's storage "
-                 + "(space, permissions, I/O errors) before restarting, and the node will sync again.",
+                 + "The KVStore.makeSnapshot of the restored state failed (an encode error or an out-of-memory while "
+                 + "encoding a large store). It never started on state it did not persist. Exiting with code {}; "
+                 + "restarting re-syncs the node from its peers.",
                   OwnRestoreWatchdog.BOUND,
                   cause.message(),
                   AetherNode.EXIT_CONSENSUS_STATE_PERSIST_FAILED);
@@ -975,24 +966,6 @@ public record Main(String[] args) {
             flushLogs.run();
         } finally {
             haltFn.accept(AetherNode.EXIT_CONSENSUS_STATE_PERSIST_FAILED);
-        }
-    }
-
-    /// `halt`, not `exit`: the node is fenced and holds nothing worth a graceful stop, and `System.exit` from a
-    /// scheduler thread can park on the shutdown hooks (#838). `halt` flushes no appender of its own (see
-    /// [#registerShutdownHook]), so the FATAL line is flushed explicitly first, bounded by [#FLUSH_TIMEOUT]; the halt
-    /// is in `finally` so a throwing flush cannot keep the process alive. The FATAL line names the cause and the exit code.
-    @Contract
-    static void exitConsensusRestoreFailed(Cause cause, Runnable flushLogs, IntConsumer haltFn) {
-        log.error("FATAL: this node could not restore its own persisted consensus history and stayed JOINING for {}: {}. "
-                 + "It never started with partial state. Exiting with code {}; restarting unchanged reads the same snapshot.",
-                  OwnRestoreWatchdog.BOUND,
-                  cause.message(),
-                  AetherNode.EXIT_CONSENSUS_RESTORE_FAILED);
-        try {
-            flushLogs.run();
-        } finally {
-            haltFn.accept(AetherNode.EXIT_CONSENSUS_RESTORE_FAILED);
         }
     }
 
@@ -1010,7 +983,7 @@ public record Main(String[] args) {
     }
 
     /// The production KV dispatcher failure sink (KVStore dispatcher design §3.2 step 3, exit (s)): the
-    /// [#exitConsensusRestoreFailed] shape with its own code, [AetherNode#EXIT_KV_DISPATCHER_FAILED].
+    /// [#exitKvDispatcherFailed] shape with its own code, [AetherNode#EXIT_KV_DISPATCHER_FAILED].
     static DispatcherFailureSink kvDispatcherSink(Runnable flushLogs, IntConsumer haltFn) {
         return (reason, cause) -> exitKvDispatcherFailed(reason, cause, flushLogs, haltFn);
     }

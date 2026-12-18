@@ -754,13 +754,6 @@ public sealed interface MembershipAssembly {
         // mutation (plus the §6.1 dialer expected-vs-actual Hello diagnostic) lands in the
         // per-node journal. Diagnostic-only; the listener default is a no-op until wired here.
         clusterNetworkRef.setPeerTransitionListener(record -> appendPeerTransition(transitionJournal, record));
-        // Wave-1 §6.4 (detect-only, ratified D9): boot-time future-history check — RabiaEngine
-        // WARNs and notifies when this node's persisted Rabia phase exceeds the cluster-reported
-        // sync phase (mixed-wipe / down -v hazard); the journal keeps the structured record.
-        clusterNode.onBootFutureHistory((persisted, cluster) -> recordBootFutureHistory(transitionJournal,
-                                                                                        config.self(),
-                                                                                        persisted,
-                                                                                        cluster));
         // Wave-1 item 3 diagnostic, Wave-4 successor: periodic DEBUG dump comparing the
         // projector's announced decision-stream baseline (the replacement of the deleted
         // TopologyObserver previousCoreMembers diff baseline) vs the FSM core-member set vs
@@ -1007,22 +1000,6 @@ public sealed interface MembershipAssembly {
                        record.from().name(),
                        record.to().name(),
                        record.cause(),
-                       - 1L,
-                       "");
-    }
-
-    /// Wave-1 §6.4 (detect-only): journal the boot future-history detection as a structured
-    /// FSM-layer entry (`cause = boot-future-history`, from/to carry the two phase values).
-    @Contract
-    private static void recordBootFutureHistory(TransitionJournal journal,
-                                                NodeId self,
-                                                long persistedPhase,
-                                                long clusterPhase) {
-        journal.append(TransitionJournal.Layer.FSM,
-                       self.id(),
-                       "persistedPhase:" + persistedPhase,
-                       "clusterPhase:" + clusterPhase,
-                       "boot-future-history",
                        - 1L,
                        "");
     }

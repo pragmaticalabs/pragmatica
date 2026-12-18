@@ -400,15 +400,11 @@ public interface AetherNode extends ManageableNode {
     /// "drained" by exit status alone. 78 is `EX_CONFIG` in sysexits(3): the node's configured identity is
     /// unusable, and restarting it unchanged cannot succeed.
     int EXIT_IDENTITY_REFUSED = 78;
-    /// Process exit code when this node's OWN persisted consensus history could not be restored and the
-    /// node stayed fenced in `JOINING` for the whole bound (#1468, [OwnRestoreWatchdog]). 74 is `EX_IOERR` in
-    /// sysexits(3): the node's snapshot could not be read. Restarting it unchanged reads the same snapshot, so
-    /// a supervisor should not (`RestartPreventExitStatus=74`); the node never started with partial state.
-    int EXIT_CONSENSUS_RESTORE_FAILED = 74;
     /// Process exit code when this node restored (or adopted) consensus state but could not persist it, and stayed
-    /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3):
-    /// the failure is the node's storage, not its snapshot, so unlike 74 a restart after the storage fault is fixed
-    /// can succeed (the node re-syncs); a restart on the same fault stops the same way.
+    /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3).
+    /// Rabia is in memory, so the failure is `KVStore.makeSnapshot` (an encode error or an out-of-memory), not a
+    /// disk; a restart re-syncs from peers. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist
+    /// fence in RHc.
     int EXIT_CONSENSUS_STATE_PERSIST_FAILED = 75;
     /// Process exit code when the SWIM gossip-key divergence gate refuses the boot (#683): gossip arrives
     /// under a key epoch this node does not hold and none has ever decrypted. Production reaches it through
@@ -2465,11 +2461,8 @@ public interface AetherNode extends ManageableNode {
                 return clusterNode.voterReconfigurationStatus();
             }
 
-            @Override
-            public Option<Cause> ownRestoreFailure() {
-                return clusterNode.ownRestoreFailure();
-            }
-
+            /// Ruling C-RHa-2 (a), #4115: read by the exit-75 arm of [OwnRestoreWatchdog]; deleted with the re-persist
+            /// fence in RHc.
             @Override
             public Option<Cause> restoredStateSaveFailure() {
                 return clusterNode.restoredStateSaveFailure();
