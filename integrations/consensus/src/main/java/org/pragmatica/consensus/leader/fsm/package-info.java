@@ -3,7 +3,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 /// Leader-election state machine ([LeaderElectionState], [LeaderElectionContext], [LeaderElectionFsm]).
 ///
-/// The TLA+ model `LeaderAdmission` (#3585) of how a node admits a committed leader and holds it to its stored view
+/// The TLA+ model `LeaderAdmission` (#3585) of how a node admits a committed leader and holds it to its membership: the
+/// applied voter roster in cluster mode (C-RV-LE-1), the stored view in local mode
 /// (the I1/I2/I3 header of [LeaderElectionState], #3092, #3414, #3581) lives in doc-comment fragments: this skeleton
 /// carries the constants, the state, the environment (sequenced transport views, fresh or stale; view-free removals;
 /// `LeaderKey` commits and the pushes `LeaderManager` dispatches after them), `Init`, `Next`, fairness, the invariants
@@ -12,8 +13,10 @@
 /// `tools/tla/run.sh` runs every config with its expected verdict (`tools/tla/models.tsv`). Results are bounds, not
 /// proofs: a passing config says no violation exists within its constants.
 ///
-/// Abstractions (what the model leaves out, so a result says nothing about it): eligibility (every candidate is
-/// eligible, this node is none of them); proposals (an electing node learns a leader from a pushed commit, from its
+/// Abstractions (what the model leaves out, so a result says nothing about it): eligibility beyond the roster (the
+/// roster is a set of candidates, this node is none of them; it starts as any set of candidates and a `PassiveDirectory`
+/// entry, `P_Enter` / `P_Reenter`, installs another; the voting states' own install, `votersChanged`, is not a step:
+/// the code follows it with a view-free removal of a leader the new roster excludes, which `V_Remove` models); proposals (an electing node learns a leader from a pushed commit, from its
 /// KV pull `E_Pull` or, in local mode, its own tick; the waiting states' KV pulls, at entry, on the poll and at the
 /// grace timeout, are `V_Grace`; every pull reads a local KV replica equal to the committed record; a local-mode pull is not modelled: `Init` leaves
 /// `kv` empty and `Commit` needs a cluster, so no local run reads a record, while the code's pull admits a record only
@@ -47,25 +50,28 @@
 /// \* "electing", Led = "led"). Nodes: the NodeCount eligible candidates (this node is not one). Local: local mode (no
 /// \* commits; a tick elects). MaxSeq bounds view sequences, MaxCommits the LeaderKey commits, EnvSteps the view writes
 /// \* and removals. Env: the environment events enabled in a run ("view", "stale", "remove", "commit", "demote": a
-/// \* PassiveDirectory reaching a voting state, and "readmit": VoterReadmitted reaching Passive).
+/// \* PassiveDirectory reaching a voting state, "readmit": VoterReadmitted reaching Passive, and "roster": a
+/// \* PassiveDirectory reaching a Passive worker, which installs another applied roster).
 /// \* Fixed: the fixes the modelled code carries. AllFixes is the code as it stands (release-1.0.0-rc6, with #3581,
 /// \* #3605 and #3588 finding A and F1). A config that drops one models the code without it and must fail:
-/// \*   serial        - Passive's push admission check and its write are one step against the view (#3587, know
+/// \*   serial        - Passive's push admission check and its write are one step against the membership (#3587, know
 /// \*                   45a9e2fdd9; fixed by #3605: LeaderManager runs observeViewSequence and the push's dispatch in
 /// \*                   one task of the node's serial executor, which every view write also enters; before it,
 /// \*                   Fsm.dispatch ran on the caller thread and a view write on another thread could run between;
 /// \*                   configs `interleave`, `interleavelearns`, `interleavemono` drop it: the known-bad of #3587;
 /// \*                   `interleavefixed` is their Fixed twin, the same constants with the fix on, and must pass)
-/// \*   entryhold     - Passive's entry holds an inherited leader to the stored view, whatever the predecessor (#3581,
-/// \*                   dropLeaderOutOfViewOnEntry: without it a Led holding a FIX 1 leader absent from the view
-/// \*                   enters Passive still holding it)
+/// \*   entryhold     - Passive's entry holds an inherited leader to the applied roster it installs, whatever the
+/// \*                   predecessor (#3581, dropLeaderOutOfViewOnEntry: without it a Led holding a FIX 1 leader absent
+/// \*                   from the roster enters Passive still holding it)
 /// \*   entrypull     - Passive's entry pulls the committed LeaderKey (#3414: a worker entering Passive after the push
 /// \*                   passed in Dormant never learned the leader)
-/// \*   pushinview    - Passive's push passes the in-view admission (78e44f01a8; before, FIX 1 applied to an observer
-/// \*                   adopted a push into an empty or leader-less view)
+/// \*   pushinview    - Passive's push passes the in-roster admission (78e44f01a8; before, FIX 1 applied to an observer
+/// \*                   adopted a push of a leader outside the membership)
 /// \*   pullinview    - Passive's pull passes the same admission (v3581 A3: the pull re-adopted a leader the I2 site
 /// \*                   dropped)
-/// \*   repull        - every sequenced Passive view write re-runs the pull (78e44f01a8: a refused push heals)
+/// \*   repull        - every sequenced Passive view write re-runs the pull (78e44f01a8; under C-RV-LE-1 a view no
+/// \*                   longer refuses a push, so it heals a leader a removal named failed, once an applied view
+/// \*                   clears the suspicion)
 /// \*   removalnopull - a view-free removal re-pulls nothing (5f412d7cdb: a re-pull re-admitted the held leader the
 /// \*                   removal named failed where the storage kept it)
 /// \*   adseq         - every voting adoption skips a commit older than the adopted one and records the sequence
@@ -98,6 +104,7 @@
 ///     st,       \* the FSM state: "dormant" | "passive" | "waiting" | "electing" | "led"
 ///     leader,   \* the leader the state holds (Passive's currentLeader, Led's leader), None if none
 ///     view,     \* the stored eligible view (currentTopology)
+///     roster,   \* the applied voter roster (installedVoters), the cluster-mode membership of a held or admitted leader
 ///     vseq,     \* the stored view's sequence
 ///     kv,       \* the committed LeaderKey record <<leader, viewSequence>>, NoRec before the first commit
 ///     pend,     \* pushes in flight: committed records LeaderManager has yet to dispatch, delivered in any order
@@ -115,7 +122,7 @@
 ///     taken     \* ghost: the highest sequence of a committed record an adoption took in this node's life (the
 ///               \* record's own, whatever adSeq recorded; a sequence-less re-adoption of the held leader takes none)
 ///
-/// vars == <<st, leader, view, vseq, kv, pend, adSeq, lastAd, obsSeq, base, adm, env, hi, removed, named, suspect,
+/// vars == <<st, leader, view, roster, vseq, kv, pend, adSeq, lastAd, obsSeq, base, adm, env, hi, removed, named, suspect,
 ///           cluster, taken>>
 ///
 /// \* LeaderElectionContext.applyTopology (I1): a sequenced view replaces the stored one, an empty one included, iff
@@ -129,11 +136,18 @@
 /// HiNext(S, q) == IF q > hi[2] THEN <<S, q>> ELSE hi
 /// RemovedNext(q) == IF q > hi[2] THEN {} ELSE removed
 ///
+/// \* leaderInRoster, the one membership predicate (C-RV-LE-1): cluster mode reads the applied roster R, local mode has
+/// \* none and reads the stored view v.
+/// InRosterIn(R, v, l) == IF Local THEN l \in v ELSE l \in R
+/// InRoster(v, l) == InRosterIn(roster, v, l)
+///
 /// \* The I2 site: holdLeaderToView after a view write (storeView, storeRemoval), then dropObservedLeader / loseLeader
 /// \* (dispatched synchronously, Fsm.dispatch); Passive's entry (dropLeaderOutOfViewOnEntry) and Led's local entry
 /// \* (leftTheViewOnLocalEntry, a follow-up LeaderOutOfView) apply the same predicate without a view write: the held
-/// \* leader is lost iff it is absent from the stored view or named failed by the removal.
-/// Lost(v, l, nf) == l # None /\ (l \notin v \/ l = nf) /\ ~Mut("nohold")
+/// \* leader is lost iff it is outside the membership (leaderInRoster) or named failed by the removal. LostIn reads the
+/// \* roster an entry just installed.
+/// LostIn(R, v, l, nf) == l # None /\ (~InRosterIn(R, v, l) \/ l = nf) /\ ~Mut("nohold")
+/// Lost(v, l, nf) == LostIn(roster, v, l, nf)
 ///
 /// \* isOlderThanAdopted, the one staleness rule (Passive's since #3581, every voting adoption's with "adseq", #3588
 /// \* finding A): a commit with a real sequence below the adopted one, or equal to it for a leader other than the one
@@ -156,12 +170,14 @@
 /// KvTakes == kv # NoRec /\ ~OlderThanAdopted(KvRec)
 ///
 /// \* observeCommittedLeader's gate (#3581): a real commit not older than the adopted one (isOlderThanAdopted), and
-/// \* the leader in the stored view v (admittedToView), on the push and the pull alike.
-/// Admits(r, path, v) == /\ r[2] > 0
-///                       /\ ~OlderThanAdopted(r)
-///                       /\ \/ r[1] \in v
-///                          \/ path = "push" /\ ~Fix("pushinview")
-///                          \/ path = "pull" /\ ~Fix("pullinview")
+/// \* the leader in the membership (admittedToView reads leaderInRoster: the applied roster R, C-RV-LE-1), on the push
+/// \* and the pull alike.
+/// AdmitsIn(R, r, path, v) == /\ r[2] > 0
+///                            /\ ~OlderThanAdopted(r)
+///                            /\ \/ InRosterIn(R, v, r[1])
+///                               \/ path = "push" /\ ~Fix("pushinview")
+///                               \/ path = "pull" /\ ~Fix("pullinview")
+/// Admits(r, path, v) == AdmitsIn(roster, r, path, v)
 ///
 /// \* LeaderManager.onLeaderCommitted: observeViewSequence, then the dispatch (a push arm observes the carried sequence again,
 /// \* #3846 S9: max-merge); the record leaves the in-flight set.
@@ -185,7 +201,7 @@
 ///              /\ kv' = <<l, kv[2] + 1>>
 ///              /\ pend' = pend \cup {kv'}
 ///              /\ named' = None
-///              /\ UNCHANGED <<st, leader, view, vseq, adSeq, lastAd, obsSeq, base, adm, env, hi, removed, suspect,
+///              /\ UNCHANGED <<st, leader, view, roster, vseq, adSeq, lastAd, obsSeq, base, adm, env, hi, removed, suspect,
 ///                             cluster, taken>>
 /// ```
 ///
@@ -193,6 +209,7 @@
 /// Init == /\ st = IF Role = "passive" THEN "dormant" ELSE IF Local THEN "electing" ELSE "waiting"
 ///         /\ leader = None
 ///         /\ view = {}
+///         /\ roster \in SUBSET Nodes
 ///         /\ vseq = 0
 ///         /\ kv = NoRec
 ///         /\ pend = {}
@@ -213,14 +230,15 @@
 /// ViewNext == \/ \E S \in SUBSET Nodes, q \in 1..MaxSeq : P_View(S, q) \/ V_View(S, q)
 ///             \/ \E n \in Nodes : P_Remove(n) \/ V_Remove(n)
 /// Push(r) == D_Push(r) \/ P_Push(r) \/ P_Check(r) \/ V_PushWaiting(r) \/ V_PushElecting(r) \/ V_PushLed(r)
-/// SysNext == \/ P_Enter \/ P_Write \/ L_Tick \/ V_Grace \/ E_Pull \/ P_Readmit
+/// SysNext == \/ \E R \in SUBSET Nodes : P_Enter(R) \/ P_Reenter(R)
+///            \/ P_Write \/ L_Tick \/ V_Grace \/ E_Pull \/ P_Readmit
 ///            \/ \E r \in pend : \/ D_Push(r) \/ P_Push(r) \/ P_Check(r)
 ///                             \/ V_PushWaiting(r) \/ V_PushElecting(r) \/ V_PushLed(r)
 /// Next == EnvNext \/ ViewNext \/ SysNext
 ///
 /// \* PassiveDirectory reaches the worker (with "demote", a voting state too), every push is dispatched, a started
 /// \* admission writes, ticks keep coming.
-/// Fairness == /\ WF_vars(P_Enter) /\ WF_vars(P_Write) /\ WF_vars(L_Tick)
+/// Fairness == /\ WF_vars(\E R \in SUBSET Nodes : P_Enter(R)) /\ WF_vars(P_Write) /\ WF_vars(L_Tick)
 ///             /\ \A l \in Nodes, s \in 1..MaxCommits : WF_vars(Push(<<l, s>>))
 ///
 /// Spec == Init /\ [][Next]_vars /\ Fairness
@@ -230,24 +248,26 @@
 /// \* view-free since; a stale view writes nothing.
 /// I1 == view = hi[1] \ removed
 ///
-/// \* I2, Passive: Passive holds a leader only inside its stored view (no admission in flight) and never the node the
-/// \* step's removal named failed.
-/// PassiveInView == st = "passive" /\ leader # None /\ adm = NoRec => leader \in view
+/// \* I2, Passive: Passive holds a leader only inside its membership, the applied roster (no admission in flight), and
+/// \* never the node the step's removal named failed.
+/// PassiveInView == st = "passive" /\ leader # None /\ adm = NoRec => InRoster(view, leader)
 /// \* I2, every state that holds a leader (heldLeader: Led and Passive): the held leader is not the node the step's
 /// \* view-free removal named failed. A waiting state after a readmission keeps the context's leader, which no I2 site
 /// \* holds to the view.
 /// NotNamedFailed == st \in {"passive", "led"} /\ leader # None => leader # named
-/// \* I2, voting: Led's leader is in the stored view unless a cluster commit adopted it and no view checked it since
-/// \* (FIX 1: a consensus decision the node took part in is adopted when absent; the next view checks it). Pre-vote
-/// \* disabled: with the pre-vote Led keeps an out-of-view leader while the electorate votes (an abstraction, above).
-/// VotingInView == st = "led" /\ ~cluster => leader \in view
+/// \* I2, voting: Led's leader is in its membership (the applied roster; the stored view in local mode) unless a cluster
+/// \* commit adopted it and no view checked it since (FIX 1: a consensus decision the node took part in is adopted when
+/// \* absent; the next view write checks it). Pre-vote disabled: with the pre-vote Led keeps an out-of-roster leader
+/// \* while the electorate votes (an abstraction, above).
+/// VotingInView == st = "led" /\ ~cluster => InRoster(view, leader)
 ///
 /// Safety == I1 /\ PassiveInView /\ NotNamedFailed /\ VotingInView
 ///
 /// \* -- Properties --
-/// \* A Passive node whose stored view holds the committed leader (and no removal named it failed since) eventually
-/// \* adopts it: a refused or lagging push heals on the next view write, a push missed in Dormant on entry.
-/// PassiveLearns == <>[](st = "passive" /\ kv # NoRec /\ kv[1] \in view /\ kv[1] # suspect)
+/// \* A Passive node whose applied roster holds the committed leader (and no removal named it failed since) eventually
+/// \* adopts it: a leader a removal named failed is re-admitted on the next applied view, a push missed in Dormant on
+/// \* entry.
+/// PassiveLearns == <>[](st = "passive" /\ kv # NoRec /\ InRoster(view, kv[1]) /\ kv[1] # suspect)
 ///                      => <>[](leader = kv[1])
 /// \* adoptedViewSequence never moves back: an adoption at an older sequence is a lost update (the split admission
 /// \* writes a push the view write's re-pull has overtaken).
@@ -311,7 +331,7 @@
 ///           MaxSeq = 5
 ///           MaxCommits = 3
 ///           EnvSteps = 5
-///           Env = {"view", "stale", "remove", "commit"}
+///           Env = {"view", "stale", "remove", "commit", "roster"}
 ///           Mutant = {}
 /// CONSTANT Fixed <- AllFixes
 /// INVARIANT Safety
@@ -402,7 +422,7 @@
 ///           MaxSeq = 3
 ///           MaxCommits = 2
 ///           EnvSteps = 3
-///           Env = {"view", "commit"}
+///           Env = {"view", "remove", "commit"}
 ///           Mutant = {}
 /// CONSTANT Fixed = {"serial", "entryhold", "entrypull", "pushinview", "pullinview", "removalnopull", "adseq",
 ///                   "kvseq"}
@@ -500,7 +520,7 @@
 ///           MaxSeq = 3
 ///           MaxCommits = 2
 ///           EnvSteps = 3
-///           Env = {"view", "commit"}
+///           Env = {"view", "commit", "roster"}
 ///           Mutant = {}
 /// CONSTANT Fixed = {"entryhold", "entrypull", "pushinview", "pullinview", "repull", "removalnopull", "adseq",
 ///                   "kvseq"}
@@ -513,7 +533,7 @@
 ///           MaxSeq = 3
 ///           MaxCommits = 2
 ///           EnvSteps = 3
-///           Env = {"view", "commit"}
+///           Env = {"view", "commit", "roster"}
 ///           Mutant = {}
 /// CONSTANT Fixed = {"entryhold", "entrypull", "pushinview", "pullinview", "repull", "removalnopull", "adseq",
 ///                   "kvseq"}
@@ -526,7 +546,7 @@
 ///           MaxSeq = 3
 ///           MaxCommits = 2
 ///           EnvSteps = 3
-///           Env = {"view", "commit"}
+///           Env = {"view", "commit", "roster"}
 ///           Mutant = {}
 /// CONSTANT Fixed = {"entryhold", "entrypull", "pushinview", "pullinview", "repull", "removalnopull", "adseq",
 ///                   "kvseq"}
@@ -539,7 +559,7 @@
 ///           MaxSeq = 3
 ///           MaxCommits = 2
 ///           EnvSteps = 3
-///           Env = {"view", "commit"}
+///           Env = {"view", "commit", "roster"}
 ///           Mutant = {}
 /// CONSTANT Fixed <- AllFixes
 /// INVARIANT PassiveInView
