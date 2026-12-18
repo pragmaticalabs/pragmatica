@@ -38,23 +38,16 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
 
     @Override
     public Promise<StateInfo<S>> create(String machineId, C context) {
-        return option(instances.get(machineId)).map(existing -> alreadyStartedError(machineId, existing))
-                     .or(() -> createNewInstance(machineId, context));
+        var instance = MachineInstance.machineInstance(StateInfo.stateInfo(machineId, definition.initialState()), context);
+
+        return option(instances.putIfAbsent(machineId, instance)).map(existing -> alreadyStartedError(machineId, existing))
+                     .or(() -> Promise.success(instance.stateInfo));
     }
 
     private Promise<StateInfo<S>> alreadyStartedError(String machineId, MachineInstance<S, C> existing) {
         return StateMachineError.alreadyStarted(machineId,
                                                 existing.stateInfo.currentState().toString())
                                 .promise();
-    }
-
-    private Promise<StateInfo<S>> createNewInstance(String machineId, C context) {
-        var stateInfo = StateInfo.stateInfo(machineId, definition.initialState());
-        var instance = MachineInstance.machineInstance(stateInfo, context);
-
-        instances.put(machineId, instance);
-
-        return Promise.success(stateInfo);
     }
 
     @Override

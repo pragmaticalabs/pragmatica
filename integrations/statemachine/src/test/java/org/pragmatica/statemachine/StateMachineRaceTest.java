@@ -114,14 +114,6 @@ class StateMachineRaceTest {
     // -- (c) two concurrent creates on one id ----------------------------------------------------------------------------------------
 
     @Test
-    void tripwire_createRace_bothCreatesSucceed() throws Exception {
-        var creates = createRace();
-
-        assertThat(creates).as(ENABLE.formatted("createRace_exactlyOneSucceeds")).allMatch(Result::isSuccess);
-    }
-
-    @Disabled("T1 lane B")
-    @Test
     void createRace_exactlyOneSucceeds() throws Exception {
         var creates = createRace();
 
