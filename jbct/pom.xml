@@ -74,6 +74,8 @@
 
         <!-- Test dependencies -->
         <junit.version>5.11.4</junit.version>
+        <!-- The platform that goes with junit.version: the root's 1.13.4 launcher beside 5.11.4 jupiter fails the fork on mixed platform jars (#3931). -->
+        <junit-platform.version>1.11.4</junit-platform.version>
         <assertj.version>3.27.3</assertj.version>
         <log4j2.version>2.24.3</log4j2.version>
 

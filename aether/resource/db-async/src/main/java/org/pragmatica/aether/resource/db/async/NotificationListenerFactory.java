@@ -9,14 +9,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.pragmatica.aether.resource.ResourceFactory;
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
+import org.pragmatica.aether.resource.db.RemovedDatasourceKeys;
 import org.pragmatica.aether.slice.PgNotificationConfig;
 import org.pragmatica.aether.slice.PgNotificationSubscriber;
-import org.pragmatica.config.ConfigService;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.postgres.net.Connectible;
 import org.pragmatica.postgres.net.Connection;
 import org.pragmatica.postgres.net.Listening;
@@ -27,8 +25,6 @@ import static org.pragmatica.postgres.net.ReleaseChain.releasingOnFailure;
 
 
 public final class NotificationListenerFactory implements ResourceFactory<PgNotificationSubscriber, PgNotificationConfig> {
-    private static final Cause CONFIG_SERVICE_MISSING = Causes.cause("ConfigService not available for datasource resolution");
-
     @Override
     public Class<PgNotificationSubscriber> resourceType() {
         return PgNotificationSubscriber.class;
@@ -55,10 +51,9 @@ public final class NotificationListenerFactory implements ResourceFactory<PgNoti
     }
 
     private static Promise<DatabaseConnectorConfig> resolveDatasourceConfig(String datasource) {
-        return ConfigService.instance()
-                            .toResult(CONFIG_SERVICE_MISSING)
-                            .flatMap(svc -> svc.config(datasource, DatabaseConnectorConfig.class))
-                            .async();
+        return RemovedDatasourceKeys.loadFromConfigService(datasource, DatabaseConnectorConfig.class)
+                                    .map(DatabaseConnectorConfig.class::cast)
+                                    .async();
     }
 
     static Promise<PgNotificationSubscriber> provisionWith(DatabaseConnectorConfig dbConfig, List<String> channels) {

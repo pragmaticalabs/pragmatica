@@ -15,7 +15,7 @@ import static org.pragmatica.lang.Option.some;
 ///
 /// - `factoryClass` and `resourceType`: one pool per connector type, so `SqlConnector`, `PgSqlConnector` and jOOQ over one
 ///   datasource are separate pools.
-/// - `endpoint`: the transport's effective endpoint (the effective JDBC or R2DBC URL; effective host, port and database
+/// - `endpoint`: the transport's effective endpoint (the effective JDBC URL; effective host, port and database
 ///   for pg-async), so an absent port and an explicit default port meet.
 /// - `type`: the effective database type, which sets the jOOQ SQL dialect and the guard's PostgreSQL gate.
 /// - `username` and `password`: the transport's effective credentials, after secret resolution. A rotated or dynamic
@@ -70,7 +70,6 @@ public record DbShareKey(Class<?> factoryClass,
     private static String endpoint(DatabaseConnectorConfig config, DatabaseConnectorConfig.Transport transport) {
         return switch (transport) {
             case JDBC -> config.effectiveJdbcUrl();
-            case R2DBC -> config.effectiveR2dbcUrl();
             case ASYNC -> config.effectiveHost(transport) + ":" + config.effectivePort(transport) + "/" + config.effectiveDatabase(transport);
         };
     }
