@@ -26,6 +26,7 @@ class StreamsPartitionMetaValueGuardTest {
     private static final StorageId A = id(1);
     private static final StorageId B = id(2);
     private static final StorageId C = id(3);
+    private static final StorageId D = id(4);
     private static final OwnerEpoch E1 = epoch(1);
     private static final OwnerEpoch E2 = epoch(2);
     private static final OwnerEpoch E3 = epoch(3);
@@ -242,6 +243,51 @@ class StreamsPartitionMetaValueGuardTest {
 
         assertThat(kv.step(Option.some(from), meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 3)))
                   .as("the legal twin: cf 2 -> 3 with |isr| == 3").isTrue();
+    }
+
+    //----- CfRaise changes `cf` and nothing else: each other component, changed alongside a legal raise, makes the step illegal
+    @Test
+    void cfRaise_withAChangedActiveOwner_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(A, B, E1, ABC, List.of(start(E1, 0)), Option.none(), 3), "cf 2 -> 3 and activeOwner A -> B");
+    }
+
+    @Test
+    void cfRaise_withAChangedEpochStarts_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(A, A, E1, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 3), "cf 2 -> 3 and a second epoch start");
+    }
+
+    @Test
+    void cfRaise_withChangedReplicas_isRefused() {
+        var from = first();
+        var to = PartitionMetaValue.partitionMetaValue(A, A, E1, ABC, Set.of(A, B, C, D), List.of(start(E1, 0)), Option.none(), 3);
+
+        assertRefused(from, to, "cf 2 -> 3 and replicas ABC -> ABCD");
+    }
+
+    @Test
+    void cfRaise_withAChangedPendingFence_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(A, A, E1, ABC, List.of(start(E1, 0)), fence(B), 3), "cf 2 -> 3 and a pending fence appears");
+    }
+
+    //----- every node a step names must be one of the committed `replicas`: the placement is fixed, so a step cannot add a node to the group
+    @Test
+    void isrExpand_byANodeOutsideTheReplicas_isRefused() {
+        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+
+        assertRefused(from, meta(A, A, E1, Set.of(A, B, D), List.of(start(E1, 0)), Option.none(), 2), "FinishIsrExpand naming D, which is not in replicas ABC");
+    }
+
+    @Test
+    void ownerMove_toANodeOutsideTheReplicas_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(D, A, E2, ABC, List.of(start(E1, 0)), fence(A), 2), "an owner move to D, which is not in replicas ABC");
     }
 
     @Test
