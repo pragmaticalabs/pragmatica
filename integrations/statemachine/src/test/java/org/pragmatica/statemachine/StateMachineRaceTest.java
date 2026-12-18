@@ -75,6 +75,18 @@ class StateMachineRaceTest {
         assertThat(outcome.last().map(StateInfo::transitionCount)).as("the reset stands").isEqualTo(Option.some(0L));
     }
 
+    // -- (b'') send vs a value-equal replacement: the swap compares identity, not equals (R-ABA) --------------------------------------
+
+    @Test
+    void sendSwap_againstAValueEqualReplacement_isLost() throws Exception {
+        var outcome = sendDuringValueEqualReplacement();
+
+        assertThat(outcome.send().isFailure()).as("the swap is by identity: a value-equal replacement is another instance").isTrue();
+        outcome.send().onFailure(cause -> assertThat(cause).as("the cause is typed").isInstanceOf(StateMachineError.ConcurrentTransition.class));
+        assertThat(outcome.last().map(StateInfo::currentState)).as("the replacement stands").isEqualTo(Option.some(State.CREATED));
+        assertThat(outcome.last().map(StateInfo::transitionCount)).as("the replacement stands").isEqualTo(Option.some(0L));
+    }
+
     // -- (c) two concurrent creates on one id ----------------------------------------------------------------------------------------
 
     @Test
@@ -181,6 +193,30 @@ class StateMachineRaceTest {
 
         assertThat(pay.awaitEntered()).as("precondition: PAY read CREATED and entered its action").isTrue();
         assertThat(machine.reset(ID).await().isSuccess()).as("precondition: reset").isTrue();
+
+        pay.open();
+
+        var sendResult = send.await();
+
+        return SendDuring.sendDuring(false, sendResult, machine.exists(ID).await().unwrap(), current(machine));
+    }
+
+    /// PAY reads CREATED and parks in its action; the instance is replaced by a value-equal, distinct one; then PAY is released.
+    private static SendDuring sendDuringValueEqualReplacement() throws Exception {
+        var pay = Gate.gate();
+        var instances = new ConcurrentHashMap<String, InMemoryStateMachine.MachineInstance<State, String>>();
+        var machine = InMemoryStateMachine.inMemoryStateMachine(definition(transition(State.CREATED, Event.PAY, State.PAID, pay::enter)),
+                                                                instances);
+
+        assertThat(machine.create(ID, "user").await().isSuccess()).as("precondition: created").isTrue();
+
+        var send = machine.send(ID, Event.PAY);
+
+        assertThat(pay.awaitEntered()).as("precondition: PAY read CREATED and entered its action").isTrue();
+
+        var replaced = instances.computeIfPresent(ID, (_, read) -> InMemoryStateMachine.MachineInstance.machineInstance(read.stateInfo(), read.userContext()));
+
+        assertThat(replaced).as("precondition: the instance was replaced").isNotNull();
 
         pay.open();
 
