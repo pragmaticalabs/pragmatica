@@ -101,9 +101,9 @@ record RunLines(Invocation invocation,
         return error(refusal);
     }
 
-    /// The per-run coverage line of a TREE rule (#2526, owner 8aa96ab0a7): of the run's `total` files, the `judged` ones
-    /// the rule read. Printed whenever the run lints, `0 of N` included, so a run the rule never judged says so.
-    static Line treeCoverageLine(String ruleId, int judged, int total) {
+    /// The per-run coverage line of a structure rule (#2526, #2528, owner 8aa96ab0a7): of the run's `total` files, the
+    /// `judged` ones the rule read. Printed whenever the run lints, `0 of N` included, so a run the rule never judged says so.
+    static Line coverageLine(String ruleId, int judged, int total) {
         return line(Level.INFO, ruleId + ": judged " + judged + " of " + total + " file(s)");
     }
 
