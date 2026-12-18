@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -39,6 +40,7 @@ import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
@@ -5479,4 +5481,137 @@ public sealed interface AetherValue {
     /// never deleted (I-O1). [LeaderAuthorized]: every write is a `LeaderTransaction` mutation expecting the WHOLE value the leader read, so a
     /// change to one facet cannot overwrite a concurrent change to the other (I-O4).
     record NodeLifecycleValue(Option<IdentityFacet> identity, Option<CapacityFacet> capacity) implements AetherValue, LeaderAuthorized {}
+
+    /// The active garbage-collection sweep of the global ring (DHT Wave 1 D2): the stamp the running sweep started under.
+    record GlobalGcSweepValue(GcStamp activeSweepStart) implements AetherValue {
+        public static GlobalGcSweepValue globalGcSweepValue(GcStamp activeSweepStart) {
+            return new GlobalGcSweepValue(activeSweepStart);
+        }
+    }
+
+    /// The delete log of one partition of the global ring (DHT Wave 1 D2, D-I2b): `entries` is ONE gap-free sequence,
+    /// ordered lexicographically by `(authInc, delIdx)`.
+    ///
+    /// D-I2b, enforced by the compact constructor so that no writer and no decoding replica can hold a log that breaks it
+    /// (the generated decoder builds the record through its canonical constructor). Each entry is well formed on its own:
+    /// a [DeleteLogEntry.DeleteEvent] has `delIdx >= 1`; an [DeleteLogEntry.IncarnationClose] has `lastRetainedIdx >= 0` and
+    /// `nextInc == prevInc + 1` (C-D2-INC-1 R2: an incarnation advances by exactly one, a jump would leave an incarnation
+    /// with no close). Between neighbours: within an incarnation each `delIdx` is the previous plus 1 and `authInc` does not
+    /// change (an incarnation changes only through a close); a close names the incarnation and index it ends, so after a
+    /// delete it carries that delete's `authInc` and `delIdx`, and after another close it carries that close's `nextInc` and
+    /// index 0 (C-D2-INC-1 R1: a second restore with no committed deletes in between is the same transition again); the
+    /// next delete after a close is `(nextInc, 1)`. The FIRST entry is not constrained to index 1, because a compacted log
+    /// starts mid-sequence. The constructor throws on a violation, as [DrainLedger]'s does (a construction invariant of a
+    /// value type).
+    record GlobalDeleteLogValue(int partition, List<DeleteLogEntry> entries) implements AetherValue {
+        public GlobalDeleteLogValue {
+            entries = List.copyOf(entries);
+            requireGapFree(entries);
+        }
+
+        public static GlobalDeleteLogValue globalDeleteLogValue(int partition, List<DeleteLogEntry> entries) {
+            return new GlobalDeleteLogValue(partition, entries);
+        }
+
+        @SuppressWarnings("JBCT-EX-01")
+        private static void requireGapFree(List<DeleteLogEntry> entries) {
+            var broken = IntStream.range(0, entries.size()).filter(index -> !continuesAt(entries, index)).findFirst();
+
+            if (broken.isPresent()) {
+                throw new IllegalArgumentException("a delete log is one gap-free sequence (D-I2b); entry " + broken.getAsInt()
+                                                  + " breaks it");
+            }
+        }
+
+        private static boolean continuesAt(List<DeleteLogEntry> entries, int index) {
+            return isWellFormed(entries.get(index)) && (index == 0 || follows(entries.get(index - 1), entries.get(index)));
+        }
+
+        private static boolean isWellFormed(DeleteLogEntry entry) {
+            return switch (entry) {
+                case DeleteLogEntry.DeleteEvent event -> event.delIdx() >= 1;
+                case DeleteLogEntry.IncarnationClose close -> close.lastRetainedIdx() >= 0 && advancesByOne(close);
+            };
+        }
+
+        // `nextInc > prevInc` guards the wrap of `prevInc + 1` at Long.MAX_VALUE.
+        private static boolean advancesByOne(DeleteLogEntry.IncarnationClose close) {
+            return close.nextInc() > close.prevInc() && close.nextInc() == close.prevInc() + 1;
+        }
+
+        private static boolean follows(DeleteLogEntry previous, DeleteLogEntry next) {
+            return switch (previous) {
+                case DeleteLogEntry.DeleteEvent before -> followsEvent(before, next);
+                case DeleteLogEntry.IncarnationClose before -> followsClose(before, next);
+            };
+        }
+
+        private static boolean followsEvent(DeleteLogEntry.DeleteEvent before, DeleteLogEntry next) {
+            return switch (next) {
+                case DeleteLogEntry.DeleteEvent event -> event.authInc() == before.authInc() && event.delIdx() == before.delIdx() + 1;
+                case DeleteLogEntry.IncarnationClose close -> closes(close, before.authInc(), before.delIdx());
+            };
+        }
+
+        private static boolean followsClose(DeleteLogEntry.IncarnationClose before, DeleteLogEntry next) {
+            return switch (next) {
+                case DeleteLogEntry.DeleteEvent event -> event.authInc() == before.nextInc() && event.delIdx() == 1;
+                case DeleteLogEntry.IncarnationClose close -> closes(close, before.nextInc(), 0);
+            };
+        }
+
+        /// The one transition predicate of both close arms: the close ends incarnation `inc`, whose last retained delete is
+        /// `retainedIdx` (0 when none was committed).
+        private static boolean closes(DeleteLogEntry.IncarnationClose close, long inc, long retainedIdx) {
+            return close.prevInc() == inc && close.lastRetainedIdx() == retainedIdx;
+        }
+    }
+
+    /// The encryption marker of one storage namespace (DHT Wave 1 D2, U5): a tiny write-once boolean (well under 500 B) kept
+    /// in Core KV, so it is backed up and survives a cold restart.
+    record EncryptionMarkerValue(boolean encrypted) implements AetherValue {
+        public static EncryptionMarkerValue encryptionMarkerValue(boolean encrypted) {
+            return new EncryptionMarkerValue(encrypted);
+        }
+    }
+
+    /// The pointer to an artifact's block manifest (DHT Wave 1 D2, U2): `manifestBlockId` is the raw 32-byte SHA-256 of the
+    /// manifest block and `archivedAt` the epoch millis of the archive, absent while the version is live. The archived
+    /// state lives here, in the pointer, because the pointer is committed after the manifest.
+    ///
+    /// **Value equality (R-2).** The record holds a `byte[]`, so it overrides `equals`, `hashCode` and `toString` over the
+    /// array's contents and copies the array on construction and on access, as [ArtifactContentValue] does.
+    record ArtifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) implements AetherValue {
+        public ArtifactPointerValue {
+            manifestBlockId = manifestBlockId.clone();
+        }
+
+        public static ArtifactPointerValue artifactPointerValue(byte[] manifestBlockId, Option<Long> archivedAt) {
+            return new ArtifactPointerValue(manifestBlockId, archivedAt);
+        }
+
+        @Override
+        public byte[] manifestBlockId() {
+            return manifestBlockId.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ArtifactPointerValue that
+                   && Arrays.equals(manifestBlockId, that.manifestBlockId)
+                   && archivedAt.equals(that.archivedAt);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * archivedAt.hashCode() + Arrays.hashCode(manifestBlockId);
+        }
+
+        @Override
+        public String toString() {
+            return "ArtifactPointerValue[manifestBlockId=" + HexFormat.of().formatHex(manifestBlockId)
+                 + ", archivedAt=" + archivedAt
+                 + "]";
+        }
+    }
 }
