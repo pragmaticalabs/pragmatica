@@ -19,7 +19,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.jooq.JooqConnector;
 import org.pragmatica.postgres.net.Connectible;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
-import org.pragmatica.postgres.r2dbc.PgAsyncConnectionFactory;
+import org.pragmatica.aether.resource.db.jooq.async.internal.postgres.PgAsyncConnectionFactory;
 import org.pragmatica.lang.Promise;
 
 import static org.pragmatica.postgres.net.ReleaseChain.releasingOnFailure;

@@ -60,7 +60,7 @@ test_read_events_from_partition() {
     # invariant was unverified — a broken read path that always returned an
     # empty events array would have passed.
     #
-    # New behavior: drive the read through the `aether streams read` CLI
+    # New behavior: drive the read through the `aether stream read` CLI
     # (commit 04ebd4482) so we exercise the same surface operators use, and
     # count event records server-side. The ReadEventsResponse shape is
     # `{"events":[{"offset":N,"data":"...","timestamp":N}, ...]}` (see
@@ -77,12 +77,12 @@ test_read_events_from_partition() {
         log_fail "stream_identity ${STREAM_NAME} failed — stream absent from the catalog"
         return 1
     }
-    result=$(aether_failover streams read "$identity" 0 --limit 50 --format json) || {
-        log_fail "aether streams read ${identity} 0 failed (exit non-zero)"
+    result=$(aether_failover stream read "$identity" 0 --limit 50 --format json) || {
+        log_fail "aether stream read ${identity} 0 failed (exit non-zero)"
         return 1
     }
     if [ -z "$result" ]; then
-        log_fail "aether streams read ${identity} 0 returned empty body"
+        log_fail "aether stream read ${identity} 0 returned empty body"
         return 1
     fi
     event_count=$(printf '%s' "$result" | grep -oE '"offset"[[:space:]]*:' | wc -l | tr -d ' ')
@@ -90,7 +90,7 @@ test_read_events_from_partition() {
     # Publish phase issued 10 events; require at least 1 to land (strict-N
     # would race replication ack timing, but >=1 is the publish→read invariant
     # we set out to verify).
-    assert_ge "$event_count" "1" "streams read returned >=1 event after publish (got ${event_count}; first 300 chars: ${result:0:300})"
+    assert_ge "$event_count" "1" "stream read returned >=1 event after publish (got ${event_count}; first 300 chars: ${result:0:300})"
 }
 
 # Attempt to read stream data via a non-leader node.

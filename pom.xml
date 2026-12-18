@@ -110,7 +110,6 @@
 
         <!-- Integration Dependencies -->
         <jackson.version>3.1.0</jackson.version>
-        <jakarta.persistence.version>3.2.0</jakarta.persistence.version>
         <jooq.version>3.21.1</jooq.version>
 
         <!-- Maven Plugin versions -->
@@ -280,11 +279,6 @@
             </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
-                <artifactId>jpa</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.pragmatica-lite</groupId>
                 <artifactId>jooq</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -326,6 +320,11 @@
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
                 <artifactId>dht</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.pragmatica-lite</groupId>
+                <artifactId>dht-api</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -660,11 +659,6 @@
                 <groupId>io.micrometer</groupId>
                 <artifactId>micrometer-registry-otlp</artifactId>
                 <version>${micrometer.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>jakarta.persistence</groupId>
-                <artifactId>jakarta.persistence-api</artifactId>
-                <version>${jakarta.persistence.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.jooq</groupId>

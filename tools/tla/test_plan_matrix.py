@@ -16,6 +16,7 @@ ROWS = (
     'Beta\trootB\tcode\tpass\t-\tK=2\tw\n'
     'Beta\trootB\tbig\tpass\t-\theavy\tw\n'
     'Gamma\trootC\tbig\tpass\t-\theavy\tw\n'
+    'Gamma\trootC\tcode\tpass\t-\t-\tw\n'
 )
 
 
@@ -25,14 +26,24 @@ BUDGETS = (
 )
 
 
+def derived_times(models_text):
+    """One second for every row the small profile runs: the check wants a time for each; these tests are not about times."""
+    out = []
+    for line in models_text.split('\n'):
+        c = line.split('\t')
+        if len(c) >= 7 and not line.startswith('#') and c[5] not in ('full', 'heavy') and not c[5].startswith('dropped:'):
+            out.append(f'{c[0]}\t{c[2]}\t1\t-\tt\n')
+    return ''.join(out)
+
+
 def plan(models_text, *args, budgets=BUDGETS):
     made = []
     try:
-        for text in (models_text, budgets):
+        for text in (models_text, budgets, derived_times(models_text)):
             with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
                 f.write(text)
             made.append(f.name)
-        p = subprocess.run([sys.executable, SCRIPT, '--models', made[0], '--budgets', made[1]] + list(args), capture_output=True, text=True)
+        p = subprocess.run([sys.executable, SCRIPT, '--models', made[0], '--budgets', made[1], '--times', made[2]] + list(args), capture_output=True, text=True)
     finally:
         for name in made:
             os.unlink(name)
@@ -70,7 +81,7 @@ class PlanMatrix(unittest.TestCase):
         rc, out, _ = plan(ROWS, '--event', 'schedule')
         by = {(s['module'], s['profile']): s for s in json.loads(out)['include']}
         self.assertEqual(by[('Beta', 'small')], {'module': 'Beta', 'root': 'rootB', 'profile': 'small', 'job_minutes': 150,
-                                                 'tlc_timeout': 1200, 'skipped_host': ''})
+                                                 'tlc_timeout': 1200, 'skipped_host': '', 'variants': '.*', 'shard': ''})
         # full and heavy: each row runs under its own budget (budgets.tsv), so the matrix carries no per-config cap
         self.assertEqual(by[('Beta', 'heavy')]['tlc_timeout'], '')
         self.assertEqual(by[('Beta', 'heavy')]['job_minutes'], 350)
@@ -109,7 +120,7 @@ class PlanMatrix(unittest.TestCase):
     def test_the_default_row_applies_to_a_row_without_its_own(self):
         slow_default = '*\t*\t30000\t-\tdefault over the limit\n@hosted\tlimit\t18000\t12g\tlimit\n'
         by, _ = self.skipped('--event', 'workflow_dispatch', '--profile', 'full', '--modules', 'Gamma', budgets=slow_default)
-        self.assertEqual(by[('Gamma', 'full')], 'Gamma/big budget 30000s/0g')
+        self.assertEqual(by[('Gamma', 'full')], 'Gamma/big budget 30000s/0g, Gamma/code budget 30000s/0g')
 
     def test_a_budget_table_that_names_a_missing_row_or_lacks_a_required_row_is_an_error(self):
         for bad, why in ((BUDGETS + 'Nope\tcode\t600\t-\tx\n', 'no such row in models.tsv'),
@@ -162,7 +173,8 @@ class PlanMatrix(unittest.TestCase):
         heavy = [m for m in modules if any(c[0] == m and c[5] == 'heavy' for c in rows)]
         p = subprocess.run([sys.executable, SCRIPT, '--event', 'schedule'], capture_output=True, text=True)
         got = [(s['module'], s['profile']) for s in json.loads(p.stdout)['include']]
-        self.assertEqual([m for m, pr in got if pr == 'small'], modules)
+        small = [m for m, pr in got if pr == 'small']
+        self.assertEqual([m for i, m in enumerate(small) if m not in small[:i]], modules)   # a sharded model plans one job per shard
         self.assertEqual([m for m, pr in got if pr == 'heavy'], heavy)
         self.assertTrue(heavy, 'models.tsv has no heavy row: the heavy shard path is untested against the real table')
 
@@ -194,6 +206,178 @@ class PlanMatrix(unittest.TestCase):
         # and plan() reaches the same answers through the same function
         for t, h, over in ((18000, 12, False), (18001, 12, True), (18000, 13, True), (5, 0, False)):
             self.assertEqual(plan_skips(t, h), over, (t, h))
+
+
+class TierCheckTest(unittest.TestCase):
+    """C-TLA-1: every models.tsv row is in the small profile, the heavy profile or the full tier, or says `dropped:<reason>`."""
+
+    def run_plan(self, models, tier):
+        made = []
+        try:
+            for text in (models, BUDGETS, tier, derived_times(models)):
+                with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
+                    f.write(text)
+                made.append(f.name)
+            p = subprocess.run([sys.executable, SCRIPT, '--event', 'push', '--models', made[0], '--budgets', made[1], '--full-tier', made[2],
+                                '--times', made[3]],
+                               capture_output=True, text=True)
+        finally:
+            for name in made:
+                os.unlink(name)
+        return p.returncode, p.stderr
+
+    MODELS = ROWS + 'Alpha\trootA\tmoved\tpass\t-\tfull\tw\n'
+    TIER = '# c\nAlpha\tmoved\t-\twhy\n'
+
+    def test_a_full_row_listed_in_the_full_tier_passes(self):
+        self.assertEqual(self.run_plan(self.MODELS, self.TIER)[0], 0)
+
+    def test_a_full_row_missing_from_the_full_tier_is_in_neither_profile_and_fails(self):
+        rc, err = self.run_plan(self.MODELS, '# empty\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/moved: small column `full` but no full-tier.tsv row: in neither profile', err)
+
+    def test_a_dropped_row_needs_its_reason(self):
+        self.assertEqual(self.run_plan(ROWS + 'Alpha\trootA\tgone\tpass\t-\tdropped:superseded by code\tw\n', '')[0], 0)
+        rc, err = self.run_plan(ROWS + 'Alpha\trootA\tgone\tpass\t-\tdropped:\tw\n', '')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/gone', err)
+
+    def test_an_unknown_small_cell_is_in_no_profile(self):
+        rc, err = self.run_plan(ROWS + 'Alpha\trootA\toops\tpass\t-\tful\tw\n', '')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/oops: small column', err)
+
+    def test_a_full_tier_row_naming_no_models_row_or_twice_fails(self):
+        rc, err = self.run_plan(self.MODELS, self.TIER + 'Alpha\tnosuch\t-\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/nosuch: no such models.tsv row', err)
+        rc, err = self.run_plan(self.MODELS, self.TIER + self.TIER)
+        self.assertEqual(rc, 2)
+        self.assertIn('twice', err)
+
+    def test_a_twin_is_a_full_row_of_its_own_with_constants_and_the_small_row_stays(self):
+        models = ROWS + 'Alpha\trootA\tbad_n4\tfail\tP\tfull\ttwin of bad\n'
+        self.assertEqual(self.run_plan(models, 'Alpha\tbad_n4\tK=4\ttwin\n')[0], 0)
+
+    def test_constants_on_a_row_small_runs_would_replace_its_as_written_full_run_and_fail(self):   # 4055a 1c
+        rc, err = self.run_plan(ROWS, 'Beta\tcode\tK=4\ttwin\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Beta/code: full-tier.tsv gives constants to a row small runs', err)
+
+    def test_a_fail_row_moved_to_the_full_tier_without_constants_fails(self):   # 4055a 2a probe C
+        models = ROWS + 'Alpha\trootA\tmovedbad\tfail\tP\tfull\tw\n'
+        rc, err = self.run_plan(models, 'Alpha\tmovedbad\t-\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Alpha/movedbad: a fail row moved out of the small profile', err)
+
+    def test_a_model_with_no_small_row_fails(self):   # 4055a 2a probe A
+        models = ROWS + 'Delta\trootD\tonly\tpass\t-\tfull\tw\n'
+        rc, err = self.run_plan(models, 'Delta\tonly\t-\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Delta: no row in the small profile', err)
+
+    def test_a_tier_row_without_a_why_is_refused(self):
+        rc, err = self.run_plan(self.MODELS, 'Alpha\tmoved\t-\t\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('needs module, variant, constants and a why', err)
+
+
+class SmallJobTest(unittest.TestCase):
+    """C-TLA-1 amended: one pass row per model in small, and no matrix job over 1500 s of summed row time."""
+
+    # An Epoch-like model as the first cut left it: eleven fail rows and no pass row, 1955 s measured
+    EPOCH_FAILS = (('f1', 500), ('f2', 78), ('f3', 19), ('f4', 12), ('f5', 259), ('f6', 7), ('f7', 266), ('f8', 68), ('f9', 318), ('f10', 50), ('f11', 378))
+
+    def run_plan(self, models, times):
+        made = []
+        try:
+            for text in (models, BUDGETS, times):
+                with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
+                    f.write(text)
+                made.append(f.name)
+            p = subprocess.run([sys.executable, SCRIPT, '--event', 'push', '--models', made[0], '--budgets', made[1], '--times', made[2]],
+                               capture_output=True, text=True)
+        finally:
+            for name in made:
+                os.unlink(name)
+        return p.returncode, p.stdout, p.stderr
+
+    def models(self, with_pass):
+        text = ''.join(f'Epoch\troot\t{v}\tfail\tP\t-\tw\n' for v, _ in self.EPOCH_FAILS)
+        return text + ('Epoch\troot\tlive\tpass\t-\t-\tw\n' if with_pass else '')
+
+    def times(self, with_pass, split):
+        rows = [f'Epoch\t{v}\t{t}\t{("a" if v in ("f1", "f9", "f10", "f3", "f4", "f6") else "b") if split else "-"}\twhy\n' for v, t in self.EPOCH_FAILS]
+        if with_pass:
+            rows.append(f'Epoch\tlive\t12\t{"a" if split else "-"}\twhy\n')
+        return ''.join(rows)
+
+    def test_todays_rabiaepoch_set_is_red_no_pass_row_and_over_budget(self):
+        rc, _, err = self.run_plan(self.models(False), self.times(False, False))
+        self.assertEqual(rc, 2)
+        self.assertIn('Epoch: no pass row in the small profile', err)
+        self.assertIn('Epoch job : summed row time 1955 s is over the 1500 s budget', err)
+
+    def test_adding_the_pass_row_without_splitting_is_still_over_budget(self):
+        rc, _, err = self.run_plan(self.models(True), self.times(True, False))
+        self.assertEqual(rc, 2)
+        self.assertIn('summed row time 1967 s is over the 1500 s budget', err)
+        self.assertNotIn('no pass row', err)
+
+    def test_a_split_set_with_a_pass_row_plans_one_job_per_shard(self):
+        rc, out, err = self.run_plan(self.models(True), self.times(True, True))
+        self.assertEqual(rc, 0, err)
+        jobs = [s for s in json.loads(out)['include'] if s['module'] == 'Epoch']
+        self.assertEqual(sorted(s['shard'] for s in jobs), ['a', 'b'])
+        named = [set(s['variants'].split('|')) for s in jobs]
+        self.assertEqual(named[0] | named[1], {v for v, _ in self.EPOCH_FAILS} | {'live'})
+        self.assertFalse(named[0] & named[1])
+
+    def test_a_small_row_without_a_time_or_a_time_for_a_row_that_is_not_run_fails(self):
+        rc, _, err = self.run_plan(self.models(True), self.times(True, True).replace('Epoch\tf6\t7\ta\twhy\n', ''))
+        self.assertEqual(rc, 2)
+        self.assertIn('Epoch/f6: runs in small but has no row in small-times.tsv', err)
+        rc, _, err = self.run_plan(self.models(True), self.times(True, True) + 'Epoch\tnosuch\t5\ta\twhy\n')
+        self.assertEqual(rc, 2)
+        self.assertIn('Epoch/nosuch: small-times.tsv names a row the small profile does not run', err)
+
+    def test_a_model_without_times_is_refused_not_skipped(self):   # 4055a 2b probe B
+        models = self.models(True) + 'Other\troot\tcode\tpass\t-\t-\tw\nOther\troot\tb\tfail\tP\t-\tw\nOther\troot\tc\tfail\tP\t-\tw\n'
+        rc, _, err = self.run_plan(models, self.times(True, True))
+        self.assertEqual(rc, 2)
+        for v in ('code', 'b', 'c'):
+            self.assertIn(f'Other/{v}: runs in small but has no row in small-times.tsv', err)
+
+    def test_a_job_eleven_seconds_over_the_budget_fails_like_rabiaadopt_in_ci(self):   # 4055a 4a: 1511 s measured, 1497 s declared
+        rows = ''.join(f'Adopt\troot\tf{i}\tfail\tP\t-\tw\n' for i in range(3)) + 'Adopt\troot\tp\tpass\t-\t-\tw\n'
+        times = 'Adopt\tf0\t500\t-\tx\nAdopt\tf1\t500\t-\tx\nAdopt\tf2\t500\t-\tx\nAdopt\tp\t11\t-\tx\n'
+        rc, _, err = self.run_plan(rows, times)
+        self.assertEqual(rc, 2)
+        self.assertIn('Adopt job : summed row time 1511 s is over the 1500 s budget', err)
+        rc, _, err = self.run_plan(rows, times.replace('\t11\t', '\t0\t'))
+        self.assertEqual(rc, 0, err)
+
+    ADOPT_ROWS = ''.join(f'Adopt\troot\tf{i}\tfail\tP\t-\tw\n' for i in range(3)) + 'Adopt\troot\tp\tpass\t-\t-\tw\n'
+
+    def test_a_labelled_shard_over_the_budget_fails_with_its_label(self):   # v4055c F1: mutant `and shard == '-'` was green
+        times = 'Adopt\tf0\t500\ta\tx\nAdopt\tf1\t500\ta\tx\nAdopt\tf2\t500\ta\tx\nAdopt\tp\t11\ta\tx\n'
+        rc, _, err = self.run_plan(self.ADOPT_ROWS, times)
+        self.assertEqual(rc, 2)
+        self.assertIn('Adopt job a: summed row time 1511 s is over the 1500 s budget', err)
+
+    def test_a_labelled_shard_under_the_budget_passes(self):
+        times = 'Adopt\tf0\t500\ta\tx\nAdopt\tf1\t500\ta\tx\nAdopt\tf2\t500\ta\tx\nAdopt\tp\t0\ta\tx\n'
+        rc, _, err = self.run_plan(self.ADOPT_ROWS, times)
+        self.assertEqual(rc, 0, err)
+
+    def test_the_real_tables_pass_and_every_model_keeps_a_pass_row(self):
+        p = subprocess.run([sys.executable, SCRIPT, '--event', 'push'], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        sharded = {(s['module'], s['shard']) for s in json.loads(p.stdout)['include'] if s['shard']}
+        # CommittedMembership is sharded (rows split by label in small-times.tsv, plan-matrix.py:115,171,266); RabiaEpoch, the former sharded model, was retired (#4114);
+        # the sharding mechanism itself is also pinned by the Epoch fixtures above.
+        self.assertEqual(sharded, {('CommittedMembership', 'a'), ('CommittedMembership', 'b')})
 
 
 def plan_skips(t, h):

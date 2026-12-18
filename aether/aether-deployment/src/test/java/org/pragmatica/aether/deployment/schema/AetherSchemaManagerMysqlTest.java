@@ -539,7 +539,6 @@ class AetherSchemaManagerMysqlTest {
                                                PoolConfig.DEFAULT,
                                                Map.of(),
                                                none(),
-                                               none(),
                                                none());
         }
 
