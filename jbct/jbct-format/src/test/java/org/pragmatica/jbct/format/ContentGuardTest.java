@@ -235,19 +235,20 @@ class ContentGuardTest {
     }
 
     /// TRIPWIRE (#3698): no input drives a refusal through the formatter while the printer keeps every comment, so
-    /// the end-to-end refusal rows are disabled. This row asserts the current behaviour. When it goes red the printer
-    /// loses a comment again: enable `isFormatted_ofARefusedFile_isAFailureNotFalse` here and `row_G1`, `row_G2`,
-    /// `row_G3` in jbct-lint's `RunActionTableTest` (their `LOSES_A_COMMENT` source is this one), and re-pin.
+    /// `isFormatted_ofARefusedFile_isAFailureNotFalse` is disabled (the formatter's `isFormatted` is not reachable
+    /// through the run's formatter seam; the run's refusal rows G1-G3 in jbct-lint's `RunActionTableTest` are enabled
+    /// through it). This row asserts the current behaviour. When it goes red the printer loses a comment again:
+    /// enable `isFormatted_ofARefusedFile_isAFailureNotFalse` here and re-pin.
     @Test
-    void tripwire_theFormatterKeepsPos4_soTheEndToEndRefusalRowsStayDisabled() {
+    void tripwire_theFormatterKeepsPos4_soTheIsFormattedRefusalRowStaysDisabled() {
         var result = jbctFormatter().format(file(POS4_SOURCE));
 
-        assertThat(result.isSuccess()).as("the printer lost the comment again: enable the refusal rows named in this javadoc: " + message(result)).isTrue();
-        assertThat(result.unwrap().content()).as("the printer changed where it prints the POS4 comment: if the comment is lost, enable the refusal rows named in this javadoc; otherwise re-pin")
+        assertThat(result.isSuccess()).as("the printer lost the comment again: enable the refusal row named in this javadoc: " + message(result)).isTrue();
+        assertThat(result.unwrap().content()).as("the printer changed where it prints the POS4 comment: if the comment is lost, enable the refusal row named in this javadoc; otherwise re-pin")
                                              .isEqualTo(POS4_FORMATTED);
     }
 
-    @Disabled("Needs a printer gap: the formatter keeps POS4 since #3698. Enable when the tripwire row goes red.")
+    @Disabled("Needs a printer gap: the formatter keeps POS4 since #3698 and `isFormatted` is not reachable through the run's formatter seam. Enable when the tripwire row goes red.")
     @Test
     void isFormatted_ofARefusedFile_isAFailureNotFalse() {
         var result = jbctFormatter().isFormatted(file(POS4_SOURCE));

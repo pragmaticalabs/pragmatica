@@ -55,7 +55,7 @@ public interface OrderProcessing {
         private static final Cause INVALID_ORDER_ID = OrderError.validationFailed("Order ID must be a positive number");
 
         public static Result<GetOrderRequest> getOrderRequest(long orderId) {
-            return Verify.ensure(orderId, id -> id > 0, INVALID_ORDER_ID).map(GetOrderRequest::new);
+            return Verify.ensure(orderId, Verify.Is::positive, INVALID_ORDER_ID).map(GetOrderRequest::new);
         }
     }
 

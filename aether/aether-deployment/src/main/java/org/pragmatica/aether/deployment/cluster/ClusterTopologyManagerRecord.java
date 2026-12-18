@@ -84,7 +84,6 @@ import org.pragmatica.consensus.topology.MembershipDecision.NodeJoined;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeRemoved;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyObserver;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Cause;
@@ -618,16 +617,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             case NodeDecommissioned decommissioned -> handleNodeDecommissioned(decommissioned, e);
             case MembershipDecision.NodeJoining _, MembershipDecision.NodeDraining _, MembershipDecision.NodeFailedDrain _, MembershipDecision.NodeShuttingDown _ -> {}
         }
-    }
-
-    @Contract
-    @Override
-    public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-        if (tenure.current() == 0) {
-            return;
-        }
-
-        log.warn("CTM: Self-shutdown observed for {}", selfShutdown.nodeId());
     }
 
     /// #1050 (S1) — SWIM FAULTY is the death evidence that re-arms a PARKED reap of the same node — one
@@ -5133,13 +5122,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// (`PresenceGenerationSnapshotSource`), backed by `MembershipFsm.coreObservedMembers` — core
     /// members narrowed to first-hand reachability evidence (a completed QUIC handshake or a SWIM
     /// ALIVE observation), plus self. `coreMemberIds()` on that view IS that projection (`#557`,
-    /// see the docstring on `TopologyObserver.Manager.knownCorePeerCount`). No new dependency: this
+    /// and `NodeState` for why discovery carries no health). No new dependency: this
     /// module already holds `snapshotSource` for `resolveClusterName` reads elsewhere.
     ///
     /// Before any snapshot exists (BOOTING — no reachability evidence has been latched yet, e.g. a
     /// fresh leader that has not completed a single QUIC handshake), there is nothing to narrow by;
     /// this returns "everyone discovered passes", matching every other BOOTING/NORMAL fallback in
-    /// this file (`resolveClusterName`, `healthyActivePeerCount`) rather than inventing a stricter
+    /// this file (`resolveClusterName`) rather than inventing a stricter
     /// cold-start behaviour nothing else in the class uses.
     private Predicate<NodeId> liveObservedPeer() {
         return snapshotSource.currentMembershipView()

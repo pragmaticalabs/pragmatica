@@ -6,10 +6,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.jbct.format.FormatterConfig;
+import org.pragmatica.jbct.format.JbctFormatter;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
@@ -42,6 +45,7 @@ import org.pragmatica.jbct.lint.cst.RunOutcome.WriteFailed;
 import org.pragmatica.jbct.parser.Cursor;
 import org.pragmatica.jbct.parser.Java25Parser;
 import org.pragmatica.jbct.score.ScoreResult;
+import org.pragmatica.jbct.shared.SourceFile;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -64,18 +68,24 @@ public final class LintRun {
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
 
+    private static final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> DEFAULT_FORMATTERS =
+        config -> JbctFormatter.jbctFormatter(config)::formatParsed;
+
     private final List<Group> groups;
     private final Function<String, Result<Cursor>> parser;
+    private final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters;
     private final AtomicBoolean finished = new AtomicBoolean();
     private final int uncollectedTestFiles;
     private final List<StructureRules.Entry> structure;
 
     private LintRun(List<Group> groups,
                     Function<String, Result<Cursor>> parser,
+                    Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters,
                     int uncollectedTestFiles,
                     List<StructureRules.Entry> structure) {
         this.groups = groups;
         this.parser = parser;
+        this.formatters = formatters;
         this.uncollectedTestFiles = uncollectedTestFiles;
         this.structure = structure;
     }
@@ -109,14 +119,30 @@ public final class LintRun {
                            Function<String, Result<Cursor>> parser,
                            List<RunRule> extraRules,
                            List<StructureRules.Entry> structure) {
+        return lintRun(plan, parser, extraRules, structure, DEFAULT_FORMATTERS);
+    }
+
+    private static LintRun lintRun(RootPlan plan,
+                                   Function<String, Result<Cursor>> parser,
+                                   List<RunRule> extraRules,
+                                   List<StructureRules.Entry> structure,
+                                   Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
         return new LintRun(ordered(plan.roots()
                                        .stream()
                                        .map(root -> Group.group(root,
                                                                 Detail.detail(root, plan),
                                                                 extraRules))),
                            parser,
+                           formatters,
                            plan.uncollectedTestFiles(),
                            structure);
+    }
+
+    /// A run over a plan with the given parser and formatter: the seam through which a test makes the formatter refuse a file.
+    static LintRun lintRun(RootPlan plan,
+                           Function<String, Result<Cursor>> parser,
+                           Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
+        return lintRun(plan, parser, List.of(), StructureRules.ALL, formatters);
     }
 
     /// Perform every per-file action the invocation asks for, once per distinct file of the plan, each in its root's
@@ -218,7 +244,8 @@ public final class LintRun {
         var actions = groups.stream()
                             .map(group -> FileAction.fileAction(group.detail().root(),
                                                                 activities,
-                                                                parser))
+                                                                parser,
+                                                                formatters))
                             .toList();
         var owners = actions.stream()
                             .flatMap(action -> action.root()

@@ -74,7 +74,6 @@ import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.http.CommonContentType;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
@@ -120,6 +119,7 @@ import io.netty.handler.codec.http3.Http3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.http.AppHttpServerAdapter.SecurityStatusMessage.securityStatusMessage;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -192,11 +192,6 @@ public interface AppHttpServer {
     @MessageReceiver
     @Contract
     void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned);
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @MessageReceiver
-    @Contract
-    void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown);
 
     Option<HttpForwarder> httpForwarder();
     Option<HttpRoutePublisher> httpRoutePublisher();
@@ -1215,7 +1210,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     @Contract
     private void refuseUpload(ResponseWriter response, UploadIngestError cause, String path, String requestId) {
-        sendProblem(response, cause.status(), HttpError.clientMessage(cause), path, requestId);
+        sendProblem(response, cause, cause.status(), HttpError.clientMessage(cause), path, requestId);
     }
 
     /// What an upload reserves from the byte budget: its `Content-Length` when it declares one that is a size, else the most
@@ -1276,7 +1271,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     private void retryLater(ResponseWriter response, HttpStatus status, Cause cause, String path, String requestId) {
         response.header("Retry-After", String.valueOf(UploadConfig.RETRY_AFTER_SECONDS));
-        sendProblem(response, status, HttpError.clientMessage(cause), path, requestId);
+        sendProblem(response, cause, status, HttpError.clientMessage(cause), path, requestId);
     }
 
     /// Package-private so the gate tests can dispatch a stored upload whose route or security changed after its head.
@@ -1545,6 +1540,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                      requestId,
                                                                      local))
                        .onPresent(cause -> sendProblem(response,
+                                                       cause,
                                                        cause.httpStatus(),
                                                        HttpError.clientMessage(cause),
                                                        path,
@@ -1826,7 +1822,12 @@ class AppHttpServerAdapter implements AppHttpServer {
 
         recordSecurityDenial(cause, path, requestId, method);
         maybeAddAuthenticateHeader(response, statusAndMessage.status(), cause);
-        sendProblem(response, statusAndMessage.status(), statusAndMessage.clientMessage(), path, requestId);
+        sendProblem(response,
+                    statusAndMessage.clientCause(),
+                    statusAndMessage.status(),
+                    statusAndMessage.clientMessage(),
+                    path,
+                    requestId);
     }
 
     @Contract
@@ -1854,26 +1855,48 @@ class AppHttpServerAdapter implements AppHttpServer {
         };
     }
 
-    record SecurityStatusMessage(HttpStatus status, String clientMessage) {}
+    /// `clientCause` is the cause the client text is taken from: the problem `type` is derived from it, never from the
+    /// refused `cause` behind it, so the type says no more than the text does.
+    record SecurityStatusMessage(HttpStatus status, String clientMessage, Cause clientCause) {
+        static SecurityStatusMessage securityStatusMessage(HttpStatus status, String clientMessage, Cause clientCause) {
+            return new SecurityStatusMessage(status, clientMessage, clientCause);
+        }
+    }
 
     /// #2926: package-visible so the status of every [SecurityError] case can be asserted without the HTTP pipeline.
     /// 503 with no challenge when the key fetch itself failed (the server, not the credential, is at fault), 401 for every
     /// authentication failure (missing, invalid, expired, wrong issuer/audience, unknown key, bad
-    /// signature), 403 only for an authenticated caller lacking a role; the client text never says which check failed.
+    /// signature), 403 only for an authenticated caller lacking a role; the client text never says which check failed,
+    /// and neither does the problem `type` (#2791): a refusal whose text hides the check answers the type of
+    /// [SecurityError#INVALID_TOKEN].
     static SecurityStatusMessage mapSecurityError(Cause cause) {
         return switch (cause) {
-            case SecurityError.MissingCredentials mc -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED, mc.message());
-            case SecurityError.TokenExpired _ -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED, "Token expired");
-            case SecurityError.SignatureInvalid _, SecurityError.IssuerMismatch _, SecurityError.AudienceMismatch _, SecurityError.KeyNotFound _ -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED,
-                                                                                                                                                                              "Invalid token");
-            case SecurityError.InvalidCredentials _ -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED,
-                                                                                 "Invalid credentials");
-            case SecurityError.InsufficientRole _, SecurityError.AccessDenied _ -> new SecurityStatusMessage(HttpStatus.FORBIDDEN,
-                                                                                                             cause.message());
-            case SecurityError.JwksFetchFailed _ -> new SecurityStatusMessage(HttpStatus.SERVICE_UNAVAILABLE,
-                                                                              "Authentication temporarily unavailable");
-            default -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED, "Authentication failed");
+            case SecurityError.MissingCredentials mc -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
+                                                                              mc.message(),
+                                                                              cause);
+            case SecurityError.TokenExpired _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED, "Token expired", cause);
+            case SecurityError.SignatureInvalid _, SecurityError.IssuerMismatch _, SecurityError.AudienceMismatch _, SecurityError.KeyNotFound _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
+                                                                                                                                                                          "Invalid token",
+                                                                                                                                                                          SecurityError.INVALID_TOKEN);
+            case SecurityError.InvalidCredentials _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
+                                                                             "Invalid credentials",
+                                                                             cause);
+            case SecurityError.InsufficientRole _, SecurityError.AccessDenied _ -> securityStatusMessage(HttpStatus.FORBIDDEN,
+                                                                                                         cause.message(),
+                                                                                                         cause);
+            case SecurityError.JwksFetchFailed _ -> securityStatusMessage(HttpStatus.SERVICE_UNAVAILABLE,
+                                                                          "Authentication temporarily unavailable",
+                                                                          cause);
+            default -> securityStatusMessage(HttpStatus.UNAUTHORIZED, "Authentication failed", hiddenCheck(cause));
         };
+    }
+
+    /// The generic "Authentication failed" text hides which [SecurityError] refused; a cause that is not one keeps its own
+    /// (typed or untyped) derivation.
+    private static Cause hiddenCheck(Cause cause) {
+        return cause instanceof SecurityError
+               ? SecurityError.INVALID_TOKEN
+               : cause;
     }
 
     /// #2156: the JWT challenge names the FIRST configured `auth_schemes` entry. JWT mode without a `JwtConfig` is
@@ -2092,12 +2115,14 @@ class AppHttpServerAdapter implements AppHttpServer {
     private void handleLocalRouteFailure(ResponseWriter response, String path, String requestId, Cause cause) {
         switch (cause) {
             case org.pragmatica.aether.invoke.InvocationAdmission.Error ignored -> sendProblem(response,
+                                                                                               cause,
                                                                                                HttpStatus.SERVICE_UNAVAILABLE,
                                                                                                HttpError.clientMessage(cause),
                                                                                                path,
                                                                                                requestId);
             case RateGuardError.LimitExceeded exceeded -> sendRateLimitResponse(response, path, requestId, exceeded);
             case Cause transientCause when transientCause.isTransient() -> sendProblem(response,
+                                                                                       transientCause,
                                                                                        HttpStatus.SERVICE_UNAVAILABLE,
                                                                                        HttpError.clientMessage(transientCause),
                                                                                        path,
@@ -2105,6 +2130,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             default -> {
                 log.error("Failed to handle local route [{}]: {}", requestId, cause.message());
                 sendProblem(response,
+                            cause,
                             HttpStatus.INTERNAL_SERVER_ERROR,
                             "Request processing failed: " + HttpError.clientMessage(cause),
                             path,
@@ -2126,7 +2152,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                         String.valueOf(exceeded.remaining()));
         response.header("X-RateLimit-Reset",
                         String.valueOf(exceeded.resetAtEpochSeconds()));
-        sendProblem(response, HttpStatus.TOO_MANY_REQUESTS, exceeded.message(), path, requestId);
+        sendProblem(response, exceeded, HttpStatus.TOO_MANY_REQUESTS, exceeded.message(), path, requestId);
     }
 
     /// #2310: the trailers travel with the request, to a local slice and across a forward alike. U2: so does the handle of
@@ -2175,6 +2201,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     /// objects being gone (#2915).
     private void answerForwardFailure(HttpRequest request, ResponseWriter response, Cause cause, String requestId) {
         discardUnsent(request, cause).onResultRun(() -> sendProblem(response,
+                                                                    cause,
                                                                     forwardFailureStatus(cause),
                                                                     HttpError.clientMessage(cause),
                                                                     request.path(),
@@ -2380,7 +2407,8 @@ class AppHttpServerAdapter implements AppHttpServer {
                                  String method) {
         var statusAndMessage = mapSecurityError(cause);
         var status = statusAndMessage.status();
-        var problem = ProblemDetail.problemDetail(status,
+        var problem = ProblemDetail.problemDetail(statusAndMessage.clientCause(),
+                                                  status,
                                                   statusAndMessage.clientMessage(),
                                                   httpCtx.path(),
                                                   request.requestId());
@@ -2391,12 +2419,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                  httpCtx.path(),
                  cause.message());
         recordSecurityDenial(cause, httpCtx.path(), request.requestId(), method);
-        sendForwardSuccess(network,
-                           request,
-                           ser,
-                           HttpResponseData.httpResponseData(status.code(),
-                                                             refusalHeaders(status, cause),
-                                                             ProblemDetailJson.CODEC.encode(problem)));
+        sendForwardSuccess(network, request, ser, problemResponseData(problem, refusalHeaders(status, cause)));
     }
 
     private Map<String, String> refusalHeaders(HttpStatus status, Cause cause) {
@@ -2527,9 +2550,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                   RESPONSE_TOO_LARGE_DETAIL,
                                                   "",
                                                   request.requestId());
-        var response = HttpResponseData.httpResponseData(HttpStatus.BAD_GATEWAY.code(),
-                                                         Map.of("Content-Type", "application/problem+json"),
-                                                         ProblemDetailJson.CODEC.encode(problem));
+        var response = problemResponseData(problem, Map.of("Content-Type", "application/problem+json"));
 
         Result.lift1(serializer.unwrap()::encode,
                      response)
@@ -2601,13 +2622,6 @@ class AppHttpServerAdapter implements AppHttpServer {
         httpForwarder.onPresent(fwd -> fwd.onNodeDecommissioned(nodeDecommissioned));
     }
 
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @Override
-    @Contract
-    public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-        httpForwarder.onPresent(fwd -> fwd.onSelfShutdown(selfShutdown));
-    }
-
     private static final org.pragmatica.http.ContentType CONTENT_TYPE_PROBLEM = org.pragmatica.http.ContentType.contentType("application/problem+json",
                                                                                                                             org.pragmatica.http.ContentCategory.JSON);
 
@@ -2658,19 +2672,38 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                                  Map.entry(504,
                                                                                                            org.pragmatica.http.HttpStatus.GATEWAY_TIMEOUT));
 
+    /// A problem with no cause behind it (route miss, not ready, loading, no forwarding, unexpected exception): `about:blank`.
     private void sendProblem(ResponseWriter response,
                              HttpStatus status,
                              String detail,
                              String instance,
                              String requestId) {
-        var problem = ProblemDetail.problemDetail(status, detail, instance, requestId);
+        writeProblem(response, ProblemDetail.problemDetail(status, detail, instance, requestId), requestId);
+    }
 
+    /// A problem a [Cause] caused: its `type` is derived from that cause (#2791, one function, [ProblemDetail#problemDetail]).
+    private void sendProblem(ResponseWriter response,
+                             Cause cause,
+                             HttpStatus status,
+                             String detail,
+                             String instance,
+                             String requestId) {
+        writeProblem(response, ProblemDetail.problemDetail(cause, status, detail, instance, requestId), requestId);
+    }
+
+    /// The one encoder of a problem for the app listener's own client; the forwarded answers use [#problemResponseData].
+    private void writeProblem(ResponseWriter response, ProblemDetail problem, String requestId) {
         response.header(ResponseWriter.X_REQUEST_ID, requestId)
                 .header("X-Node-Id",
                         selfNodeId.id())
-                .write(toServerStatus(status.code()),
+                .write(toServerStatus(problem.status()),
                        ProblemDetailJson.CODEC.encode(problem),
                        CONTENT_TYPE_PROBLEM);
+    }
+
+    /// The one encoder of a problem answered across a forward: the ingress replays status, headers and body.
+    private static HttpResponseData problemResponseData(ProblemDetail problem, Map<String, String> headers) {
+        return HttpResponseData.httpResponseData(problem.status(), headers, ProblemDetailJson.CODEC.encode(problem));
     }
 
     private static final int MAX_WARN_BODY_LENGTH = 200;

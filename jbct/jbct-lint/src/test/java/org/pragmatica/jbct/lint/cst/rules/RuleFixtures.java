@@ -789,6 +789,25 @@ final class RuleFixtures {
                 }
                 """),
 
+        // JBCT-UTIL-03: a lambda passed as the predicate of Verify.ensure* that duplicates a Verify.Is predicate.
+        fixture("JBCT-UTIL-03", 4,
+                """
+                package org.example;
+                class Foo {
+                    Result<Integer> run(int x) {
+                        return Verify.ensure(x, v -> v > 0);
+                    }
+                }
+                """,
+                """
+                package org.example;
+                class Foo {
+                    Result<Integer> run(int x, int limit) {
+                        return Verify.ensure(x, v -> v > limit);
+                    }
+                }
+                """),
+
         // JBCT-NEST-01: no nested monadic operations inside a lambda.
         fixture("JBCT-NEST-01", 4,
                 """

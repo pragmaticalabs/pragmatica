@@ -29,7 +29,7 @@ public record ArticleView(String slug,
                                                   boolean favorited,
                                                   long favoritesCount,
                                                   ProfileView author) {
-        return Verify.ensure(favoritesCount, count -> count >= 0, Invalid.NEGATIVE_FAVORITES)
+        return Verify.ensure(favoritesCount, Verify.Is::nonNegative, Invalid.NEGATIVE_FAVORITES)
                      .flatMap(_ -> Verify.ensure(updatedAt,
                                                  updated -> updated.compareTo(createdAt) >= 0,
                                                  Invalid.UPDATED_BEFORE_CREATED))

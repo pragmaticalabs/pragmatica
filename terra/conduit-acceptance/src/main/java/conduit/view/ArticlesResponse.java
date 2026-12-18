@@ -12,8 +12,8 @@ import org.pragmatica.lang.Verify;
 public record ArticlesResponse(List<ArticleSummary> articles, long articlesCount) {
     /// Invariant: `articlesCount >= 0`, an exact total (B-37).
     public static Result<ArticlesResponse> articlesResponse(List<ArticleSummary> articles, long articlesCount) {
-        return Verify.ensure(articlesCount, count -> count >= 0, Invalid.NEGATIVE_COUNT).map(_ -> new ArticlesResponse(List.copyOf(articles),
-                                                                                                                       articlesCount));
+        return Verify.ensure(articlesCount, Verify.Is::nonNegative, Invalid.NEGATIVE_COUNT).map(_ -> new ArticlesResponse(List.copyOf(articles),
+                                                                                                                          articlesCount));
     }
 
     /// The invariant violations of this record, each a typed cause.

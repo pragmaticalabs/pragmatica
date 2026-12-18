@@ -105,6 +105,16 @@ run heavy-row-skipped-line-counts-in-summary 0 'configs=1 skipped-heavy=1 ' smal
 run heavy-profile-runs-the-heavy-row-and-it-is-red nonzero '^RED Fix/bad expect=pass got=fail' heavy < <(heavybad)
 run heavy-profile-runs-only-heavy-rows nonzero 'configs=1 skipped-heavy=0 .*RED' heavy < <(heavybad)
 run full-profile-runs-heavy-rows-as-written nonzero '^RED Fix/bad expect=pass got=fail' full < <(heavybad)
+# Full tier (full-tier.tsv, C-TLA-1): a row whose small column holds `full` is not run by small and never counts as a pass; full runs it as written.
+# `dropped:<reason>` runs in no profile. Fix/bad expects pass although it violates Small: RED exactly when it is run.
+tierbad() { rows pass - pass - pass - | grep -v broken | awk -F'\t' -v OFS='\t' -v t="$1" '$3 == "bad" { $6 = t } 1'; }
+run full-tier-row-is-skipped-by-name-at-small 0 '^SKIPPED-FULLTIER Fix/bad expect=pass .*not a pass' small < <(tierbad full)
+want full-tier-row-recorded-as-skipped 'skipped/SKIPPED-HEAVY' "$(cell Fix bad actual)/$(cell Fix bad verdict)"
+run full-tier-row-counts-in-summary 0 'configs=1 skipped-heavy=1 ' small < <(tierbad full)
+run full-profile-runs-the-full-tier-row nonzero '^RED Fix/bad expect=pass got=fail' full < <(tierbad full)
+run heavy-profile-does-not-run-a-full-tier-row nonzero 'no row marked heavy' heavy < <(tierbad full)
+run dropped-row-runs-in-no-profile 0 '^SKIPPED-HEAVY Fix/bad expect=pass .*dropped:cheap' small < <(tierbad dropped:cheap)
+run dropped-row-is-not-run-by-full 0 'configs=1 ' full < <(tierbad dropped:cheap)
 # the heavy profile reads the pins of profile full (it runs as written, like full); Fix/ok is marked heavy and reaches four states
 heavyok() { rows pass - fail Small pass - | grep -v broken | awk -F'\t' -v OFS='\t' '$3 == "ok" { $6 = "heavy" } 1'; }
 PINS='Fix\tok\tfull\t4\tx\n' run heavy-profile-reads-the-full-pin-and-it-holds 0 '^OK Fix/ok expect=pass got=pass pinned=4 ' heavy < <(heavyok)

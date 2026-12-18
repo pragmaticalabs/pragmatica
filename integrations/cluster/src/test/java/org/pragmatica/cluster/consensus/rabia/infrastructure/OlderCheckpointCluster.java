@@ -229,7 +229,7 @@ public final class OlderCheckpointCluster {
 
             @Override
             public Option<NodeState> getState(NodeId id) {
-                return Option.some(NodeState.discovered(self, java.time.Instant.now()));
+                return Option.some(NodeState.discovered(self));
             }
 
             @Override

@@ -173,14 +173,14 @@ Each state transition is recorded in KV-Store as a `MigrationStateValue`.
 
 | ID | Check | Failure Action |
 |----|-------|---------------|
-| PF-01 | Source cluster healthy (all nodes ON_DUTY) | Abort with diagnostic |
-| PF-02 | No active deployments or rolling updates | Abort |
-| PF-03 | Target environment credentials valid | Abort |
-| PF-04 | Cross-cloud connectivity test (UDP probe to target network) | Abort with network diagnostic |
-| PF-05 | DNS provider available (if DNS cutover requested) | Warn (migration proceeds without DNS) |
-| PF-06 | Source and target `clusterSecret` match | Abort |
-| PF-07 | Disruption budget allows at least 1 node drain | Abort |
-| PF-08 | Sufficient capacity in target environment | Abort (provider quota check) |
+| FM-01 | Source cluster healthy (all nodes ON_DUTY) | Abort with diagnostic |
+| FM-02 | No active deployments or rolling updates | Abort |
+| FM-03 | Target environment credentials valid | Abort |
+| FM-04 | Cross-cloud connectivity test (UDP probe to target network) | Abort with network diagnostic |
+| FM-05 | DNS provider available (if DNS cutover requested) | Warn (migration proceeds without DNS) |
+| FM-06 | Source and target `clusterSecret` match | Abort |
+| FM-07 | Disruption budget allows at least 1 node drain | Abort |
+| FM-08 | Sufficient capacity in target environment | Abort (provider quota check) |
 
 CLI output:
 ```

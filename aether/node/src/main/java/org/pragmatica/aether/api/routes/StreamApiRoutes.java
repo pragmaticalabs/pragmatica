@@ -209,7 +209,7 @@ public final class StreamApiRoutes implements RouteSource {
     public record GroupSummary(String groupId, Map<String, List<ConsumerInfo>> consumersByStream) {}
 
     /// #1224: `partitions` is optional (absent/`null` on the wire keeps [#DEFAULT_PARTITIONS], the
-    /// same default `aether streams create`'s legacy body-carried form used).
+    /// same default the legacy body-carried create used).
     ///
     /// #3334 (G36): the optional declaration fields `maxAge` (a time span, `"24h"`), `maxBytes` and `maxCount` bound the
     /// stream's retention like `[retention]` does in TOML; absent keeps the declaration defaults

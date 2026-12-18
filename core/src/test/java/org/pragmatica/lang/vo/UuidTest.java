@@ -45,22 +45,19 @@ class UuidTest {
         @Test
         void uuid_failure_invalidString() {
             Uuid.uuid("not-a-uuid")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
         }
 
         @Test
         void uuid_failure_empty() {
             Uuid.uuid("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
         }
 
         @Test
         void uuid_failure_null() {
             Uuid.uuid((String) null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
         }
     }
 

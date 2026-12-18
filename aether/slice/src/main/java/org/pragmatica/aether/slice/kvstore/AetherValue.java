@@ -38,6 +38,7 @@ import org.pragmatica.consensus.drain.DeadLife;
 import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
@@ -863,6 +864,88 @@ public sealed interface AetherValue {
     record NodeLeaseValue(long seq) implements AetherValue {
         public static NodeLeaseValue nodeLeaseValue(long seq) {
             return new NodeLeaseValue(seq);
+        }
+    }
+
+    /// The single-row lifecycle of one node (membership §7.2, plan lane L1): its [NodePhase], the process fence, its drain
+    /// and where it was placed. Wave 1 defines the type only; nothing writes it until the leader's membership writes land.
+    ///
+    /// **Fence.** `recordEpoch` starts at 1 on creation and rises by exactly one on EVERY committed mutation, a phase
+    /// change or an in-phase update, so it is the row's [VersionFenced] chain: invariant RecordEpochStepMonotonic, enforced
+    /// by the one applier arm of [VersionFenced] (a write is applied only as the immediate successor of the committed row;
+    /// an equal epoch and a jump are both refused). The type states no second check of it.
+    ///
+    /// **Holder.** The row is [HolderFenced] so the same arm family can bind a lease to the process life that holds it.
+    /// [#fenceHolder] is the text of the live `bootToken` while the phase [NodePhase#holdsLife] (`ADMITTED`, `ACTIVE`,
+    /// `DRAINING`) and a marker no token can equal in every other case, including a live phase with no token. The row never
+    /// gives a hold up: [#fenceReleases] is always false, so the holder token gates no write of this row itself.
+    ///
+    /// `leaseExpiresAtMs` is not here: the lease is self-written under its own key (membership §7.2, F-2).
+    ///
+    /// **Wave 1 populates only the core default.** `communityId`, `storageId`, `placement`, `drain`, `drainOutcome`, `replacedBy`
+    /// and `freedAtMs` are `Option.none()` until their writers land; the fields are here now because the §7.2 shape fixes the
+    /// record, and a later field addition is a wire break.
+    record NodeRecordValue(long recordEpoch,
+                           NodePhase phase,
+                           NodeRecordRole role,
+                           Option<CommunityId> communityId,
+                           Option<StorageId> storageId,
+                           Option<NodePlacement> placement,
+                           Option<BootToken> bootToken,
+                           Option<DrainSpec> drain,
+                           Option<DrainOutcome> drainOutcome,
+                           Option<NodeId> replacedBy,
+                           long phaseEnteredAtMs,
+                           int reapAttempts,
+                           Option<Long> freedAtMs) implements AetherValue, HolderFenced {
+        /// The holder token of a row that holds no process life. A boot token is rendered as a decimal number, so no
+        /// token can equal this text.
+        public static final String NO_HOLDER = "none";
+
+        public static NodeRecordValue nodeRecordValue(long recordEpoch,
+                                                      NodePhase phase,
+                                                      NodeRecordRole role,
+                                                      Option<CommunityId> communityId,
+                                                      Option<StorageId> storageId,
+                                                      Option<NodePlacement> placement,
+                                                      Option<BootToken> bootToken,
+                                                      Option<DrainSpec> drain,
+                                                      Option<DrainOutcome> drainOutcome,
+                                                      Option<NodeId> replacedBy,
+                                                      long phaseEnteredAtMs,
+                                                      int reapAttempts,
+                                                      Option<Long> freedAtMs) {
+            return new NodeRecordValue(recordEpoch,
+                                       phase,
+                                       role,
+                                       communityId,
+                                       storageId,
+                                       placement,
+                                       bootToken,
+                                       drain,
+                                       drainOutcome,
+                                       replacedBy,
+                                       phaseEnteredAtMs,
+                                       reapAttempts,
+                                       freedAtMs);
+        }
+
+        @Override
+        public long fenceVersion() {
+            return recordEpoch;
+        }
+
+        @Override
+        public String fenceHolder() {
+            return phase.holdsLife()
+                   ? bootToken.map(BootToken::asHolderToken)
+                              .or(NO_HOLDER)
+                   : NO_HOLDER;
+        }
+
+        @Override
+        public boolean fenceReleases() {
+            return false;
         }
     }
 
