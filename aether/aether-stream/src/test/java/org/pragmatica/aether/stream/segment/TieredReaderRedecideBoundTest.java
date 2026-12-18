@@ -97,7 +97,6 @@ class TieredReaderRedecideBoundTest {
         sink = storageSegmentSink(storage, index);
         reader = tieredStreamReader(index, storage);
         seal(0, 9);
-        index.flapSegmentsOf(STREAM, PARTITION);
     }
 
     @Test
@@ -117,6 +116,8 @@ class TieredReaderRedecideBoundTest {
 
     @Test
     void read_segmentKeepsFlapping_redecidesAtMostOnce() {
+        index.flapSegmentsOf(STREAM, PARTITION);
+
         var outcome = read(2, 5);
 
         assertThat(index.snapshots()).as("snapshots taken by one read").isLessThanOrEqualTo(REDECIDE_BOUND);
