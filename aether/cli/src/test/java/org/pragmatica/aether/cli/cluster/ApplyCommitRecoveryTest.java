@@ -18,7 +18,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.cluster.ApplyCommitRecovery.ClusterConfigView;
 import org.pragmatica.aether.cli.cluster.ApplyCommitRecovery.Verb;
-import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Option;
@@ -246,23 +245,8 @@ class ApplyCommitRecoveryTest {
             cluster.stop(0);
         }
 
-        /// Tripwire: today recovery resolves the cluster's text against the recovering host's environment. An unset variable
-        /// is a refusal; a differing one yields a different hash at a moved version, so a landed commit rolls back.
-        @Test
-        void decide_committing_landedCommit_dependsOnRecoveringHostEnvironmentToday_tripwire() {
-            servedToml = config(UNSET_REFERENCE);
-            assertThat(ApplyOrchestrator.clusterView().isFailure()).as(TS_PR0_LANE_B + " (unset)").isTrue();
-
-            servedToml = config(DIFFERING_REFERENCE);
-            var writerHash = ClusterBootstrapOrchestrator.computeConfigHash(ClusterBootstrapConfigParser.parse(config("writer-host-token")).unwrap());
-            var decision = ApplyCommitRecovery.decide(ledgerIn(ApplyPhase.COMMITTING, writerHash), ApplyOrchestrator.clusterView().unwrap());
-
-            assertThat(decision.usable()).as(TS_PR0_LANE_B + " (differing)").containsExactly(Verb.ROLLBACK);
-        }
-
         /// R-ENV: the identity is the committed text, never its resolution, so a landed commit is COMMITTED whatever the
         /// recovering host's environment holds.
-        @Disabled("TS PR0 lane B")
         @Test
         void decide_committing_landedCommit_isIndependentOfRecoveringHostEnvironment() {
             for (var reference : List.of(UNSET_REFERENCE, DIFFERING_REFERENCE)) {

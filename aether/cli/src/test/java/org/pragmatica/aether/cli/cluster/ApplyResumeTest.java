@@ -11,7 +11,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.aether.cli.cluster.ApplyCommitRecovery.ClusterConfigView;
@@ -24,7 +23,6 @@ import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.CloudConfig;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -66,7 +64,7 @@ class ApplyResumeTest {
 
     /// The hash the ledger must carry for the resume to accept the config.
     private ApplyScenario scenarioWithMatchingHash() {
-        return scenarioWithHash(ClusterBootstrapOrchestrator.computeConfigHash(desired()));
+        return scenarioWithHash(ConfigDigest.configDigest(DOCKER));
     }
 
     private ApplyScenario scenarioWithHash(String configHash) {
@@ -90,7 +88,7 @@ class ApplyResumeTest {
     private Result<ApplyResult> resume(ApplyScenario scenario, java.util.function.Supplier<Result<Option<ClusterConfigView>>> view) {
         var desired = desired();
 
-        return ApplyOrchestrator.resume(desired, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
+        return ApplyOrchestrator.resume(desired, DOCKER, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
             executions.incrementAndGet();
 
             return Result.success(ApplyResult.applyResult(plan, 0, 0, 0));
@@ -107,7 +105,7 @@ class ApplyResumeTest {
 
         var desired = desired();
 
-        ApplyOrchestrator.resume(desired, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
+        ApplyOrchestrator.resume(desired, DOCKER, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
             applyId.set(recorder.applyId());
             rowsSeen.set(recorder.snapshot().resources().size());
 
@@ -157,7 +155,7 @@ class ApplyResumeTest {
 
         System.setOut(new java.io.PrintStream(captured, true));
         try {
-            ApplyOrchestrator.resume(desired, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
+            ApplyOrchestrator.resume(desired, DOCKER, desired, scenario.computes(), (plan, stored, wanted, recorder) -> {
                 scenario.harness.provider.create("late-node", scenario.labels());
 
                 return Result.success(ApplyResult.applyResult(plan, 0, 0, 0));
@@ -227,26 +225,24 @@ class ApplyResumeTest {
     @Test
     void resume_withAChangedConfig_isStillRefused() {
         var scenario = scenarioWithMatchingHash();
-        var other = ClusterBootstrapConfigParser.parse(DOCKER.replace("count = 1", "count = 2")).unwrap();
+        var otherText = DOCKER.replace("count = 1", "count = 2");
+        var other = ClusterBootstrapConfigParser.parse(otherText).unwrap();
 
-        ApplyOrchestrator.resume(other, other, scenario.computes(), (plan, stored, wanted, recorder) -> Result.success(ApplyResult.applyResult(plan, 0, 0, 0)), () -> Result.success(Option.none()))
+        ApplyOrchestrator.resume(other, otherText, other, scenario.computes(), (plan, stored, wanted, recorder) -> Result.success(ApplyResult.applyResult(plan, 0, 0, 0)), () -> Result.success(Option.none()))
                          .onSuccess(_ -> fail("hash mismatch"))
                          .onFailure(cause -> assertThat(cause.message()).contains("hash mismatch"));
     }
 
     // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-APPLY: identity is the text
 
-    private static final String TS_PR0_LANE_B = "TS PR0 lane B: enable the @Disabled twin";
-
     /// Byte-different from `DOCKER` and parse-equal to it: one added space, and one added comment line.
     private static final List<String> PARSE_EQUAL_EDITS = List.of(DOCKER.replace("count = 1", "count =  1"), DOCKER + "# an added comment\n");
 
-    /// `--resume` over the text it read. TS PR0 lane B: repoint to the entry that carries the text to `validateResumeState`
-    /// (R-APPLY); today the text is reduced to its parsed config before the compare.
+    /// `--resume` over the text it read: the text reaches `validateResumeState` (R-APPLY).
     private Result<ApplyResult> resumeWithText(ApplyScenario scenario, String rawToml) {
         var desired = ClusterBootstrapConfigParser.parse(rawToml).unwrap();
 
-        return ApplyOrchestrator.resume(desired, desired, scenario.computes(), this::countedExecution, () -> Result.success(Option.none()));
+        return ApplyOrchestrator.resume(desired, rawToml, desired, scenario.computes(), this::countedExecution, () -> Result.success(Option.none()));
     }
 
     private Result<ApplyResult> countedExecution(DiffPlan plan, ClusterBootstrapConfig stored, ClusterBootstrapConfig wanted, ApplyRecorder recorder) {
@@ -255,22 +251,8 @@ class ApplyResumeTest {
         return Result.success(ApplyResult.applyResult(plan, 0, 0, 0));
     }
 
-    /// Tripwire: today the apply identity is the parsed config, so a byte-different but parse-equal file passes the compare.
-    @Test
-    void resume_withAParseEqualButByteDifferentFile_isAcceptedToday_tripwire() {
-        for (var edited : PARSE_EQUAL_EDITS) {
-            var scenario = scenarioWithMatchingHash();
-
-            String outcome = resumeWithText(scenario, edited).fold(Cause::message, _ -> "accepted");
-
-            assertThat(edited).isNotEqualTo(DOCKER);
-            assertThat(outcome).as(TS_PR0_LANE_B).doesNotContain("hash mismatch");
-        }
-    }
-
     /// R-APPLY: resume compares the identity of the text `--resume` read with the ledger's, so a byte-different file is
     /// refused pre-flight: nothing executes and the ledger is unchanged.
-    @Disabled("TS PR0 lane B")
     @Test
     void resume_withAParseEqualButByteDifferentFile_isRefused_andTheLedgerIsKept() {
         for (var edited : PARSE_EQUAL_EDITS) {
