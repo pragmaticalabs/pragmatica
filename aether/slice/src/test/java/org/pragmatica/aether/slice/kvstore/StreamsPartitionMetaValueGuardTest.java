@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.slice.kvstore;
+
+import java.util.List;
+import java.util.Set;
+
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.lang.Option;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// The ONE table of legal steps of a partition's committed metadata (`PartitionMetaValue.admitsFrom`, streams W1 V): I-6 (`epochStarts` never
+/// decreases), the P-1 CommitEpochStart compare-and-set, a strictly increasing `OwnerEpoch`, and `|isr| >= cf` with a `cf` that only rises
+/// (A-STR-1 Q8). Every refusal goes through a real `KVStore` leader transaction that also carries a second mutation, and each asserts BOTH that the
+/// step is refused and that the companion mutation was not applied. Every committed state is built by legal steps from a first write, so no
+/// fixture holds a state the table would refuse; each refusal is paired with the legal twin that differs from it in one component.
+class StreamsPartitionMetaValueGuardTest {
+    private static final StorageId A = id(1);
+    private static final StorageId B = id(2);
+    private static final StorageId C = id(3);
+    private static final OwnerEpoch E1 = epoch(1);
+    private static final OwnerEpoch E2 = epoch(2);
+    private static final OwnerEpoch E3 = epoch(3);
+    private static final OwnerEpoch E4 = epoch(4);
+    private static final Set<StorageId> ABC = Set.of(A, B, C);
+    private static final Set<StorageId> AB = Set.of(A, B);
+
+    private StreamsKvHarness kv;
+
+    @BeforeEach
+    void setUp() {
+        kv = new StreamsKvHarness();
+    }
+
+    private static StorageId id(int n) {
+        return StorageId.storageId("00000000-0000-0000-0000-00000000000" + n).unwrap();
+    }
+
+    private static OwnerEpoch epoch(int seq) {
+        return OwnerEpoch.ownerEpoch(1, seq).unwrap();
+    }
+
+    private static PartitionEpochStart start(OwnerEpoch epoch, long offset) {
+        return PartitionEpochStart.partitionEpochStart(epoch, offset);
+    }
+
+    private static Option<FenceTarget> fence(StorageId node) {
+        return Option.some(FenceTarget.fenceTarget(node));
+    }
+
+    private static PartitionMetaValue meta(StorageId owner,
+                                           StorageId activeOwner,
+                                           OwnerEpoch epoch,
+                                           Set<StorageId> isr,
+                                           List<PartitionEpochStart> starts,
+                                           Option<FenceTarget> pendingFence,
+                                           int cf) {
+        return PartitionMetaValue.partitionMetaValue(owner, activeOwner, epoch, isr, ABC, starts, pendingFence, cf);
+    }
+
+    //----- the committed chain: first write, move, CommitEpochStart, RestartEpochBump (every step is legal)
+    private PartitionMetaValue first() {
+        return committed(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2));
+    }
+
+    private PartitionMetaValue moved() {
+        return advance(first(), meta(B, A, E2, ABC, List.of(start(E1, 0)), fence(A), 2));
+    }
+
+    private PartitionMetaValue started() {
+        return advance(moved(), meta(B, B, E2, ABC, List.of(start(E1, 0), start(E2, 5)), fence(A), 2));
+    }
+
+    /// Epoch 3, owner B, committed starts `[(e1,0),(e2,5)]` and none for e3: the state of the I-6 and P-1 attacks.
+    private PartitionMetaValue restarted() {
+        return advance(started(), meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2));
+    }
+
+    private PartitionMetaValue committed(PartitionMetaValue value) {
+        assertThat(kv.step(Option.none(), value)).as("setup: a legal first write commits").isTrue();
+
+        return value;
+    }
+
+    private PartitionMetaValue advance(PartitionMetaValue from, PartitionMetaValue to) {
+        assertThat(kv.step(Option.some(from), to)).as("setup: a legal step commits").isTrue();
+
+        return to;
+    }
+
+    private void assertRefused(PartitionMetaValue from, PartitionMetaValue to, String why) {
+        assertThat(kv.step(Option.some(from), to)).as(why).isFalse();
+        assertThat(kv.sidePresent).as("a refused transaction applies none of its mutations").isFalse();
+        assertThat(kv.stored()).as("the committed value is untouched").isEqualTo(from);
+    }
+
+    //----- I-6 and the P-1 CAS
+    @Test
+    void commitEpochStart_withALowerOffsetThanTheLastStart_isRefused() {
+        var from = restarted();
+        var lower = meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 4)), Option.none(), 2);
+
+        assertRefused(from, lower, "epochStarts [(e1,0),(e2,5)] + (e3,4) decreases");
+    }
+
+    @Test
+    void commitEpochStart_atTheLastOffsetAndAbove_isAdmitted() {
+        var from = restarted();
+
+        assertThat(kv.step(Option.some(from), meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 5)), Option.none(), 2)))
+                  .as("the control of the I-6 attack: (e3,5) does not decrease").isTrue();
+    }
+
+    @Test
+    void commitEpochStart_ofAnotherOwner_isRefused() {
+        var from = restarted();
+        var other = meta(C, C, E3, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 9)), Option.none(), 2);
+
+        assertRefused(from, other, "P-1: the start names an owner that is not the committed one");
+    }
+
+    @Test
+    void commitEpochStart_ofAnotherEpoch_isRefused() {
+        var from = restarted();
+        var other = meta(B, B, E4, ABC, List.of(start(E1, 0), start(E2, 5), start(E4, 9)), Option.none(), 2);
+
+        assertRefused(from, other, "P-1: the start names an epoch that is not the committed one");
+    }
+
+    @Test
+    void commitEpochStart_forAnEpochThatAlreadyHasAStart_isRefused() {
+        var from = started();
+        var again = meta(B, B, E2, ABC, List.of(start(E1, 0), start(E2, 5), start(E2, 9)), fence(A), 2);
+
+        assertRefused(from, again, "P-1: e2 already has a committed start");
+    }
+
+    //----- the strictly increasing OwnerEpoch
+    @Test
+    void epochRegression_isRefused() {
+        var from = restarted();
+        var back = meta(C, B, E2, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2);
+
+        assertRefused(from, back, "e3 -> e2 regresses");
+    }
+
+    @Test
+    void ownerChange_withoutAnEpochBump_isRefused() {
+        var from = restarted();
+        var sameEpoch = meta(C, B, E3, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2);
+
+        assertRefused(from, sameEpoch, "a new owner at the committed epoch");
+    }
+
+    @Test
+    void ownerChange_withAnEpochBumpAndTheFenceOfTheActiveOwner_isAdmitted() {
+        var from = restarted();
+
+        assertThat(kv.step(Option.some(from), meta(C, B, E4, ABC, List.of(start(E1, 0), start(E2, 5)), fence(B), 2)))
+                  .as("the legal twin: epoch rises, fence target = activeOwner").isTrue();
+    }
+
+    @Test
+    void ownerChange_withoutTheFenceOfTheActiveOwner_isRefused() {
+        var from = restarted();
+        var unfenced = meta(C, B, E4, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2);
+
+        assertRefused(from, unfenced, "a move must fence the committed activeOwner (I-4)");
+    }
+
+    @Test
+    void restartEpochBump_withNoCommittedStartForTheEpoch_isRefused() {
+        var from = moved();
+        var bump = meta(B, A, E3, ABC, List.of(start(E1, 0)), fence(A), 2);
+
+        assertRefused(from, bump, "RestartEpochBump while e2 has no committed start");
+    }
+
+    @Test
+    void restartEpochBump_afterTheStartIsCommitted_isAdmitted() {
+        var from = started();
+
+        assertThat(kv.step(Option.some(from), meta(B, B, E3, ABC, List.of(start(E1, 0), start(E2, 5)), Option.none(), 2)))
+                  .as("the legal twin: e2 has a start").isTrue();
+    }
+
+    //----- |isr| >= cf, and cf only rises (A-STR-1 Q8)
+    @Test
+    void isrShrink_atTheCf_isRefused() {
+        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+
+        assertRefused(from, meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 2), "|isr| == cf == 2");
+    }
+
+    @Test
+    void isrShrink_aboveTheCf_isAdmitted() {
+        var from = first();
+
+        assertThat(kv.step(Option.some(from), meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2)))
+                  .as("the legal twin: |isr| == 3 > cf == 2").isTrue();
+    }
+
+    @Test
+    void isrShrink_ofTheOwner_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(A, A, E1, Set.of(B, C), List.of(start(E1, 0)), Option.none(), 2), "the shrunk member is the owner");
+    }
+
+    @Test
+    void isrShrink_byTwoMembers_isRefused() {
+        var from = committed(meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 1));
+
+        assertRefused(from, meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1), "a shrink is one member");
+    }
+
+    @Test
+    void isrExpand_byOneMember_isAdmitted() {
+        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+
+        assertThat(kv.step(Option.some(from), meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 2))).as("FinishIsrExpand").isTrue();
+    }
+
+    @Test
+    void cfRaise_beyondTheCommittedIsr_isRefused() {
+        var from = committed(meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 2));
+
+        assertRefused(from, meta(A, A, E1, AB, List.of(start(E1, 0)), Option.none(), 3), "cf 2 -> 3 with |isr| == 2");
+    }
+
+    @Test
+    void cfRaise_withinTheCommittedIsr_isAdmitted() {
+        var from = first();
+
+        assertThat(kv.step(Option.some(from), meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 3)))
+                  .as("the legal twin: cf 2 -> 3 with |isr| == 3").isTrue();
+    }
+
+    @Test
+    void cfDecrease_isRefused() {
+        var from = first();
+
+        assertRefused(from, meta(A, A, E1, ABC, List.of(start(E1, 0)), Option.none(), 1), "the effective cf only rises");
+    }
+
+    @Test
+    void commitEpochStart_atCfOne_collapsesTheIsrToTheOwner() {
+        var cfOne = committed(meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 1));
+        var movedOne = advance(cfOne, meta(B, A, E2, Set.of(A), List.of(start(E1, 0)), fence(A), 1));
+        var keepsOld = meta(B, B, E2, AB, List.of(start(E1, 0), start(E2, 0)), fence(A), 1);
+
+        assertRefused(movedOne, keepsOld, "at cf == 1 the ISR is {owner}");
+        assertThat(kv.step(Option.some(movedOne), meta(B, B, E2, Set.of(B), List.of(start(E1, 0), start(E2, 0)), fence(A), 1)))
+                  .as("the legal twin").isTrue();
+    }
+
+    //----- the first write and the no-op
+    @Test
+    void firstWrite_ofAnActiveOwnerAlone_isAdmitted() {
+        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(), Option.none(), 2))).as("a stream's first partition write").isTrue();
+    }
+
+    @Test
+    void firstWrite_whoseIsrIsSmallerThanTheCf_isRefused() {
+        assertThat(kv.step(Option.none(), meta(A, A, E1, Set.of(A), List.of(start(E1, 0)), Option.none(), 2))).as("|isr| 1 < cf 2").isFalse();
+        assertThat(kv.sidePresent).isFalse();
+    }
+
+    @Test
+    void firstWrite_withAStartAboveZero_isRefused() {
+        assertThat(kv.step(Option.none(), meta(A, A, E1, ABC, List.of(start(E1, 7)), Option.none(), 2))).as("a first start is offset 0").isFalse();
+    }
+
+    @Test
+    void writeEqualToTheCommittedValue_isNotAStep() {
+        var from = first();
+
+        assertRefused(from, from, "no row of the table is a no-op");
+    }
+}
