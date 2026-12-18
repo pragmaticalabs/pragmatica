@@ -335,7 +335,7 @@ public class LogicalConnection implements Connection {
     private <T> Runnable startUnheld(Step<T> next) {
         return next.unheld()
                    .fold(() -> () -> borrowFor(next),
-                         outcome -> settleUnstarted(next, outcome));
+                         _ -> () -> borrowFor(next));
     }
 
     /// Settles a step that never ran (refused, or nothing to act on): no holder changes, so its effect is not applied.
@@ -346,7 +346,7 @@ public class LogicalConnection implements Connection {
     }
 
     private Runnable returnIfUnheld() {
-        if (!openLevels.isEmpty() || !liveSubscriptions.isEmpty()) {
+        if (!openLevels.isEmpty()) {
             return NO_OP;
         }
 
@@ -462,7 +462,7 @@ public class LogicalConnection implements Connection {
         /// The outer level is over whatever `COMMIT`/`ROLLBACK` reports (PostgreSQL ends the transaction either way);
         /// a savepoint level ends only when its release or rollback succeeded, so a failed one can still be rolled back.
         private Unit closeLevel(Result<Unit> result) {
-            return depth == 1 || result.isSuccess()
+            return result.isSuccess()
                    ? popThrough()
                    : unit();
         }
