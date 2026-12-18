@@ -5,8 +5,12 @@ package org.pragmatica.json;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Patch;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.type.TypeToken;
+
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,6 +31,10 @@ class JsonErrorClientTextTest {
     record Plain(String name, int count) {}
 
     record Holder(Token token) {}
+
+    record Tags(List<Patch<String>> tags) {}
+
+    record Dictionary(Map<String, Patch<String>> entries) {}
 
     private static Cause failure(String json, Class<?> type) {
         return JsonMapper.valueObjectJsonMapper()
@@ -61,5 +69,61 @@ class JsonErrorClientTextTest {
     void typeMismatch_clientText_hasNoDanglingPath() {
         assertThat(JsonError.TypeMismatch.typeMismatch("Plain", "unknown", "").clientMessage())
             .isEqualTo("Type mismatch: expected Plain");
+    }
+
+    // Every refusal our deserializers author rides as a typed cause and answers its own client text; the diagnostic
+    // stays in message(). The rows below fix that for each site, and the last rows pin the Jackson-native shapes.
+
+    @Test
+    void patchPosition_refusal_answersTheFixedReason_notATypeMismatch() {
+        var cause = failure("{\"tags\":[\"a\",null]}", Tags.class);
+
+        assertThat(cause.clientMessage()).isEqualTo(PatchDeserializer.POSITION);
+        assertThat(cause.message()).contains(PatchDeserializer.POSITION);
+    }
+
+    @Test
+    void patchPosition_refusal_inAMapValue_answersTheFixedReason() {
+        var cause = failure("{\"entries\":{\"k\":\"v\"}}", Dictionary.class);
+
+        assertThat(cause.clientMessage()).startsWith(PatchDeserializer.POSITION);
+        assertThat(cause.clientMessage()).doesNotStartWith("Type mismatch");
+    }
+
+    @Test
+    void missingMember_answersTheSchemaText_notATypeMismatch() {
+        var cause = failure("{}", Token.class);
+
+        assertThat(cause.clientMessage()).isEqualTo("Missing member 'value' of value object Token");
+        assertThat(cause.message()).contains("Missing member 'value' of value object Token");
+    }
+
+    @Test
+    void nullMember_answersTheSchemaText_notATypeMismatch() {
+        var cause = failure("{\"value\":null}", Token.class);
+
+        assertThat(cause.clientMessage()).isEqualTo("Null member 'value' of value object Token");
+        assertThat(cause.message()).contains("Null member 'value' of value object Token");
+    }
+
+    @Test
+    void missingMember_nestedInARecord_isFoundThroughJacksonsWrapping() {
+        assertThat(failure("{\"token\":{}}", Holder.class).clientMessage())
+            .isEqualTo("Missing member 'value' of value object Token");
+    }
+
+    @Test
+    void jacksonNativeMismatch_stillAnswersTheFixedTypeMismatchShape() {
+        var cause = failure("[1,2]", Plain.class);
+
+        assertThat(cause).isInstanceOf(JsonError.TypeMismatch.class);
+        assertThat(cause.clientMessage()).startsWith("Type mismatch: expected ");
+    }
+
+    @Test
+    void refusalText_neverCarriesTheCallersValue() {
+        var cause = failure("{\"tags\":[\"" + SENTINEL + "\"]}", Tags.class);
+
+        assertThat(cause.clientMessage()).doesNotContain(SENTINEL);
     }
 }
