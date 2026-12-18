@@ -18,10 +18,10 @@ import org.pragmatica.aether.slice.kvstore.DrainSpec;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodePlacement;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
-import org.pragmatica.aether.slice.kvstore.RingId;
 import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
