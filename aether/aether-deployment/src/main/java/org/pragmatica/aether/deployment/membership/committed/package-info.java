@@ -6,13 +6,14 @@
 /// implementation amendments A-1..A-4), and the leader moves it with the pure step [NodeLifecycle] over [MembershipState].
 ///
 /// The TLA+ model `CommittedMembership` lives in doc-comment fragments, verbatim from the accepted model
-/// (`oss/internal/membership-redesign-tla/CommittedMembership.tla`, md5 0a4a0894db23e64c0a4a038da7836635, Round 012) and its 16
-/// configs. This skeleton carries the constants, the 44 variables, the helpers, `Init`, `Next`, the fairness conditions,
+/// (`oss/internal/membership-redesign-tla/CommittedMembership.tla`, md5 4b2c07bc05ccca5f97825dbc6bf752db, Round 012 synced
+/// to amendment A-6) and its 17 configs.
+/// This skeleton carries the constants, the 44 variables, the helpers, `Init`, `Next`, the fairness conditions,
 /// every invariant and property, and every action that has no code in this package, each marked with what implements it;
 /// every coded action sits on the method of [NodeLifecycle] that implements it. The extracted module equals the accepted
 /// one modulo comments, whitespace and the order of its definitions (the extractor assembles head, actions by source
 /// position, then tail). `tools/tla/check.sh CommittedMembership <variant> aether/aether-deployment/src/main/java` extracts
-/// and checks one config; `tools/tla/run.sh` runs all 16 with their expected verdicts (`tools/tla/models.tsv`). Results are
+/// and checks one config; `tools/tla/run.sh` runs all 17 with their expected verdicts (`tools/tla/models.tsv`). Results are
 /// bounds, not proofs: a passing config says no violation exists within its constants.
 ///
 /// Markers on the actions without code here:
@@ -921,7 +922,7 @@
 /// NodeSeedCopy(n) ==
 ///     \* H-1: reads ONLY node n's own vars (NEVER reads ghost ringHadCopy!)
 ///     /\ (AllowDrain \/ (AllowReplace /\ ~AllowUnplanned))
-///     /\ ~AllowLeaderChange
+///     /\ (~AllowLeaderChange \/ AllowTimeout)   \* Q-L5B-2: seeding under failover only in code_leader_fence (the only cfg with both)
 ///     /\ procAlive[n]
 ///     /\ ~procCrashed[n]
 ///     /\ procPhase[n] = "ACTIVE"
@@ -1316,6 +1317,16 @@
 ///              /\ procWriteView[n] = ringWriteHist[RingOf(n)][procRingEpoch[n]]
 ///              /\ procReadView[n]  = ringReadHist[RingOf(n)][procRingEpoch[n]]
 ///
+/// \* Q-L5B-2: the committed ringEpoch indexes the committed view history, one epoch per view.
+/// \* A ringEpoch lost or re-derived lower on activation re-issues an epoch nodes already applied.
+/// RingEpochIndexesHistory ==
+///     \A r \in Rings : ringEpoch[r] = Len(ringWriteHist[r]) /\ ringEpoch[r] = Len(ringReadHist[r])
+///
+/// \* Q-L5B-2: the next drainSeq of a ring stays above every drainSeq a receiver of that ring accepted,
+/// \* so a new drain's PushReq passes the receiver ratchet (NodeReceiveDrainPush) across leader tenures.
+/// NextDrainSeqAboveAccepted ==
+///     \A n \in Nodes : procAcceptedSeq[n] < nextDrainSeq[RingOf(n)]
+///
 /// \* M-4: latest committed read view retains every ACTIVE/DRAINING copy holder
 /// CopyHolderInCommittedReadView ==
 ///     \A r \in Rings :
@@ -1406,6 +1417,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1452,6 +1465,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1499,6 +1514,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1537,6 +1554,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     NoLeaseForDepartedNode
 ///     NoEffectOwnedByDeparted
 ///     NoServingWithoutQuorum
@@ -1577,6 +1596,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     UniqueGenesisIncarnation
 ///     NoServingWithoutQuorum
 ///     AtMostOneCommandedPerRing
@@ -1628,6 +1649,58 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
+///
+/// PROPERTIES
+///     RecordEpochStepMonotonic
+///     RecordTermMonotonic
+///     DepartedNeverResurrects
+///     DepartedDrainOutcomeImmutable
+///     DhtViewMonotonic
+/// ```
+///
+/// ```tlacfg CommittedMembership:code_leader_fence
+/// \* Passing safety config (Q-L5B-2): leader failover with a head timeout and a 2-deep drain queue, so the
+/// \* push-lease fence, nextDrainSeq and ringEpoch are all live across an activation. Base of the *LostOnFailover
+/// \* and DrainSeqFromDraining mutants.
+/// SPECIFICATION Spec
+///
+/// CONSTANTS
+///     Nodes               = {1, 2, 3}
+///     Rings               = {1}
+///     RingAssign          <- SingleRingAssign
+///     MaxEpoch            = 3
+///     MaxTerm             = 2
+///     MaxBoot             = 1
+///     MaxDrainSeq         = 2
+///     MaxSlot             = 1
+///     QuorumTimeout       = 2
+///     GenesisMode         = "full"
+///     AllowDrain          = TRUE
+///     AllowCancel         = FALSE
+///     AllowTimeout        = TRUE
+///     AllowAtRiskReport   = FALSE
+///     AllowCrash          = FALSE
+///     AllowUnplanned      = FALSE
+///     AllowLeaderChange   = TRUE
+///     AllowReplace        = FALSE
+///     AllowKvEffects      = FALSE
+///     AllowLinkCut        = FALSE
+///     AllowMinorityBallot = FALSE
+///
+///
+/// INVARIANTS
+///     AtMostOnePusherPerRing
+///     NoLastCopyLoss
+///     NoServingWithoutQuorum
+///     AtMostOneCommandedPerRing
+///     NeverCommandDeadLife
+///     UniqueGenesisIncarnation
+///     DhtMatchesCommittedActive
+///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1667,6 +1740,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     AtMostOneCommandedPerRing
 ///     NeverCommandDeadLife
 ///     UniqueGenesisIncarnation
@@ -1717,6 +1792,8 @@
 ///     FreedHasNoLiveInstance
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1763,6 +1840,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1801,6 +1880,8 @@
 ///     AllowMinorityBallot = TRUE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     NoServingWithoutQuorum
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
@@ -1836,6 +1917,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     AtMostOnePusherPerRing
 ///     NoLastCopyLoss
 ///     AtMostOneCommandedPerRing
@@ -1891,6 +1974,8 @@
 ///     ReplacementHasCopyBeforeDrain
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1936,6 +2021,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
