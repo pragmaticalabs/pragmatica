@@ -87,7 +87,7 @@ class TerraMigrationsStatementBoundTest {
         @Override
         public DatabaseConnectorConfig config() {
             return new DatabaseConnectorConfig(none(), some(DatabaseType.POSTGRESQL), some("localhost"), none(), some("test"), none(), none(),
-                                               PoolConfig.DEFAULT, Map.of(), none(), none(), none());
+                                               PoolConfig.DEFAULT, Map.of(), none(), none());
         }
 
         @Override
