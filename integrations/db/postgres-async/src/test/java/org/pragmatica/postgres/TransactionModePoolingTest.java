@@ -14,8 +14,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 
 import java.time.Duration;
@@ -37,6 +39,7 @@ import java.util.stream.IntStream;
 import static org.pragmatica.postgres.DatabaseExtension.block;
 import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("Slow")
@@ -57,13 +60,14 @@ public class TransactionModePoolingTest {
         drop();
         dbr.script(
             "CREATE TABLE TXP_TEST (ID INT8 PRIMARY KEY);" +
-            "CREATE TABLE TXP_MULTI (ID INT8 PRIMARY KEY, VALUE TEXT)"
+            "CREATE TABLE TXP_MULTI (ID INT8 PRIMARY KEY, VALUE TEXT);" +
+            "CREATE TABLE TXP_DEFERRED (K INT4 UNIQUE DEFERRABLE INITIALLY DEFERRED)"
         );
     }
 
     @AfterAll
     public static void drop() {
-        dbr.script("DROP TABLE IF EXISTS TXP_TEST; DROP TABLE IF EXISTS TXP_MULTI");
+        dbr.script("DROP TABLE IF EXISTS TXP_TEST; DROP TABLE IF EXISTS TXP_MULTI; DROP TABLE IF EXISTS TXP_DEFERRED");
     }
 
     @AfterAll
@@ -472,10 +476,12 @@ public class TransactionModePoolingTest {
         assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
     }
 
-    // F4 (au3-d1d): the rule that covers F2 covers a failed outer commit too: a failed transaction-ending command
+    // F4 (au3-d1d, au3-d1e): the rule that covers F2 covers a failed outer commit too: a failed transaction-ending command
     // leaves the session state unknown, so the physical is discarded, not pooled, and the pending borrower gets a live
-    // one. The mark ends with that hand-back: the next physical this logical connection borrows is pooled again, seen
-    // as its backend still among the pool's backends once every slot is taken.
+    // one. The commit fails on a deferred unique violation, reported at COMMIT while the backend stays connected, so the
+    // pool's own disconnect check cannot be what discards it: only the logical connection's mark can. The mark ends
+    // with that hand-back: the next physical this logical connection borrows is pooled again, seen as its backend still
+    // among the pool's backends once every slot is taken, while the victim's backend never is.
     @Test
     public void d1F4_failedCommit_physicalDiscardedNotPooled() {
         var pool = freshPool();
@@ -484,14 +490,21 @@ public class TransactionModePoolingTest {
         var victimPid = backendPid(victim);
         var pending = blockWithin(pool.getConnection()).begin();
 
-        terminate(victimPid);
+        blockWithin(victim.completeQuery("INSERT INTO TXP_DEFERRED(K) VALUES (1), (1)"));
 
-        assertTrue(victim.commit().await(GUARD).isFailure());
+        assertTrue(failureMessage(victim.commit()).contains("duplicate key"));
         assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
+        assertFalse(slotBackends(pool, CAPACITY).contains(victimPid));
 
         var nextPid = backendPid(victim.getConnection());
 
         assertTrue(slotBackends(pool, CAPACITY).contains(nextPid));
+    }
+
+    /// The message of a promise that fails, within the guard.
+    private static String failureMessage(Promise<Unit> promise) {
+        return promise.await(GUARD)
+                      .fold(Cause::message, _ -> "");
     }
 
     // F3: close while the only step's borrow is pending, and that borrow then fails: nothing is held when the cleanup's
