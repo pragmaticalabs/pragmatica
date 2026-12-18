@@ -345,9 +345,7 @@ public final class AppendLog implements AutoCloseable {
         return Files.exists(file)
                ? Result.lift(t -> new WalError.OpenFailed(file,
                                                           String.valueOf(t.getMessage())),
-                             () -> scanExtent(file,
-                                                             bufferBytes,
-                                                             NO_HELD_BOUND))
+                             () -> scanExtent(file, bufferBytes, NO_HELD_BOUND))
                        .flatMap(scan -> scan)
                        .flatMap(extent -> withHistory(file, extent))
                : Result.success(LogExtent.EMPTY);
@@ -1375,10 +1373,7 @@ public final class AppendLog implements AutoCloseable {
     /// fits the file but whose CRC is wrong (a flipped bit in a header) never allocates its payload. Imperative I/O leaf, as
     /// [#scanExtent].
     @SuppressWarnings("JBCT-EX-01")
-    private Result<Unit> replayScan(long afterOffset,
-                                    long promised,
-                                    long seed,
-                                    Consumer<WalRecord> consumer) throws IOException {
+    private Result<Unit> replayScan(long afterOffset, long promised, long seed, Consumer<WalRecord> consumer) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
@@ -1525,7 +1520,8 @@ public final class AppendLog implements AutoCloseable {
     private static Result<Long> confirmedHintOffset(Path file) {
         return TailIndex.load(file)
                         .hint()
-                        .fold(() -> Result.success(-1L), entry -> confirmedOffset(file, entry));
+                        .fold(() -> Result.success(-1L),
+                              entry -> confirmedOffset(file, entry));
     }
 
     private static Result<Long> confirmedOffset(Path file, TailIndex.Entry entry) {
@@ -1774,9 +1770,9 @@ public final class AppendLog implements AutoCloseable {
 
         return hintHolds(entry, first.get(), scanned)
                ? endOfTail(file, entry, tail, scanned, processPromise).map(_ -> Recovered.recovered(entry.filePos() + scanned.validEnd(),
-                                                                                    scanned.lastOffset(),
-                                                                                    entry.filePos() + tail.length,
-                                                                                    true))
+                                                                                                    scanned.lastOffset(),
+                                                                                                    entry.filePos() + tail.length,
+                                                                                                    true))
                : Causes.cause("no frame for offset %d at byte %d".formatted(entry.offset(), entry.filePos())).<Recovered> result();
     }
 
