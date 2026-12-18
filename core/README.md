@@ -203,18 +203,13 @@ Explore comprehensive examples in the [examples](../examples) directory:
 | Module | Description |
 |--------|-------------|
 | **core** | Core monadic types: Result, Option, Promise |
-| **testing** | Test utilities: PollUntil, Pause, RequiresDocker |
-| **examples** | Sample applications and usage patterns |
 
 ### Integration Modules
 
 | Category          | Module                                        | Description                       | Docs                                                |
 |-------------------|-----------------------------------------------|-----------------------------------|-----------------------------------------------------|
 | **Config**        | [toml](../integrations/config/toml)              | Zero-dependency TOML parser       | [README](../integrations/config/toml/README.md)        |
-| **Consensus**     | [consensus](../integrations/consensus)           | Rabia consensus protocol (CFT)    | [README](../integrations/consensus/README.md)          |
-| **Distributed**   | [dht](../integrations/dht)                       | Distributed Hash Table            | [README](../integrations/dht/README.md)                |
 | **JSON**          | [jackson](../integrations/json/jackson)          | Jackson 3.0 serialization         | [README](../integrations/json/jackson/README.md)       |
-| **Messaging**     | [messaging](../integrations/messaging)           | Message queue abstractions        | [README](../integrations/messaging/README.md)          |
 | **Metrics**       | [micrometer](../integrations/metrics/micrometer) | Micrometer observability          | [README](../integrations/metrics/micrometer/README.md) |
 | **Network**       | [http-client](../integrations/net/http-client)   | Promise-based HTTP client         | [README](../integrations/net/http-client/README.md)    |
 |                   | [tcp](../integrations/net/tcp)                   | TCP networking utilities          | [README](../integrations/net/tcp/README.md)            |

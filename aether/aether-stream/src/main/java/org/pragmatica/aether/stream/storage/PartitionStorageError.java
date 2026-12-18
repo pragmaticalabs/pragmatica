@@ -202,6 +202,89 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// A read below the lowest readable offset (N-11): the data was reclaimed, so the reader's cursor is no longer valid
+    /// and the answer is this failure, never an empty slice.
+    record CursorExpired(long offset, long lowOffset, String message) implements PartitionStorageError {
+        static final Fn2<CursorExpired, Long, Long> FACTORY = Causes.forTwoValues("Offset %d is below the lowest readable offset %d: the cursor has expired",
+                                                                                  CursorExpired::new);
+
+        static CursorExpired cursorExpired(long offset, long lowOffset) {
+            return FACTORY.apply(offset, lowOffset);
+        }
+    }
+
+    /// The anchor index says offset `offset` is sealed, but no block of the index holds it, or storage holds no bytes
+    /// for the block.
+    record SealedBlockMissing(long offset, String message) implements PartitionStorageError {
+        static final Fn1<SealedBlockMissing, Long> FACTORY = Causes.forOneValue("No sealed block holds offset %d",
+                                                                                SealedBlockMissing::new);
+
+        static SealedBlockMissing sealedBlockMissing(long offset) {
+            return FACTORY.apply(offset);
+        }
+    }
+
+    /// A cut from `fromOffset` would remove offsets a sealed block already holds (the sealed range ends at `sealedEnd`).
+    record CutBelowSealed(long fromOffset, long sealedEnd, String message) implements PartitionStorageError {
+        static final Fn2<CutBelowSealed, Long, Long> FACTORY = Causes.forTwoValues("A cut from offset %d would remove sealed offsets: the sealed range ends at %d",
+                                                                                   CutBelowSealed::new);
+
+        static CutBelowSealed cutBelowSealed(long fromOffset, long sealedEnd) {
+            return FACTORY.apply(fromOffset, sealedEnd);
+        }
+    }
+
+    /// A seal asked for `[fromOffset, toOffset]`, which is empty or reaches above the durable tail.
+    record NothingToSeal(long fromOffset, long toOffset, String message) implements PartitionStorageError {
+        static final Fn2<NothingToSeal, Long, Long> FACTORY = Causes.forTwoValues("Nothing to seal in the range %d to %d: it is empty or above the durable tail",
+                                                                                  NothingToSeal::new);
+
+        static NothingToSeal nothingToSeal(long fromOffset, long toOffset) {
+            return FACTORY.apply(fromOffset, toOffset);
+        }
+    }
+
+    /// The log returned `found` records for a seal range that holds `expected`.
+    record SealRangeIncomplete(int expected, int found, String message) implements PartitionStorageError {
+        static final Fn2<SealRangeIncomplete, Integer, Integer> FACTORY = Causes.forTwoValues("The seal range holds %d records, the log returned %d",
+                                                                                              SealRangeIncomplete::new);
+
+        static SealRangeIncomplete sealRangeIncomplete(int expected, int found) {
+            return FACTORY.apply(expected, found);
+        }
+    }
+
+    /// A storage tier outside the streams tier set (I-11): `MemoryTier`, `LocalDiskTier` and `RemoteTier` only.
+    record TierRefused(String tierType, String message) implements PartitionStorageError {
+        static final Fn1<TierRefused, String> FACTORY = Causes.forOneValue("Tier %s is not allowed on the streams path: only MemoryTier, LocalDiskTier and RemoteTier are",
+                                                                           TierRefused::new);
+
+        static TierRefused tierRefused(String tierType) {
+            return FACTORY.apply(tierType);
+        }
+    }
+
+    /// An owner-epoch log key that is not the `t<term>.<seq>` form this storage writes.
+    record EpochKeyMalformed(String token, String message) implements PartitionStorageError {
+        static final Fn1<EpochKeyMalformed, String> FACTORY = Causes.forOneValue("Not a stream owner-epoch key: '%s'",
+                                                                                 EpochKeyMalformed::new);
+
+        static EpochKeyMalformed epochKeyMalformed(String token) {
+            return FACTORY.apply(token);
+        }
+    }
+
+    /// A record of the log has no owner epoch attributed to its offset: every record is written attributed, so a log
+    /// that holds one was not written by this storage.
+    record RecordUnattributed(long offset, String message) implements PartitionStorageError {
+        static final Fn1<RecordUnattributed, Long> FACTORY = Causes.forOneValue("The log record at offset %d has no owner epoch",
+                                                                                RecordUnattributed::new);
+
+        static RecordUnattributed recordUnattributed(long offset) {
+            return FACTORY.apply(offset);
+        }
+    }
+
     /// The partition storage was closed: no member answers after `close`, so none reads or writes the released buffer.
     record Closed(String streamUid, int partition, String message) implements PartitionStorageError {
         static final Fn2<Closed, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s is closed",
@@ -213,16 +296,6 @@ public sealed interface PartitionStorageError extends Cause {
     }
 
     /// A read asked for `requestedOffset`, below the lowest kept offset `lowOffset`: retention removed it (N-11). Never
-    /// answered as an empty slice, which a reader would take for "caught up".
-    record CursorExpired(long requestedOffset, long lowOffset, String message) implements PartitionStorageError {
-        static final Fn2<CursorExpired, Long, Long> FACTORY = Causes.forTwoValues("Offset %d is below the lowest kept offset %d",
-                                                                                  CursorExpired::new);
-
-        static CursorExpired cursorExpired(long requestedOffset, long lowOffset) {
-            return FACTORY.apply(requestedOffset, lowOffset);
-        }
-    }
-
     /// A memory partition was offered a storage instance that is not memory-only: `tiers` lists its tier levels. A memory
     /// stream never claims durability, so it refuses an instance that could be read as durable.
     record DurableInstanceRefused(String instance, String tiers, String message) implements PartitionStorageError {

@@ -58,8 +58,19 @@ class TypeRefApiTest {
         assertThat(list.isSameAs("java.util.List")).isFalse();
         assertThat(list.isParameterizationOf(TypeRef.of("java.util.List"))).isTrue();
         assertThat(list.isParameterizationOf(TypeRef.of("java.util.Set"))).isFalse();
-        assertThat(list.startsWith("java.util.")).isTrue();
-        assertThat(list.startsWith("java.lang.")).isFalse();
+    }
+
+    @Test
+    void erasureDropsTypeArgumentsAtEveryDepth() {
+        assertThat(TypeRef.of("java.util.List<java.lang.String>").erasure()).isEqualTo(TypeRef.of("java.util.List"));
+        assertThat(TypeRef.of("java.util.Map<a.B, java.util.List<a.C>>[]").erasure()).isEqualTo(TypeRef.of("java.util.Map[]"));
+        assertThat(TypeRef.of("a.B").erasure()).isEqualTo(TypeRef.of("a.B"));
+    }
+
+    @Test
+    void isArrayFollowsTheBrackets() {
+        assertThat(TypeRef.of("a.B[]").isArray()).isTrue();
+        assertThat(TypeRef.of("java.util.List<a.B[]>").isArray()).isFalse();
     }
 
     @Test

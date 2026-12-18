@@ -68,18 +68,24 @@ import org.slf4j.LoggerFactory;
 /// - I1: an applied view is stored as it is, an empty one included ([LeaderElectionContext#currentTopology()] never
 ///   returns a view the transport has replaced).
 /// - I2: after every view write, every local leader adoption and every `Passive` entry, the leader the state holds
-///   (`Led`'s leader, `Passive`'s observed leader) is in the stored eligible view and is not the node a removal just
-///   named failed, or it is lost. ONE predicate decides membership (`isInStoredView`; every in-view test reads it),
-///   and I2 is decided at two places only: the admission `admittedToView` and the post-change site
-///   `holdLeaderToView`, which every state's view arms run through `storeView` / `storeRemoval`, a local `Led` runs on
-///   entry (a leader adopted while a concurrent view dropped it is caught after the transition), and `Passive` runs on
-///   every entry, whatever the predecessor, before its pull. The admission splits by state (#3581):
-///   - the VOTING states adopt a cluster commit even when absent from the view (FIX 1: a consensus decision the node
-///     took part in; the next view checks it); only a local commit passes `admittedToView`.
+///   (`Led`'s leader, `Passive`'s observed leader) is in the node's membership and is not the node a removal just
+///   named failed, or it is lost. One rule covers every site (C-RV-LE-1, amendment 2): a `Led` use reads the transport
+///   view (`leaderInTransportView`, failure detection: a follower whose leader left the view detects its death), while
+///   admission and every `Passive` use read the APPLIED voter roster (`leaderInRoster`; the committed authority,
+///   `installedVoters`), so a transport view that lags or lacks a roster member neither refuses nor drops the leader an
+///   observer holds; local mode has no roster and stays on the stored eligible view for both. The stored view's
+///   `isInStoredView` is read by the failure-detection predicate, by `leaderInRoster` in local mode, by the pre-vote
+///   suspicion, local mode's election admission and entry, and warn-only logs; I2 is decided at two places only:
+///   the admission `admittedToView` and the post-change site `holdLeaderToView`, which every state's view arms run
+///   through `storeView` / `storeRemoval`, a local `Led` runs on entry (a leader adopted while a concurrent view dropped
+///   it is caught after the transition), and `Passive` runs on every entry, whatever the predecessor, before its pull.
+///   The admission splits by state (#3581):
+///   - the VOTING states adopt a cluster commit even when absent from the roster (FIX 1: a consensus decision the node
+///     took part in; the next view write checks it); only a local commit passes `admittedToView`.
 ///   - `Passive` is an observer: a committed leader, pushed or pulled, passes the ONE admission
 ///     `observeCommittedLeader`, which includes `admittedToView`, and every sequenced `Passive` view write re-runs the
-///     pull after `holdLeaderToView`, so `Passive` holds a leader iff it is committed AND in the stored view (a refused
-///     or lagging push heals on the next view write; a view-free removal only shrinks the view and re-pulls nothing).
+///     pull after `holdLeaderToView`, so `Passive` holds a leader iff it is committed AND in the applied roster (a
+///     view-free removal only shrinks the view and re-pulls nothing).
 /// - I3: a leaderless electing state makes progress on its own ticks in local mode as in cluster mode: a local tick
 ///   elects the first node of the view, and a local commit is not gated on a sequence local mode never advances.
 sealed interface LeaderElectionState extends FsmState<LeaderElectionState, ClusterFsmEvent> permits LeaderElectionState.Dormant, LeaderElectionState.QuorumWaiting, LeaderElectionState.AwaitingKvSync, LeaderElectionState.Electing, LeaderElectionState.Led, LeaderElectionState.ReElecting, LeaderElectionState.QuorumLost, LeaderElectionState.Stopped, LeaderElectionState.Passive {
@@ -134,7 +140,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     /// \* dropped, the case #3414's entry pull covers.
     /// D_Push(r) == /\ st = "dormant"
     ///              /\ PushStep(r)
-    ///              /\ UNCHANGED <<st, leader, view, vseq, kv, adSeq, lastAd, base, adm, env, hi, removed, suspect, cluster,
+    ///              /\ UNCHANGED <<roster, st, leader, view, vseq, kv, adSeq, lastAd, base, adm, env, hi, removed, suspect, cluster,
     ///                             taken>>
     /// ```
     @Contract
@@ -366,7 +372,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                  /\ st' = "electing" /\ base' = obsSeq /\ leader' = None
     ///                  /\ UNCHANGED <<lastAd, adSeq, cluster, taken>>
     ///            /\ named' = None
-    ///            /\ UNCHANGED <<view, vseq, kv, pend, obsSeq, adm, env, hi, removed, suspect>>
+    ///            /\ UNCHANGED <<roster, view, vseq, kv, pend, obsSeq, adm, env, hi, removed, suspect>>
     /// ```
     private static void graceTimeoutFallthrough(LeaderElectionContext ctx,
                                                 EpisodeHandle episode,
@@ -703,24 +709,61 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     }
 
     /// The one #3092/#3426 I2 site: the leader the current state holds (`Led`'s leader, `Passive`'s observed leader;
-    /// every other state holds none) must be in the stored eligible view, otherwise a [LeaderOutOfView] is dispatched
-    /// and the state loses it (`Led` through [#loseLeader], with the pre-vote asking first when enabled, #1748;
-    /// `Passive` drops it). It reads the STORED view after the write, whether or not the event's own view applied: a
-    /// stale event (#2971) writes nothing, so the view it checks is the newer one, and a view that `LeaderManager`'s
-    /// local paths applied ahead of the dispatch (#3044) is checked here too. Runs after every view write
-    /// ([#storeView], [#storeRemoval]), on a local `Led` entry and on every `Passive` entry; no other path checks the
-    /// leader against the view.
+    /// every other state holds none) must pass [#heldLeaderKept], otherwise a [LeaderOutOfView] is dispatched and the
+    /// state loses it (`Led` through [#loseLeader], with the pre-vote asking first when enabled, #1748; `Passive` drops
+    /// it). One rule covers the sites (C-RV-LE-1, amendment 2): a `Led` use reads the transport view, because it is
+    /// failure detection (a leader that left the view is a dead or unreachable leader); admission and every `Passive`
+    /// use read the applied voter roster, so a view write that lacks a roster member never drops a leader an observer
+    /// holds. Local mode has no roster: both read the STORED view after the write, whether or not the event's own view
+    /// applied: a stale event (#2971) writes nothing, so the view it checks is the newer one, and a view that
+    /// `LeaderManager`'s local paths applied ahead of the dispatch (#3044) is checked here too. Runs after every view
+    /// write ([#storeView], [#storeRemoval]), on a local `Led` entry and on every `Passive` entry; no other path holds
+    /// the leader to a membership.
     /// `namedFailed` is the node a view-free removal named (#3044): SWIM evidence that it failed, so a held leader it
-    /// names is lost even where the storage KEPT it (it is this node, or the last node left), the one case the stored
-    /// view cannot express. A view write names none.
+    /// names is lost even where the view (or the roster, or the storage) KEPT it, the one case a membership cannot
+    /// express. A view write names none.
     private static void holdLeaderToView(LeaderElectionContext ctx, EpisodeHandle episode, Option<NodeId> namedFailed) {
-        heldLeader(ctx.current()).filter(leader -> !isInStoredView(ctx, leader) || namedFailed.filter(leader::equals)
-                                                                                              .isPresent())
+        var state = ctx.current();
+
+        heldLeader(state).filter(leader -> !heldLeaderKept(ctx, state, leader) || namedFailed.filter(leader::equals)
+                                                                                             .isPresent())
                   .onPresent(leader -> episode.dispatch(new LeaderOutOfView(leader)));
     }
 
-    /// The one #3092 I2 membership predicate: `node` is in the stored eligible view. Every in-view test in this file
-    /// reads it; the I2 decisions are the admission [#admittedToView] and [#holdLeaderToView].
+    /// The membership a held leader is kept by (C-RV-LE-1, amendment 2): `Led` reads the transport view
+    /// ([#leaderInTransportView], failure detection), every other holder (`Passive`) the applied roster
+    /// ([#leaderInRoster]).
+    private static boolean heldLeaderKept(LeaderElectionContext ctx, LeaderElectionState state, NodeId leader) {
+        return switch (state) {
+            case Led _ -> leaderInTransportView(ctx, leader);
+            default -> leaderInRoster(ctx, leader);
+        };
+    }
+
+    /// The `Led` hold's predicate, named for what it is: failure detection (C-RV-LE-1, amendment 2). A follower's leader
+    /// that left the transport's stored view is detected as gone, whatever the applied roster still lists; the roster
+    /// is the committed authority for who MAY lead, the view is the evidence of who is ALIVE. Read by [#holdLeaderToView]'s
+    /// `Led` arm only (the `Led` pre-vote suspicion and local entry read [#isInStoredView] directly, as before).
+    private static boolean leaderInTransportView(LeaderElectionContext ctx, NodeId node) {
+        return isInStoredView(ctx, node);
+    }
+
+    /// The one roster predicate of admitting or keeping a leader as an observer (C-RV-LE-1; #3092 I2): in cluster mode
+    /// `node` is in the node's APPLIED voter roster (the committed authority `installVoters` records; before one is
+    /// installed, the configured cluster, [LeaderElectionContext#isEligible]); in local mode there is no roster, so it
+    /// is in the stored view ([#isInStoredView]). Read by the admission [#admittedToView], the `Passive` arm of the hold
+    /// [#heldLeaderKept] and `Passive`'s entry hold [#dropLeaderOutOfViewOnEntry]; no `Led` use reads it.
+    private static boolean leaderInRoster(LeaderElectionContext ctx, NodeId node) {
+        return ctx.isLocalMode()
+               ? isInStoredView(ctx, node)
+               : ctx.isEligible(node);
+    }
+
+    /// `node` is in the stored eligible view (the transport's view, filtered to the eligible nodes). Not a cluster-mode
+    /// admission or `Passive` input (C-RV-LE-1): its readers are the failure-detection predicate
+    /// [#leaderInTransportView], local mode's [#leaderInRoster], the pre-vote suspicion ([#isLeaderSuspected], liveness,
+    /// not membership), local mode's election admission ([#adoptsInElection]) and `Led` entry
+    /// ([#leftTheViewOnLocalEntry]), and warn-only log reads.
     private static boolean isInStoredView(LeaderElectionContext ctx, NodeId node) {
         return ctx.currentTopology()
                   .contains(node);
@@ -735,18 +778,19 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     }
 
     /// I1 then I2 for a sequenced view event, in every state: store the event's view (dropped when stale), then hold
-    /// the leader to the stored view. Returns `true` iff the event's view was applied.
+    /// the leader to its membership ([#heldLeaderKept]: `Led` the stored view, `Passive` the applied roster). Returns
+    /// `true` iff the event's view was applied.
     ///
     /// ```tla LeaderAdmission:V_View
-    /// \* storeView in every non-Passive state: I1 (applyTopology), then the I2 site: Led loses a leader the stored view
-    /// \* lacks (loseLeader -> ReElecting, whose entry snapshots the baseline); no state but Led holds one.
+    /// \* storeView in every non-Passive state: I1 (applyTopology), then the I2 site: Led loses a leader outside its
+    /// \* membership (leaderInTransportView: the stored view, failure detection, C-RV-LE-1 amendment 2) (loseLeader -> ReElecting, whose entry snapshots the baseline); no state but Led holds one.
     /// V_View(S, q) == /\ st \in {"dormant", "waiting", "electing", "led"}
     ///                 /\ "view" \in Env
     ///                 /\ Ev
     ///                 /\ SeqOk(q)
     ///                 /\ LET ap == Applies(S, q)
     ///                        v1 == IF ap THEN S ELSE view
-    ///                        lose == st = "led" /\ Lost(v1, leader, None)
+    ///                        lose == st = "led" /\ LostInView(v1, leader, None)
     ///                    IN /\ view' = v1
     ///                       /\ vseq' = IF ap THEN q ELSE vseq
     ///                       /\ st' = IF lose THEN "electing" ELSE st
@@ -757,7 +801,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                 /\ hi' = HiNext(S, q)
     ///                 /\ removed' = RemovedNext(q)
     ///                 /\ named' = None
-    ///                 /\ UNCHANGED <<kv, pend, adSeq, lastAd, obsSeq, adm, taken>>
+    ///                 /\ UNCHANGED <<roster, kv, pend, adSeq, lastAd, obsSeq, adm, taken>>
     /// ```
     private static boolean storeView(LeaderElectionContext ctx,
                                      EpisodeHandle episode,
@@ -770,8 +814,8 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     }
 
     /// I2 for a view-free removal, in every state: remove the node (the storage keeps an absent node, self and the last
-    /// node), then hold the leader to the stored view with the removed node named failed, so a held leader it names is
-    /// lost whatever the storage kept. Returns `true` iff the node was removed.
+    /// node), then hold the leader to its membership ([#heldLeaderKept]) with the removed node named failed, so a held
+    /// leader it names is lost whatever the storage kept. Returns `true` iff the node was removed.
     ///
     /// ```tla LeaderAdmission:V_Remove
     /// \* storeRemoval in every non-Passive state: remove the node (the storage keeps the last node), then the I2 site with
@@ -781,7 +825,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                /\ Ev
     ///                /\ LET rm == Removes(n)
     ///                       v1 == IF rm THEN view \ {n} ELSE view
-    ///                       lose == st = "led" /\ Lost(v1, leader, n)
+    ///                       lose == st = "led" /\ LostInView(v1, leader, n)
     ///                   IN /\ view' = v1
     ///                      /\ removed' = IF rm THEN removed \cup {n} ELSE removed
     ///                      /\ st' = IF lose THEN "electing" ELSE st
@@ -789,7 +833,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                      /\ base' = IF lose THEN obsSeq ELSE base
     ///                 /\ named' = n
     ///                 /\ cluster' = FALSE
-    ///                 /\ UNCHANGED <<vseq, kv, pend, adSeq, lastAd, obsSeq, adm, hi, suspect, taken>>
+    ///                 /\ UNCHANGED <<roster, vseq, kv, pend, adSeq, lastAd, obsSeq, adm, hi, suspect, taken>>
     /// ```
     private static boolean storeRemoval(LeaderElectionContext ctx, EpisodeHandle episode, PeerRemovedFromView event) {
         var removed = ctx.removeFromView(event.node());
@@ -801,7 +845,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
         return removed;
     }
 
-    /// The I2 site found this tenure's leader absent from the stored view, or named failed by a removal. Fenced by the carried leader, like
+    /// The I2 site found this tenure's leader outside its membership ([#heldLeaderKept]), or named failed by a removal. Fenced by the carried leader, like
     /// [LeaderSilent]: a check made for an earlier tenure is discarded. No suspect (#2869): a leader absent from the
     /// view is already out of the transport topology (and a removal names it failed).
     private static void handleLeaderOutOfViewInLed(LeaderElectionContext ctx,
@@ -895,7 +939,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                    THEN /\ leader' = r[1] /\ lastAd' = r[1] /\ cluster' = TRUE /\ taken' = Max(taken, r[2])
     ///                         /\ adSeq' = IF Fix("adseq") THEN RecordAd(r[2], obsSeq') ELSE r[2]
     ///                    ELSE UNCHANGED <<leader, lastAd, adSeq, cluster, taken>>
-    ///                 /\ UNCHANGED <<st, view, vseq, kv, base, adm, env, hi, removed, suspect>>
+    ///                 /\ UNCHANGED <<roster, st, view, vseq, kv, base, adm, env, hi, removed, suspect>>
     /// ```
     private static void handleLeaderCommittedInLed(LeaderElectionContext ctx,
                                                    NodeId currentLeader,
@@ -1139,32 +1183,36 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     /// A worker observes committed leadership without entering any core election or quorum state.
     @Contract
     record Passive(LeaderElectionContext ctx, java.util.List<NodeId> members) implements LeaderElectionState {
-        /// Installs the electorate and pulls the committed leader through the one admission (#3414).
+        /// Installs the applied roster and pulls the committed leader through the one admission (#3414).
         ///
         /// ```tla LeaderAdmission:P_Enter
         /// \* PassiveDirectory: Dormant -> Passive, and with "demote" every voting state -> Passive (the arms in
-        /// \* QuorumWaiting, AwaitingKvSync, Electing, Led and ReElecting); the context's leader, adopted sequence
-        /// \* and last adopted leader carry over (Led.onExit does not clear them). With the fix "entryhold" (#3581,
-        /// \* dropLeaderOutOfViewOnEntry) the entry holds the inherited leader to the stored view first; then it
-        /// \* pulls the committed LeaderKey through the one admission (#3414), and a refused pull keeps what the hold
-        /// \* left.
-        /// P_Enter == /\ \/ st = "dormant"
-        ///               \/ st \in {"waiting", "electing", "led"} /\ "demote" \in Env
-        ///            /\ st' = "passive"
-        ///            /\ IF Fix("entrypull") /\ kv # NoRec /\ Admits(kv, "pull", view)
-        ///               THEN AdoptP(kv) /\ suspect' = IF kv[2] > adSeq THEN None ELSE suspect
-        ///               ELSE /\ leader' = IF Fix("entryhold") /\ Lost(view, leader, None) THEN None ELSE leader
-        ///                    /\ UNCHANGED <<adSeq, lastAd, suspect, taken>>
-        ///            /\ named' = None
-        ///            /\ cluster' = FALSE
-        ///            /\ UNCHANGED <<view, vseq, kv, pend, obsSeq, base, adm, env, hi, removed>>
+        /// \* QuorumWaiting, AwaitingKvSync, Electing, Led and ReElecting); the entry installs the directory's members as
+        /// \* the applied roster R (installVoters) before anything reads a membership. The context's leader, adopted
+        /// \* sequence and last adopted leader carry over (Led.onExit does not clear them). With the fix "entryhold"
+        /// \* (#3581, dropLeaderOutOfViewOnEntry) the entry holds the inherited leader to R first; then it pulls the
+        /// \* committed LeaderKey through the one admission over R (#3414), and a refused pull keeps what the hold left.
+        /// Enter(R) == /\ roster' = R
+        ///             /\ st' = "passive"
+        ///             /\ IF Fix("entrypull") /\ kv # NoRec /\ AdmitsIn(R, kv, "pull", view)
+        ///                THEN AdoptP(kv) /\ suspect' = IF kv[2] > adSeq THEN None ELSE suspect
+        ///                ELSE /\ leader' = IF Fix("entryhold") /\ LostIn(R, view, leader, None) THEN None ELSE leader
+        ///                     /\ UNCHANGED <<adSeq, lastAd, suspect, taken>>
+        ///             /\ named' = None
+        ///             /\ cluster' = FALSE
+        ///             /\ UNCHANGED <<view, vseq, kv, pend, obsSeq, base, adm, hi, removed>>
+        /// P_Enter(R) == /\ \/ st = "dormant"
+        ///                  \/ st \in {"waiting", "electing", "led"} /\ "demote" \in Env
+        ///               /\ Enter(R)
+        ///               /\ UNCHANGED env
         /// ```
         @Override
         public void onEntry() {
             ctx.installVoters(members);
             // #3581 I2 at every entry, whatever the predecessor: the stored leader handed over (a voting state's, which
-            // FIX 1 may hold out of view; or one the entered members make ineligible) is held to the stored eligible
-            // view and its loss announced, BEFORE the pull, so no later clear undoes the pull. The hook does not
+            // FIX 1 may hold out of the roster; or one the entered members make ineligible) is held to the applied
+            // roster this entry just installed and its loss announced, BEFORE the pull, so no later clear undoes the
+            // pull. The hook does not
             // dispatch (`FsmState`, #3587) and needs no follow-up: the drop is a direct write of this entry, exactly
             // `Passive`'s `LeaderOutOfView` arm, and it must precede the pull below, which a follow-up (delivered after
             // this hook) would not.
@@ -1193,7 +1241,16 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
         ///                              /\ UNCHANGED <<adSeq, lastAd, taken>>
         ///                              /\ suspect' = IF leader = n THEN n ELSE suspect
         ///                /\ named' = n
-        ///                /\ UNCHANGED <<st, vseq, kv, pend, obsSeq, base, adm, hi, cluster>>
+        ///                /\ UNCHANGED <<roster, st, vseq, kv, pend, obsSeq, base, adm, hi, cluster>>
+        /// ```
+        ///
+        /// ```tla LeaderAdmission:P_Reenter
+        /// \* PassiveDirectory reaching a Passive worker (the arm above): a new Passive is entered, whose entry installs the
+        /// \* directory's members as the applied roster, holds the leader to it and pulls through it, as P_Enter does.
+        /// P_Reenter(R) == /\ st = "passive"
+        ///                 /\ "roster" \in Env
+        ///                 /\ Ev
+        ///                 /\ Enter(R)
         /// ```
         ///
         /// ```tla LeaderAdmission:P_Readmit
@@ -1205,7 +1262,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
         ///              /\ "readmit" \in Env
         ///              /\ st' = "waiting"
         ///              /\ named' = None
-        ///              /\ UNCHANGED <<leader, view, vseq, kv, pend, adSeq, lastAd, obsSeq, base, adm, env, hi, removed,
+        ///              /\ UNCHANGED <<roster, leader, view, vseq, kv, pend, adSeq, lastAd, obsSeq, base, adm, env, hi, removed,
         ///                             suspect, cluster, taken>>
         /// ```
         @Override
@@ -1222,9 +1279,9 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
                 // #3092 I1: a readmitted worker elects from the view the transport last applied, not a replaced one.
                 case ClusterFsmEvent.NodeAdded na -> tx.handle(() -> storePassiveView(ctx, episode, na));
                 case ClusterFsmEvent.NodeGone ng -> tx.handle(() -> storePassiveView(ctx, episode, ng));
-                // No re-pull after a view-free removal: it only shrinks the view, so it cannot admit a leader the view
-                // refused before it, and a re-pull would re-admit the held leader it named failed where the storage
-                // kept it (I2's second half, [#holdLeaderToView]).
+                // No re-pull after a view-free removal: it admits nothing the roster refused before it, and a re-pull
+                // would re-admit the held leader it named failed, which the roster still holds (I2's second half,
+                // [#holdLeaderToView]).
                 case PeerRemovedFromView removed -> tx.handle(() -> storeRemoval(ctx, episode, removed));
                 default -> tx.ignore();
             }
@@ -1232,10 +1289,10 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     }
 
     /// `Passive`'s sequenced view write (#3581): I1 then I2 as in every state ([#storeView]), then the pull re-runs, so
-    /// the committed leader is admitted on the view write that brings it into the stored view.
+    /// the committed leader is admitted again on the view write that follows a removal that named it failed.
     ///
     /// ```tla LeaderAdmission:P_View
-    /// \* Passive's sequenced view write (#3581): storeView (I1, then the I2 site drops a held leader the stored view lacks;
+    /// \* Passive's sequenced view write (#3581): storeView (I1, then the I2 site drops a held leader outside the applied roster;
     /// \* dispatch is synchronous, so the drop lands first), then with the fix "repull" the pull through the one admission.
     /// \* The arm re-pulls on every NodeAdded / NodeGone, applied or stale.
     /// P_View(S, q) == /\ st = "passive"
@@ -1255,7 +1312,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                 /\ hi' = HiNext(S, q)
     ///                 /\ removed' = RemovedNext(q)
     ///                 /\ named' = None
-    ///                 /\ UNCHANGED <<st, kv, pend, obsSeq, base, adm, cluster>>
+    ///                 /\ UNCHANGED <<roster, st, kv, pend, obsSeq, base, adm, cluster>>
     /// ```
     private static void storePassiveView(LeaderElectionContext ctx,
                                          EpisodeHandle episode,
@@ -1266,18 +1323,19 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
 
     /// Passive's one admission (#3581), for the commit `LeaderManager` pushes and the record the entry pulls alike: the
     /// leader is eligible and not this node, the sequence is a real commit not older than the adopted one (an equal one
-    /// only for the leader adopted at it, [#isOlderThanAdopted]), and the leader is in the stored view ([#admittedToView],
+    /// only for the leader adopted at it, [#isOlderThanAdopted]), and the leader is in the applied roster ([#admittedToView],
     /// I2's admission).
     ///
     /// ```tla LeaderAdmission:P_Check
-    /// \* Without "serial" (the code before #3605, #3587): the gate and admittedToView read the stored view, then the
-    /// \* writes follow; a view write on another thread (Fsm.dispatch ran on the caller thread) may run in between.
+    /// \* Without "serial" (the code before #3605, #3587): the gate and admittedToView read the applied roster, then the
+    /// \* writes follow; a PassiveDirectory entry on another thread (Fsm.dispatch ran on the caller thread) may install
+    /// \* another roster in between.
     /// P_Check(r) == /\ ~Fix("serial")
     ///               /\ st = "passive"
     ///               /\ adm = NoRec
     ///               /\ PushStep(r)
     ///               /\ adm' = IF Admits(r, "push", view) THEN r ELSE NoRec
-    ///               /\ UNCHANGED <<st, leader, view, vseq, kv, adSeq, lastAd, base, env, hi, removed, suspect, cluster,
+    ///               /\ UNCHANGED <<roster, st, leader, view, vseq, kv, adSeq, lastAd, base, env, hi, removed, suspect, cluster,
     ///                              taken>>
     /// ```
     ///
@@ -1288,7 +1346,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///            /\ suspect' = IF adm[2] > adSeq THEN None ELSE suspect
     ///            /\ adm' = NoRec
     ///            /\ named' = None
-    ///            /\ UNCHANGED <<st, view, vseq, kv, pend, obsSeq, base, env, hi, removed, cluster>>
+    ///            /\ UNCHANGED <<roster, st, view, vseq, kv, pend, obsSeq, base, env, hi, removed, cluster>>
     /// ```
     private static void observeCommittedLeader(LeaderElectionContext ctx, LeaderCommitted committed) {
         if (!ctx.isEligible(committed.leader()) || committed.leader().equals(ctx.self()) || committed.viewSequence() <= LeaderCommitted.NO_SEQUENCE || isOlderThanAdopted(ctx,
@@ -1306,12 +1364,13 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     }
 
     /// `Passive.onEntry`'s I2 check (#3587): the predicate of [#holdLeaderToView] with no named node, applied without an
-    /// event: the stored leader absent from the stored view is dropped and its loss announced ([#dropObservedLeader]).
+    /// event: the stored leader absent from the applied roster (the one this entry just installed) is dropped and its
+    /// loss announced ([#dropObservedLeader]).
     private static void dropLeaderOutOfViewOnEntry(LeaderElectionContext ctx) {
-        ctx.storedLeader().filter(leader -> !isInStoredView(ctx, leader)).onPresent(_ -> clearLeaderAndNotify(ctx));
+        ctx.storedLeader().filter(leader -> !leaderInRoster(ctx, leader)).onPresent(_ -> clearLeaderAndNotify(ctx));
     }
 
-    /// `Passive` side of the I2 site: the observed leader the site found absent from the stored view is dropped
+    /// `Passive` side of the I2 site: the observed leader the site found outside its membership is dropped
     /// (F-a4), unless a newer commit replaced it meanwhile.
     private static void dropObservedLeader(LeaderElectionContext ctx, LeaderOutOfView event) {
         ctx.storedLeader().filter(event.leader()::equals).onPresent(_ -> clearLeaderAndNotify(ctx));
@@ -1352,7 +1411,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                             /\ adSeq' = RecordAd(r[2], obsSeq')
     ///                             /\ cluster' = TRUE
     ///                             /\ taken' = Max(taken, r[2])
-    ///                     /\ UNCHANGED <<view, vseq, kv, base, adm, env, hi, removed, suspect>>
+    ///                     /\ UNCHANGED <<roster, view, vseq, kv, base, adm, env, hi, removed, suspect>>
     /// ```
     private static void adoptLeaderUnconditionally(LeaderElectionContext ctx,
                                                    LeaderCommitted event,
@@ -1398,7 +1457,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///                         THEN /\ st' = "led" /\ leader' = r[1] /\ lastAd' = r[1] /\ adSeq' = RecordAd(r[2], obsSeq')
     ///                              /\ cluster' = TRUE /\ taken' = Max(taken, r[2])
     ///                         ELSE UNCHANGED <<st, leader, lastAd, adSeq, cluster, taken>>
-    ///                      /\ UNCHANGED <<view, vseq, kv, base, adm, env, hi, removed, suspect>>
+    ///                      /\ UNCHANGED <<roster, view, vseq, kv, base, adm, env, hi, removed, suspect>>
     /// ```
     private static void adoptLeaderIfPostElectionCommit(LeaderElectionContext ctx,
                                                         LeaderCommitted event,
@@ -1476,12 +1535,12 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
                  entryBaseline);
     }
 
-    /// I2's admission half, the one in-view test a commit passes before it is adopted where I2 decides at admission
-    /// (an electing node's local commit, [#adoptsInElection]; a passive observation, [#observeCommittedLeader], #3581): a leader absent
-    /// from the stored view is skipped, so a later re-read of the same commit cannot re-admit what the post-change site
-    /// [#holdLeaderToView] dropped. Returns `true` iff the leader is in the stored view.
+    /// I2's admission half, the one membership test a passive observation passes before it is adopted
+    /// ([#observeCommittedLeader], #3581; an electing node's local commit decides by [#adoptsInElection]): a leader
+    /// outside the applied roster is skipped (C-RV-LE-1), so a later re-read of the same commit cannot re-admit what the
+    /// post-change site [#holdLeaderToView] dropped. Returns `true` iff [#leaderInRoster].
     private static boolean admittedToView(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
-        if (isInStoredView(ctx, event.leader())) {
+        if (leaderInRoster(ctx, event.leader())) {
             return true;
         }
 
@@ -1490,11 +1549,18 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
         return false;
     }
 
+    /// The skip log names the source that refused (C-RV-LE-1, as [#leaderInRoster] reads it): the stored view in local
+    /// mode, the applied roster (the installed voters, else the configured cluster) in cluster mode.
     private static void logAbsentFromView(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
-        log.info("{}: skipping LeaderCommitted({}) — absent from the applied view {}",
+        log.info("{}: skipping LeaderCommitted({}) — absent from the applied {} {}",
                  stateLabel,
                  event.leader(),
-                 ctx.currentTopology());
+                 ctx.isLocalMode()
+                 ? "view"
+                 : "roster",
+                 ctx.isLocalMode()
+                 ? ctx.currentTopology()
+                 : ctx.expectedCluster());
     }
 
     /// The one staleness rule of every sequenced adoption (#3588 finding A; `Passive`'s rule since #3581): a commit that
@@ -1615,7 +1681,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///           /\ taken' = Max(taken, kv[2])
     ///           /\ cluster' = TRUE
     ///           /\ named' = None
-    ///           /\ UNCHANGED <<view, vseq, kv, pend, obsSeq, base, adm, env, hi, removed, suspect>>
+    ///           /\ UNCHANGED <<roster, view, vseq, kv, pend, obsSeq, base, adm, env, hi, removed, suspect>>
     /// ```
     private static Option<LeaderCommitted> kvCommitToAdopt(LeaderElectionContext ctx) {
         return kvCommitCandidate(ctx).onPresent(commit -> logKvAdoption(ctx, commit.leader()));
@@ -1807,7 +1873,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     ///           /\ adSeq' = RecordAd(0, obsSeq)
     ///           /\ cluster' = FALSE
     ///           /\ named' = None
-    ///           /\ UNCHANGED <<view, vseq, kv, pend, obsSeq, base, adm, env, hi, removed, suspect, taken>>
+    ///           /\ UNCHANGED <<roster, view, vseq, kv, pend, obsSeq, base, adm, env, hi, removed, suspect, taken>>
     /// ```
     private static void electLocallyOnTick(LeaderElectionContext ctx,
                                            EpisodeHandle episode,
