@@ -5,8 +5,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import static org.pragmatica.lang.Option.option;
@@ -17,35 +19,39 @@ import static org.pragmatica.lang.Unit.unit;
 /// Uses ConcurrentHashMap for thread-safe storage.
 final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     private final StateMachineDefinition<S, E, C> definition;
-    private final ConcurrentHashMap<String, MachineInstance<S, C>> instances = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, MachineInstance<S, C>> instances;
 
-    private InMemoryStateMachine(StateMachineDefinition<S, E, C> definition) {
+    private InMemoryStateMachine(StateMachineDefinition<S, E, C> definition,
+                                 ConcurrentHashMap<String, MachineInstance<S, C>> instances) {
         this.definition = definition;
+        this.instances = instances;
     }
 
     static <S, E, C> InMemoryStateMachine<S, E, C> inMemoryStateMachine(StateMachineDefinition<S, E, C> definition) {
-        return new InMemoryStateMachine<>(definition);
+        return inMemoryStateMachine(definition, new ConcurrentHashMap<>());
+    }
+
+    /// Package-private seam (ruling C-AU3-T1-SEAM): a test supplies the instance map, so a race can be forced at the
+    /// map without reflection. No public overload: the map is the machine's private state.
+    static <S, E, C> InMemoryStateMachine<S, E, C> inMemoryStateMachine(StateMachineDefinition<S, E, C> definition,
+                                                                        ConcurrentHashMap<String, MachineInstance<S, C>> instances) {
+        return new InMemoryStateMachine<>(definition, instances);
     }
 
     @Override
     public Promise<StateInfo<S>> create(String machineId, C context) {
-        return option(instances.get(machineId)).map(existing -> alreadyStartedError(machineId, existing))
-                     .or(() -> createNewInstance(machineId, context));
+        var instance = MachineInstance.machineInstance(StateInfo.stateInfo(machineId, definition.initialState()),
+                                                       context);
+
+        return option(instances.putIfAbsent(machineId, instance)).map(existing -> alreadyStartedError(machineId,
+                                                                                                      existing))
+                     .or(() -> Promise.success(instance.stateInfo));
     }
 
     private Promise<StateInfo<S>> alreadyStartedError(String machineId, MachineInstance<S, C> existing) {
         return StateMachineError.alreadyStarted(machineId,
                                                 existing.stateInfo.currentState().toString())
                                 .promise();
-    }
-
-    private Promise<StateInfo<S>> createNewInstance(String machineId, C context) {
-        var stateInfo = StateInfo.stateInfo(machineId, definition.initialState());
-        var instance = new MachineInstance<>(stateInfo, context);
-
-        instances.put(machineId, instance);
-
-        return Promise.success(stateInfo);
     }
 
     @Override
@@ -55,7 +61,10 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
 
     private Promise<StateInfo<S>> processEvent(MachineInstance<S, C> instance, E event) {
         var currentState = instance.stateInfo.currentState();
-        var transitionResult = definition.findTransition(currentState, event)
+        var transitionResult = definition.findTransition(currentState,
+                                                         event,
+                                                         instance.stateInfo.machineId(),
+                                                         instance.userContext)
                                          .toResult(StateMachineError.eventNotHandled(currentState.toString(),
                                                                                      event.toString()));
 
@@ -69,11 +78,6 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
                                                           transition.toState(),
                                                           transition.event(),
                                                           instance.userContext);
-
-        if (!transition.isAllowed(context)) {
-            return invalidTransitionError(transition);
-        }
-
         var isSelfTransition = transition.fromState().equals(transition.toState());
         Function<TransitionContext<S, E, C>, Promise<Unit>> noop = _ -> Promise.success(unit());
         var exitAction = isSelfTransition
@@ -86,28 +90,41 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
         return exitAction.apply(context)
                          .flatMap(_ -> transition.executeAction(context))
                          .flatMap(_ -> entryAction.apply(context))
-                         .map(_ -> recordTransition(instance,
-                                                    transition.toState()));
+                         .flatMap(_ -> recordTransition(instance,
+                                                        transition.toState()));
     }
 
-    private Promise<StateInfo<S>> invalidTransitionError(Transition<S, E, C> transition) {
-        var error = StateMachineError.invalidTransition(transition.fromState().toString(),
-                                                        transition.toState().toString(),
-                                                        transition.event().toString());
-
-        return error.promise();
+    private Promise<StateInfo<S>> recordTransition(MachineInstance<S, C> read, S newState) {
+        return swap(read,
+                    MachineInstance.machineInstance(read.stateInfo.transitionTo(newState), read.userContext)).async();
     }
 
-    private StateInfo<S> recordTransition(MachineInstance<S, C> instance, S newState) {
-        var newStateInfo = instance.stateInfo.transitionTo(newState);
+    /// The only write of an existing instance (ruling T1): replaces `read` with `next` only while the map still holds the
+    /// very instance the step read, compared by identity (R-ABA). Records compare by value, so an `equals` swap would let
+    /// a stale step win against a reset landing in the same clock tick. A lost swap records nothing: the instance gone
+    /// is [StateMachineError.NotStarted]; any other instance in its place is [StateMachineError.ConcurrentTransition].
+    private Result<StateInfo<S>> swap(MachineInstance<S, C> read, MachineInstance<S, C> next) {
+        var machineId = read.stateInfo.machineId();
 
-        instances.put(instance.stateInfo.machineId(), new MachineInstance<>(newStateInfo, instance.userContext));
+        return option(instances.compute(machineId,
+                                        (_, current) -> swapIfRead(current, read, next))).toResult(StateMachineError.notStarted(machineId))
+                     .filter(StateMachineError.concurrentTransition(machineId),
+                             stored -> stored == next)
+                     .map(MachineInstance::stateInfo);
+    }
 
-        return newStateInfo;
+    /// The `compute` remapping: `current` is null when the instance is gone, and returning it keeps the key absent.
+    @NullReturn
+    private static <S, C> MachineInstance<S, C> swapIfRead(MachineInstance<S, C> current,
+                                                           MachineInstance<S, C> read,
+                                                           MachineInstance<S, C> next) {
+        return current == read
+               ? next
+               : current;
     }
 
     @Override
-    public Promise<Option<StateInfo<S>>> getState(String machineId) {
+    public Promise<Option<StateInfo<S>>> state(String machineId) {
         return Promise.success(option(instances.get(machineId)).map(i -> i.stateInfo));
     }
 
@@ -118,7 +135,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
 
     @Override
     public Promise<Boolean> isComplete(String machineId) {
-        return getState(machineId).map(this::checkComplete);
+        return state(machineId).map(this::checkComplete);
     }
 
     private boolean checkComplete(Option<StateInfo<S>> opt) {
@@ -127,26 +144,24 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     }
 
     @Override
-    public Promise<Set<E>> getAvailableEvents(String machineId) {
-        return getState(machineId).map(this::eventsForState);
+    public Promise<Set<E>> availableEvents(String machineId) {
+        return state(machineId).map(this::eventsForState);
     }
 
     private Set<E> eventsForState(Option<StateInfo<S>> opt) {
-        return opt.map(info -> definition.getEventsFrom(info.currentState()))
+        return opt.map(info -> definition.eventsFrom(info.currentState()))
                   .or(Set.of());
     }
 
     @Override
     public Promise<StateInfo<S>> reset(String machineId) {
-        return getInstanceOrFail(machineId).map(this::resetInstance);
+        return getInstanceOrFail(machineId).flatMap(this::resetInstance);
     }
 
-    private StateInfo<S> resetInstance(MachineInstance<S, C> instance) {
-        var newStateInfo = StateInfo.stateInfo(instance.stateInfo.machineId(), definition.initialState());
+    private Promise<StateInfo<S>> resetInstance(MachineInstance<S, C> read) {
+        var initial = StateInfo.stateInfo(read.stateInfo.machineId(), definition.initialState());
 
-        instances.put(instance.stateInfo.machineId(), new MachineInstance<>(newStateInfo, instance.userContext));
-
-        return newStateInfo;
+        return swap(read, MachineInstance.machineInstance(initial, read.userContext)).async();
     }
 
     @Override
@@ -160,7 +175,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     }
 
     @Override
-    public StateMachineDefinition<S, E, C> getDefinition() {
+    public StateMachineDefinition<S, E, C> definition() {
         return definition;
     }
 
@@ -169,5 +184,10 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
                      .async();
     }
 
-    private record MachineInstance<S, C>(StateInfo<S> stateInfo, C userContext) {}
+    /// One stored instance. Package-private for the test seam only; a swap compares it by identity, never by `equals`.
+    record MachineInstance<S, C>(StateInfo<S> stateInfo, C userContext) {
+        static <S, C> MachineInstance<S, C> machineInstance(StateInfo<S> stateInfo, C userContext) {
+            return new MachineInstance<>(stateInfo, userContext);
+        }
+    }
 }
