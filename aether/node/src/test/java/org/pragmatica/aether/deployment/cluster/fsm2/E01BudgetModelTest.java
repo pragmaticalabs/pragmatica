@@ -214,6 +214,48 @@ class E01BudgetModelTest {
         assertBudgetHolds(interleavingBWithStaleRefusal(2), 2L);
     }
 
+    /// R-5.7.2 / C-4152-1: only the stale-witness resubmission itself is unbudgeted. The SUCCEEDED transaction (a whole-draft kind, no pairs: a version refusal
+    /// re-derives it through `Outbox.rederiveWhole` -> `draft.nextAttempt()`) is refused under a stale witness and resubmitted (`resubmitted_witness_stale`, 1);
+    /// that resubmission is then refused for its version (the witness is current, `refused_version`) and re-derived. The re-derived resubmission is budgeted
+    /// (`Outbox.submitOne` records the in-flight submission as DERIVED): `submitted` SUCCEEDED goes from 1 to 2 and the transactions from 10 to 11, while
+    /// `resubmitted_witness_stale` stays at 1. (A GOALS draft carries pairs and is re-derived by pair, never through `nextAttempt()`: it cannot pin this.)
+    ///
+    /// Red when: the in-flight submission keeps its WITNESS_STALE provenance (the re-derived resubmission is counted under `resubmitted_witness_stale`, 2, and
+    /// `submitted` SUCCEEDED stays 1, so the 7.1 counter under-counts), or the re-derived resubmission is not submitted at all.
+    @Test
+    void budget_bPlusStaleSucceededThenVersionRefusal_countsTheSecondResubmission() {
+        var h = leaderWithReady(Set.of(CORE_1));
+
+        publish(h, blueprint());
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.SUCCEEDED);
+        runNodes(h, Set.of(CORE_1));
+        var first = new ArrayList<>(h.held.values());
+
+        assertThat(first).as("control: the SUCCEEDED transaction is in flight" + ledger(h)).hasSize(1);
+        h.notifying = false;
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.notifying = true;
+        var stale = h.applyHeld(first.getFirst().correlationId());
+
+        assertThat(stale).as("control: the applier refuses it under the old witness").isInstanceOf(ClusterInput.Settlement.Refused.class);
+        h.settle(first.getFirst(), stale);
+        h.drain();
+        var resubmission = new ArrayList<>(h.held.values());
+
+        assertThat(resubmission).as("control: the WITNESS_STALE resubmission is in flight" + ledger(h)).hasSize(1);
+        h.holdKinds = Set.of();
+        h.settle(resubmission.getFirst(), h.refused(resubmission.getFirst()));
+        h.drain();
+        runNodes(h, Set.of(CORE_1));
+        var byKind = submittedByKind(h);
+
+        assertThat(resubmittedWitnessStale(h, "SUCCEEDED")).as("the stale refusal is resubmitted once, unbudgeted" + ledger(h)).isEqualTo(1L);
+        assertThat(h.metricTotal("aether_deployment_fsm_submissions_total", tags -> "refused_version".equals(tags.get("outcome"))))
+                .as("control: the resubmission is refused for its version" + ledger(h)).isEqualTo(1L);
+        assertThat(byKind.get("SUCCEEDED")).as("the re-derived resubmission is budgeted: 2 SUCCEEDED" + ledger(h)).isEqualTo(2L);
+        assertThat(total(byKind)).as("first wave of B (6) + the re-derived SUCCEEDED" + ledger(h)).isEqualTo(7L);
+    }
+
     private static void assertBudgetHolds(FsmHarness h, long refusals) {
         var byKind = submittedByKind(h);
 
@@ -224,7 +266,11 @@ class E01BudgetModelTest {
 
     /// `submissions_total{fsm=cluster,outcome=resubmitted_witness_stale}` of the GOALS kind: the unbudgeted resubmissions of R-5.7.2.
     private static long resubmittedWitnessStale(FsmHarness h) {
+        return resubmittedWitnessStale(h, "GOALS");
+    }
+
+    private static long resubmittedWitnessStale(FsmHarness h, String kind) {
         return h.metricTotal("aether_deployment_fsm_submissions_total",
-                             tags -> "cluster".equals(tags.get("fsm")) && "resubmitted_witness_stale".equals(tags.get("outcome")) && "GOALS".equals(tags.get("kind")));
+                             tags -> "cluster".equals(tags.get("fsm")) && "resubmitted_witness_stale".equals(tags.get("outcome")) && kind.equals(tags.get("kind")));
     }
 }
