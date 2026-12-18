@@ -111,10 +111,14 @@ class JsonErrorClientTextTest {
         assertThat(cause.message()).contains("Null member 'value' of value object Token");
     }
 
+    // A value object nested in a record is bare (decided by its position), so its object form is not a member
+    // refusal of ours: Jackson's own String reader mismatches it, and the fixed TypeMismatch shape answers.
     @Test
-    void missingMember_nestedInARecord_isFoundThroughJacksonsWrapping() {
-        assertThat(failure("{\"token\":{}}", Holder.class).clientMessage())
-            .isEqualTo("Missing member 'value' of value object Token");
+    void valueObjectObjectForm_nestedInARecord_isAJacksonNativeMismatch() {
+        var cause = failure("{\"token\":{}}", Holder.class);
+
+        assertThat(cause).isInstanceOf(JsonError.TypeMismatch.class);
+        assertThat(cause.clientMessage()).startsWith("Type mismatch: expected String at ");
     }
 
     @Test
