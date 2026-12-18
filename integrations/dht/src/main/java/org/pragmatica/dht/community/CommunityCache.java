@@ -185,12 +185,17 @@ public final class CommunityCache {
     }
 
     /// Unlinks the least recently used entry while `size` more bytes would not fit. The `takeWhile` test runs before each
-    /// unlink, after the previous one, so it stops as soon as the value fits.
+    /// unlink, after the previous one, so it stops as soon as the value fits; the eldest entry is looked up only after the
+    /// test passed, when the map cannot be empty (`size` is at most the cap, so an empty map always fits it).
     private long evictFor(long size) {
-        return Stream.generate(this::eldestKey)
-                     .takeWhile(_ -> usedBytes + size > maxBytes)
-                     .map(this::unlink)
+        return Stream.generate(() -> size)
+                     .takeWhile(this::exceedsCap)
+                     .map(_ -> unlink(eldestKey()))
                      .count();
+    }
+
+    private boolean exceedsCap(long size) {
+        return usedBytes + size > maxBytes;
     }
 
     private CacheKey eldestKey() {
