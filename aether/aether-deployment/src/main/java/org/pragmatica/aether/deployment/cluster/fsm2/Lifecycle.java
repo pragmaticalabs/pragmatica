@@ -247,11 +247,8 @@ public sealed interface Lifecycle {
     // Design-out: the timer's subject is written from a `NodeId`'s own id, so the parse cannot fail; an unparsable subject names no
     // node, and a timeout for no node changes nothing. Mechanism: `TimerId.timerId(JOIN_TIMEOUT, node.id())` is the only naming.
     private static ClusterModel joinTimedOut(ClusterModel m, Ctx ctx, String subject) {
-        return NodeId.nodeId(subject)
-                     .fold(_ -> m,
-                           node -> MembershipSlice.onInput(m,
-                                                           ctx,
-                                                           Input.JoinTimeout.joinTimeout(node)));
+        return NodeId.nodeId(subject).fold(_ -> m,
+                                           node -> MembershipSlice.onInput(m, ctx, Input.JoinTimeout.joinTimeout(node)));
     }
 
     /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues.
