@@ -35,6 +35,29 @@
             <artifactId>jbct-lint</artifactId>
         </dependency>
 
+        <!-- Runtime dependencies of the shaded libraries. The dependency-reduced pom drops the shaded artifacts together with
+             what they brought in, so these are declared here to stay in the published pom. -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>peglib-runtime</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-all</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-codec-http3</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+
         <!-- Maven Plugin API -->
         <dependency>
             <groupId>org.apache.maven</groupId>
