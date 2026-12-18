@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -37,8 +38,15 @@ import static org.pragmatica.lang.Unit.unit;
 /// The physical is held iff a step is running (including its pending borrow), a transaction level is open, or a
 /// subscription is live. A step that starts with nothing held borrows (0 -> 1); [#startNext()] is the only place that
 /// returns (1 -> 0), when the running step ends with no step waiting, no open level and no live subscription (after a
-/// failed close cleanup it discards the physical there instead of pooling it). Every
+/// failed transaction-ending command it discards the physical there instead of pooling it). Every
 /// field below changes only under `guard`; promise callbacks reach them only through [#borrowed] and [#finish].
+///
+/// Only the running step's connection is commanded: no code sends a command to a [PgConnection] except through the
+/// connection passed to the running step ([Step#runOn]), and nothing keeps a handle bound to a physical (a [Listening],
+/// a [PreparedStatement]) past the step that made it. A live subscription is kept as its channel and handler and is
+/// ended through the ending step's connection, which, while the subscription is live, is the physical it pins. So a
+/// physical given back to the pool is unreachable from here. A step with nothing to act on when it starts (refused, a
+/// subscription no longer live, a close with no holder left) settles there: it borrows nothing and sends nothing.
 ///
 /// Steps run one at a time, in admission order: a [PgConnection] takes commands from one caller at a time (its stream
 /// appends to the response pipeline and writes in two unsynchronised steps, and its statement cache is an unguarded
@@ -57,35 +65,45 @@ public class LogicalConnection implements Connection {
     private final Lock guard = new ReentrantLock();
     private final Deque<Step<?>> waiting = new ArrayDeque<>();
     private final Deque<LogicalTransaction> openLevels = new ArrayDeque<>();
-    private final Set<Listening> liveSubscriptions = new LinkedHashSet<>();
+    private final Set<LogicalListening> liveSubscriptions = new LinkedHashSet<>();
     private Option<PgConnection> physical = none();
     private boolean running;
     private boolean closed;
     private boolean discardOnReturn;
 
-    /// One operation on the held physical. `admissible` is checked when the step starts, so a step refused there never
-    /// borrows; `effect` applies the step's holder transition under the guard once its outcome is known. A step with an
-    /// `unheld` outcome acts only on a physical already held: starting with nothing held, it settles with that outcome
-    /// and borrows nothing.
-    private record Step<T>(Supplier<Result<Unit>> admissible,
+    /// One operation on the held physical. `settledAtStart` is checked under the guard when the step starts: an
+    /// outcome there settles the step, which then borrows nothing and sends nothing; `effect` applies the step's holder
+    /// transition under the guard once the outcome of a step that ran is known.
+    private record Step<T>(Supplier<Option<Result<T>>> settledAtStart,
                            Fn1<Promise<T>, PgConnection> action,
                            Consumer<Result<T>> effect,
-                           Option<Result<T>> unheld,
                            Promise<T> outcome) {
         static <T> Step<T> step(Supplier<Result<Unit>> admissible,
                                 Fn1<Promise<T>, PgConnection> action,
                                 Consumer<Result<T>> effect) {
-            return new Step<>(admissible, action, effect, none(), promise());
+            return new Step<>(() -> refusal(admissible.get()), action, effect, promise());
         }
 
-        static <T> Step<T> heldOnly(Fn1<Promise<T>, PgConnection> action,
-                                    Consumer<Result<T>> effect,
-                                    Result<T> unheld) {
-            return new Step<>(Result::unitResult, action, effect, some(unheld), promise());
+        /// A step that acts on a holder (an open level, a live subscription) only while one exists: with none when
+        /// the step starts, it settles with `otherwise`.
+        static <T> Step<T> whileHeld(BooleanSupplier holderLive,
+                                     Fn1<Promise<T>, PgConnection> action,
+                                     Consumer<Result<T>> effect,
+                                     Result<T> otherwise) {
+            return new Step<>(() -> holderLive.getAsBoolean()
+                                    ? none()
+                                    : some(otherwise),
+                              action,
+                              effect,
+                              promise());
         }
 
         static <T> Step<T> step(Fn1<Promise<T>, PgConnection> action) {
             return step(Result::unitResult, action, Step::noEffect);
+        }
+
+        private static <T> Option<Result<T>> refusal(Result<Unit> admitted) {
+            return admitted.fold(cause -> some(cause.result()), _ -> none());
         }
 
         private static <T> Unit noEffect(Result<T> result) {
@@ -219,27 +237,55 @@ public class LogicalConnection implements Connection {
         return result.onSuccess(openLevels::push);
     }
 
+    /// The handle the physical returns is dropped: the subscription is kept as its channel and handler, so ending it
+    /// needs no handle bound to that physical.
     @Override
     public Promise<Listening> subscribe(String channel, Consumer<String> onNotification) {
+        var subscription = new LogicalListening(channel, onNotification);
+
         return submit(Step.step(Result::unitResult,
-                                connection -> connection.subscribe(channel, onNotification),
-                                result -> result.onSuccess(liveSubscriptions::add))).map(this::logicalListening);
+                                connection -> connection.subscribe(channel, onNotification)
+                                                        .map(_ -> subscription),
+                                result -> result.onSuccess(liveSubscriptions::add))).map(Listening.class::cast);
     }
 
-    private Listening logicalListening(Listening subscription) {
-        return () -> submit(Step.step(Result::unitResult,
-                                      _ -> subscription.unlisten(),
-                                      result -> result.onSuccess(_ -> liveSubscriptions.remove(subscription))));
+    /// One subscription, equal only to itself: two subscribes with the same channel and handler are two holders.
+    private final class LogicalListening implements Listening {
+        private final String channel;
+        private final Consumer<String> onNotification;
+
+        LogicalListening(String channel, Consumer<String> onNotification) {
+            this.channel = channel;
+            this.onNotification = onNotification;
+        }
+
+        /// No longer live when the step starts (already ended, or ended by a close), it settles with success: the
+        /// LISTEN it named is gone, and the physical it pinned may be serving another logical connection by now.
+        @Override
+        public Promise<Unit> unlisten() {
+            return submit(Step.whileHeld(this::isLive,
+                                         this::unlistenOn,
+                                         result -> result.onSuccess(_ -> liveSubscriptions.remove(this)),
+                                         Result.unitResult()));
+        }
+
+        private boolean isLive() {
+            return liveSubscriptions.contains(this);
+        }
+
+        private Promise<Unit> unlistenOn(PgConnection connection) {
+            return connection.unlisten(channel, onNotification);
+        }
     }
 
     /// Refuses every later operation. Steps admitted before the close still run; then an open transaction is rolled
     /// back and live subscriptions are ended on the held physical, and it is given up. The close reports a failure of
     /// that cleanup, and the physical is then discarded instead of pooled: its transaction and LISTEN state is unknown.
-    /// With nothing held when the cleanup's turn comes (no open level or live subscription can exist then), the close
-    /// succeeds without borrowing.
+    /// With no open level and no live subscription when the cleanup's turn comes, the close succeeds without borrowing
+    /// or sending anything.
     @Override
     public Promise<Unit> close() {
-        var cleanup = Step.heldOnly(this::cleanUp, this::forgetHolders, Result.unitResult());
+        var cleanup = Step.whileHeld(this::anyHolder, this::cleanUp, this::forgetHolders, Result.unitResult());
 
         locked(() -> admitClose(cleanup)).run();
 
@@ -252,11 +298,15 @@ public class LogicalConnection implements Connection {
         return startIfIdle(cleanup);
     }
 
+    private boolean anyHolder() {
+        return !openLevels.isEmpty() || !liveSubscriptions.isEmpty();
+    }
+
     private Promise<Unit> cleanUp(PgConnection connection) {
         var levelsOpen = locked(() -> !openLevels.isEmpty());
         var subscriptions = locked(() -> List.copyOf(liveSubscriptions));
 
-        return rollbackIfOpen(connection, levelsOpen).flatMap(_ -> unlistenAll(subscriptions));
+        return rollbackIfOpen(connection, levelsOpen).flatMap(_ -> unlistenAll(connection, subscriptions));
     }
 
     private static Promise<Unit> rollbackIfOpen(PgConnection connection, boolean levelsOpen) {
@@ -266,8 +316,11 @@ public class LogicalConnection implements Connection {
                : Promise.unitPromise();
     }
 
-    private static Promise<Unit> unlistenAll(List<Listening> subscriptions) {
-        return Promise.allOf(subscriptions.stream().map(Listening::unlisten).toList()).flatMap(LogicalConnection::allUnlistened);
+    private static Promise<Unit> unlistenAll(PgConnection connection, List<LogicalListening> subscriptions) {
+        return Promise.allOf(subscriptions.stream()
+                                          .map(subscription -> subscription.unlistenOn(connection))
+                                          .toList())
+                      .flatMap(LogicalConnection::allUnlistened);
     }
 
     private static Promise<Unit> allUnlistened(List<Result<Unit>> results) {
@@ -323,19 +376,16 @@ public class LogicalConnection implements Connection {
     }
 
     private <T> Runnable start(Step<T> next) {
-        return next.admissible()
+        return next.settledAtStart()
                    .get()
-                   .fold(cause -> settleUnstarted(next,
-                                                  cause.result()),
-                         _ -> physical.fold(() -> startUnheld(next),
-                                            held -> () -> next.outcome()
-                                                              .async(_ -> runStep(next, held))));
+                   .fold(() -> runOrBorrow(next),
+                         outcome -> settleUnstarted(next, outcome));
     }
 
-    private <T> Runnable startUnheld(Step<T> next) {
-        return next.unheld()
-                   .fold(() -> () -> borrowFor(next),
-                         outcome -> settleUnstarted(next, outcome));
+    private <T> Runnable runOrBorrow(Step<T> next) {
+        return physical.fold(() -> () -> borrowFor(next),
+                             held -> () -> next.outcome()
+                                               .async(_ -> runStep(next, held)));
     }
 
     /// Settles a step that never ran (refused, or nothing to act on): no holder changes, so its effect is not applied.

@@ -292,6 +292,36 @@ public class TransactionModePoolingTest {
         blockWithin(listening.unlisten());
     }
 
+    // U1 (au3-d1d): a stale unlisten (its subscription already ended) acts on nothing. Every slot is pinned by another
+    // logical connection listening on the same channel, so a borrow would never complete, and an UNLISTEN sent on the
+    // stale handle's old physical would end one of those LISTENs. Observed through the public API (the call settles
+    // within GUARD with the pool exhausted) and through the LISTEN state of each pinned backend (pg_listening_channels).
+    private static final String U1_CHANNEL = "d1_u1";
+    private static final String U1_LISTENING = "SELECT count(*) FROM pg_listening_channels() AS c WHERE c = 'd1_u1'";
+
+    @Test
+    public void d1U1_unlistenTwice_secondBorrowsNothingAndSendsNoUnlisten() {
+        var pool = freshPool();
+        var conn = blockWithin(pool.getConnection());
+        var listening = blockWithin(conn.subscribe(U1_CHANNEL, _ -> {}));
+
+        blockWithin(listening.unlisten());
+
+        var pinned = IntStream.range(0, CAPACITY)
+                              .mapToObj(_ -> blockWithin(pool.getConnection()))
+                              .toList();
+        var pins = pinned.stream()
+                         .map(other -> blockWithin(other.subscribe(U1_CHANNEL, _ -> {})))
+                         .toList();
+
+        assertTrue(listening.unlisten().await(GUARD).isSuccess());
+        pinned.forEach(other -> assertEquals(1L, blockWithin(other.completeQuery(U1_LISTENING)).index(0).getLong(0).longValue()));
+
+        pins.forEach(pin -> blockWithin(pin.unlisten()));
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
     // T3: the statement registry is dead, so every execution of a logical prepared statement re-parses. Observed on
     // the server: pg_prepared_statements of the bound backend, counted from inside the executions themselves.
     private static final String T3_SQL = "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%d1_t3_marker%'";
