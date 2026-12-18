@@ -165,6 +165,7 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/db/postgres-async` | `org.pragmatica-lite:postgres-async` | jar | publish | seed: a library that applications built on Pragmatica consume directly (published rc1-rc3, dropped in rc4 by mistake) |
 | `integrations/db/postgres-r2dbc-adapter` | `org.pragmatica-lite:postgres-r2dbc-adapter` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
 | `integrations/db/r2dbc` | `org.pragmatica-lite:r2dbc` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
+| `integrations/dht-api` | `org.pragmatica-lite:dht-api` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
 | `integrations/dht` | `org.pragmatica-lite:dht` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
 | `integrations/email-http` | `org.pragmatica-lite:email-http` | jar | skip | library of the runtime or an optional integration (jpa, micrometer, ...) that no template references |
 | `integrations/http-routing` | `org.pragmatica-lite:http-routing` | jar | publish | compile/runtime dependency of http-routing-adapter |

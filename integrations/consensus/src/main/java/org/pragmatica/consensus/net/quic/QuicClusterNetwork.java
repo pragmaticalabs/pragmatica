@@ -44,7 +44,6 @@ import java.util.stream.Stream;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.BootTokens;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.ConnectionError;
 import org.pragmatica.consensus.net.InboundMessageAuthority;
@@ -612,23 +611,6 @@ public class QuicClusterNetwork implements ClusterNetwork {
              router,
              serverSslContext,
              clientSslContext,
-             ClusterFormationConfig.defaults());
-    }
-
-    public QuicClusterNetwork(TopologyObserver topologyManager,
-                              Serializer serializer,
-                              Deserializer deserializer,
-                              MessageRouter router,
-                              QuicSslContext serverSslContext,
-                              QuicSslContext clientSslContext,
-                              ClusterFormationConfig formationConfig) {
-        this(topologyManager,
-             serializer,
-             deserializer,
-             router,
-             serverSslContext,
-             clientSslContext,
-             formationConfig,
              PeerConnectivityReporter.noop(),
              ObservedEpochSupplier.zero());
     }
@@ -639,7 +621,6 @@ public class QuicClusterNetwork implements ClusterNetwork {
                               MessageRouter router,
                               QuicSslContext serverSslContext,
                               QuicSslContext clientSslContext,
-                              ClusterFormationConfig formationConfig,
                               PeerConnectivityReporter connectivityReporter,
                               ObservedEpochSupplier observedEpochSupplier) {
         this(topologyManager,
@@ -648,7 +629,6 @@ public class QuicClusterNetwork implements ClusterNetwork {
              router,
              serverSslContext,
              clientSslContext,
-             formationConfig,
              connectivityReporter,
              observedEpochSupplier,
              QuicTransportTuning.defaults());
@@ -660,7 +640,6 @@ public class QuicClusterNetwork implements ClusterNetwork {
                               MessageRouter router,
                               QuicSslContext serverSslContext,
                               QuicSslContext clientSslContext,
-                              ClusterFormationConfig formationConfig,
                               PeerConnectivityReporter connectivityReporter,
                               ObservedEpochSupplier observedEpochSupplier,
                               QuicTransportTuning tuning) {

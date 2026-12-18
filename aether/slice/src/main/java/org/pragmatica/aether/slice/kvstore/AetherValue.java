@@ -38,6 +38,7 @@ import org.pragmatica.consensus.drain.DeadLife;
 import org.pragmatica.consensus.drain.DrainEnd;
 import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
+import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
