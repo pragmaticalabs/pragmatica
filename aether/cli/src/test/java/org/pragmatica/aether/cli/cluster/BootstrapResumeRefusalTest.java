@@ -7,10 +7,12 @@ package org.pragmatica.aether.cli.cluster;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
+import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.ClusterIdentity;
 import org.pragmatica.aether.config.cluster.CoreTopology;
 import org.pragmatica.aether.config.cluster.InfrastructureConfig;
@@ -44,6 +46,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import picocli.CommandLine;
 
@@ -125,6 +128,66 @@ class BootstrapResumeRefusalTest {
 
         assertThat(oneByteOff).hasSameSizeAs(current).isNotEqualTo(current);
         assertRefusedWithoutReaping(recordedWithHash(oneByteOff));
+    }
+
+    // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-BOOT and R-TAG
+
+    private static final String TS_PR0_LANE_B = "TS PR0 lane B: enable the @Disabled twin";
+
+    private static final String PHASE_CHAIN_REACHED = "TS PR0: the resumed phase chain was reached";
+
+    /// The config text the ledger was written from.
+    private String storedToml() {
+        return """
+               config_version = "1.0.0"
+               [cluster]
+               name = "%s"
+               version = "1.0.0"
+               [source.local]
+               type = "docker"
+               [source.local.core]
+               count = 1
+               """.formatted(name.value());
+    }
+
+    /// Byte-different from [#storedToml] and parse-equal to it: one added space, and one added comment line.
+    private List<String> parseEqualEdits() {
+        return List.of(storedToml().replace("count = 1", "count =  1"), storedToml() + "# an added comment\n");
+    }
+
+    private Cause resumeWithText(String rawToml) {
+        return ClusterBootstrapOrchestrator.bootstrap(ClusterBootstrapConfigParser.parse(rawToml).unwrap(), true, false, List.of(), false, rawToml)
+                                           .fold(c -> c, _ -> Assertions.<Cause> fail("expected the resume to stop"));
+    }
+
+    /// Tripwire: today the bootstrap identity is the parsed config, so a byte-different but parse-equal file passes the
+    /// compare and the resume reaches the phase chain.
+    @Test
+    void bootstrap_resumeWithParseEqualButByteDifferentFile_isAcceptedToday_tripwire() {
+        var stored = ClusterBootstrapOrchestrator.computeConfigHash(ClusterBootstrapConfigParser.parse(storedToml()).unwrap());
+
+        ClusterBootstrapOrchestrator.setResumedPhaseChain(_ -> Causes.cause(PHASE_CHAIN_REACHED).result());
+
+        for (var edited : parseEqualEdits()) {
+            assertThat(BootstrapStatePersistence.save(recordedWithHash(stored)).isSuccess()).isTrue();
+            assertThat(edited).isNotEqualTo(storedToml());
+            assertThat(resumeWithText(edited).message()).as(TS_PR0_LANE_B).contains(PHASE_CHAIN_REACHED);
+        }
+    }
+
+    /// R-BOOT: the ledger records the identity of the raw TOML text, so a resume with a byte-different file is refused
+    /// pre-flight: no cleanup call, ledger bytes unchanged.
+    @Disabled("TS PR0 lane B")
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithParseEqualButByteDifferentFile_refusesWithoutReapingTheLedger() throws IOException {
+        ClusterBootstrapOrchestrator.setResumedPhaseChain(_ -> Causes.cause(PHASE_CHAIN_REACHED).result());
+
+        for (var edited : parseEqualEdits()) {
+            var recorded = recordedWithHash(ConfigIdentityFixtures.ledgerIdentityOf(storedToml()));
+
+            assertRefusedWithoutReaping(recorded, recorded.toJson(), () -> resumeWithText(edited));
+        }
     }
 
     /// The hash-mismatch refusal keeps the ledger, so a plain fresh bootstrap would trip the existing-cluster guard:
@@ -408,12 +471,17 @@ class BootstrapResumeRefusalTest {
 
     @SuppressWarnings("JBCT-EX-01")
     private void assertRefusedWithoutReaping(BootstrapState recorded, String ledgerJson) throws IOException {
+        assertRefusedWithoutReaping(recorded, ledgerJson, this::resumeRefusal);
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private void assertRefusedWithoutReaping(BootstrapState recorded, String ledgerJson, Supplier<Cause> resume) throws IOException {
         var stateFile = BootstrapStatePersistence.statePath(name);
 
         Files.createDirectories(stateFile.getParent());
         Files.writeString(stateFile, ledgerJson, StandardCharsets.UTF_8);
         var bytesBefore = Files.readAllBytes(stateFile);
-        var cause = resumeRefusal();
+        var cause = resume.get();
 
         assertThat(cause.message()).contains("Config has changed");
         assertThat(reaped).as("a refused resume must not reach the cleanup that reaps the recorded resources").isEmpty();
