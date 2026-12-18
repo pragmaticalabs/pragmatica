@@ -3,15 +3,26 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.cluster.ApplyCommitRecovery.ClusterConfigView;
 import org.pragmatica.aether.cli.cluster.ApplyCommitRecovery.Verb;
+import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Option;
+import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -169,6 +180,98 @@ class ApplyCommitRecoveryTest {
                 assertThat(decision.usable()).as(cell).doesNotContain(Verb.ROLLBACK, Verb.RESUME);
                 assertThat(decision.phase()).as(cell).isEqualTo(state.phase());
                 assertThat(decision.explanation()).as(cell).contains("b1:");
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-ENV: the recovering host
+
+    /// R-ENV's failing input: a COMMITTING ledger whose config carries `${env:...}`, a landed commit (the cluster holds this
+    /// apply's text at a moved version), and a recovering host whose variable differs from the writer's, or is unset. The
+    /// cluster is a fake reached through `ApplyOrchestrator.clusterView()`, the production read side (C6).
+    @Nested
+    class RecoveringHostEnvironment {
+        private static final String UNSET_REFERENCE = "${env:AETHER_TEST_NO_SUCH_VARIABLE_ts0b}";
+
+        /// Set on every host, and never to the token the writing host resolved.
+        private static final String DIFFERING_REFERENCE = "${env:PATH}";
+
+        private HttpServer cluster;
+        private String originalEndpoint;
+        private String servedToml = "";
+
+        private static String config(String credentials) {
+            return """
+                   config_version = "1.0.0"
+                   [cluster]
+                   name = "recovery-test"
+                   version = "1.0.0"
+                   [source.eu-1]
+                   type = "cloud"
+                   provider = "hetzner"
+                   region = "eu-central"
+                   credentials = "%s"
+                   zone = "fsn1"
+                   [source.eu-1.worker]
+                   count = 1
+                   """.formatted(credentials);
+        }
+
+        @BeforeEach
+        @SuppressWarnings("JBCT-EX-01")
+        void fakeCluster() throws Exception {
+            cluster = HeldPort.httpServer();
+            cluster.createContext("/", this::serveStoredConfig);
+            cluster.start();
+            originalEndpoint = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
+            ClusterHttpClient.ENDPOINT_OVERRIDE.set("http://127.0.0.1:" + cluster.getAddress().getPort());
+        }
+
+        /// The cluster's answer, built with `JsonMapper`: the committed text at a moved version (the commit landed).
+        @SuppressWarnings("JBCT-EX-01")
+        private void serveStoredConfig(HttpExchange exchange) throws IOException {
+            var body = JsonMapper.defaultJsonMapper()
+                                 .writeAsString(Map.of("tomlContent", servedToml, "configVersion", STORED + 1))
+                                 .unwrap()
+                                 .getBytes(StandardCharsets.UTF_8);
+
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        }
+
+        @AfterEach
+        void stop() {
+            ClusterHttpClient.ENDPOINT_OVERRIDE.set(originalEndpoint);
+            cluster.stop(0);
+        }
+
+        /// Tripwire: today recovery resolves the cluster's text against the recovering host's environment. An unset variable
+        /// is a refusal; a differing one yields a different hash at a moved version, so a landed commit rolls back.
+        @Test
+        void decide_committing_landedCommit_dependsOnRecoveringHostEnvironmentToday_tripwire() {
+            servedToml = config(UNSET_REFERENCE);
+            assertThat(ApplyOrchestrator.clusterView().isFailure()).as(TS_PR0_LANE_B + " (unset)").isTrue();
+
+            servedToml = config(DIFFERING_REFERENCE);
+            var writerHash = ClusterBootstrapOrchestrator.computeConfigHash(ClusterBootstrapConfigParser.parse(config("writer-host-token")).unwrap());
+            var decision = ApplyCommitRecovery.decide(ledgerIn(ApplyPhase.COMMITTING, writerHash), ApplyOrchestrator.clusterView().unwrap());
+
+            assertThat(decision.usable()).as(TS_PR0_LANE_B + " (differing)").containsExactly(Verb.ROLLBACK);
+        }
+
+        /// R-ENV: the identity is the committed text, never its resolution, so a landed commit is COMMITTED whatever the
+        /// recovering host's environment holds.
+        @Disabled("TS PR0 lane B")
+        @Test
+        void decide_committing_landedCommit_isIndependentOfRecoveringHostEnvironment() {
+            for (var reference : List.of(UNSET_REFERENCE, DIFFERING_REFERENCE)) {
+                servedToml = config(reference);
+                var state = ledgerIn(ApplyPhase.COMMITTING, ConfigIdentityFixtures.ledgerIdentityOf(servedToml));
+                var decision = ApplyCommitRecovery.decide(state, ApplyOrchestrator.clusterView().unwrap());
+
+                assertThat(decision.usable()).as(reference).containsExactly(Verb.RESUME);
+                assertThat(decision.phase()).as(reference).isEqualTo(ApplyPhase.COMMITTED);
             }
         }
     }
