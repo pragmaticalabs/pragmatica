@@ -24,7 +24,8 @@ def entry(skip=None, inherited=None):
 def pom(artifact, modules=(), parent=None, skip=None, deps=(), group="org.pragmatica-lite", inherited=None, bound=False,
         managed_skip=None, shade=(), reduced=True):
     """`skip` True/False declares the plugin entry with that value; `bound` declares it with no value; `inherited` adds the
-    entry's <inherited>; `managed_skip` sets the <pluginManagement> default; `shade` lists artifacts shaded in."""
+    entry's <inherited>; `managed_skip` sets the <pluginManagement> default; `shade` lists artifacts shaded in. A `deps`
+    tuple may carry a fourth item, the groupId of an external dependency."""
     body = HEAD
     if parent:
         body += f'<parent><groupId>{group}</groupId><artifactId>{parent}</artifactId><version>1</version></parent>'
@@ -35,8 +36,8 @@ def pom(artifact, modules=(), parent=None, skip=None, deps=(), group="org.pragma
         body += "<modules>" + "".join(f"<module>{m}</module>" for m in modules) + "</modules>"
     if deps:
         body += "<dependencies>"
-        for artifact_id, scope, optional in deps:
-            body += f"<dependency><groupId>{group}</groupId><artifactId>{artifact_id}</artifactId>"
+        for artifact_id, scope, optional, *external in deps:
+            body += f"<dependency><groupId>{external[0] if external else group}</groupId><artifactId>{artifact_id}</artifactId>"
             body += (f"<scope>{scope}</scope>" if scope else "") + ("<optional>true</optional>" if optional else "")
             body += "</dependency>"
         body += "</dependencies>"
@@ -209,6 +210,64 @@ class PublishClosureTest(unittest.TestCase):
             })
             self.assertEqual(edges, 1)
             self.assertTrue(any("depends on kit, which is not published" in line for line in found), found)
+
+    def shaded_pair(self, directory, kit_deps, node_deps=(("kit", None, False),), shade=("kit",), extra=None):
+        files = {
+            ".": root_pom(("kit", "node") + tuple(extra or {})),
+            "kit": pom("kit", parent="root", deps=kit_deps),
+            "node": pom("node", parent="root", skip=False, deps=node_deps, shade=shade),
+        }
+        for name, content in (extra or {}).items():
+            files[name] = content
+        return self.reactor(directory, files)
+
+    def test_a_shaded_module_whose_dependency_is_missing_from_the_shading_pom_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, _, found = self.shaded_pair(directory, kit_deps=(("lib", None, False, "ext"),))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("node shades kit, whose dependency ext:lib is missing from node's pom", found[0])
+
+    def test_a_shaded_modules_dependency_that_the_shading_pom_declares_is_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, _, found = self.shaded_pair(directory, kit_deps=(("lib", None, False, "ext"),),
+                                           node_deps=(("kit", None, False), ("lib", None, False, "ext")))
+            self.assertEqual(found, [])
+
+    def test_a_shaded_modules_test_and_optional_dependencies_are_not_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, _, found = self.shaded_pair(directory, kit_deps=(("lib", "test", False, "ext"), ("opt", None, True, "ext")))
+            self.assertEqual(found, [])
+
+    def test_a_shaded_modules_unpublished_reactor_dependency_is_an_edge_even_when_declared(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, edges, found = self.shaded_pair(
+                directory, kit_deps=(("base", None, False),), node_deps=(("kit", None, False), ("base", None, False)),
+                extra={"base": pom("base", parent="root")})
+            self.assertEqual(edges, 1)
+            self.assertTrue(any("node (compile) depends on base, which is not published" in line for line in found), found)
+
+    def test_a_shaded_modules_unpublished_reactor_dependency_is_an_edge_even_when_undeclared(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, edges, found = self.shaded_pair(directory, kit_deps=(("base", None, False),), extra={"base": pom("base", parent="root")})
+            self.assertEqual(edges, 1)
+            self.assertTrue(any("node (compile) depends on base, which is not published" in line for line in found), found)
+            self.assertTrue(any("node shades kit, whose dependency " in line and "base is missing" in line for line in found), found)
+
+    def test_the_closure_of_a_shaded_module_runs_through_other_shaded_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, _, found = self.shaded_pair(
+                directory, kit_deps=(("kit2", None, False),), shade=("kit", "kit2"),
+                extra={"kit2": pom("kit2", parent="root", deps=(("lib", None, False, "ext"),))})
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("node shades kit2, whose dependency ext:lib is missing from node's pom", found[0])
+
+    def test_a_shaded_module_that_another_shaded_module_needs_is_not_required_in_the_pom(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, _, found = self.shaded_pair(
+                directory, kit_deps=(("kit2", None, False),), shade=("kit", "kit2"),
+                node_deps=(("kit", None, False), ("lib", None, False, "ext")),
+                extra={"kit2": pom("kit2", parent="root", deps=(("lib", None, False, "ext"),))})
+            self.assertEqual(found, [])
 
     def test_the_same_reactor_is_closed_once_the_dependency_opts_in(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -260,6 +260,29 @@ def unevaluable(module, by_coordinate):
     return found
 
 
+def shaded_closure(module, modules, by_coordinate):
+    """(shaded reactor module, group, artifact) for every compile/runtime, non-optional dependency of a module this one
+    shades in, expanded through dependencies that are themselves shaded in. Scope and optional resolve as for an edge."""
+    shaded = module.shaded()
+    pending = [key for key in sorted(shaded) if key in by_coordinate]
+    seen = set(pending)
+    closure = []
+    while pending:
+        source = by_coordinate[pending.pop()]
+        for group, artifact, declared_scope, declared_optional in source.dependencies():
+            managed_scope, managed_optional = managed_entry(source, modules, (group, artifact))
+            scope = declared_scope or managed_scope or "compile"
+            if (declared_optional or managed_optional) == "true" or scope not in ("compile", "runtime"):
+                continue
+            if (group, artifact) in shaded:
+                if (group, artifact) in by_coordinate and (group, artifact) not in seen:
+                    seen.add((group, artifact))
+                    pending.append((group, artifact))
+                continue
+            closure.append((source, group, artifact))
+    return closure
+
+
 def violations(root_pom):
     modules = reactor(root_pom)
     root = root_pom.resolve()
@@ -291,6 +314,19 @@ def violations(root_pom):
             edges += 1
             if target.pom not in published:
                 found.append(f"{module.artifact_id} ({scope}) depends on {artifact}, which is not published ({target.pom})")
+        # The dependency-reduced pom drops the shaded artifacts AND their dependencies, so the shading module must declare
+        # those itself; a reactor module among them is an edge of this module too.
+        declared = {(group, artifact) for group, artifact, _, _ in module.dependencies()}
+        for source, group, artifact in shaded_closure(module, modules, by_coordinate):
+            if (group, artifact) in declared:
+                continue
+            found.append(f"{module.artifact_id} shades {source.artifact_id}, whose dependency {group}:{artifact} is missing "
+                         f"from {module.artifact_id}'s pom (the dependency-reduced pom drops it)")
+            target = by_coordinate.get((group, artifact))
+            if target is not None:
+                edges += 1
+                if target.pom not in published:
+                    found.append(f"{module.artifact_id} (compile) depends on {artifact}, which is not published ({target.pom})")
     return len(published), edges, found
 
 
