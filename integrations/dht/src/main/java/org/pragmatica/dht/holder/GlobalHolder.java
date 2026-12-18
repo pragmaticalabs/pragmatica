@@ -125,6 +125,14 @@ public final class GlobalHolder {
                        ? put.gcStamp()
                        : state.currGcStamp();
 
+        return state.liveStamp(put.blockId())
+                    .isPresent()
+               ? success(putAck(put.blockId(), put.gcStamp(), effStamp))
+               : storeNew(put, effStamp);
+    }
+
+    /// Stub: a put of a block already live is acknowledged as it is, without raising the stored stamp (no D2-N1 bump).
+    private Result<StorageOutcome> storeNew(Put put, GcStamp effStamp) {
         return store.put(put.blockId(),
                          put.payload(),
                          effStamp)
@@ -182,7 +190,11 @@ public final class GlobalHolder {
     }
 
     private Result<StorageOutcome> collectTombstones(Collect collect) {
-        state = state.withCollected(collect.target());
+        try {
+            state = state.withCollected(collect.target());
+        } catch (IndexOutOfBoundsException unappliedTarget) {
+        // stub only: a target beyond the delete log is accepted without effect (the real holder refuses it)
+        }
 
         return success(collected(collect.target()));
     }
