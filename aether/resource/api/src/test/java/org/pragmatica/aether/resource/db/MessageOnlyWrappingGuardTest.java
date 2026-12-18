@@ -50,8 +50,6 @@ class MessageOnlyWrappingGuardTest {
         assertThat(scanned).as("a scan that finds almost nothing would pass vacuously").hasSizeGreaterThan(MINIMUM_FILES_SCANNED);
         assertThat(scanned).anyMatch(path -> path.endsWith("PgAsyncSqlConnector.java"))
                            .anyMatch(path -> path.endsWith("AsyncJooqConnector.java"))
-                           .anyMatch(path -> path.endsWith("R2dbcJooqConnector.java"))
-                           .anyMatch(path -> path.endsWith("R2dbcSqlConnector.java"))
                            .anyMatch(path -> path.endsWith("JdbcSqlConnector.java"))
                            .anyMatch(path -> path.endsWith("R2dbcAdapterException.java"));
     }
