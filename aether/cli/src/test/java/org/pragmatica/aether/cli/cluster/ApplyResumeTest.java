@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.aether.cli.cluster.ApplyCommitRecovery.ClusterConfigView;
@@ -64,12 +65,16 @@ class ApplyResumeTest {
 
     /// The hash the ledger must carry for the resume to accept the config.
     private ApplyScenario scenarioWithMatchingHash() {
+        return scenarioWithHash(ClusterBootstrapOrchestrator.computeConfigHash(desired()));
+    }
+
+    private ApplyScenario scenarioWithHash(String configHash) {
         ApplyReconciler.pause = _ -> {};
 
         var scenario = new ApplyScenario(ledger, CLUSTER);
 
         var base = scenario.recorder.snapshot();
-        var hashed = ApplyState.applyState(base.applyId(), CLUSTER, ClusterBootstrapOrchestrator.computeConfigHash(desired()), base.storedVersion(), base.startedAt(),
+        var hashed = ApplyState.applyState(base.applyId(), CLUSTER, configHash, base.storedVersion(), base.startedAt(),
                                            base.phase(), base.actions(), base.resources(), base.reservations(), base.createdResources(), base.destroyedNodeIds());
 
         ApplyState.save(hashed).unwrap();
@@ -226,6 +231,55 @@ class ApplyResumeTest {
         ApplyOrchestrator.resume(other, other, scenario.computes(), (plan, stored, wanted, recorder) -> Result.success(ApplyResult.applyResult(plan, 0, 0, 0)), () -> Result.success(Option.none()))
                          .onSuccess(_ -> fail("hash mismatch"))
                          .onFailure(cause -> assertThat(cause.message()).contains("hash mismatch"));
+    }
+
+    // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-APPLY: identity is the text
+
+    private static final String TS_PR0_LANE_B = "TS PR0 lane B: enable the @Disabled twin";
+
+    /// Byte-different from `DOCKER` and parse-equal to it: one added space, and one added comment line.
+    private static final List<String> PARSE_EQUAL_EDITS = List.of(DOCKER.replace("count = 1", "count =  1"), DOCKER + "# an added comment\n");
+
+    /// `--resume` over the text it read. TS PR0 lane B: repoint to the entry that carries the text to `validateResumeState`
+    /// (R-APPLY); today the text is reduced to its parsed config before the compare.
+    private Result<ApplyResult> resumeWithText(ApplyScenario scenario, String rawToml) {
+        var desired = ClusterBootstrapConfigParser.parse(rawToml).unwrap();
+
+        return ApplyOrchestrator.resume(desired, desired, scenario.computes(), this::countedExecution, () -> Result.success(Option.none()));
+    }
+
+    private Result<ApplyResult> countedExecution(DiffPlan plan, ClusterBootstrapConfig stored, ClusterBootstrapConfig wanted, ApplyRecorder recorder) {
+        executions.incrementAndGet();
+
+        return Result.success(ApplyResult.applyResult(plan, 0, 0, 0));
+    }
+
+    /// Tripwire: today the apply identity is the parsed config, so a byte-different but parse-equal file passes the compare.
+    @Test
+    void resume_withAParseEqualButByteDifferentFile_isAcceptedToday_tripwire() {
+        for (var edited : PARSE_EQUAL_EDITS) {
+            var scenario = scenarioWithMatchingHash();
+
+            assertThat(edited).isNotEqualTo(DOCKER);
+            assertThat(resumeWithText(scenario, edited).fold(cause -> cause.message(), _ -> "accepted")).as(TS_PR0_LANE_B)
+                                                                                                       .doesNotContain("hash mismatch");
+        }
+    }
+
+    /// R-APPLY: resume compares the identity of the text `--resume` read with the ledger's, so a byte-different file is
+    /// refused pre-flight: nothing executes and the ledger is unchanged.
+    @Disabled("TS PR0 lane B")
+    @Test
+    void resume_withAParseEqualButByteDifferentFile_isRefused_andTheLedgerIsKept() {
+        for (var edited : PARSE_EQUAL_EDITS) {
+            var scenario = scenarioWithHash(ConfigIdentityFixtures.ledgerIdentityOf(DOCKER));
+            var before = scenario.onDisk();
+
+            resumeWithText(scenario, edited).onSuccess(_ -> fail("a byte-different file must be refused"))
+                                            .onFailure(cause -> assertThat(cause.message()).contains("hash mismatch"));
+            assertThat(executions.get()).as("nothing executes").isZero();
+            assertThat(scenario.onDisk()).as("the ledger is unchanged").isEqualTo(before);
+        }
     }
 
     // ---------------------------------------------------------------- the real executor over a real ledger
