@@ -1,0 +1,91 @@
+{
+ "mutants": [
+  {
+   "id": "m1-external-release-tenure-half",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "                                     .flatMap(_ -> whileCurrent(e,\n                                                                node,\n                                                                generation,\n                                                                () -> confirmedByIncarnation(node)));",
+   "new_text": "                                     .flatMap(_ -> whileCurrent(tenure.current(),\n                                                                node,\n                                                                generation,\n                                                                () -> confirmedByIncarnation(node)));",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF3_tenureReplacedWhileExternalReleasePending_noConfirmationInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m2-first-listing-tenure-half",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "                               .flatMap(listed -> whileCurrent(e,\n                                                               node,\n                                                               generation,\n                                                               () -> reapListed(e,",
+   "new_text": "                               .flatMap(listed -> whileCurrent(tenure.current(),\n                                                               node,\n                                                               generation,\n                                                               () -> reapListed(e,",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF1_tenureReplacedWhileReapListingPending_noTerminateInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m3-relisting-after-terminate-tenure-half",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "                               .flatMap(_ -> whileCurrent(e,\n                                                          node,\n                                                          generation,\n                                                          () -> lifecycleManager.instancesForNode(node, source)))",
+   "new_text": "                               .flatMap(_ -> whileCurrent(tenure.current(),\n                                                          node,\n                                                          generation,\n                                                          () -> lifecycleManager.instancesForNode(node, source)))",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF5_tenureReplacedWhileTerminationPending_noListingInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m4-confirm-after-relisting-tenure-half",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "                               .flatMap(_ -> whileCurrent(e,\n                                                          node,\n                                                          generation,\n                                                          () -> confirmedByIncarnation(node)))",
+   "new_text": "                               .flatMap(_ -> whileCurrent(tenure.current(),\n                                                          node,\n                                                          generation,\n                                                          () -> confirmedByIncarnation(node)))",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF2_tenureReplacedWhileRelistingAfterTerminatePending_noConfirmationInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m5-sourceless-success-answer-tenure-half",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "                                                    _ -> whileCurrent(epoch,\n                                                                      nodeId,\n                                                                      generation,\n                                                                      () -> reapAnswered(nodeId))));",
+   "new_text": "                                                    _ -> whileCurrent(tenure.current(),\n                                                                      nodeId,\n                                                                      generation,\n                                                                      () -> reapAnswered(nodeId))));",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF7_tenureReplacedWhileSourcelessTerminationPending_noConfirmationInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m6-mark-recheck-failure-handler-tenure-half",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "        return whileCurrent(epoch, nodeId, generation, () -> operatorWarned(nodeId, persisted));",
+   "new_text": "        return whileCurrent(tenure.current(), nodeId, generation, () -> operatorWarned(nodeId, persisted));",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF6_tenureReplacedWhileMarkRecheckListingPending_noSecondWarningInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m7-failed-attempt-answer-tenure-half",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "        return whileCurrent(epoch,\n                            nodeId,\n                            generation,\n                            () -> attemptFailed(nodeId, epoch, generation, retriesLeft, cause));",
+   "new_text": "        return whileCurrent(tenure.current(),\n                            nodeId,\n                            generation,\n                            () -> attemptFailed(nodeId, epoch, generation, retriesLeft, cause));",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF4_tenureReplacedWhileLastReapAttemptPending_noUnconfirmedMarkInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m8-helper-tenure-half-dropped",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "if (tenure.holds(epoch) && sameIncarnation(node, generation)) {",
+   "new_text": "if (sameIncarnation(node, generation)) {",
+   "expect": [
+    "CtmTenureInterleavingTest#chainF1_tenureReplacedWhileReapListingPending_noTerminateInTheNewTenure",
+    "CtmTenureInterleavingTest#chainF2_tenureReplacedWhileRelistingAfterTerminatePending_noConfirmationInTheNewTenure",
+    "CtmTenureInterleavingTest#chainF3_tenureReplacedWhileExternalReleasePending_noConfirmationInTheNewTenure",
+    "CtmTenureInterleavingTest#chainF4_tenureReplacedWhileLastReapAttemptPending_noUnconfirmedMarkInTheNewTenure",
+    "CtmTenureInterleavingTest#chainF5_tenureReplacedWhileTerminationPending_noListingInTheNewTenure",
+    "CtmTenureInterleavingTest#chainF6_tenureReplacedWhileMarkRecheckListingPending_noSecondWarningInTheNewTenure",
+    "CtmTenureInterleavingTest#chainF7_tenureReplacedWhileSourcelessTerminationPending_noConfirmationInTheNewTenure"
+   ]
+  },
+  {
+   "id": "m9-helper-incarnation-half-dropped",
+   "file": "aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/ClusterTopologyManagerRecord.java",
+   "old_text": "if (tenure.holds(epoch) && sameIncarnation(node, generation)) {",
+   "new_text": "if (tenure.holds(epoch)) {",
+   "expect": [
+    "ClusterTopologyManagerAutoHealDisabledReapTest#confirmedReap_nodeJoinsWhileTheListingIsInFlight_autoHealDisabled_raisesNoHeldEvent"
+   ]
+  }
+ ]
+}
