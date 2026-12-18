@@ -169,8 +169,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     }
 
     /// The active garbage-collection sweep of the global ring (DHT Wave 1 D3), whose value is [AetherValue.GlobalGcSweepValue]. Cluster state and
-    /// backed up (the default): a sweep stamp lost to a restore would let a post-restore sweep run with no memory of the one in flight.
-    record GlobalGcSweepKey() implements ClusterStateKey {
+    /// backed up (the default): a sweep stamp lost to a restore would let a post-restore sweep run with no memory of the one in flight. A
+    /// [LeaderAuthorizedKey] (single authority, OD-13(a)): a bare `Put` is dropped, so only a leader transaction writes it, and a restore applies it
+    /// through one.
+    record GlobalGcSweepKey() implements ClusterStateKey, LeaderAuthorizedKey {
         private static final String KEY = "global-gc-sweep";
 
         @SuppressWarnings("JBCT-VO-02")
@@ -201,9 +203,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     }
 
     /// The delete log of one partition of the global ring (DHT Wave 1 D3), whose value is [AetherValue.GlobalDeleteLogValue]. Cluster state and
-    /// backed up (the default): D-I5's lossy-restore exemption presumes the log survives a restore. The key refuses a negative partition; the
+    /// backed up (the default): D-I5's lossy-restore exemption presumes the log survives a restore. A [LeaderAuthorizedKey] (single authority,
+    /// OD-13(a)), written by a leader transaction only, restore included. The key refuses a negative partition; the
     /// upper bound is the ring's partition count, which lives in `integrations/dht` and is not visible from this module.
-    record GlobalDeleteLogKey(int partition) implements ClusterStateKey {
+    record GlobalDeleteLogKey(int partition) implements ClusterStateKey, LeaderAuthorizedKey {
         private static final String PREFIX = "global-delete-log/";
 
         @Override
