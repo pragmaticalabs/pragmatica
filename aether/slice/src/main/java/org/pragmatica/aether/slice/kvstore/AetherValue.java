@@ -5486,7 +5486,7 @@ public sealed interface AetherValue {
     /// The stream control-plane values of the streams redesign (spec 3.2; ruling C-STR-1 Q5): one namespace so the stream value types cannot be
     /// confused with the legacy ones of the same name above (`ConsumerGroupValue`) or with slice-api's `RetentionPolicy`, and so the `FenceTarget`
     /// below cannot be confused with aether-stream's. A plain interface, not a permitted subtype: the values below implement [AetherValue]
-    /// themselves, and the helper records and enums are nested in it for the generated codecs.
+    /// themselves, and the helper records and enums are nested in it, each annotated `@Codec` because the codec processor does not walk a plain nested interface.
     interface Streams {
         /// Resolves a human address to the active stream uid (spec 3.2, `StreamNameIndexKey`). [LeaderAuthorized]: a bare `Put` is dropped, so
         /// only a leader transaction writes it.
@@ -5497,6 +5497,7 @@ public sealed interface AetherValue {
         }
 
         /// The lifecycle of a stream; a tombstoned stream never becomes active again (#1883).
+        @Codec
         enum StreamLifecycleState {
             ACTIVE,
             TOMBSTONED,
@@ -5504,6 +5505,7 @@ public sealed interface AetherValue {
         }
 
         /// How the declared retention kinds combine: the floor is the highest of them (`ANY`) or the lowest (`ALL`).
+        @Codec
         enum RetentionCombinator {
             ANY,
             ALL,
@@ -5512,6 +5514,7 @@ public sealed interface AetherValue {
 
         /// The retention a stream declares (spec 3.2; kinds `time | until_consumed | count | size`). A kind that is not declared is `none` (or
         /// `false` for `untilConsumed`); the combinator says how the declared kinds combine.
+        @Codec
         record RetentionPolicy(Option<Long> maxAgeMs,
                                Option<Long> maxBytes,
                                Option<Long> maxCount,
@@ -5582,6 +5585,7 @@ public sealed interface AetherValue {
         }
 
         /// The first offset an owner epoch of a partition served: the lineage entry CommitEpochStart appends.
+        @Codec
         record PartitionEpochStart(OwnerEpoch epoch, long startOffset) {
             public static PartitionEpochStart partitionEpochStart(OwnerEpoch epoch, long startOffset) {
                 return new PartitionEpochStart(epoch, startOffset);
@@ -5590,6 +5594,7 @@ public sealed interface AetherValue {
 
         /// The node a new owner's move must fence before it may serve (I-4): the `activeOwner` it replaces. Not aether-stream's `FenceTarget`,
         /// which is the in-memory probe plan of the legacy ownership record; this one is committed state and its wire name carries the namespace.
+        @Codec
         record FenceTarget(StorageId node) {
             public static FenceTarget fenceTarget(StorageId node) {
                 return new FenceTarget(node);
@@ -5675,6 +5680,7 @@ public sealed interface AetherValue {
         }
 
         /// How a consumer group consumes: declaratively (a slice declaration) or through a `StreamReader`.
+        @Codec
         enum GroupKind {
             DECLARATIVE,
             READER,
@@ -5682,6 +5688,7 @@ public sealed interface AetherValue {
         }
 
         /// The consumer a partition of a group is assigned to.
+        @Codec
         record GroupAssignment(NodeId consumer) {
             public static GroupAssignment groupAssignment(NodeId consumer) {
                 return new GroupAssignment(consumer);
