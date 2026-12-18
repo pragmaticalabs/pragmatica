@@ -383,7 +383,8 @@ public class TransactionModePoolingTest {
         blockWithin(conn.close());
     }
 
-    // ---- D1 pool findings (au3-d1c): a physical whose session is lost or unknown is never handed out again.
+    // ---- D1 pool findings (au3-d1c): a physical whose session is lost or unknown is never handed out again. A backend
+    // pid is an int4, so it is bound as an Integer (a Long binds int8, and pg_terminate_backend(int8) does not exist).
     private static final String TERMINATED = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1";
 
     // F1: a disconnected physical returned while a borrower is pending is dropped, and that borrower gets a live one.
@@ -396,7 +397,7 @@ public class TransactionModePoolingTest {
         var pending = blockWithin(pool.getConnection()).begin();
 
         terminate(victimPid);
-        awaitCondition(() -> blockWithin(dbr.pool().completeQuery(TERMINATED, victimPid)).index(0).getLong(0) == 0L);
+        awaitCondition(() -> blockWithin(dbr.pool().completeQuery(TERMINATED, (int) victimPid)).index(0).getLong(0) == 0L);
         victim.rollback().await(GUARD);
 
         assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
@@ -457,7 +458,7 @@ public class TransactionModePoolingTest {
     }
 
     private static void terminate(long pid) {
-        blockWithin(dbr.pool().completeQuery("SELECT pg_terminate_backend($1)", pid));
+        blockWithin(dbr.pool().completeQuery("SELECT pg_terminate_backend($1)", (int) pid));
     }
 
     /// The pending begin starts on a backend other than the terminated one; once every transaction ends, every slot is
