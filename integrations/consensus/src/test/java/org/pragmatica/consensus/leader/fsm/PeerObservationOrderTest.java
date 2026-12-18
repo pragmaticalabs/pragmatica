@@ -77,8 +77,15 @@ class PeerObservationOrderTest {
     }
 
     private static FollowerNode following(boolean preVote) {
-        var node = new FollowerNode(LeaderElectionContext::dormant, preVote);
+        return following(new FollowerNode(LeaderElectionContext::dormant, preVote));
+    }
 
+    /// Local mode (no proposal handler, one condition for the context and the manager), pre-vote off.
+    private static FollowerNode followingLocal() {
+        return following(new FollowerNode(LeaderElectionContext::dormant, true, Option::none, LONG, false));
+    }
+
+    private static FollowerNode following(FollowerNode node) {
         OnDrainer.dispatch(node.harness, new ClusterFsmEvent.QuorumEstablished());
         OnDrainer.dispatch(node.harness, new ClusterFsmEvent.NodeAdded(N2, ALL, 1L));
         OnDrainer.dispatch(node.harness, new ConsensusReady());
@@ -163,11 +170,10 @@ class PeerObservationOrderTest {
 
     @Test
     void localMode_evictionOfTheLeaderWithAnEmptyEligibleView_leavesNoLeader() {
-        node = following(false);
-        var local = LeaderInboundForTest.manager(node.ctx, true);
+        node = followingLocal();
 
         node.ctx.installVoters(List.of(N1));
-        local.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
+        node.manager.peerDisconnected(new PeerDisconnected(N1, WITHOUT_N1, ObservationSource.QUIC, 2L));
 
         assertThat(node.followsTheLeader()).as("the evicted leader is absent from the eligible view and is not re-adopted").isFalse();
         assertThat(node.harness.state()).as("an empty eligible view yields re-election, not the evicted leader").isInstanceOf(LeaderElectionState.ReElecting.class);
