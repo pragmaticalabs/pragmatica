@@ -44,6 +44,7 @@
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>peglib-runtime</artifactId>
+            <version>${peglib.version}</version>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>
