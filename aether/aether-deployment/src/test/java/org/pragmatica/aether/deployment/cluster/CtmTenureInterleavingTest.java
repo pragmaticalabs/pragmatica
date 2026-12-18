@@ -34,6 +34,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The F3 pairs are a fence on the first line of a method and the act it then performs on the epoch it read: `reapDrainedNode`, `surplusTrimGraceExpired` and
 /// `terminateDeparted`. The code before the fix already captured the epoch once there, so these tests pass on it and on the fix alike: what they pin is the
 /// epoch staying fenced, a later edit that reads the tenure again for the act turns them red.
+///
+/// Chains F1-F4 (#4138) put the tenure change inside an ASYNC step of `reapRetiredIn`'s chain instead of after a tenure read: the step is issued under
+/// e, the tenure is replaced while it is pending (the world's lifecycle double holds it), and then it answers. The act after the step must re-check
+/// the tenure there, at the act: F1 the listing -> `terminateNode`; F2 the listing after the terminate -> the confirmation (`reapConfirmed`, which
+/// retires the directive and departure record); F3 an external node's `releaseExternal` -> the confirmation; F4 the last attempt of the bounded
+/// retries -> `reapUnconfirmed`'s mark and operator event. The incarnation check that follows each step does not stand in for it: activation
+/// clears the incarnations, so a node that joined before tenure e is incarnation 0 in e and in e+1 alike.
 class CtmTenureInterleavingTest {
     private CtmTenureWorld world;
 
@@ -198,5 +205,48 @@ class CtmTenureInterleavingTest {
         assertThat(acts).as("parkRefusedReap read the tenure again instead of the epoch the fence checked (e); its retry must not act under e+1. "
                            + "Control: an undisturbed refused departed reap of the same shape was retried and acted")
                   .isZero();
+    }
+
+    @Test
+    void chainF1_tenureReplacedWhileReapListingPending_noTerminateInTheNewTenure() {
+        world.confirmedReapTerminates(PEER_E);
+        var terminations = world.terminationsAfterReplacementDuringListing(PEER_D);
+
+        assertThat(terminations).as("the listing was issued under e and answered under e+1; the terminate after it must re-check the tenure and not run under e+1. "
+                                   + "Control: an undisturbed confirmed reap of the same shape terminated the listed instance")
+                                .isZero();
+    }
+
+    @Test
+    void chainF2_tenureReplacedWhileRelistingAfterTerminatePending_noConfirmationInTheNewTenure() {
+        world.confirmedReapRetires(PEER_E);
+        var retirements = world.retirementsAfterReplacementDuringRelisting(PEER_D);
+
+        assertThat(retirements).as("the listing after the terminate was issued under e and answered under e+1; the confirmation after it must re-check the "
+                                  + "tenure and not retire the node's directive and departure record under e+1. "
+                                  + "Control: an undisturbed confirmed reap of the same shape confirmed and retired")
+                               .isZero();
+    }
+
+    @Test
+    void chainF3_tenureReplacedWhileExternalReleasePending_noConfirmationInTheNewTenure() {
+        world.externalReapRetires(PEER_E);
+        var retirements = world.retirementsAfterReplacementDuringRelease(PEER_D);
+
+        assertThat(retirements).as("the release of the external node was issued under e and answered under e+1; the confirmation after it must re-check the "
+                                  + "tenure and not retire the node's directive and departure record under e+1. "
+                                  + "Control: an undisturbed external reap of the same shape confirmed and retired")
+                               .isZero();
+    }
+
+    @Test
+    void chainF4_tenureReplacedWhileLastReapAttemptPending_noUnconfirmedMarkInTheNewTenure() {
+        world.reapSpendsItsRetriesAndMarks(PEER_E);
+        var marks = world.unconfirmedMarksAfterReplacementDuringLastAttempt(PEER_D);
+
+        assertThat(marks).as("the last attempt's listing was issued under e and failed under e+1; the failure handler must re-check the tenure and not mark "
+                            + "the termination unconfirmed (KV mark and operator event) under e+1. "
+                            + "Control: an undisturbed reap of the same shape spent its retries and marked")
+                         .isZero();
     }
 }

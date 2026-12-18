@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,6 +42,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.testlogging.LogCapture;
@@ -83,6 +86,8 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final TimeSpan POLL = timeSpan(100).millis();
     private static final String FORMATION_EXPIRED_LINE = "Formation cooldown expired";
     private static final String FORMATION_COMPLETE_LINE = "Cluster formation complete";
+    /// Every text of the unconfirmed-termination operator event carries it (`raiseUnconfirmedEvent`).
+    private static final String UNCONFIRMED_EVENT = "may still be running at the provider and billing";
 
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
 
@@ -91,6 +96,16 @@ final class CtmTenureWorld implements AutoCloseable {
     private final HookedCell cell = HookedCell.hookedCell();
     /// The lifecycle calls that act on a node's instance (a listing for its reap, a termination), in order: what a tenure-fenced act leaves behind.
     private final Queue<NodeId> acts = new ConcurrentLinkedQueue<>();
+    /// #4138: the listings, terminations, external releases and confirmed-reap retirements recorded per node, each a kind of act of its own.
+    private final Queue<NodeId> listings = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> terminations = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> releases = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> retirements = new ConcurrentLinkedQueue<>();
+    /// #4138: the answers the next listings of a node take, in order (a pending one keeps the listing in flight); an empty queue answers with no instance.
+    private final Map<NodeId, Queue<Promise<List<InstanceInfo>>>> scriptedListings = new ConcurrentHashMap<>();
+    /// #4138: the nodes the lifecycle double calls EXTERNAL, and the answer of the next release of each (absent: released at once).
+    private final AtomicReference<Set<NodeId>> externalNodes = new AtomicReference<>(Set.of());
+    private final Map<NodeId, Promise<Unit>> scriptedReleases = new ConcurrentHashMap<>();
     private final AtomicReference<Set<NodeId>> coreCounted = new AtomicReference<>(Set.of());
 
     private final AtomicReference<Option<ClusterConfigValue>> clusterConfig = new AtomicReference<>(Option.none());
@@ -125,6 +140,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                      false,
                                      event -> fireHook(event.getMessage().getFormattedMessage()));
         ctm = newCtm();
+        ctm.setTerminationRetirements(this::recordRetirement, TerminationRetirement.NONE);
     }
 
     static CtmTenureWorld ctmTenureWorld() {
@@ -478,6 +494,163 @@ final class CtmTenureWorld implements AutoCloseable {
         return recorded;
     }
 
+    /// Chain F1 (#4138), the control: `node` is removed with no evidence of life, the confirmed reap lists a RUNNING instance of it and terminates it.
+    /// Proves the probe can answer the act, so an absence asserted later is an absence of the act.
+    void confirmedReapTerminates(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(terminations, node) > 0);
+    }
+
+    /// Chain F1 (#4138): the confirmed reap of `node` issues its first listing (`reapRetiredIn`'s `instancesForNode`) under tenure e, the tenure is
+    /// replaced (`deactivate`, `activate`) while the listing is pending, and the listing then answers with a RUNNING instance. Returns the
+    /// terminations recorded for `node`: 0 when the chain re-checked the tenure after the listing and stopped.
+    long terminationsAfterReplacementDuringListing(NodeId node) {
+        swimAlive.set(Set.of());
+        var listing = scriptPendingListing(node);
+
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(listings, node) >= 1);
+        listing.succeed(List.of(orphanInstance(node)));
+        settle();
+
+        return countOf(terminations, node);
+    }
+
+    /// Chain F2 (#4138), the control: the confirmed reap lists a RUNNING instance, terminates it, lists again, finds it gone and confirms the reap (a
+    /// confirmed-reap retirement is recorded).
+    void confirmedReapRetires(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
+    }
+
+    /// Chain F2 (#4138): the confirmed reap lists a RUNNING instance and terminates it under tenure e; the tenure is replaced while the listing after
+    /// the terminate (`terminateThenConfirm`'s `instancesForNode`) is pending, and that listing then shows the instance gone. Returns the
+    /// confirmed-reap retirements recorded for `node` (`reapConfirmed` from `confirmedByIncarnation` and from `reapOf`'s success handler): 0 when
+    /// the chain re-checked the tenure after the listing and confirmed nothing under e+1.
+    long retirementsAfterReplacementDuringRelisting(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        var relisting = scriptPendingListing(node);
+
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(terminations, node) >= 1 && countOf(listings, node) >= 2);
+        relisting.succeed(List.of());
+        settle();
+
+        return countOf(retirements, node);
+    }
+
+    /// Chain F3 (#4138), the control: `node` is EXTERNAL and removed with no evidence of life; the reap releases its capacity and confirms the reap (a
+    /// confirmed-reap retirement is recorded).
+    void externalReapRetires(NodeId node) {
+        swimAlive.set(Set.of());
+        externalNodes.set(Set.of(node));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
+    }
+
+    /// Chain F3 (#4138): the reap of the EXTERNAL `node` issues its release (`reapRetiredIn`'s `releaseExternal`) under tenure e, the tenure is
+    /// replaced while the release is pending, and the release then succeeds. Returns the confirmed-reap retirements recorded for `node`: 0 when the
+    /// chain re-checked the tenure after the release and confirmed nothing under e+1.
+    long retirementsAfterReplacementDuringRelease(NodeId node) {
+        swimAlive.set(Set.of());
+        externalNodes.set(Set.of(node));
+        var release = Promise.<Unit> promise();
+
+        scriptedReleases.put(node, release);
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(releases, node) >= 1);
+        release.succeed(Unit.unit());
+        settle();
+
+        return countOf(retirements, node);
+    }
+
+    /// Chain F4 (#4138), the control: every listing of `node` fails, the confirmed reap spends its bounded retries, and the last failure marks the
+    /// termination unconfirmed (the operator event is logged).
+    void reapSpendsItsRetriesAndMarks(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptFailedListings(node, ClusterTopologyManagerRecord.FAILED_REAP_RETRIES + 1);
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) > 0);
+    }
+
+    /// Chain F4 (#4138): every listing of `node` but the last attempt's fails; the tenure is replaced while the LAST attempt's listing (the one whose
+    /// failure spends the bound) is pending under tenure e, and that listing then fails. Returns the unconfirmed-termination events logged for
+    /// `node`: 0 when `reapOf`'s failure handler (`reapUnconfirmed`) re-checked the tenure after the chain and marked nothing under e+1.
+    long unconfirmedMarksAfterReplacementDuringLastAttempt(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptFailedListings(node, ClusterTopologyManagerRecord.FAILED_REAP_RETRIES);
+        var last = scriptPendingListing(node);
+
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(listings, node) >= ClusterTopologyManagerRecord.FAILED_REAP_RETRIES + 1);
+        last.fail(Causes.cause("test listing failure"));
+        settle();
+
+        return unconfirmedEventsOf(node);
+    }
+
+    /// Runs `trigger`, waits until `issued` (the async step is in flight under tenure e), and replaces the tenure. Asserts the tenure was replaced.
+    private void replaceTenureWhilePending(Runnable trigger, Callable<Boolean> issued) {
+        var tenureBefore = ctm.drainTenure();
+
+        trigger.run();
+        await().atMost(Duration.ofSeconds(10)).until(issued);
+        reactivate();
+        assertThat(ctm.drainTenure()).as("the tenure must have been replaced while the step was pending")
+                  .isPositive()
+                  .isNotEqualTo(tenureBefore);
+    }
+
+    private void scriptListing(NodeId node, Promise<List<InstanceInfo>> answer) {
+        scriptedListings.computeIfAbsent(node, _ -> new ConcurrentLinkedQueue<>())
+                        .add(answer);
+    }
+
+    private Promise<List<InstanceInfo>> scriptPendingListing(NodeId node) {
+        var pending = Promise.<List<InstanceInfo>> promise();
+
+        scriptListing(node, pending);
+
+        return pending;
+    }
+
+    private void scriptFailedListings(NodeId node, int count) {
+        for (int i = 0; i < count; i++) {
+            scriptListing(node, Causes.cause("test listing failure").promise());
+        }
+    }
+
+    private Promise<List<InstanceInfo>> nextListing(NodeId node) {
+        return Option.option(scriptedListings.get(node))
+                     .flatMap(script -> Option.option(script.poll()))
+                     .or(() -> Promise.success(List.of()));
+    }
+
+    private Promise<Unit> recordRetirement(NodeId node) {
+        retirements.add(node);
+
+        return Promise.unitPromise();
+    }
+
+    private long unconfirmedEventsOf(NodeId node) {
+        return capture.messages()
+                      .stream()
+                      .filter(message -> message.contains(node.id()) && message.contains(UNCONFIRMED_EVENT))
+                      .count();
+    }
+
+    private static long countOf(Queue<NodeId> recorded, NodeId node) {
+        return recorded.stream()
+                       .filter(node::equals)
+                       .count();
+    }
+
     @Override
     public void close() {
         timerReleased.set(true);
@@ -826,6 +999,7 @@ final class CtmTenureWorld implements AutoCloseable {
         @Override
         public Promise<Unit> terminateNode(NodeId nodeId) {
             acts.add(nodeId);
+            terminations.add(nodeId);
 
             return Promise.success(Unit.unit());
         }
@@ -833,8 +1007,23 @@ final class CtmTenureWorld implements AutoCloseable {
         @Override
         public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId) {
             acts.add(nodeId);
+            listings.add(nodeId);
 
-            return Promise.success(List.of());
+            return nextListing(nodeId);
+        }
+
+        @Override
+        public boolean externalNode(NodeId nodeId) {
+            return externalNodes.get()
+                                .contains(nodeId);
+        }
+
+        @Override
+        public Promise<Unit> releaseExternal(NodeId nodeId) {
+            releases.add(nodeId);
+
+            return Option.option(scriptedReleases.remove(nodeId))
+                         .or(Promise::unitPromise);
         }
 
         @Override
