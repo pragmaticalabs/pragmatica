@@ -192,6 +192,73 @@ public class TransactionModePoolingTest {
         assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
     }
 
+    // T2: an operation on a connection pinned by listen, then unlisten.
+    @Test
+    public void d1T2_scriptWhilePinned_todayLosesPinnedBackend() {
+        var pool = freshPool();
+
+        listenOperateUnlisten(pool, conn -> conn.completeScript("SELECT 1"));
+
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
+    }
+
+    @Test
+    public void d1T2_prepareWhilePinned_todayLosesPinnedBackend() {
+        var pool = freshPool();
+
+        listenOperateUnlisten(pool, conn -> conn.prepareStatement("SELECT 1").flatMap(ps -> ps.close()));
+
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
+    }
+
+    @Test
+    public void d1T2_beginWhilePinned_todayLosesPinnedBackend() {
+        var pool = freshPool();
+
+        listenOperateUnlisten(pool, conn -> conn.begin().flatMap(tx -> tx.commit()));
+
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
+    }
+
+    @Disabled("D1 lane B")
+    @Test
+    public void d1T2_scriptWhilePinned_returnsPinnedBackendExactlyOnce() {
+        var pool = freshPool();
+
+        listenOperateUnlisten(pool, conn -> conn.completeScript("SELECT 1"));
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    @Disabled("D1 lane B")
+    @Test
+    public void d1T2_prepareWhilePinned_returnsPinnedBackendExactlyOnce() {
+        var pool = freshPool();
+
+        listenOperateUnlisten(pool, conn -> conn.prepareStatement("SELECT 1").flatMap(ps -> ps.close()));
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    @Disabled("D1 lane B")
+    @Test
+    public void d1T2_beginWhilePinned_returnsPinnedBackendExactlyOnce() {
+        var pool = freshPool();
+
+        listenOperateUnlisten(pool, conn -> conn.begin().flatMap(tx -> tx.commit()));
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    /// Listen pins a physical, the operation runs while it is held, unlisten ends the pin.
+    private static void listenOperateUnlisten(Connectible pool, Function<Connection, Promise<?>> operation) {
+        var conn = blockWithin(pool.getConnection());
+        var listening = blockWithin(conn.subscribe("d1_t2", _ -> {}));
+
+        blockWithin(operation.apply(conn));
+        blockWithin(listening.unlisten());
+    }
+
     private static Connectible freshPool() {
         dbr.pool();
 
