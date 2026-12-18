@@ -9,7 +9,10 @@
 - `begin()` on a logical connection with a transaction already open opens a savepoint level; a commit or rollback of
   a transaction that has already ended fails with the new `SqlError.TransactionEnded` instead of a
   `NullPointerException`. `close()` rolls back an open transaction and ends live subscriptions before returning the
-  physical.
+  physical; if that cleanup fails, the physical is shut down and its slot freed instead of being pooled. A close with
+  nothing held (including one whose pending borrow failed) succeeds without borrowing.
+- `PgTransactionPool` drops a disconnected physical returned to it and frees its slot even when a borrower is pending
+  (before, it handed the dead physical straight to that borrower); the borrower gets a new physical in the freed slot.
 - Prepared statements of a logical connection use the physical connection's statement cache (`maxStatements`, which the
   pool previously forced to 0), so a statement executed repeatedly is parsed once per physical. The logical
   connection's own statement registry, which was never consulted, is removed.
