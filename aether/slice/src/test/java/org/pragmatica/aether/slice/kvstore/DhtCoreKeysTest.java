@@ -75,6 +75,16 @@ class DhtCoreKeysTest {
     }
 
     @Test
+    void deleteLogPartition_isBoundedByTheGlobalRingsPartitionCount() {
+        assertThat(GlobalDeleteLogKey.globalDeleteLogKey(-1).isFailure()).as("partition -1, built").isTrue();
+        assertThat(GlobalDeleteLogKey.globalDeleteLogKey(1024).isFailure()).as("partition 1024, built: the ring has 1,024 partitions, 0..1023").isTrue();
+        assertThat(GlobalDeleteLogKey.globalDeleteLogKey("global-delete-log/1024").isFailure()).as("partition 1024, parsed").isTrue();
+        assertThat(GlobalDeleteLogKey.globalDeleteLogKey(1023).isSuccess()).as("partition 1023, the last, built").isTrue();
+        assertThat(GlobalDeleteLogKey.globalDeleteLogKey("global-delete-log/1023").isSuccess()).as("partition 1023, parsed").isTrue();
+        assertThat(GlobalDeleteLogKey.globalDeleteLogKey(0).isSuccess()).as("partition 0, the first").isTrue();
+    }
+
+    @Test
     void artifactPointer_isOnePerBoundFile() {
         var jar = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar");
         var pom = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.pom");
