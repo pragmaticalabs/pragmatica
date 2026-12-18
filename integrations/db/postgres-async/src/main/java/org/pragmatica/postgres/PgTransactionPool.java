@@ -48,7 +48,7 @@ public class PgTransactionPool extends PgConnectible {
 
     @Override
     public Promise<Connection> getConnection() {
-        return Promise.success(new LogicalConnection(this, dataConverter, maxStatements));
+        return Promise.success(new LogicalConnection(this, dataConverter));
     }
 
     private sealed interface BorrowResult {
@@ -116,7 +116,7 @@ public class PgTransactionPool extends PgConnectible {
     /// The stream is open once obtained: a failed connect or validation shuts the connection down (ReleaseChain
     /// invariant, #3635).
     private Promise<Connection> connectPhysical(ProtocolStream stream) {
-        var conn = new PgConnection(stream, dataConverter, 0);
+        var conn = new PgConnection(stream, dataConverter, maxStatements);
 
         return releasingOnFailure(conn.connect(username, password, database, applicationName)
                                       .flatMap(this::validateConnection),
