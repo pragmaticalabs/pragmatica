@@ -16,13 +16,6 @@
     <name>JBCT Parser</name>
     <description>Java 25 PEG parser with CST output for JBCT tools (v6 lex-then-parse pipeline)</description>
 
-    <properties>
-        <!-- One version governs BOTH the runtime dependency and the generator plugin: they are
-             built and released together, and a generated parser must run against its own runtime.
-             The old name said "maven.plugin" while also versioning the runtime. -->
-        <peglib.version>0.7.5</peglib.version>
-    </properties>
-
     <dependencies>
         <!-- Pragmatica Lite Core -->
         <dependency>

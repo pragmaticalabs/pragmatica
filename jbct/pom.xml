@@ -59,6 +59,10 @@
         <!-- #3029: was true. The jbct modules declare no jbct-maven-plugin execution (reactor cycle), so a lifecycle build is
              unchanged; the CI gate (`jbct-maven-plugin:check`) now checks them. Rule pins live in each module's jbct.toml. -->
         <jbct.skip>false</jbct.skip>
+        <!-- jbct-parser and jbct-maven-plugin share it: One version governs BOTH the runtime dependency and the generator plugin: they are
+             built and released together, and a generated parser must run against its own runtime.
+             The old name said "maven.plugin" while also versioning the runtime. -->
+        <peglib.version>0.7.5</peglib.version>
         <java.version>25</java.version>
         <maven.compiler.source>${java.version}</maven.compiler.source>
         <maven.compiler.target>${java.version}</maven.compiler.target>
