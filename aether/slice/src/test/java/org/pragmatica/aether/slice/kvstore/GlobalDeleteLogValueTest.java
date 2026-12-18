@@ -63,6 +63,67 @@ class GlobalDeleteLogValueTest {
     }
 
     @Test
+    void closeThatJumpsTheIncarnation_isRefused() {
+        assertRefused(close(1, 0, 3));
+        assertRefused(event(1, 1), close(1, 1, 5));
+        assertRefused(close(Long.MAX_VALUE, 0, Long.MIN_VALUE));
+    }
+
+    @Test
+    void closeThatJumpsAfterAnEarlierClose_isRefused() {
+        assertRefused(close(1, 0, 2), close(2, 0, 4));
+        assertRefused(event(1, 1), close(1, 1, 5), close(5, 0, 6));
+    }
+
+    @Test
+    void closeAfterACloseThatNamesTheWrongIncarnation_isRefused() {
+        assertRefused(close(1, 0, 2), close(3, 0, 4));
+        assertRefused(close(1, 0, 2), close(1, 0, 2));
+        assertRefused(close(1, 0, 2), close(2, 0, 2));
+        assertRefused(close(2, 1, 3), close(1, 0, 2));
+    }
+
+    @Test
+    void closeAfterAClosePretendingItRetainedDeletes_isRefused() {
+        assertRefused(close(1, 0, 2), close(2, 3, 3));
+        assertRefused(close(1, 0, 2), close(2, 1, 3));
+    }
+
+    @Test
+    void closeAfterAClose_isTheSameTransitionAgain() {
+        var value = GlobalDeleteLogValue.globalDeleteLogValue(0, List.of(close(1, 0, 2), close(2, 0, 3), close(3, 0, 4), event(4, 1)));
+
+        assertThat(value.entries()).hasSize(4);
+    }
+
+    @Test
+    void incarnationChangeWithNoClose_isRefused() {
+        assertRefused(event(1, 1), event(2, 2));
+        assertRefused(event(2, 1), event(1, 2));
+    }
+
+    @Test
+    void indexesBelowTheirFloor_areRefused() {
+        assertRefused(event(1, 0));
+        assertRefused(event(1, -1));
+        assertRefused(event(1, Long.MIN_VALUE));
+        assertRefused(close(1, -1, 2));
+        assertRefused(event(1, 0), event(1, 1));
+    }
+
+    @Test
+    void indexThatWrapsAtTheTop_isRefused() {
+        assertRefused(event(1, Long.MAX_VALUE), event(1, Long.MIN_VALUE));
+    }
+
+    @Test
+    void indexesAtTheTop_areAccepted() {
+        var value = GlobalDeleteLogValue.globalDeleteLogValue(0, List.of(event(1, Long.MAX_VALUE), close(1, Long.MAX_VALUE, 2), event(2, 1)));
+
+        assertThat(value.entries()).hasSize(3);
+    }
+
+    @Test
     void deleteAfterACloseOfAnotherIncarnation_isRefused() {
         assertRefused(event(1, 1), close(1, 1, 2), event(3, 1));
     }
