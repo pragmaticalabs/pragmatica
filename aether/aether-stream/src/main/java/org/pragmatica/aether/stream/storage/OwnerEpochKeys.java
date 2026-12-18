@@ -15,13 +15,11 @@ import org.pragmatica.storage.AppendLog.EpochKey;
 import org.pragmatica.storage.AppendLog.EpochOrder;
 
 
-
 /// How an [OwnerEpoch] crosses into the append log, which knows only an opaque `EpochKey` and the caller's `EpochOrder`
 /// (streams spec 4.2): the token is `t<term>.<seq>`, and one epoch follows another exactly when it is strictly greater
 /// under [OwnerEpoch]'s own order, so the log's order rule is the fence's order.
 final class OwnerEpochKeys {
     static final EpochOrder ORDER = OwnerEpochKeys::follows;
-
     private static final String PREFIX = "t";
     private static final String SEPARATOR = ".";
     private static final String SEPARATOR_PATTERN = "\\.";
@@ -36,7 +34,10 @@ final class OwnerEpochKeys {
 
     /// The epoch a log key of this storage names, or the typed refusal for any other key.
     static Result<OwnerEpoch> epochOf(EpochKey key) {
-        return Verify.ensure(key.token(), Verify.Is::matches, SHAPE, EpochKeyMalformed.FACTORY)
+        return Verify.ensure(key.token(),
+                             Verify.Is::matches,
+                             SHAPE,
+                             EpochKeyMalformed.FACTORY)
                      .flatMap(OwnerEpochKeys::fromToken);
     }
 
@@ -51,6 +52,6 @@ final class OwnerEpochKeys {
     /// A key this storage cannot read follows nothing: the order rule fails closed and the write is refused.
     private static boolean follows(EpochKey later, EpochKey earlier) {
         return epochOf(later).flatMap(next -> epochOf(earlier).map(previous -> next.compareTo(previous) > 0))
-                             .or(false);
+                      .or(false);
     }
 }

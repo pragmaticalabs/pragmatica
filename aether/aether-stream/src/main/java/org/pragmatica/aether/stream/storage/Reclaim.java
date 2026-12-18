@@ -20,21 +20,27 @@ import org.pragmatica.lang.Result;
 record Reclaim(List<BlockIndexEntry> dropped, AnchorBlockIndex remaining, long lowFloor) {
     static Result<Reclaim> reclaim(SealedExtent current, long floor) {
         var entries = current.index().entries();
-        var cut = Math.min(endingBelow(entries, floor), Math.max(entries.size() - 1, 0));
+        var cut = Math.min(endingBelow(entries, floor),
+                           Math.max(entries.size() - 1, 0));
         var dropped = entries.subList(0, cut);
 
-        return AnchorBlockIndex.anchorBlockIndex(entries.subList(cut, entries.size()))
-                               .map(index -> new Reclaim(dropped, index, lowFloorAfter(current, dropped)));
+        return AnchorBlockIndex.anchorBlockIndex(entries.subList(cut, entries.size())).map(index -> new Reclaim(dropped,
+                                                                                                                index,
+                                                                                                                lowFloorAfter(current,
+                                                                                                                              dropped)));
     }
 
     /// The index is ordered, so the blocks that end below the floor are a prefix.
     private static int endingBelow(List<BlockIndexEntry> entries, long floor) {
-        return (int) entries.stream().filter(entry -> entry.endOffset() < floor).count();
+        return (int) entries.stream()
+                            .filter(entry -> entry.endOffset() < floor)
+                            .count();
     }
 
     private static long lowFloorAfter(SealedExtent current, List<BlockIndexEntry> dropped) {
         return dropped.isEmpty()
                ? current.lowFloor()
-               : dropped.getLast().endOffset() + 1;
+               : dropped.getLast()
+                        .endOffset() + 1;
     }
 }

@@ -69,7 +69,9 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private final int partition;
     private final AnchorName anchorName;
     private final AtomicReference<SealedExtent> extent;
+
     private final AtomicReference<Promise<Unit>> tail = new AtomicReference<>(Promise.success(Unit.unit()));
+
     private final Object appendLock = new Object();
 
     private AhsePartitionStorage(StorageInstance storage,
@@ -110,7 +112,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     @Override
     public Promise<Long> sync(long writeSeq) {
-        return log.commit(writeSeq).map(_ -> writeSeq);
+        return log.commit(writeSeq)
+                  .map(_ -> writeSeq);
     }
 
     @Override
@@ -144,7 +147,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
                           Verify.ensure(maxBytes, Verify.Is::positive, LIMIT_NOT_POSITIVE))
                      .map(Limits::limits)
                      .async()
-                     .flatMap(limits -> readWith(extent.get(), limits));
+                     .flatMap(limits -> readWith(extent.get(),
+                                                 limits));
     }
 
     private Promise<ReadSlice> readWith(SealedExtent current, Limits limits) {
@@ -156,7 +160,9 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     private Result<ReadSlice> readTail(Limits limits) {
-        return log.readRange(limits.fromOffset(), limits.maxRecords(), 0L)
+        return log.readRange(limits.fromOffset(),
+                             limits.maxRecords(),
+                             0L)
                   .flatMap(page -> storedRecords(page.records()))
                   .flatMap(records -> sliceOf(limits, records));
     }
@@ -165,13 +171,18 @@ public final class AhsePartitionStorage implements PartitionStorage {
         return current.index()
                       .blockFor(limits.fromOffset())
                       .fold(() -> sealedBlockMissing(limits.fromOffset()).promise(),
-                            entry -> storage.get(entry.blockId()).flatMap(found -> sealedSlice(found, limits)));
+                            entry -> storage.get(entry.blockId())
+                                            .flatMap(found -> sealedSlice(found, limits)));
     }
 
     private Promise<ReadSlice> sealedSlice(Option<byte[]> found, Limits limits) {
         return found.toResult(sealedBlockMissing(limits.fromOffset()))
                     .flatMap(StreamBlockCodec::decode)
-                    .flatMap(block -> sliceOf(limits, block.records().stream().filter(record -> record.offset() >= limits.fromOffset()).toList()))
+                    .flatMap(block -> sliceOf(limits,
+                                              block.records()
+                                                   .stream()
+                                                   .filter(record -> record.offset() >= limits.fromOffset())
+                                                   .toList()))
                     .async();
     }
 
@@ -191,8 +202,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
         var bytes = 0L;
         var count = 0;
 
-        while (count < candidates.size() && count < limits.maxRecords()
-               && (count == 0 || bytes + candidates.get(count).payloadLength() <= limits.maxBytes())) {
+        while (count < candidates.size() && count < limits.maxRecords() && (count == 0 || bytes + candidates.get(count)
+                                                                                                            .payloadLength() <= limits.maxBytes())) {
             bytes += candidates.get(count).payloadLength();
             count++;
         }
@@ -208,7 +219,10 @@ public final class AhsePartitionStorage implements PartitionStorage {
         return log.attributedEpoch(record.offset())
                   .toResult(recordUnattributed(record.offset()))
                   .flatMap(OwnerEpochKeys::epochOf)
-                  .map(epoch -> StoredRecord.storedRecord(record.offset(), epoch, record.timestampMillis(), record.payload()));
+                  .map(epoch -> StoredRecord.storedRecord(record.offset(),
+                                                          epoch,
+                                                          record.timestampMillis(),
+                                                          record.payload()));
     }
 
     // ---- seal
@@ -226,14 +240,18 @@ public final class AhsePartitionStorage implements PartitionStorage {
         var fromOffset = current.sealedEnd() + 1;
 
         return packed(fromOffset, toOffset).async()
-                                           .flatMap(packed -> storeBlock(current, packed))
-                                           .flatMap(entry -> log.truncate(toOffset)
-                                                                .async()
-                                                                .map(_ -> entry));
+                     .flatMap(packed -> storeBlock(current, packed))
+                     .flatMap(entry -> log.truncate(toOffset)
+                                          .async()
+                                          .map(_ -> entry));
     }
 
     private Promise<BlockIndexEntry> storeBlock(SealedExtent current, PackedBlock packed) {
-        return storage.seal(log, packed.fromOffset(), packed.toOffset(), packed.refName(), packed.bytes())
+        return storage.seal(log,
+                            packed.fromOffset(),
+                            packed.toOffset(),
+                            packed.refName(),
+                            packed.bytes())
                       .flatMap(id -> BlockIndexEntry.blockIndexEntry(packed.fromOffset(),
                                                                      packed.toOffset(),
                                                                      packed.maxTimestampMs(),
@@ -248,14 +266,21 @@ public final class AhsePartitionStorage implements PartitionStorage {
         return current.index()
                       .append(entry)
                       .async()
-                      .flatMap(index -> writeAnchor(current, index, current.lowFloor()))
+                      .flatMap(index -> writeAnchor(current,
+                                                    index,
+                                                    current.lowFloor()))
                       .map(_ -> entry);
     }
 
     private Result<PackedBlock> packed(long fromOffset, long toOffset) {
-        return Verify.ensure(toOffset, Verify.Is::lessThanOrEqualTo, log.durableOffset(), _ -> nothingToSeal(fromOffset, toOffset))
+        return Verify.ensure(toOffset,
+                             Verify.Is::lessThanOrEqualTo,
+                             log.durableOffset(),
+                             _ -> nothingToSeal(fromOffset, toOffset))
                      .flatMap(_ -> count(fromOffset, toOffset))
-                     .flatMap(count -> log.readRange(fromOffset, count, 0L).flatMap(page -> sealRecords(count, page.records())))
+                     .flatMap(count -> log.readRange(fromOffset, count, 0L)
+                                          .flatMap(page -> sealRecords(count,
+                                                                       page.records())))
                      .flatMap(records -> PackedBlock.packedBlock(streamUid, partition, fromOffset, toOffset, records));
     }
 
@@ -281,26 +306,28 @@ public final class AhsePartitionStorage implements PartitionStorage {
     public Promise<Long> reclaimBefore(long floorOffset) {
         return Verify.ensure(floorOffset, Verify.Is::nonNegative, OFFSET_BELOW_ZERO)
                      .async()
-                     .flatMap(floor -> exclusive(() -> reclaim(extent.get(), floor)));
+                     .flatMap(floor -> exclusive(() -> reclaim(extent.get(),
+                                                               floor)));
     }
 
     private Promise<Long> reclaim(SealedExtent current, long floor) {
         return Reclaim.reclaim(current, floor)
                       .async()
-                      .flatMap(plan -> plan.dropped().isEmpty()
+                      .flatMap(plan -> plan.dropped()
+                                           .isEmpty()
                                        ? Promise.success(current.lowOffset())
                                        : dropped(current, plan));
     }
 
     /// The anchor first, then the blocks: no anchor, durable or in memory, names a block once `deleteRef` is running for it.
     private Promise<Long> dropped(SealedExtent current, Reclaim plan) {
-        return writeAnchor(current, plan.remaining(), plan.lowFloor())
-        .flatMap(published -> deleteAll(plan.dropped()).map(_ -> published.lowOffset()));
+        return writeAnchor(current, plan.remaining(), plan.lowFloor()).flatMap(published -> deleteAll(plan.dropped()).map(_ -> published.lowOffset()));
     }
 
     private Promise<Unit> deleteAll(List<BlockIndexEntry> dropped) {
-        return Promise.allOf(dropped.stream().map(entry -> storage.deleteRef(entry.refName())).toList())
-                      .flatMap(results -> Result.allOf(results.stream()).mapToUnit().async());
+        return Promise.allOf(dropped.stream().map(entry -> storage.deleteRef(entry.refName())).toList()).flatMap(results -> Result.allOf(results.stream())
+                                                                                                                                  .mapToUnit()
+                                                                                                                                  .async());
     }
 
     // ---- anchor
@@ -321,17 +348,19 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     private SealedExtent published(SealedExtent next) {
         extent.set(next);
+
         return next;
     }
 
     private Cause burned(long version, Cause cause) {
         extent.updateAndGet(current -> current.burned(version));
+
         return cause;
     }
 
     /// Runs `operation` after every earlier exclusive operation has finished, whatever its outcome.
     private <T> Promise<T> exclusive(Supplier<Promise<T>> operation) {
-        var done = Promise.<Unit>promise();
+        var done = Promise.<Unit> promise();
 
         return tail.getAndSet(done)
                    .recover(_ -> Unit.unit())
@@ -355,18 +384,20 @@ public final class AhsePartitionStorage implements PartitionStorage {
         synchronized (appendLock) {
             var written = new ArrayList<AppendResult>(records.size());
 
-            for (var record : records) {
-                var step = writeNext(key, record.timestampMs(), record.payload());
-
-                if (step.isFailure()) {
-                    return step.map(failed -> List.of(failed));
-                }
-
-                step.onSuccess(written::add);
-            }
-
-            return Result.success(List.copyOf(written));
+            return records.stream()
+                          .reduce(Result.unitResult(),
+                                  (prior, record) -> prior.flatMap(_ -> writeInto(written, key, record)),
+                                  (first, _) -> first)
+                          .map(_ -> List.copyOf(written));
         }
+    }
+
+    /// The caller holds `appendLock`. A failure stops the batch: the `reduce` above runs no later write.
+    private Result<Unit> writeInto(List<AppendResult> written, EpochKey key, RawRecord record) {
+        return writeNext(key,
+                         record.timestampMs(),
+                         record.payload()).map(written::add)
+                        .mapToUnit();
     }
 
     /// The caller holds `appendLock`: the next offset and its write are one step.
@@ -378,7 +409,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     private long nextOffset() {
-        return Math.max(log.lastOffset(), extent.get().sealedEnd()) + 1;
+        return Math.max(log.lastOffset(),
+                        extent.get().sealedEnd()) + 1;
     }
 
     private Result<Long> aboveSealed(long fromOffset) {
@@ -393,7 +425,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
         synchronized (appendLock) {
             var high = nextOffset();
 
-            return log.truncateSuffix(fromOffset - 1).map(_ -> Math.min(fromOffset, high));
+            return log.truncateSuffix(fromOffset - 1)
+                      .map(_ -> Math.min(fromOffset, high));
         }
     }
 
@@ -403,12 +436,13 @@ public final class AhsePartitionStorage implements PartitionStorage {
         // Every key in the history was checked at open and every later one is written through OwnerEpochKeys, so a present key
         // always decodes and the option below is never lossy.
         var lastEpoch = log.lastEpochKey().flatMap(key -> OwnerEpochKeys.epochOf(key).option());
-
         // Total by construction: every offset is max(.., -1) + 1, so at least 0, and a generation is never negative.
         return LogBounds.logBounds(current.lowOffset(),
                                    sealedEnd + 1,
-                                   Math.max(log.durableOffset(), sealedEnd) + 1,
-                                   Math.max(log.lastOffset(), sealedEnd) + 1,
+                                   Math.max(log.durableOffset(),
+                                            sealedEnd) + 1,
+                                   Math.max(log.lastOffset(),
+                                            sealedEnd) + 1,
                                    lastEpoch,
                                    generation)
                         .unwrap();
@@ -420,11 +454,12 @@ public final class AhsePartitionStorage implements PartitionStorage {
                                                            int partition,
                                                            Opened opened) {
         return knownEpochs(opened.log()).async()
-                                        .flatMap(_ -> storage.latestAnchor(opened.anchorName()))
-                                        .flatMap(found -> anchored(found).async())
-                                        .flatMap(anchored -> extentOf(opened.log(), anchored).async())
-                                        .map(mirror -> assembled(storage, streamUid, partition, opened, mirror))
-                                        .onFailure(_ -> closeQuietly(opened.log()));
+                          .flatMap(_ -> storage.latestAnchor(opened.anchorName()))
+                          .flatMap(found -> anchored(found).async())
+                          .flatMap(anchored -> extentOf(opened.log(),
+                                                        anchored).async())
+                          .map(mirror -> assembled(storage, streamUid, partition, opened, mirror))
+                          .onFailure(_ -> closeQuietly(opened.log()));
     }
 
     private static AhsePartitionStorage assembled(StorageInstance storage,
@@ -434,7 +469,9 @@ public final class AhsePartitionStorage implements PartitionStorage {
                                                   SealedExtent mirror) {
         var holder = new AtomicReference<>(mirror);
 
-        opened.log().withSealedFloor(() -> holder.get().sealedEnd());
+        opened.log().withSealedFloor(() -> holder.get()
+                                                 .sealedEnd());
+
         return new AhsePartitionStorage(storage, opened.log(), streamUid, partition, opened.anchorName(), holder);
     }
 
@@ -444,20 +481,28 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     private static Result<Anchored> anchored(Option<Anchor> found) {
         return found.fold(() -> Result.success(Anchored.anchored(AnchorBlockIndex.empty(), 0L)),
-                          anchor -> AnchorBlockIndexCodec.decode(anchor.value())
-                                                         .map(index -> Anchored.anchored(index, anchor.version())));
+                          anchor -> AnchorBlockIndexCodec.decode(anchor.value()).map(index -> Anchored.anchored(index,
+                                                                                                                anchor.version())));
     }
 
     /// With no block indexed the lowest readable offset is where the log's first record is (0 for a log that holds none).
     private static Result<SealedExtent> extentOf(AppendLog log, Anchored anchored) {
-        return anchored.index().entries().isEmpty()
+        return anchored.index()
+                       .entries()
+                       .isEmpty()
                ? log.readRange(0L, 1, 0L)
                     .map(page -> SealedExtent.sealedExtent(anchored.index(),
                                                            anchored.version(),
-                                                           page.records().isEmpty() ? 0L : page.records().getFirst().offset()))
+                                                           firstOffset(page.records())))
                : Result.success(SealedExtent.sealedExtent(anchored.index(),
                                                           anchored.version(),
                                                           anchored.index().entries().getFirst().baseOffset()));
+    }
+
+    private static long firstOffset(List<WalRecord> records) {
+        return Option.from(records.stream().findFirst())
+                     .map(WalRecord::offset)
+                     .or(0L);
     }
 
     @Contract

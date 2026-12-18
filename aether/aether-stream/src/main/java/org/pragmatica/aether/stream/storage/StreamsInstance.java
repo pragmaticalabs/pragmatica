@@ -39,11 +39,11 @@ public final class StreamsInstance {
                                                           MetadataStore metadataStore,
                                                           Path logRoot) {
         return allowed(tiers).map(allowedTiers -> StorageInstance.storageInstance(name,
-                                                                          allowedTiers,
-                                                                          metadataStore,
-                                                                          WritePolicy.WRITE_THROUGH,
-                                                                          Option.some(logRoot)))
-                     .map(StreamsInstance::new);
+                                                                                  allowedTiers,
+                                                                                  metadataStore,
+                                                                                  WritePolicy.WRITE_THROUGH,
+                                                                                  Option.some(logRoot)))
+                      .map(StreamsInstance::new);
     }
 
     /// The instance the partition storages of this stream path read and write through.
@@ -57,7 +57,7 @@ public final class StreamsInstance {
     }
 
     private static Option<StorageTier> firstRefused(List<StorageTier> tiers) {
-        return Option.from(tiers.stream().filter(tier -> ! isAllowed(tier)).findFirst());
+        return Option.from(tiers.stream().filter(tier -> !isAllowed(tier)).findFirst());
     }
 
     private static boolean isAllowed(StorageTier tier) {

@@ -17,16 +17,22 @@ record SealedExtent(AnchorBlockIndex index, long anchorVersion, long lowFloor) {
 
     /// The lowest readable offset: the first block's base, or the floor when no block is indexed.
     long lowOffset() {
-        return index.entries().isEmpty()
+        return index.entries()
+                    .isEmpty()
                ? lowFloor
-               : index.entries().getFirst().baseOffset();
+               : index.entries()
+                      .getFirst()
+                      .baseOffset();
     }
 
     /// The highest sealed offset, `lowFloor - 1` when no block is indexed (`-1` for a log that never sealed).
     long sealedEnd() {
-        return index.entries().isEmpty()
+        return index.entries()
+                    .isEmpty()
                ? lowFloor - 1
-               : index.entries().getLast().endOffset();
+               : index.entries()
+                      .getLast()
+                      .endOffset();
     }
 
     /// This extent with the anchor version consumed up to `version`: a failed anchor write may be visible on some tier at

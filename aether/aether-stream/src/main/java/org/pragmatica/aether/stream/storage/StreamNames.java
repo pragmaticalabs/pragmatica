@@ -35,8 +35,8 @@ public final class StreamNames {
     /// lowercase hex and `-`) and its first segment, `streams`, is not one of the storage's reserved ones (`RESERVED_LOG_SEGMENTS`:
     /// `storage_id`, `claim`, `lock`, `aside`); `StreamNamesTest` opens a real log under it.
     public static Result<String> logName(StreamUid streamUid, int partition) {
-        return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO)
-                     .map(checked -> "streams/" + uidText(streamUid) + "/p" + checked);
+        return Verify.ensure(partition, Verify.Is::nonNegative, PARTITION_BELOW_ZERO).map(checked -> "streams/" + uidText(streamUid)
+                                                                                                    + "/p" + checked);
     }
 
     /// `stream/<streamUid>/p<partition>/b<baseOffset>-<endOffset>`

@@ -34,7 +34,10 @@ record PackedBlock(long fromOffset, long toOffset, long maxTimestampMs, String r
                                 .map(bytes -> new PackedBlock(fromOffset,
                                                               toOffset,
                                                               maxTimestampMs,
-                                                              StreamNames.blockRefName(streamUid, partition, fromOffset, toOffset),
+                                                              StreamNames.blockRefName(streamUid,
+                                                                                       partition,
+                                                                                       fromOffset,
+                                                                                       toOffset),
                                                               bytes));
     }
 }
