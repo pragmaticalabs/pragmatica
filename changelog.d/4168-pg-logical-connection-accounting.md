@@ -10,7 +10,12 @@
   a transaction that has already ended fails with the new `SqlError.TransactionEnded` instead of a
   `NullPointerException`. `close()` rolls back an open transaction and ends live subscriptions before returning the
   physical; if that cleanup fails, the physical is shut down and its slot freed instead of being pooled. A close with
-  nothing held (including one whose pending borrow failed) succeeds without borrowing.
+  nothing held (including one whose pending borrow failed) succeeds without borrowing. A failed outer `COMMIT` or
+  `ROLLBACK` likewise has the physical shut down instead of pooled, since its transaction state is unknown.
+- `Listening.unlisten()` on a logical connection acts only while its subscription is live, and only on the physical
+  that subscription pins: a second call succeeds without borrowing or sending anything. Before, it sent `UNLISTEN` on
+  the physical captured at subscribe time, which may by then serve another logical connection (two threads on one
+  connection, and that connection's `LISTEN` ended).
 - `PgTransactionPool` drops a disconnected physical returned to it and frees its slot even when a borrower is pending
   (before, it handed the dead physical straight to that borrower); the borrower gets a new physical in the freed slot.
 - Prepared statements of a logical connection use the physical connection's statement cache (`maxStatements`, which the
