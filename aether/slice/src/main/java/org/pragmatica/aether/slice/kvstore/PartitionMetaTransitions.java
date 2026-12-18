@@ -123,7 +123,7 @@ final class PartitionMetaTransitions {
 
     private static boolean isCfRaise(PartitionMetaValue from, PartitionMetaValue to) {
         return sameTenure(from, to)
-               && keepsAllButIsr(from, to)
+               && keepsAllButIsrAndCf(from, to)
                && to.isr()
                     .equals(from.isr())
                && to.cf() > from.cf()
@@ -150,13 +150,17 @@ final class PartitionMetaTransitions {
     }
 
     private static boolean keepsAllButIsr(PartitionMetaValue from, PartitionMetaValue to) {
+        return keepsAllButIsrAndCf(from, to) && to.cf() == from.cf();
+    }
+
+    /// The CfRaise row changes `cf` and nothing else: lineage, active owner, placement and fence target stay as committed.
+    private static boolean keepsAllButIsrAndCf(PartitionMetaValue from, PartitionMetaValue to) {
         return to.activeOwner()
                  .equals(from.activeOwner())
                && to.epochStarts()
                     .equals(from.epochStarts())
                && to.replicas()
                     .equals(from.replicas())
-               && to.cf() == from.cf()
                && to.pendingFence()
                     .equals(from.pendingFence());
     }
