@@ -28,6 +28,7 @@ import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Tuple.Tuple2;
+import org.pragmatica.lang.Verify.Is;
 import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.lang.Result.success;
@@ -236,16 +237,11 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
     }
 
     private static Result<TimeSpan> parseNormalized(String normalized) {
-        return normalized.isEmpty()
+        return Is.empty(normalized)
                ? TimeSpanError.General.EMPTY_INPUT.result()
-               : parseComponents(isPlainNumber(normalized)
+               : parseComponents(Is.matches(normalized, "\\d+")
                                  ? normalized + "s"
                                  : normalized);
-    }
-
-    private static boolean isPlainNumber(String normalized) {
-        return normalized.chars()
-                         .allMatch(c -> c >= '0' && c <= '9');
     }
 
     // One pass over the components. Each term goes through addTerm, so the bare-number form
