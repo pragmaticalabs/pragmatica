@@ -7,13 +7,13 @@
 ///
 /// The TLA+ model `CommittedMembership` lives in doc-comment fragments, verbatim from the accepted model
 /// (`oss/internal/membership-redesign-tla/CommittedMembership.tla`, md5 4b2c07bc05ccca5f97825dbc6bf752db, Round 012 synced
-/// to amendment A-6) and its 17 configs.
+/// to amendment A-6) and its 17 configs plus the reduced exhaustive companion `code_leader_fence_d1` (C-L5B-4).
 /// This skeleton carries the constants, the 44 variables, the helpers, `Init`, `Next`, the fairness conditions,
 /// every invariant and property, and every action that has no code in this package, each marked with what implements it;
 /// every coded action sits on the method of [NodeLifecycle] that implements it. The extracted module equals the accepted
 /// one modulo comments, whitespace and the order of its definitions (the extractor assembles head, actions by source
 /// position, then tail). `tools/tla/check.sh CommittedMembership <variant> aether/aether-deployment/src/main/java` extracts
-/// and checks one config; `tools/tla/run.sh` runs all 17 with their expected verdicts (`tools/tla/models.tsv`). Results are
+/// and checks one config; `tools/tla/run.sh` runs all 18 with their expected verdicts (`tools/tla/models.tsv`). Results are
 /// bounds, not proofs: a passing config says no violation exists within its constants.
 ///
 /// Markers on the actions without code here:
@@ -1674,6 +1674,55 @@
 ///     MaxTerm             = 2
 ///     MaxBoot             = 1
 ///     MaxDrainSeq         = 2
+///     MaxSlot             = 1
+///     QuorumTimeout       = 2
+///     GenesisMode         = "full"
+///     AllowDrain          = TRUE
+///     AllowCancel         = FALSE
+///     AllowTimeout        = TRUE
+///     AllowAtRiskReport   = FALSE
+///     AllowCrash          = FALSE
+///     AllowUnplanned      = FALSE
+///     AllowLeaderChange   = TRUE
+///     AllowReplace        = FALSE
+///     AllowKvEffects      = FALSE
+///     AllowLinkCut        = FALSE
+///     AllowMinorityBallot = FALSE
+///
+///
+/// INVARIANTS
+///     AtMostOnePusherPerRing
+///     NoLastCopyLoss
+///     NoServingWithoutQuorum
+///     AtMostOneCommandedPerRing
+///     NeverCommandDeadLife
+///     UniqueGenesisIncarnation
+///     DhtMatchesCommittedActive
+///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
+///
+/// PROPERTIES
+///     RecordEpochStepMonotonic
+///     RecordTermMonotonic
+///     DepartedNeverResurrects
+///     DepartedDrainOutcomeImmutable
+///     DhtViewMonotonic
+/// ```
+///
+/// ```tlacfg CommittedMembership:code_leader_fence_d1
+/// \* Reduced exhaustive companion of code_leader_fence (C-L5B-4): same actions and flags, MaxDrainSeq 1 (1-deep queue).
+/// \* Smaller Nodes or MaxEpoch hide CMmutDrainSeqFromAllRecords; this shrink keeps it RED. Gates the L5b merge.
+/// SPECIFICATION Spec
+///
+/// CONSTANTS
+///     Nodes               = {1, 2, 3}
+///     Rings               = {1}
+///     RingAssign          <- SingleRingAssign
+///     MaxEpoch            = 3
+///     MaxTerm             = 2
+///     MaxBoot             = 1
+///     MaxDrainSeq         = 1
 ///     MaxSlot             = 1
 ///     QuorumTimeout       = 2
 ///     GenesisMode         = "full"
