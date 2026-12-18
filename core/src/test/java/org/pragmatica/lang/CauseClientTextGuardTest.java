@@ -23,13 +23,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// reached a minimum number of types, bodies and construction sites, or an empty result proves nothing.
 ///
 /// A type may stay off the failure list only through [#ALLOWED], and a call site or client writer only through [#SITE_ROWS];
-/// each carries a reason that opens with its class (OPERATOR-LOCAL, FOLLOW-UP #4080, FOLLOW-UP #4081, FROZEN, NOT_A_CAUSE). Each entry must still be
+/// each carries a reason that opens with its class (OPERATOR-LOCAL, FOLLOW-UP #4081, FROZEN, NOT_A_CAUSE). Each entry must still be
 /// a real hit, so fixing a type obliges removing its entry.
 class CauseClientTextGuardTest {
     private static final Path REPOSITORY_ROOT = Path.of("..");
 
-    private static final String STREAMS = "FOLLOW-UP #4080: stream engine type; its message()/stored detail embeds a cause, fixed with the stream follow-up";
-    private static final String SWIM = "FOLLOW-UP #4080: SWIM membership type; its message() embeds a caught throwable, fixed with the membership follow-up";
     private static final String FROZEN_RABIA = "FROZEN: Rabia persistence type; its message() embeds a cause, and the consensus code is frozen until its redesign converges";
     private static final String CLI = "OPERATOR-LOCAL: aether CLI failure; the command that read the local file prints the text on the operator's own terminal, no server returns it";
     private static final String CODEGEN = "OPERATOR-LOCAL: pg-codegen build-time tool; the text reaches the build log of the developer who ran it, no server returns it";
@@ -41,33 +39,8 @@ class CauseClientTextGuardTest {
     private static Map<String, String> allowed() {
         var allowed = new TreeMap<String, String>();
 
-        List.of("ClusterReplication.ClusterEventsFactorsRefused",
-                "ReplicationPreflight.ReplicationPreflightFailure",
-                "StreamValidationFailures",
-                "TopicSectionPreflight.TopicSectionRefused",
-                "StreamError.ReplicationRefused",
-                "StreamError.PartitionFailStopped",
-                "FailoverRecoveryError.CatchupFailed",
-                "TopicConfigError.ReplicationRefused",
-                "EntityLogError.FoldFailed",
-                "EntityLogError.ReplicationBarrierUnmet",
-                "StreamPublisher.StreamPublisherError.PrecedingEventFailed",
-                "StreamConfigParser.RefusedSection",
-                "StreamDeclarationError.ReplicationRefused",
-                "EntityProvisioningError.ReplicationRefused",
-                "EntityProvisioningError.LogUnavailable").forEach(name -> allowed.put(name, STREAMS));
         List.of("PersistenceError.IoFailure", "PersistenceError.DeserializationFailed")
             .forEach(name -> allowed.put(name, FROZEN_RABIA));
-        List.of("GossipEncryptionError.EncryptionFailed",
-                "GossipEncryptionError.DecryptionFailed",
-                "SwimError.TransportFailure",
-                "SwimError.ShutdownFailed",
-                "SwimError.SerializationFailure").forEach(name -> allowed.put(name, SWIM));
-        List.of("DlqStreamSink.UndecodableDeadLetter",
-                "StorageFactory.StreamDiskTierUnavailable",
-                "StreamError.RepairPreserveFailed",
-                "StreamValidationFailure",
-                "StreamError.RingIndexCorrupted").forEach(name -> allowed.put(name, STREAMS));
         List.of("AetherCli.ArtifactCommand.PushArtifactCommand.ReadBlueprintFailed",
                 "ApplyLedger.SweepFailed",
                 "ApplyState.ParseError",
@@ -89,7 +62,7 @@ class CauseClientTextGuardTest {
 
     /// Every allowlist reason opens with the class it belongs to: a type that never reaches a client, a follow-up that owns
     /// the row, frozen code, or a hit that is not a Cause at all.
-    private static final String REASON_PREFIX = "^(OPERATOR-LOCAL|FOLLOW-UP #4080|FOLLOW-UP #4081|FROZEN|NOT_A_CAUSE)\\b.*";
+    private static final String REASON_PREFIX = "^(OPERATOR-LOCAL|FOLLOW-UP #4081|FROZEN|NOT_A_CAUSE)\\b.*";
 
     private static final String HEADER = "package demo;\nimport org.pragmatica.lang.Cause;\nimport org.pragmatica.lang.utils.Causes;\n";
 
@@ -622,8 +595,6 @@ class CauseClientTextGuardTest {
                  "OPERATOR-LOCAL: aether CLI docker port probe; the failure prints on the operator's own terminal, no server returns it");
         rows.put("aether/pg-tools/pg-parser/src/main/java/org/pragmatica/aether/pg/parser/PostgresGrammar.java",
                  "OPERATOR-LOCAL: PostgreSQL grammar loaded by the build-time codegen tool; the failure reaches the build log, no server returns it");
-        rows.put("aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamPartitionManager.java",
-                 "FOLLOW-UP #4080: stream partition manager; the Throwable text moves to a fixed client text with the stream follow-up");
         rows.put(node + "api/AlertForwarder.java",
                  "OPERATOR-LOCAL: outbound alert webhook transport failure; the text goes to the operator log and the forward promise, which no client response carries");
         rows.put(node + "api/AlertManager.java#injection.message()",
