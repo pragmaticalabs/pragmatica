@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32;
@@ -2064,6 +2065,45 @@ public final class AppendLog implements AutoCloseable {
         /// look refuses, and the caller must treat that as "unknown", never as an empty history.
         default Result<List<EpochStart>> readEpochHistory(String name) {
             return StorageError.InspectUnsupported.inspectUnsupported(name).result();
+        }
+
+        /// A view of this opener whose [#open(String, long)] raises the caller's promise to what `promiseOf` says this process has
+        /// promised for the log of that name (C-A2-5-R1): the opener of a path that holds no live log, so every open of it carries R(F)
+        /// without each caller knowing it. Every other operation is this opener's own.
+        default Opener promising(ToLongFunction<String> promiseOf) {
+            var delegate = this;
+
+            return new Opener() {
+                @Override
+                public Result<AppendLog> open(String name, long processPromise) {
+                    return delegate.open(name,
+                                         Math.max(processPromise, promiseOf.applyAsLong(name)));
+                }
+
+                @Override
+                public Result<LogExtent> inspect(String name, long processPromise) {
+                    return delegate.inspect(name, processPromise);
+                }
+
+                @Override
+                public Result<List<String>> listLogs() {
+                    return delegate.listLogs();
+                }
+
+                @Override
+                public Result<RangePage> readRange(String name,
+                                                   long fromOffset,
+                                                   int maxRecords,
+                                                   long startPosition,
+                                                   long heldBound) {
+                    return delegate.readRange(name, fromOffset, maxRecords, startPosition, heldBound);
+                }
+
+                @Override
+                public Result<List<EpochStart>> readEpochHistory(String name) {
+                    return delegate.readEpochHistory(name);
+                }
+            };
         }
 
         /// The opener of `instance`'s logs: every operation, the read-only ones included, goes through the instance.

@@ -2067,7 +2067,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                       budgetFreedGeneration::get,
                                       partition -> shouldMaterialize(config.name(),
                                                                      partition),
-                                      logs,
+                                      promisingLogs(),
                                       lastSealedOffset,
                                       hydrateTrimFailure(config),
                                       walAlarms)
@@ -2780,7 +2780,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                       budgetFreedGeneration::get,
                                       partition -> shouldMaterialize(config.name(),
                                                                      partition),
-                                      logs,
+                                      promisingLogs(),
                                       lastSealedOffset,
                                       hydrateTrimFailure(config),
                                       walAlarms)
@@ -6844,12 +6844,26 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// The WAL head of a partition's log and the durable watermark answered for it (the higher of that head and the sealed bound).
     private record DurableHeads(long walHead, long watermark) {}
 
+    /// The opener of the paths that open a log this process holds no live handle of (boot, materialize, adoption): every open carries
+    /// R(F) of its log, so a published 4 over a damaged frame 4 refuses instead of cutting to 3 (C-A2-5 G1).
+    private Option<AppendLog.Opener> promisingLogs() {
+        return logs.map(opener -> opener.promising(this::heldBound));
+    }
+
     /// The head of the WAL of the stream's CURRENT life (#1278 review): no stream entry, no WAL of its to read.
     private Option<Long> walHead(AppendLog.Opener opener, String streamName, int partition) {
-        return option(streams.get(streamName)).flatMap(entry -> opener.inspect(StreamEntry.logName(entry.config(),
-                                                                                                   partition))
-                                                                      .map(AppendLog.LogExtent::headOffset)
-                                                                      .option());
+        return option(streams.get(streamName)).flatMap(entry -> heldWalHead(opener,
+                                                                            StreamEntry.logName(entry.config(),
+                                                                                                partition)));
+    }
+
+    /// The head of log `logName` read under R(F): a file that holds less than this process promised fails the look, so the watermark
+    /// is unknown rather than lower (C-A2-5, F1b).
+    private Option<Long> heldWalHead(AppendLog.Opener opener, String logName) {
+        return opener.inspect(logName,
+                              heldBound(logName))
+                     .map(AppendLog.LogExtent::headOffset)
+                     .option();
     }
 
     /// Replication read of the local ring, bounded by the APPENDED head (#1235): serves replica catch-up
@@ -7904,7 +7918,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                           bytes -> reserveForGrowth(config, bytes),
                                           this::release,
                                           budgetFreedGeneration::get,
-                                          logs,
+                                          promisingLogs(),
                                           lastSealedOffset,
                                           lifeTrimFailure(config),
                                           walAlarms)
