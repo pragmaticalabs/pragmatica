@@ -101,7 +101,7 @@ class GlobalDeleteLogValueTest {
         var next = encode(GlobalDeleteLogValue.globalDeleteLogValue(0, List.of(event(1, 2), event(1, 3))));
         var gapped = withSecondIndexOf(good, next);
 
-        assertThatThrownBy(() -> CODEC.<GlobalDeleteLogValue>read(Unpooled.wrappedBuffer(gapped))).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> CODEC.<GlobalDeleteLogValue>read(Unpooled.wrappedBuffer(gapped))).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
