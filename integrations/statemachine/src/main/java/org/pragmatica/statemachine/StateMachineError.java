@@ -53,6 +53,11 @@ public sealed interface StateMachineError extends Cause {
     /// Action execution failed.
     record ActionFailed(String action, Option<Throwable> cause) implements StateMachineError {
         @Override
+        public String clientMessage() {
+            return "State machine action failed";
+        }
+
+        @Override
         public String message() {
             return "Action failed: " + action + cause.fold(() -> "",
                                                            c -> " - " + c.getMessage());

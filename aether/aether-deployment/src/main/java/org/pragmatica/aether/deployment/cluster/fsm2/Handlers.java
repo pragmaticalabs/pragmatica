@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
@@ -71,6 +72,17 @@ public sealed interface Handlers {
                                                                             DepartureCause.WORKER_LEAVE);
             case ClusterInput.ProcessKnown known -> Joins.onProcessKnown(m, ctx, known.node(), known.token());
             case ClusterInput.NodeDraining draining -> Drains.onDraining(m, ctx, draining.node());
+            // Lane L5a: the node-originated membership inputs reach the step; nothing produces them until L7 (ruling C-L5A-1).
+            case ClusterInput.NodeReady ready -> MembershipSlice.onInput(m,
+                                                                         ctx,
+                                                                         Input.NodeReady.nodeReady(ready.from(),
+                                                                                                   ready.boot(),
+                                                                                                   ready.ep()));
+            case ClusterInput.AdmitBootOffer offer -> MembershipSlice.onInput(m,
+                                                                              ctx,
+                                                                              Input.AdmitStatic.admitStatic(offer.node(),
+                                                                                                            offer.boot(),
+                                                                                                            offer.ring()));
             case ClusterInput.Reconcile _ -> Reconcile.run(m, ctx);
             case ClusterInput.Flush _ -> Outbox.flush(m, ctx, Lifecycle.isSuspended(m, ctx));
             case ClusterInput.Timer timer -> Lifecycle.onTimer(m, ctx, timer.timer());

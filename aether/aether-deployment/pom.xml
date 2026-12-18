@@ -26,7 +26,6 @@
              (Increment B of #338). TEST scope only; matches the versions used by
              aether/pg-tools/sql-splitter and aether/ember. -->
         <testcontainers.version>1.21.4</testcontainers.version>
-        <postgresql-jdbc.version>42.7.5</postgresql-jdbc.version>
         <mysql-jdbc.version>9.2.0</mysql-jdbc.version>
         <!-- The @Tag("heavy-db") real-MySQL migration test is excluded by default (it needs a real
              MySQL container and amd64) and opted into on dedicated hardware (or CI) by overriding

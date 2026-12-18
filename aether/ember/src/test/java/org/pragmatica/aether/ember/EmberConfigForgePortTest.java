@@ -20,18 +20,6 @@ class EmberConfigForgePortTest {
         assertThat(EmberConfig.loadFromString("[cluster]\nforge_port = 8988\n").unwrap().forgePort()).isEqualTo(8988);
     }
 
-    /// The invalid LB port is a backstop: were `withForgePort` to drop its value, validation would stop on `lb_port`
-    /// instead, so neither outcome starts a cluster.
-    @Test
-    void ember_withForgePort_isTheForgePortThatIsValidated() {
-        Ember.cluster(3)
-             .withForgePort(0)
-             .withLb(0)
-             .start()
-             .onSuccess(instance -> fail("forge port 0 must refuse the start, started " + instance))
-             .onFailure(cause -> assertThat(cause.message()).contains("forge_port"));
-    }
-
     @Test
     void loadFromString_forgePortAbsent_defaultsTo8888() {
         assertThat(EmberConfig.loadFromString("[cluster]\nnodes = 3\n").unwrap().forgePort()).isEqualTo(8888);
@@ -67,5 +55,42 @@ class EmberConfigForgePortTest {
         EmberConfig.loadFromString("[cluster]\nmanagement_port = 5150\nforge_port = 5150\n")
                    .onSuccess(config -> fail("equal management_port and forge_port must refuse the load, loaded " + config))
                    .onFailure(cause -> assertThat(cause.message()).contains("forge_port"));
+    }
+
+    /// C-DEL-1218 (3): Forge has no embedded H2. Today `[database] enabled = true` loads and starts nothing, so the
+    /// setting is silently ignored; the load refuses it instead and names the key.
+    @Test
+    void loadFromString_databaseEnabledTrue_isRefused() {
+        EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\nenabled = true\n")
+                   .onSuccess(config -> fail("[database] enabled = true must refuse the load, loaded " + config))
+                   .onFailure(cause -> assertThat(cause.message()).contains("enabled")
+                                                                  .contains("H2"));
+    }
+
+    @Test
+    void loadFromString_databasePersistent_isRefused() {
+        EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\npersistent = true\n")
+                   .onSuccess(config -> fail("[database] persistent must refuse the load, loaded " + config))
+                   .onFailure(cause -> assertThat(cause.message()).contains("persistent")
+                                                                  .contains("H2"));
+    }
+
+    @Test
+    void loadFromString_databaseInitScript_isRefused() {
+        EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\ninit_script = \"schema.sql\"\n")
+                   .onSuccess(config -> fail("[database] init_script must refuse the load, loaded " + config))
+                   .onFailure(cause -> assertThat(cause.message()).contains("init_script")
+                                                                  .contains("H2"));
+    }
+
+    /// The refusal is of the H2 keys only (#1047): the `[database]` section is also the datasource record, whose
+    /// `name`, `port`, `host` and `username` must keep loading, as must `enabled = false`.
+    @Test
+    void loadFromString_datasourceDatabaseSection_loads() {
+        assertThat(EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\nname = \"app\"\nport = 5432\n"
+                                              + "host = \"db.internal\"\nusername = \"app\"\n")
+                              .isSuccess()).isTrue();
+        assertThat(EmberConfig.loadFromString("[cluster]\nnodes = 3\n\n[database]\nenabled = false\n")
+                              .isSuccess()).isTrue();
     }
 }

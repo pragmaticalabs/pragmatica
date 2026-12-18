@@ -32,9 +32,18 @@ public sealed interface ResourceProvisioningError extends Cause {
 
         @Override
         public String message() {
+            return describe(underlying.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(underlying.clientMessage());
+        }
+
+        private String describe(String reason) {
             return "Failed to create " + resourceType.getSimpleName()
                  + " from config '" + configSection
-                 + "': " + underlying.message();
+                 + "': " + reason;
         }
 
         @Override
@@ -55,6 +64,11 @@ public sealed interface ResourceProvisioningError extends Cause {
         @Override
         public String message() {
             return "Failed to load config for resource: " + configError.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to load config for resource: " + configError.clientMessage();
         }
 
         @Override

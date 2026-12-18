@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.stream.storage;
+
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.utils.Causes;
+
+
+/// Failures of the partition-storage value types and of the two persisted formats: the sealed stream block
+/// ([StreamBlockCodec]) and the anchor block index ([AnchorBlockIndex]). A decode failure is always one of these, never
+/// a partial value: a wrong decode on a surviving volume is silent and irreversible, so every refusal is typed and
+/// names the datum that caused it.
+public sealed interface PartitionStorageError extends Cause {
+    /// Fixed-text refusals: the text names the constraint and no datum.
+    enum General implements PartitionStorageError {
+        OFFSET_BELOW_ZERO("An offset must be at least 0"),
+        COUNT_BELOW_ZERO("A count or generation must be at least 0"),
+        PARTITION_BELOW_ZERO("A partition number must be at least 0"),
+        LIMIT_NOT_POSITIVE("A read limit (maxRecords, maxBytes) must be at least 1"),
+        STRIDE_NOT_POSITIVE("A mini-index stride must be at least 1"),
+        BLOCK_BYTES_NOT_POSITIVE("A block's byte size must be at least 1"),
+        REF_NAME_INVALID("A block ref name must be 1 to 65535 bytes of UTF-8 and not blank"),
+        BLOCK_HASH_LENGTH("A block id must be a 32-byte SHA-256 hash"),
+        NEXT_OFFSET_BELOW_FROM("A slice's next offset is below its from offset"),
+        MINI_INDEX_MISMATCH("The block's mini-index does not match the positions of its records");
+        private final String message;
+        General(String message) {
+            this.message = message;
+        }
+        @Override
+        public String message() {
+            return message;
+        }
+    }
+
+    /// `endOffset` is below `baseOffset`: no record range is empty.
+    record EndBeforeBase(long baseOffset, long endOffset, String message) implements PartitionStorageError {
+        static final Fn2<EndBeforeBase, Long, Long> FACTORY = Causes.forTwoValues("Base offset %d is above end offset %d",
+                                                                                  EndBeforeBase::new);
+
+        static EndBeforeBase endBeforeBase(long baseOffset, long endOffset) {
+            return FACTORY.apply(baseOffset, endOffset);
+        }
+    }
+
+    /// A block would hold more records than an `int` counts.
+    record RecordCountTooLarge(long distance, String message) implements PartitionStorageError {
+        static final Fn1<RecordCountTooLarge, Long> FACTORY = Causes.forOneValue("A block range ending %d offsets above its base holds too many records to count",
+                                                                                 RecordCountTooLarge::new);
+
+        static RecordCountTooLarge recordCountTooLarge(long distance) {
+            return FACTORY.apply(distance);
+        }
+    }
+
+    /// The first byte of a persisted artifact (`artifact` is "stream block" or "anchor block index") is not a format this
+    /// code reads. Never decoded as the current format.
+    record UnknownFormat(String artifact, int format, String message) implements PartitionStorageError {
+        static final Fn2<UnknownFormat, String, Integer> FACTORY = Causes.forTwoValues("Unknown %s format byte %d",
+                                                                                       UnknownFormat::new);
+
+        static UnknownFormat unknownFormat(String artifact, int format) {
+            return FACTORY.apply(artifact, format);
+        }
+    }
+
+    /// The artifact is shorter than its fixed framing needs, or ends inside a field.
+    record Truncated(String artifact, int length, String message) implements PartitionStorageError {
+        static final Fn2<Truncated, String, Integer> FACTORY = Causes.forTwoValues("The %s of %d bytes is truncated",
+                                                                                   Truncated::new);
+
+        static Truncated truncated(String artifact, int length) {
+            return FACTORY.apply(artifact, length);
+        }
+    }
+
+    /// The CRC32C trailer does not match the bytes before it: a byte of the artifact changed.
+    record ChecksumMismatch(String artifact, String message) implements PartitionStorageError {
+        static final Fn1<ChecksumMismatch, String> FACTORY = Causes.forOneValue("The %s checksum does not match its bytes",
+                                                                                ChecksumMismatch::new);
+
+        static ChecksumMismatch checksumMismatch(String artifact) {
+            return FACTORY.apply(artifact);
+        }
+    }
+
+    /// Bytes remain after the last field the format declares.
+    record TrailingBytes(String artifact, int count, String message) implements PartitionStorageError {
+        static final Fn2<TrailingBytes, String, Integer> FACTORY = Causes.forTwoValues("The %s has %d unread bytes after its last field",
+                                                                                       TrailingBytes::new);
+
+        static TrailingBytes trailingBytes(String artifact, int count) {
+            return FACTORY.apply(artifact, count);
+        }
+    }
+
+    /// The block's bytes passed the checksum but a field could not be read (a length past the end); `origin` is what the
+    /// reader reported.
+    @SuppressWarnings("JBCT-CAUSE-04")
+    record BlockUnreadable(Cause origin, String message) implements PartitionStorageError, Cause.Wrapped {
+        static final Fn1<BlockUnreadable, Cause> FACTORY = Causes.forOneValue("A stream block field could not be read",
+                                                                              BlockUnreadable::new);
+
+        static BlockUnreadable blockUnreadable(Cause origin) {
+            return FACTORY.apply(origin);
+        }
+    }
+
+    /// The anchor payload's bytes could not be read as an index (a length past the end, a count that does not fit);
+    /// `origin` is what the reader reported.
+    @SuppressWarnings("JBCT-CAUSE-04")
+    record IndexUnreadable(Cause origin, String message) implements PartitionStorageError, Cause.Wrapped {
+        static final Fn1<IndexUnreadable, Cause> FACTORY = Causes.forOneValue("An anchor block index field could not be read",
+                                                                              IndexUnreadable::new);
+
+        static IndexUnreadable indexUnreadable(Cause origin) {
+            return FACTORY.apply(origin);
+        }
+    }
+
+    /// An encoded block would not fit a Java array.
+    record BlockTooLarge(long bytes, String message) implements PartitionStorageError {
+        static final Fn1<BlockTooLarge, Long> FACTORY = Causes.forOneValue("A block of %d bytes cannot be encoded",
+                                                                           BlockTooLarge::new);
+
+        static BlockTooLarge blockTooLarge(long bytes) {
+            return FACTORY.apply(bytes);
+        }
+    }
+
+    /// An encoded anchor block index would not fit a Java array.
+    record IndexTooLarge(long bytes, String message) implements PartitionStorageError {
+        static final Fn1<IndexTooLarge, Long> FACTORY = Causes.forOneValue("An anchor block index of %d bytes cannot be encoded",
+                                                                           IndexTooLarge::new);
+
+        static IndexTooLarge indexTooLarge(long bytes) {
+            return FACTORY.apply(bytes);
+        }
+    }
+
+    /// The header's range holds `expected` records and the block carries `actual`.
+    record RecordCountMismatch(int expected, int actual, String message) implements PartitionStorageError {
+        static final Fn2<RecordCountMismatch, Integer, Integer> FACTORY = Causes.forTwoValues("The block header counts %d records and the block carries %d",
+                                                                                              RecordCountMismatch::new);
+
+        static RecordCountMismatch recordCountMismatch(int expected, int actual) {
+            return FACTORY.apply(expected, actual);
+        }
+    }
+
+    /// A record's offset is not the previous one plus 1 (the first must equal the block's base offset).
+    record RecordsNotConsecutive(long expected, long actual, String message) implements PartitionStorageError {
+        static final Fn2<RecordsNotConsecutive, Long, Long> FACTORY = Causes.forTwoValues("Block record offsets must be consecutive: expected %d, found %d",
+                                                                                          RecordsNotConsecutive::new);
+
+        static RecordsNotConsecutive recordsNotConsecutive(long expected, long actual) {
+            return FACTORY.apply(expected, actual);
+        }
+    }
+
+    /// The header's maximum timestamp is not the maximum timestamp of the records.
+    record MaxTimestampMismatch(long header, long records, String message) implements PartitionStorageError {
+        static final Fn2<MaxTimestampMismatch, Long, Long> FACTORY = Causes.forTwoValues("The block header states maximum timestamp %d and its records reach %d",
+                                                                                         MaxTimestampMismatch::new);
+
+        static MaxTimestampMismatch maxTimestampMismatch(long header, long records) {
+            return FACTORY.apply(header, records);
+        }
+    }
+
+    /// Index entry whose base offset is above the previous end offset + 1: offsets between them are in no block.
+    record IndexGap(long expectedBase, long actualBase, String message) implements PartitionStorageError {
+        static final Fn2<IndexGap, Long, Long> FACTORY = Causes.forTwoValues("Anchor block index has a gap: expected base offset %d, found %d",
+                                                                             IndexGap::new);
+
+        static IndexGap indexGap(long expectedBase, long actualBase) {
+            return FACTORY.apply(expectedBase, actualBase);
+        }
+    }
+
+    /// Index entry whose base offset is inside the previous entry's range.
+    record IndexOverlap(long previousEnd, long base, String message) implements PartitionStorageError {
+        static final Fn2<IndexOverlap, Long, Long> FACTORY = Causes.forTwoValues("Anchor block index overlaps: previous entry ends at %d, next begins at %d",
+                                                                                 IndexOverlap::new);
+
+        static IndexOverlap indexOverlap(long previousEnd, long base) {
+            return FACTORY.apply(previousEnd, base);
+        }
+    }
+
+    /// Index entry whose base offset is below the previous entry's base offset.
+    record IndexOutOfOrder(long previousBase, long base, String message) implements PartitionStorageError {
+        static final Fn2<IndexOutOfOrder, Long, Long> FACTORY = Causes.forTwoValues("Anchor block index is out of order: previous entry begins at %d, next begins at %d",
+                                                                                    IndexOutOfOrder::new);
+
+        static IndexOutOfOrder indexOutOfOrder(long previousBase, long base) {
+            return FACTORY.apply(previousBase, base);
+        }
+    }
+}
