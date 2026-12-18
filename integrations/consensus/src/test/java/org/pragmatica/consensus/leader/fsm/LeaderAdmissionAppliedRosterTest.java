@@ -8,6 +8,7 @@ package org.pragmatica.consensus.leader.fsm;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
@@ -67,6 +68,7 @@ class LeaderAdmissionAppliedRosterTest {
     private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
 
     private final List<Option<NodeId>> changes = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Option<LeaderCommitted>> kv = new AtomicReference<>(none());
     private FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness;
 
     @AfterEach
@@ -135,6 +137,32 @@ class LeaderAdmissionAppliedRosterTest {
         assertThat(changes).as("nothing names the outsider").doesNotContain(some(OUTSIDER));
     }
 
+    /// The pull half of ROW 2 (the entry pull): the committed record in the KV-Store names a leader the applied roster
+    /// lacks, and `Passive`'s entry pull must not adopt it. The record reaches the admission unfiltered, so the one
+    /// roster check of `observeCommittedLeader` is what refuses it.
+    @Test
+    void removedLeader_entryPullSkipsCommittedLeaderAbsentFromAppliedRoster() {
+        removedOldLeaderInPassive();
+        kv.set(some(LeaderCommitted.leaderCommitted(OUTSIDER, N + 1)));
+        OnDrainer.dispatch(harness, new PassiveDirectory(ROSTER_AFTER_REMOVE));
+        assertThat(harness.state().ctx().storedLeader()).as("a pulled committed leader outside the applied roster is skipped on entry")
+                  .isEqualTo(none());
+        assertThat(changes).as("nothing names the outsider").doesNotContain(some(OUTSIDER));
+    }
+
+    /// The pull half of ROW 2 (the view-write pull): every sequenced `Passive` view write re-runs the pull, and the
+    /// same one roster check refuses the outsider's record there.
+    @Test
+    void removedLeader_viewWritePullSkipsCommittedLeaderAbsentFromAppliedRoster() {
+        removedOldLeaderInPassive();
+        kv.set(some(LeaderCommitted.leaderCommitted(OUTSIDER, N + 1)));
+        OnDrainer.dispatch(harness,
+                           new ClusterFsmEvent.NodeAdded(PEER_2, List.of(PEER_2, PEER_3, OUTSIDER), seq()));
+        assertThat(harness.state().ctx().storedLeader()).as("a pulled committed leader outside the applied roster is skipped on a view write")
+                  .isEqualTo(none());
+        assertThat(changes).as("nothing names the outsider").doesNotContain(some(OUTSIDER));
+    }
+
     /// The replacement is in the stored view and the applied roster when the old leader, now `Passive`, admits it, so the
     /// base admits it too: a row built on it fails only on what happens after the admission.
     private void replacementAdmittedInPassive() {
@@ -184,7 +212,7 @@ class LeaderAdmissionAppliedRosterTest {
         changes.add(change.leaderId());
     }
 
-    private static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm, MessageRouter router) {
+    private LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm, MessageRouter router) {
         LeaderProposalHandler neverSettling = (_, _) -> promise();
 
         return new LeaderElectionContext(fsm,
@@ -200,7 +228,7 @@ class LeaderAdmissionAppliedRosterTest {
                                          LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
                                          LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                          () -> true,
-                                         Option::none,
+                                         kv::get,
                                          LONG,
                                          LONG);
     }
