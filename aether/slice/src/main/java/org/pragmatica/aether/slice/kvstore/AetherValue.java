@@ -977,6 +977,7 @@ public sealed interface AetherValue {
                                                             long lastDrainSeq,
                                                             Option<RingFence> fence) {
             return switch (ringId) {
+                case RingId.Global _ when ringEpoch.isPresent() -> GLOBAL_RING_EPOCH_REFUSED.result();
                 case RingId.Community _ when ringEpoch.isEmpty() -> COMMUNITY_RING_EPOCH_MISSING.result();
                 case RingId.Global _, RingId.Community _ -> Result.success(new RingStateValue(ringEpoch, lastDrainSeq, fence));
             };
