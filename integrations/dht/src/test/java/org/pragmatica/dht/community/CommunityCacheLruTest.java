@@ -99,9 +99,21 @@ class CommunityCacheLruTest {
     void put_accountsSizeDelta_onRePutGrowing() {
         var f = fixture(100).put("a", 30, NO_EXPIRY).put("b", 10, NO_EXPIRY).put("a", 90, NO_EXPIRY);
 
-        assertThat(f.cache.usedBytes()).isLessThanOrEqualTo(100);
+        assertThat(f.cache.usedBytes()).isEqualTo(100);
         assertThat(f.hit("a")).isTrue();
-        assertThat(f.cache.usedBytes()).isEqualTo(90);
+        assertThat(f.hit("b")).isTrue();
+    }
+
+    @Test
+    void put_evictsOthers_onRePutGrowingPastCap() {
+        var f = fixture(100).put("a", 30, NO_EXPIRY)
+                       .put("b", 10, NO_EXPIRY)
+                       .put("c", 10, NO_EXPIRY)
+                       .put("a", 95, NO_EXPIRY);
+
+        assertThat(f.cache.usedBytes()).isEqualTo(95);
+        assertThat(f.cache.size()).isEqualTo(1);
+        assertThat(f.hit("a")).isTrue();
     }
 
     @Test
