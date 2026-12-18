@@ -6,7 +6,7 @@ Slices access infrastructure — databases, HTTP clients, caches — through **r
 
 ### Built-In Qualifiers
 
-Aether ships four built-in qualifiers:
+Aether ships these built-in qualifiers:
 
 | Annotation | Resource Type | Config Section |
 |------------|--------------|----------------|
@@ -14,6 +14,7 @@ Aether ships four built-in qualifiers:
 | `@Sql` | `SqlConnector` | `"database"` |
 | `@Http` | `HttpClient` | `"http"` |
 | `@Notify` | `NotificationSender` | `"notification"` |
+| `@Jwt` | `JwtSigner` | `"jwt"` (no keys read) |
 
 ### Aether Persistence (AEP) — PostgreSQL Persistence (`@PgSql`)
 
@@ -250,6 +251,45 @@ The system does **not** support `${env:...}` syntax. Environment variables are i
 
 ---
 
+## JWT Signer
+
+**Resource type:** `JwtSigner` (package `org.pragmatica.aether.resource.token`, module `resource-api`; the runtime provider is `resource-jwt`)
+**Config prefix:** `jwt` (no keys are read)
+**Qualifier:** `@Jwt`
+**Factory:** `JwtSignerFactory`
+
+A slice that issues its own tokens declares `@Jwt JwtSigner signer` as a factory parameter. The signer is provisioned from an extension the runtime stamps from the **same `JwtConfig` its own authenticator is built from**, so a token the slice signs verifies on that runtime's HTTP endpoints, and a token signed with any other secret does not. The slice never receives the signing secret: `JwtSigner` has one operation, `sign(JwtClaims)`, which returns the compact JWS or the runtime's security failure; a slice compiles against `resource-api` only (`@Jwt`, `JwtSigner`, `JwtClaims`; `JwtClaims.jwtClaims(...)` refuses bad claims with a `JwtClaimsError`); no method, `toString` or serialization of the signer or the stamped extension yields key material, and the factory reads no configuration section.
+
+### When provisioning refuses
+
+The runtime stamps the extension only when the node's `[app-http]` security mode is `jwt` and its `JwtConfig` carries an HS256 shared secret. In every other case `@Jwt` provisioning fails at slice load with a `SecurityError` whose message names signing (a failure at provision, never a signer that throws on first use):
+
+| Runtime state | Refusal |
+|---------------|---------|
+| `security_mode` is `api_key` or `none`, or JWT mode without a JWT config | no signing source stamped |
+| JWKS mode (`jwks_url` only) | signing needs HS256 mode |
+| HS256 mode without a secret | no HS256 shared secret is configured |
+| Secret shorter than 32 bytes | secret shorter than the minimum |
+
+### Usage
+
+```java
+@Slice
+public interface TokenIssuer {
+    Promise<Token> issue(IssueRequest request);
+
+    static TokenIssuer tokenIssuer(@Jwt JwtSigner signer) {
+        return request -> issueWith(signer, request);
+    }
+}
+```
+
+On Terra, the application declares the runtime provider `resource-jwt` as a dependency (as it does `resource-db-jdbc`) and sets `[jwt] algorithm = "HS256"` with the secret supplied through `TERRA_JWT__SECRET`; see the launcher README.
+
+> The signing secret is not readable as configuration: `jwt.secret` is a runtime-owned key and is absent from the slice's configuration provider (`ctx.config()`, resource factories), together with the other secrets the runtime itself reads (cluster and API keys, cloud credentials, TLS key material). An application that read `jwt.secret` through its configuration facade must use `@Jwt` instead; secrets the application declares itself (its `resources.toml`, its own settings) stay readable.
+
+---
+
 ## HTTP Client
 
 **Resource type:** `HttpClient`
@@ -342,12 +382,13 @@ request_timeout = "5s"
 **Resource types:** `SqlConnector`, `JooqConnector`
 **Config prefix:** `database`
 **Built-in qualifiers:** `@Sql`, `@Jooq`
-**Factories:** `AsyncSqlConnectorFactory` (priority 20), `R2dbcSqlConnectorFactory`, `JdbcSqlConnectorFactory`, `JdbcJooqConnectorFactory`, `R2dbcJooqConnectorFactory`
+**Factories:** `AsyncSqlConnectorFactory` (priority 20), `JdbcSqlConnectorFactory`, `JdbcJooqConnectorFactory`
 
 Transport is selected automatically by priority:
 1. If `async_url` is present, **postgres-async** transport is used (native Netty, highest priority)
-2. If `r2dbc_url` is present, **R2DBC** transport is used
-3. Otherwise, **JDBC** transport (default)
+2. Otherwise, **JDBC** transport (default)
+
+The supported set is postgres-async and JDBC, each with plain SQL and jOOQ. R2DBC and JPA are not shipped (#3927). The `r2dbc_url` key was removed with the R2DBC transport: a datasource section that still sets it is refused at load (`RemovedConfigKey`), so delete it and use `async_url` or `jdbc_url`.
 
 ### Configuration
 
@@ -361,18 +402,17 @@ Transport is selected automatically by priority:
 | `username` | `String` (optional) | none | Connection username |
 | `password` | `String` (optional) | none | Connection password |
 | `jdbc_url` | `String` (optional) | none | Override JDBC URL (replaces host/port/database) |
-| `r2dbc_url` | `String` (optional) | none | Override R2DBC URL (replaces host/port/database) |
 | `async_url` | `String` (optional) | none | Override async URL — selects postgres-async transport (highest priority) |
 | `application_name` | `String` (optional) | `aether-<node id>` (else `aether-<datasource name>`) | PostgreSQL `application_name` of every session the postgres-async transport opens, visible in `pg_stat_activity`. Non-blank, at most 63 UTF-8 bytes, no NUL; an invalid value refuses the configuration at load. Characters outside printable ASCII (`0x20`-`0x7E`: control characters, non-ASCII letters, emoji) are sent as `?` (one per code point), because PostgreSQL would otherwise rewrite them to `\xNN` in `pg_stat_activity`; a derived default longer than 63 characters is cut. Honoured by the postgres-async transport only (#2948) |
 | `pool_scope` | `"node"` or `"slice"` (optional) | `"node"` | Who shares this datasource's pool (#2973). `"node"`: slices on one node whose datasource section resolves to the same connection settings share one pool per connector type (see "Shared pools" below). `"slice"`: this slice keeps a private pool. Case-insensitive; any other value fails the slice load and never falls back to a default. Belongs in the datasource section, not in `pool_config`; overlays can set it per slice |
 | `properties.*` | `Map<String, String>` | empty | Additional driver-specific properties |
 
 **Overrides and precedence (#769):**
-- Each URL override (`jdbc_url`, `r2dbc_url`, `async_url`) takes precedence over the discrete
+- Each URL override (`jdbc_url`, `async_url`) takes precedence over the discrete
   `host`/`port`/`database` fields for the transport it selects — e.g. if `async_url` embeds its
   own port, that port is used even when a discrete `port` is also set.
 - When **more than one URL kind is set**, each connector reads host, port, database, credentials and database type
-  from **its own** URL: the JDBC connector from `jdbc_url`, the R2DBC connector from `r2dbc_url`, the async connector
+  from **its own** URL: the JDBC connector from `jdbc_url`, the async connector
   from `async_url` (#784). Which transport connects is the best one on the slice's classpath, so a datasource may
   carry, say, a MySQL `jdbc_url` and a PostgreSQL `async_url` and each connector gets its own. A connector whose own
   URL is absent, or cannot supply a value (no port, say), falls through to the other URLs in the transport-selection
@@ -537,7 +577,8 @@ PostgreSQL is the document store for slices: keep a document in a `jsonb` column
   Binding a `String` to a column the schema knows is json/jsonb is a compile error, and so is an unpaired `String` in
   an `INSERT`, `UPDATE` or `DELETE` that references a table with json/jsonb columns; casts to json/jsonb in the SQL stay
   allowed, and a cast to any other type on a json/jsonb column is a compile error. See
-  [JSON Documents](persistence-guide.md#json-documents-json--jsonb).
+  [JSON Documents](persistence-guide.md#json-documents-json--jsonb). `@Jsonb` on a record or enum also generates a
+  jOOQ converter for `db-jooq-async` forced types ([jOOQ](persistence-guide.md#jooq)).
 - **Hand-written queries on the async transport (`async_url`):** bind a document as `JsonText`
   (`org.pragmatica.aether.resource.db.JsonText`) and read it with `row.getObject(column, JsonText.class)`. `JsonText`
   is sent as text with no declared type, so it fits `json` and `jsonb` columns and `jsonb` operators such as `@>`. A
@@ -585,17 +626,14 @@ A failure keeps what the database reported:
 - A cause that is already typed reaches the caller unchanged: a `RowDecodeError.RowDecode` from a generated row mapper, a `ResultNotFound`, or a failure your transaction callback returns. No connector reduces a cause to its message.
 - `DatabaseFailure` carries the original `Throwable` of a failure no variant describes; it is never built from a message.
 
-Each connector family keeps its own error types (no second mapping into `DatabaseConnectorError`), but whether a SQLSTATE is worth a retry is one decision, `org.pragmatica.lang.utils.SqlStates`, called by `DatabaseConnectorError.fromSqlState` (JDBC, jOOQ) and by `R2dbcError` (R2DBC), whatever type a connector returns. postgres-async (`async_url`) surfaces its driver's `SqlError` (`SqlError.ServerError` with `response().code()` as the SQLSTATE; its transience comes from the same `SqlStates`); R2DBC surfaces `R2dbcError`.
+Each connector family keeps its own error types (no second mapping into `DatabaseConnectorError`), but whether a SQLSTATE is worth a retry is one decision, `org.pragmatica.lang.utils.SqlStates`, called by `DatabaseConnectorError.fromSqlState` (JDBC, jOOQ), whatever type a connector returns. postgres-async (`async_url`) surfaces its driver's `SqlError` (`SqlError.ServerError` with `response().code()` as the SQLSTATE; its transience comes from the same `SqlStates`); R2DBC surfaces `R2dbcError`.
 
 | Connector | Driver failures a slice sees | Row-decode failure | No row for `queryOne` |
 |-----------|------------------------------|--------------------|-----------------------|
 | postgres-async (`async_url`) | `SqlError` | `RowDecodeError` | `DatabaseConnectorError.ResultNotFound` |
-| R2DBC (`r2dbc_url`) | `R2dbcError` (`ConstraintViolation`, `ConnectionFailed` (also class 40 rollbacks, transient), `Timeout`, `QueryFailed`, each with `sqlState()`) | `RowDecodeError` | `R2dbcError.NoResult` |
 | JDBC (`jdbc_url`) | `DatabaseConnectorError` | `RowDecodeError` | `DatabaseConnectorError.ResultNotFound` |
 | jOOQ over JDBC | `DatabaseConnectorError` | a failure your transaction callback returns is passed through | `DatabaseConnectorError.ResultNotFound` |
-| jOOQ over R2DBC or postgres-async | **cannot run a query today (#2431)**; the error mapping is verified only at the `toConnectorError` level, not through `fetchOne`/`fetch`/`execute` | a failure your transaction callback returns is passed through | not reachable until #2431 is fixed |
-
-Parameterised statements through the postgres R2DBC adapter fail until #2432 is fixed.
+| jOOQ over postgres-async | **cannot run a query today (#2431)**; the error mapping is verified only at the `toConnectorError` level, not through `fetchOne`/`fetch`/`execute` | a failure your transaction callback returns is passed through | not reachable until #2431 is fixed |
 
 ### TOML Examples
 
@@ -642,12 +680,12 @@ leak_detection_timeout = "30s"
 io_threads = 0
 ```
 
-**Analytics database (R2DBC):**
+**Analytics database (postgres-async):**
 ```toml
 [database.analytics]
 name = "analytics"
 type = "postgresql"
-r2dbc_url = "r2dbc:postgresql://analytics.internal:5432/metrics"
+async_url = "postgresql://analytics.internal:5432/metrics"
 username = "analytics_reader"
 password = "${secrets:database/analytics/password}"
 
@@ -1683,7 +1721,7 @@ public interface ResourceFactory<T, C> {
 }
 ```
 
-When multiple factories support the same resource type, the one with the highest `priority()` that returns `true` from `supports(config)` is selected. This is how JDBC vs R2DBC transport is chosen automatically for database connectors.
+When multiple factories support the same resource type, the one with the highest `priority()` that returns `true` from `supports(config)` is selected. This is how postgres-async vs JDBC transport is chosen automatically for database connectors.
 
 Factories are registered in `META-INF/services/org.pragmatica.aether.resource.ResourceFactory`.
 

@@ -40,6 +40,11 @@ public sealed interface DatabaseConnectorError extends Cause {
     }
 
     record ConnectionFailed(String message, Option<Throwable> cause, Option<String> sqlState) implements DatabaseConnectorError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database connection failed";
+        }
+
         public ConnectionFailed(String message, Option<Throwable> cause) {
             this(message, cause, none());
         }
@@ -84,6 +89,11 @@ public sealed interface DatabaseConnectorError extends Cause {
     }
 
     record QueryFailed(String sql, String message, Option<Throwable> cause, Option<String> sqlState) implements DatabaseConnectorError {
+        @Override
+        public String clientMessage() {
+            return "Database query failed";
+        }
+
         public QueryFailed(String sql, String message, Option<Throwable> cause) {
             this(sql, message, cause, none());
         }
@@ -272,6 +282,11 @@ public sealed interface DatabaseConnectorError extends Cause {
     }
 
     record DatabaseFailure(Throwable cause) implements DatabaseConnectorError {
+        @Override
+        public String clientMessage() {
+            return "Database operation failed";
+        }
+
         public static Result<DatabaseFailure> databaseFailure(Throwable cause) {
             return success(new DatabaseFailure(cause));
         }

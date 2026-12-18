@@ -150,7 +150,7 @@ class Fsm2RoutesTest {
         void put(AetherKey key, AetherValue value) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey) {
                 plantEffect(new KVCommand.Put(key, value));
                 return;
             }
@@ -236,7 +236,7 @@ class Fsm2RoutesTest {
         void remove(AetherKey key) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey) {
                 plantEffect(new KVCommand.Remove(key, raw.get(key).map(v -> (Object) v)));
                 return;
             }
@@ -265,6 +265,7 @@ class Fsm2RoutesTest {
                              Map.entry("CommunityKey", AetherKey.CommunityKey.communityKey("c1")),
                              Map.entry("GovernorAnnouncementKey", AetherKey.GovernorAnnouncementKey.forCommunity("c1")),
                              Map.entry("NodeDepartureKey", AetherKey.NodeDepartureKey.nodeDepartureKey(PEER)),
+                             Map.entry("NodeRecordKey", AetherKey.NodeRecordKey.nodeRecordKey(PEER)),
                              Map.entry("DirectiveReceiptKey", AetherKey.DirectiveReceiptKey.directiveReceiptKey(PEER)),
                              Map.entry("ArtifactJudgmentKey", AetherKey.ArtifactJudgmentKey.artifactJudgmentKey(ORDERS)),
                              Map.entry("DeploymentApplyKey", AetherKey.DeploymentApplyKey.deploymentApplyKey(BLUEPRINT)),

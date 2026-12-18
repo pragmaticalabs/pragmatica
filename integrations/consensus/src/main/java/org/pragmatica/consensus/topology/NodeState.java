@@ -15,12 +15,10 @@
  */
 package org.pragmatica.consensus.topology;
 
-import java.time.Instant;
-
 import org.pragmatica.consensus.net.NodeInfo;
 
 
-/// A node this observer has DISCOVERED, and when it was first seen.
+/// A node this observer has DISCOVERED.
 ///
 /// ## This type deliberately carries no health (#558)
 ///
@@ -36,6 +34,8 @@ import org.pragmatica.consensus.net.NodeInfo;
 /// `ClusterTopologyManagerRecord.buildProvisionContext` filtered a replacement node's PEERS list
 /// through the same predicate and a neighbouring docstring asserted it kept dead hosts out (#678).
 ///
+/// It also carried a `firstSeen` timestamp that no caller ever read; it went with the injected `TimeSource`.
+///
 /// ## Why deleted rather than wired
 ///
 /// There is exactly ONE re-dial authority, and it is not here. The transport layer owns re-dial
@@ -49,12 +49,11 @@ import org.pragmatica.consensus.net.NodeInfo;
 /// (post-handshake CONNECTED peers) for boot quorum, and `MembershipFsm.coreObservedMembers` (QUIC
 /// handshake or SWIM ALIVE) for the steady-state quorum numerator.
 ///
-/// @param info      The node information
-/// @param firstSeen When this node was first discovered
-public record NodeState(NodeInfo info, Instant firstSeen) {
+/// @param info The node information
+public record NodeState(NodeInfo info) {
     /// Creates a state for a newly discovered node. Discovery is all this records — it is NOT a
     /// claim that the node is reachable.
-    public static NodeState discovered(NodeInfo info, Instant now) {
-        return new NodeState(info, now);
+    public static NodeState discovered(NodeInfo info) {
+        return new NodeState(info);
     }
 }

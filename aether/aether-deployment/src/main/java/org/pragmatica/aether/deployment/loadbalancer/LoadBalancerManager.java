@@ -34,7 +34,6 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeDecommissioned;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeRemoved;
 import org.pragmatica.consensus.topology.TopologyManager;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -60,9 +59,6 @@ public interface LoadBalancerManager {
     org.pragmatica.lang.Unit onNodeDeparture(NodeId node);
 
     @MessageReceiver
-    void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown);
-
-    @MessageReceiver
     void onNodeRoutesPut(ValuePut<NodeRoutesKey, NodeRoutesValue> valuePut);
 
     @MessageReceiver
@@ -74,8 +70,6 @@ public interface LoadBalancerManager {
         default org.pragmatica.lang.Unit onNodeDeparture(NodeId node) {
             return org.pragmatica.lang.Unit.unit();
         }
-
-        default void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {}
 
         default void onNodeRoutesPut(ValuePut<NodeRoutesKey, NodeRoutesValue> valuePut) {}
 
@@ -103,11 +97,6 @@ public interface LoadBalancerManager {
                     case NodeDecommissioned(NodeId decommissioned, _, _, _) -> onNodeDeparture(decommissioned);
                     default -> {}
                 }
-            }
-
-            @Override
-            public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-                onNodeDeparture(selfShutdown.nodeId());
             }
 
             @Override
@@ -437,11 +426,6 @@ public interface LoadBalancerManager {
                 state.get().onNodeDeparture(node);
 
                 return org.pragmatica.lang.Unit.unit();
-            }
-
-            @Override
-            public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-                state.get().onSelfShutdown(selfShutdown);
             }
 
             @Override

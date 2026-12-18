@@ -139,8 +139,15 @@ class EmberStoragePrefetchOverSwimTest {
                                                    trace)
                   .isPositive();
         assertThat(stats(peer).started()).as("link 5, the peer started a prefetch (started). %s", trace).isPositive();
-        assertThat(stats(peer).warmed()).as("link 6, the peer's prefetch completed a copy (warmed). %s",
-                                            trace)
+        var peerStats = stats(peer);
+
+        assertThat(peerStats.warmed()).as("link 6, the peer's prefetch completed a copy (warmed). A started prefetch that did not warm"
+                                          + " is failed=%d (warm failed, expired=%d of them) or notCopied=%d (warm returned false)."
+                                          + " %s",
+                                          peerStats.failed(),
+                                          peerStats.expired(),
+                                          peerStats.notCopied(),
+                                          trace)
                   .isPositive();
     }
 

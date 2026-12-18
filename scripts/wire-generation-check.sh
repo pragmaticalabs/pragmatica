@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Pull-request check: a wire break bumps JoinGenerationGuard.WIRE_GENERATION by exactly one (#3303).
+# Pull-request check: WIRE_GENERATION is PINNED until GA (owner ruling O-1216-WIRE; #3303 had required a bump per wire break).
 #
 #   scripts/wire-generation-check.sh <base-ref>
 #
 # Compares the wire-assignment baseline committed at HEAD with the one at the merge base of <base-ref> and HEAD.
-# A TAG, SHAPE or ENUM line of the base that is changed or removed at HEAD is a wire break: an old peer decodes the new
-# bytes wrongly (a renumbered TAG routes it to the wrong codec), so HEAD's GENERATION line must equal the base generation + 1 and the join guard refuses the old
-# peer. Any other change (added TAG, SHAPE or ENUM lines only, or no change) must leave GENERATION unchanged.
+# No backward compatibility is owed before GA, so wire breaks (a changed or removed TAG, SHAPE or ENUM line, an added SEMANTIC
+# line) are ALLOWED WITHOUT a bump and are only reported. The one refusal on generation: HEAD's GENERATION line, or
+# JoinGenerationGuard.WIRE_GENERATION at HEAD, differs from the base generation. A PR that bumps them (the old rule) is refused.
+# After GA, restore the base+1 rule (git history of this file, #3303).
 # A semantic wire break changes how replicas JUDGE an existing wire value while no TAG, SHAPE or ENUM line moves. It is
 # declared in the baseline with a line  SEMANTIC <value> <one-line old->new judgement>  (illustrative:
 # "SEMANTIC a.A.epoch stale-if-below -> stale-if-below-or-equal"). A SEMANTIC line ADDED at HEAD
-# (absent at the merge base) is a wire break exactly like a changed TAG, SHAPE or ENUM line: HEAD's GENERATION must be
-# base + 1. SEMANTIC lines already at the merge base are history and never re-trigger. History is append-only: a base
+# (absent at the merge base) is reported like a changed TAG, SHAPE or ENUM line and, like it, owes no bump. SEMANTIC lines already at the merge base are history and never re-trigger. History is append-only: a base
 # SEMANTIC line that is removed or edited at HEAD is refused (exit 1, naming the line), and so is any SEMANTIC line that is
 # not of the form  SEMANTIC <value> <text containing "->">.
 # A candidate is a line whose first token is SEMANTIC in any case (leading whitespace allowed); a candidate not of that exact
@@ -19,8 +19,8 @@
 # nothing, so vary the text of a new break.
 # The base generation is the base baseline's GENERATION line; a base baseline without one (before the line
 # existed) counts as WIRE_GENERATION read from JoinGenerationGuard.java at the merge base.
-# A runtime test cannot do this: it never sees the base commit's constant, and a relative assertion stays green
-# when the bump is missing (know ea094e261d). The baseline test pins HEAD's GENERATION line to the constant.
+# A runtime test cannot do this: it never sees the base commit's constant (know ea094e261d). The baseline test pins HEAD's
+# GENERATION line to the constant; this script pins both to the base's value.
 #
 # Reads committed content only (git show), never the working tree, so the verdict is a function of the two commits.
 # Exit codes, as in changelog-check.sh: 1 means the check LOOKED and refused, 2 means it COULD NOT LOOK and reports
@@ -97,25 +97,24 @@ fi
 semantic_added="$(comm -13 <(printf '%s\n' "$base_semantic" | sed '/^$/d') <(printf '%s\n' "$head_semantic" | sed '/^$/d'))"
 
 echo "wire-generation-check: merge base $merge_base, base generation $base_generation ($base_source), HEAD generation $head_generation"
-if [[ -n "$broken" || -n "$semantic_added" ]]; then
-    if [[ -n "$broken" ]]; then
-        echo "wire-generation-check: $(wc -l <<<"$broken" | tr -d ' ') TAG/SHAPE/ENUM line(s) of the base changed or removed at HEAD (a wire break):"
-        sed 's/^/  - /' <<<"$broken"
-    fi
-    if [[ -n "$semantic_added" ]]; then
-        echo "wire-generation-check: $(wc -l <<<"$semantic_added" | tr -d ' ') SEMANTIC line(s) added at HEAD (a declared semantic wire break):"
-        sed 's/^/  - /' <<<"$semantic_added"
-    fi
-    required=$((base_generation + 1))
-    reason="a wire break requires GENERATION = base + 1 = $required (bump JoinGenerationGuard.WIRE_GENERATION, then re-record the baseline)"
-else
-    echo "wire-generation-check: no TAG/SHAPE/ENUM line of the base changed or removed and no SEMANTIC line added (added-only or no wire change)"
-    required=$base_generation
-    reason="a change without a wire break requires GENERATION unchanged = $required"
+if [[ -n "$broken" ]]; then
+    echo "wire-generation-check: $(wc -l <<<"$broken" | tr -d ' ') TAG/SHAPE/ENUM line(s) of the base changed or removed at HEAD (a wire break; allowed pre-GA, no bump owed):"
+    sed 's/^/  - /' <<<"$broken"
+fi
+if [[ -n "$semantic_added" ]]; then
+    echo "wire-generation-check: $(wc -l <<<"$semantic_added" | tr -d ' ') SEMANTIC line(s) added at HEAD (a declared semantic wire break; allowed pre-GA, no bump owed):"
+    sed 's/^/  - /' <<<"$semantic_added"
 fi
 
-if [[ "$head_generation" -ne "$required" ]]; then
-    echo "wire-generation-check: REFUSED: HEAD generation is $head_generation; $reason" >&2
+if [[ "$head_generation" -ne "$base_generation" ]]; then
+    echo "wire-generation-check: REFUSED: HEAD generation is $head_generation, the base is $base_generation; owner ruling O-1216-WIRE pins WIRE_GENERATION until GA (no backward compatibility is owed pre-GA), so a PR must not change the GENERATION line or JoinGenerationGuard.WIRE_GENERATION. Wire breaks land without a bump" >&2
     exit 1
 fi
-echo "wire-generation-check: OK: HEAD generation $head_generation; $reason"
+
+guard_now="$(git show "HEAD:$guard")" || cannot_look "$guard is absent at HEAD"
+guard_head="$(sed -nE 's/^[[:space:]]*int WIRE_GENERATION = ([0-9]+);.*/\1/p' <<<"$guard_now")"
+if [[ "$guard_head" != "$base_generation" ]]; then
+    echo "wire-generation-check: REFUSED: WIRE_GENERATION in $guard is '${guard_head:-absent}' at HEAD, the base generation is $base_generation; owner ruling O-1216-WIRE pins it until GA" >&2
+    exit 1
+fi
+echo "wire-generation-check: OK: HEAD generation $head_generation equals the base ($base_generation), pinned until GA (O-1216-WIRE)"

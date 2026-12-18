@@ -100,6 +100,9 @@ public sealed interface Indexer {
             case DirectiveReceiptKey k -> value instanceof DirectiveReceiptValue v
                                           ? indexReceipt(m, k.nodeId(), v)
                                           : m;
+            case AetherKey.NodeRecordKey k -> value instanceof AetherValue.NodeRecordValue v
+                                              ? indexNodeRecord(m, k.nodeId(), v)
+                                              : m;
             case ArtifactJudgmentKey k -> value instanceof ArtifactJudgmentValue v
                                           ? indexJudgment(m, ctx, k.artifact(), v)
                                           : m;
@@ -156,6 +159,7 @@ public sealed interface Indexer {
             case GovernorAnnouncementKey k -> removeAnnouncement(m, k.communityId());
             case NodeDepartureKey k -> removeRecord(m, k.nodeId());
             case DirectiveReceiptKey k -> removeReceipt(m, k.nodeId());
+            case AetherKey.NodeRecordKey k -> removeNodeRecord(m, k.nodeId());
             case ArtifactJudgmentKey k -> removeJudgment(m, ctx, k.artifact());
             case DeploymentApplyKey k -> removeApply(m, k.blueprintId());
             case DeploymentOutcomeKey k -> removeOutcome(m, k.blueprintId());
@@ -483,6 +487,19 @@ public sealed interface Indexer {
         m.records = m.records.put(node, value);
 
         return refreshDeparted(m, node);
+    }
+
+    /// Lane L5a: the committed membership record of `node`, kept verbatim in the slice (see [MembershipSlice]).
+    static ClusterModel indexNodeRecord(ClusterModel m, NodeId node, AetherValue.NodeRecordValue value) {
+        m.membership = m.membership.withCommitted(node, value);
+
+        return m;
+    }
+
+    static ClusterModel removeNodeRecord(ClusterModel m, NodeId node) {
+        m.membership = m.membership.withoutCommitted(node);
+
+        return m;
     }
 
     static ClusterModel removeRecord(ClusterModel m, NodeId node) {

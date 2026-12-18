@@ -2,10 +2,11 @@ package org.pragmatica.jbct.lint.cst;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import org.pragmatica.jbct.config.JbctMode;
-import org.pragmatica.jbct.format.JbctFormatter;
+import org.pragmatica.jbct.format.FormatterConfig;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.layer.LayerCoverage;
@@ -50,17 +51,21 @@ import static org.pragmatica.lang.Option.some;
 /// `failBeforeFormat`) and the file's lint outcome holds a diagnostic of severity ERROR; the decision is taken after
 /// the lint and the format is not run for that file, so such a file is never `Unchanged`.
 ///
-/// The parser is a seam: the run hands every [FileAction] of an invocation the same one, and a test counts its calls.
+/// The parser and the formatter are seams: the run hands every [FileAction] of an invocation the same parser, and a test
+/// counts its calls; the formatter is made per root from the root's formatter config, and a test makes it refuse a file.
 record FileAction(ResolvedRoot root,
                   Activities activities,
                   CstLinter linter,
-                  JbctFormatter formatter,
+                  BiFunction<Cursor, SourceFile, Result<SourceFile>> formatter,
                   Function<String, Result<Cursor>> parser) {
-    static FileAction fileAction(ResolvedRoot root, Activities activities, Function<String, Result<Cursor>> parser) {
+    static FileAction fileAction(ResolvedRoot root,
+                                 Activities activities,
+                                 Function<String, Result<Cursor>> parser,
+                                 Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
         return new FileAction(root,
                               activities,
                               CstLinter.cstLinter(root.context()),
-                              JbctFormatter.jbctFormatter(root.config().formatter()),
+                              formatters.apply(root.config().formatter()),
                               parser);
     }
 
@@ -75,7 +80,8 @@ record FileAction(ResolvedRoot root,
                                                        lint,
                                                        format,
                                                        0,
-                                                       ""))
+                                                       "",
+                                                       none()))
                      .or(() -> opened(file, lintBefore, formatBefore));
     }
 
@@ -122,7 +128,8 @@ record FileAction(ResolvedRoot root,
                                                                     lintBefore.or(readFailed(cause.message())),
                                                                     formatBefore.or(readFailed(cause.message())),
                                                                     0,
-                                                                    ""),
+                                                                    "",
+                                                                    none()),
                                                 source -> parsed(source, lintBefore, formatBefore));
     }
 
@@ -133,7 +140,8 @@ record FileAction(ResolvedRoot root,
                                                lintBefore.or(parseFailed(cause.message())),
                                                formatBefore.or(parseFailed(cause.message())),
                                                0,
-                                               LayerCoverage.packageOf(source.content())),
+                                               LayerCoverage.packageOf(source.content()),
+                                               none()),
                            tree -> acted(tree, source, lintBefore, formatBefore));
     }
 
@@ -142,19 +150,32 @@ record FileAction(ResolvedRoot root,
                              Option<LintOutcome> lintBefore,
                              Option<FormatOutcome> formatBefore) {
         var lint = lintBefore.or(() -> linted(linter.lintParsed(tree, source)));
+        var packageName = LayerCoverage.packageOf(source.content());
 
         return fileResult(source.path(),
                           root.path(),
                           lint,
                           formatBefore.or(() -> formatted(tree, source, lint)),
                           source.nonBlankLines(),
-                          LayerCoverage.packageOf(source.content()));
+                          packageName,
+                          factsOf(tree, source, packageName, lintBefore));
+    }
+
+    /// The facts the run rules read, taken from the one parsed tree; none when the lint was decided before the file was
+    /// opened (not asked, or skipped by the mode), since no run rule judges a file that was not linted.
+    private Option<FileFacts> factsOf(Cursor tree,
+                                      SourceFile source,
+                                      String packageName,
+                                      Option<LintOutcome> lintBefore) {
+        return lintBefore.isPresent()
+               ? none()
+               : some(FileFacts.fileFacts(tree, source.content(), source.path(), root.path(), packageName));
     }
 
     private FormatOutcome formatted(Cursor tree, SourceFile source, LintOutcome lint) {
         return withholds(lint)
                ? withheld()
-               : formatter.formatParsed(tree, source)
+               : formatter.apply(tree, source)
                           .<FormatOutcome> fold(cause -> refused(cause.message()),
                                                 formatted -> compared(source, formatted));
     }

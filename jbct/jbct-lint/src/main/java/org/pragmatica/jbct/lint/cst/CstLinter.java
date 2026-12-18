@@ -220,6 +220,10 @@ public class CstLinter {
         // A main file is declared under [project] basePackage
                                   new CstTreeOutsideRootRule(),
         // JBCT-TREE-02
+        // Anchors (JBCT-ANC-*, #2528)
+        // A use-case shape carries @UseCase or @Slice
+                                  new CstAnchorNetRule(),
+        // JBCT-ANC-05
         // Static imports (JBCT-STATIC-*)
                                   new CstStaticImportRule(),
         // JBCT-STATIC-01
@@ -228,6 +232,8 @@ public class CstLinter {
         // JBCT-UTIL-01
                                   new CstVerifyPredicatesRule(),
         // JBCT-UTIL-02
+                                  new CstVerifyLambdaPredicateRule(),
+        // JBCT-UTIL-03
         // Nesting (JBCT-NEST-*)
                                   new CstNestedOperationsRule(),
         // JBCT-NEST-01

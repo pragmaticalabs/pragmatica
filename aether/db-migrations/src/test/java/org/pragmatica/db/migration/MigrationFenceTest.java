@@ -620,7 +620,7 @@ class MigrationFenceTest {
 
         ScriptedSession(DatabaseType type, Map<String, Map<String, Object>> overrides, List<Map<String, Object>> variables) {
             this.config = new DatabaseConnectorConfig(none(), some(type), some("localhost"), none(), some("test"), none(), none(),
-                                                      PoolConfig.DEFAULT, Map.of(), none(), none(), none());
+                                                      PoolConfig.DEFAULT, Map.of(), none(), none());
             this.overrides = overrides;
             this.variables = variables;
         }

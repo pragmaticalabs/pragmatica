@@ -79,8 +79,8 @@ class ManagementRouterGrantedHandlerTest {
                                                                        .unwrap()
                                                                        .handle(new ProbeRequest(), writer)).isTrue());
 
-        assertThat(probe.received().map(Authenticated::grant).toOptional()).as("the route ran, with no grant")
-                                                              .contains(Option.none());
+        assertThat(probe.received().map(TestAdminGrants::minted).toOptional()).as("the route ran, with no grant")
+                                                              .contains(false);
     }
 
     @Test

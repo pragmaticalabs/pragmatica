@@ -39,9 +39,14 @@ import static org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCom
 /// notification passed, so its entry reads the committed leader key, as the other entry states do.
 ///
 /// #3581: the pull adopts exactly the committed record, the leader AND its own `viewSequence`, through the one
-/// admission the push takes (`observeCommittedLeader`: eligibility, the sequence gate, I2's in-view admission).
+/// admission the push takes (`observeCommittedLeader`: eligibility, the sequence gate, I2's admission).
 /// `Passive` re-enters about once a second on every directory refresh, so a repeated entry adopts nothing new,
-/// never resurrects a leader the I2 site dropped, and admits the committed leader once the view holds it.
+/// never resurrects a leader the I2 site dropped, and admits the committed leader once the applied roster holds it.
+///
+/// C-RV-LE-1 (rc6-plan/rulings.md, amendments 1 and 2): the I2 membership of a `Passive` node is the APPLIED voter
+/// roster (the members its entry installs), not the stored transport view. The rows that once keyed admission and the
+/// hold on the stored view ("in view", "out of view") are restated on the roster; a leader in the roster that the
+/// stored view lacks is admitted and kept.
 class PassiveEntryLeaderPullTest {
     private static final NodeId SELF = new NodeId("worker-1");
     private static final NodeId LEADER = new NodeId("core-1");
@@ -165,58 +170,62 @@ class PassiveEntryLeaderPullTest {
         assertThat(changes).containsExactly(Option.some(LEADER), Option.some(JOINED));
     }
 
-    /// #3581 A3 (P3): the I2 site drops the observed leader when the transport view loses it (the leader crashed; it
-    /// stays a voter, so the directory still lists it, and the key still names it until re-election commits). The next
-    /// directory refresh must not resurrect it: the pull takes the push's in-view admission.
+    /// #3581 A3 (P3), restated on the roster (C-RV-LE-1): the I2 site drops the observed leader when the applied roster
+    /// loses it (a directory refresh whose members lack it, the leader left the voters; the key still names it until
+    /// re-election commits). The next directory refresh that still lacks it must not resurrect it: the pull takes the
+    /// push's roster admission.
     @Test
-    void passiveRefresh_leaderDroppedOutOfView_refreshDoesNotResurrectIt() {
+    void passiveRefresh_leaderDroppedOutOfRoster_refreshDoesNotResurrectIt() {
         startPassiveHolding(LEADER, 5);
-        dropLeaderOutOfView();
+        dropLeaderOutOfRoster();
 
-        OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
+        OnDrainer.dispatch(harness, new PassiveDirectory(List.of(SUCCESSOR, JOINED)));
 
-        assertThat(manager.leader()).as("a refresh with no newer commit keeps the out-of-view leader dropped")
+        assertThat(manager.leader()).as("a refresh with no newer commit keeps the out-of-roster leader dropped")
                                     .isEqualTo(Option.none());
         assertThat(changes).as("no re-announcement of the dropped leader").containsExactly(Option.some(LEADER), Option.none());
     }
 
-    /// The other half of P3's invariant: `Passive` holds the committed leader iff the view holds it, so the view write
-    /// that regains it (the link came back, no re-election) re-runs the pull and re-admits the same record.
+    /// The other half of P3's invariant: `Passive` holds the committed leader iff the applied roster holds it, so the
+    /// refresh that regains it in the roster (the leader is a voter again, no re-election) re-runs the pull and re-admits
+    /// the same record.
     @Test
-    void passiveViewWrite_droppedLeaderBackInView_readmitsTheRecord() {
+    void passiveRefresh_droppedLeaderBackInRoster_readmitsTheRecord() {
         startPassiveHolding(LEADER, 5);
-        dropLeaderOutOfView();
+        dropLeaderOutOfRoster();
 
-        link(LEADER, List.of(SELF, LEADER, SUCCESSOR));
+        OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
 
-        assertThat(manager.leader()).as("the view write re-ran the pull").isEqualTo(Option.some(LEADER));
+        assertThat(manager.leader()).as("the refresh re-ran the pull").isEqualTo(Option.some(LEADER));
         assertThat(ctx.adoptedViewSequence()).isEqualTo(5L);
         assertThat(changes).containsExactly(Option.some(LEADER), Option.none(), Option.some(LEADER));
     }
 
-    /// #3581 item 3: a `Dormant` -> `Passive` entry can find the stored view empty (it starts empty, and a worker links a
-    /// core the directory names only after the directory is installed). The entry refuses the commit, and the view
-    /// write that lands the link re-runs the pull and admits it, at the record's own sequence: no special case.
+    /// #3581 item 3, restated on the roster (C-RV-LE-1): a `Dormant` -> `Passive` entry can find the stored view empty
+    /// (it starts empty, and a worker links a core the directory names only after the directory is installed). The
+    /// stored view is not an admission input: the entry admits the commit of a leader in the roster it installs, at the
+    /// record's own sequence, and the view write that lands the link changes nothing.
     @Test
-    void passiveEntry_emptyStoredView_viewWriteOfTheLinkAdoptsTheRecord() {
+    void passiveEntry_emptyStoredView_adoptsTheRecordOfTheRosterLeader() {
         startDormant();
         commitDroppedWhileDormant(LEADER, 5);
 
         OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
-        assertThat(manager.leader()).as("the stored view is empty at the entry: not admitted").isEqualTo(Option.none());
+        assertThat(manager.leader()).as("the roster holds it: admitted whatever the empty stored view").isEqualTo(Option.some(LEADER));
 
         link(LEADER, List.of(SELF, LEADER));
 
-        assertThat(manager.leader()).as("the view write of the link admits the record").isEqualTo(Option.some(LEADER));
+        assertThat(manager.leader()).as("the view write of the link changes nothing").isEqualTo(Option.some(LEADER));
         assertThat(ctx.adoptedViewSequence()).isEqualTo(5L);
         assertThat(changes).containsExactly(Option.some(LEADER));
     }
 
-    /// The push takes the same admission: a commit whose leader the stored view lacks is not adopted.
+    /// The push takes the same roster admission: a commit whose leader the roster lacks is not adopted, and one the
+    /// roster holds is, whatever the stored view.
     @Test
-    void passivePush_leaderAbsentFromStoredView_notAdopted() {
+    void passivePush_leaderAbsentFromAppliedRoster_notAdopted() {
         startDormant();
-        OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
+        OnDrainer.dispatch(harness, new PassiveDirectory(List.of(SUCCESSOR)));
         kvLeader.set(Option.some(leaderCommitted(LEADER, 5)));
 
         manager.onLeaderCommitted(LEADER, 5);
@@ -225,15 +234,28 @@ class PassiveEntryLeaderPullTest {
         assertThat(changes).isEmpty();
     }
 
-    /// #3581 (a+): a push that lags the view (refused while the view lacked its leader) heals on the next view write,
-    /// which re-runs the pull of the committed record; no directory refresh is needed.
     @Test
-    void passivePush_refusedOutOfView_nextViewWriteAdoptsTheRecord() {
+    void passivePush_leaderInRosterAbsentFromStoredView_isAdopted() {
+        startDormant();
+        OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
+        kvLeader.set(Option.some(leaderCommitted(LEADER, 5)));
+
+        manager.onLeaderCommitted(LEADER, 5);
+
+        assertThat(ctx.currentTopology()).as("instrument: the stored view lacks it").doesNotContain(LEADER);
+        assertThat(manager.leader()).as("the roster admits it").isEqualTo(Option.some(LEADER));
+        assertThat(changes).containsExactly(Option.some(LEADER));
+    }
+
+    /// A push the roster admitted is not disturbed by the view write that later brings the leader into the stored view
+    /// (the pull re-runs and finds the same record): nothing is announced twice.
+    @Test
+    void passivePush_adoptedByRoster_laterViewWriteOfTheLinkAnnouncesNothing() {
         startDormant();
         OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
         kvLeader.set(Option.some(leaderCommitted(LEADER, 5)));
         manager.onLeaderCommitted(LEADER, 5);
-        assertThat(manager.leader()).as("instrument: the push was refused out of view").isEqualTo(Option.none());
+        assertThat(manager.leader()).as("instrument: the roster admitted the push").isEqualTo(Option.some(LEADER));
 
         link(LEADER, List.of(SELF, LEADER));
 
@@ -242,18 +264,18 @@ class PassiveEntryLeaderPullTest {
         assertThat(changes).containsExactly(Option.some(LEADER));
     }
 
-    /// The same heal through a `NodeGone` whose view holds the leader the stored view lacked: every sequenced view write
-    /// re-runs the pull, a departure as well as an arrival.
+    /// The same through a `NodeGone` whose view lacks the held leader: the roster still holds it, so every sequenced view
+    /// write, a departure as well as an arrival, keeps it (amendment 1).
     @Test
-    void passivePush_refusedOutOfView_nodeGoneViewHoldingItAdoptsTheRecord() {
+    void passivePush_adoptedByRoster_nodeGoneViewLackingItKeepsIt() {
         startDormant();
         link(SUCCESSOR, List.of(SELF, SUCCESSOR));
         OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
         kvLeader.set(Option.some(leaderCommitted(LEADER, 5)));
         manager.onLeaderCommitted(LEADER, 5);
-        assertThat(manager.leader()).as("instrument: the push was refused out of view").isEqualTo(Option.none());
+        assertThat(manager.leader()).as("instrument: the roster admitted the push").isEqualTo(Option.some(LEADER));
 
-        OnDrainer.dispatch(harness, new ClusterFsmEvent.NodeGone(SUCCESSOR, List.of(SELF, LEADER), viewSequence.incrementAndGet()));
+        OnDrainer.dispatch(harness, new ClusterFsmEvent.NodeGone(SUCCESSOR, List.of(SELF, JOINED), viewSequence.incrementAndGet()));
 
         assertThat(manager.leader()).isEqualTo(Option.some(LEADER));
         assertThat(changes).containsExactly(Option.some(LEADER));
@@ -291,12 +313,12 @@ class PassiveEntryLeaderPullTest {
         assertThat(changes).containsExactly(Option.some(LEADER), Option.none(), Option.some(JOINED));
     }
 
-    /// #3581 (v3588 F2): a voting state entering `Passive` hands over the leader it holds, and a voting state may
-    /// hold a leader absent from its view (FIX 1). `Passive`'s entry holds that leader to the stored view before it
-    /// pulls, so the observer keeps it only if the view holds it (I2 at every entry, whatever the predecessor), and
-    /// the view write that brings it into view re-admits the committed record.
+    /// #3581 (v3588 F2), restated on the roster (C-RV-LE-1): a voting state entering `Passive` hands over the leader it
+    /// holds, and a voting state may hold a leader absent from its view (FIX 1). `Passive`'s entry holds that leader to
+    /// the applied roster it installs before it pulls (I2 at every entry, whatever the predecessor): the roster holds it,
+    /// so the observer keeps it though the stored view lacks it, and a directory entry whose members lack it drops it.
     @Test
-    void passiveEntry_fromLedHoldingLeaderAbsentFromView_entryDropsIt() {
+    void passiveEntry_fromLedHoldingLeaderAbsentFromView_entryKeepsItWhileTheRosterHoldsIt() {
         startDormant();
         link(SUCCESSOR, List.of(SELF, SUCCESSOR));
         kvLeader.set(Option.some(leaderCommitted(LEADER, 5)));
@@ -309,14 +331,13 @@ class PassiveEntryLeaderPullTest {
         OnDrainer.dispatch(harness, new PassiveDirectory(CORES));
 
         assertThat(harness.state()).as("instrument").isInstanceOf(LeaderElectionState.Passive.class);
-        assertThat(manager.leader()).as("Passive does not hold a leader absent from its stored view")
-                                    .isEqualTo(Option.none());
-
-        link(LEADER, LINKED);
-
-        assertThat(manager.leader()).as("the view write that brings it into view re-admits the committed record")
+        assertThat(manager.leader()).as("Passive keeps a leader the applied roster holds, absent from its stored view")
                                     .isEqualTo(Option.some(LEADER));
-        assertThat(changes).containsExactly(Option.some(LEADER), Option.none(), Option.some(LEADER));
+
+        OnDrainer.dispatch(harness, new PassiveDirectory(List.of(SUCCESSOR, JOINED)));
+
+        assertThat(manager.leader()).as("the entry whose members lack it drops it").isEqualTo(Option.none());
+        assertThat(changes).containsExactly(Option.some(LEADER), Option.none());
     }
 
     private void startPassiveHolding(NodeId leader, long sequence) {
@@ -328,9 +349,10 @@ class PassiveEntryLeaderPullTest {
         assertThat(ctx.adoptedViewSequence()).as("instrument: setup sequence").isEqualTo(sequence);
     }
 
-    private void dropLeaderOutOfView() {
-        link(SUCCESSOR, List.of(SELF, SUCCESSOR, JOINED));
-        assertThat(manager.leader()).as("instrument: the I2 site dropped the out-of-view leader").isEqualTo(Option.none());
+    /// A directory refresh whose members lack the held leader: the entry's I2 hold drops it (C-RV-LE-1: the roster).
+    private void dropLeaderOutOfRoster() {
+        OnDrainer.dispatch(harness, new PassiveDirectory(List.of(SUCCESSOR, JOINED)));
+        assertThat(manager.leader()).as("instrument: the I2 site dropped the out-of-roster leader").isEqualTo(Option.none());
         assertThat(changes).as("instrument").containsExactly(Option.some(LEADER), Option.none());
     }
 

@@ -11,23 +11,37 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.serialization.FrameworkCodecs;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.lang.model.type.TypeKind;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
 import java.io.IOException;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.testing.compile.Compiler.javac;
@@ -389,7 +403,7 @@ class SliceProcessorTest {
             """);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(SLICE_ANNOTATION, source);
 
         assertCompilation(compilation).failed();
@@ -415,7 +429,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).failed();
@@ -445,7 +459,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -467,7 +481,7 @@ class SliceProcessorTest {
     @Test
     void process_emitsProcessorVersionNote() {
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(simpleSliceSources());
 
         assertCompilation(compilation).succeeded();
@@ -477,7 +491,7 @@ class SliceProcessorTest {
     @Test
     void process_stampsProcessorVersionInGeneratedHeader() {
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(simpleSliceSources());
 
         assertCompilation(compilation).succeeded();
@@ -497,7 +511,7 @@ class SliceProcessorTest {
         System.setProperty("user.dir", repoRoot.toString());
         try {
             Compilation compilation = javac()
-                                           .withProcessors(new SliceProcessor())
+                                           .withProcessors(new CapturingSliceProcessor())
                                            .compile(simpleSliceSources());
 
             assertCompilation(compilation).succeeded();
@@ -1063,7 +1077,7 @@ class SliceProcessorTest {
                                         null,
                                         sources);
 
-            task.setProcessors(List.of(new SliceProcessor()));
+            task.setProcessors(List.of(new CapturingSliceProcessor()));
             task.call();
         }
 
@@ -1107,6 +1121,257 @@ class SliceProcessorTest {
                                                         .toString()));
 
         return props;
+    }
+
+    /// #767: every class the manifest declares must be a class javac actually produced, under that exact
+    /// name. The adapter and proxy records of a factory are declared INSIDE its methods; javac names a
+    /// local class `Outer$<n>name`, a number the processor cannot know, so `Outer$name` is a name no class
+    /// file ever has. They reach the bundle as nested classes of the factory, and the closure gate checks
+    /// that through the factory's bytecode references.
+    @Test
+    void should_declare_in_the_manifest_only_classes_that_compile_under_that_name() throws Exception {
+        var provider = JavaFileObjects.forSourceString("com.example.app.payments.PaymentService",
+                                                       """
+            package com.example.app.payments;
+
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface PaymentService {
+                Promise<Boolean> processPayment(String paymentRequest);
+
+                static PaymentService paymentService() {
+                    return null;
+                }
+            }
+            """);
+        var consumer = JavaFileObjects.forSourceString("com.example.app.orders.OrderService",
+                                                       """
+            package com.example.app.orders;
+
+            import com.example.app.payments.PaymentService;
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface OrderService {
+                Promise<String> placeOrder(String orderId);
+
+                static OrderService orderService(PaymentService payments) {
+                    return null;
+                }
+            }
+            """);
+        var sources = commonSources();
+
+        sources.add(provider);
+        sources.add(consumer);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .withOptions("-Aslice.groupId=com.example", "-Aslice.artifactId=app")
+                                         .compile(sources);
+
+        assertCompilation(compilation).succeeded();
+
+        var compiled = compilation.generatedFiles()
+                                  .stream()
+                                  .filter(file -> file.getKind() == JavaFileObject.Kind.CLASS)
+                                  .map(file -> file.toUri().getPath())
+                                  .toList();
+        var declared = sliceManifestProperties(compilation, "OrderService").getProperty("impl.classes").split(",");
+        var withoutClassFile = Arrays.stream(declared)
+                                     .filter(name -> compiled.stream().noneMatch(path -> path.endsWith("CLASS_OUTPUT/" + name.replace('.', '/') + ".class")))
+                                     .toList();
+
+        assertThat(withoutClassFile).isEmpty();
+    }
+
+    /// #767 / C-4029-2: a platform class is provided by the runtime, so the manifest never declares it as a request
+    /// or response class; `ProvidedTypes` shares the one platform predicate with the closure gate instead of keeping
+    /// a java.lang / java.util list. A module class beside it is still declared.
+    @Test
+    void should_not_declare_platform_request_and_response_classes_in_the_manifest() throws Exception {
+        var slice = JavaFileObjects.forSourceString("com.example.app.orders.OrderService",
+                                                    """
+            package com.example.app.orders;
+
+            import java.math.BigDecimal;
+            import java.time.Duration;
+            import java.time.Instant;
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface OrderService {
+                Promise<BigDecimal> recentTotal(Instant since, Duration window, BigDecimal minTotal);
+
+                Promise<Duration[]> windows(Instant[] marks);
+
+                static OrderService orderService() {
+                    return null;
+                }
+            }
+            """);
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .withOptions("-Aslice.groupId=com.example", "-Aslice.artifactId=app")
+                                         .compile(sources);
+
+        assertCompilation(compilation).succeeded();
+
+        var manifest = sliceManifestProperties(compilation, "OrderService");
+
+        assertThat(manifest.getProperty("request.classes")).isEmpty();
+        assertThat(manifest.getProperty("response.classes")).isEmpty();
+    }
+
+    /// #4120 / C-4029-5b: the codec sweep skips a type iff the runtime registers a codec for it, and it reads that set
+    /// from `FrameworkCodecs` itself. The slice takes one parameter per registered type, plus the platform types the
+    /// runtime does not register. A type is skipped when the factory has neither a generated entry nor a startup
+    /// checklist entry for it, and the skipped set must equal the registered set. A type added to `FrameworkCodecs`
+    /// and not skipped, or skipped and not registered, fails here. Instant and BigDecimal are in the domain on purpose:
+    /// they flip sides when #4140 registers them, and the equality still holds.
+    @Test
+    void codecSweep_skipsExactlyTheTypesFrameworkCodecsRegisters() throws Exception {
+        var registered = registeredTypeNames();
+        var unregistered = List.<Class<?>>of(DayOfWeek.class, ChronoUnit.class, RoundingMode.class, UUID.class,
+                                             ArrayList.class, Instant.class, BigDecimal.class);
+        var candidates = new LinkedHashSet<Class<?>>(FrameworkCodecs.frameworkCodecs().registeredTypes().keySet());
+
+        candidates.addAll(unregistered);
+
+        var sweep = sweepOf(candidates.stream().map(SliceProcessorTest::parameterSource).map(SliceProcessorTest::single).toList());
+        var skipped = candidates.stream()
+                                .map(Class::getCanonicalName)
+                                .filter(name -> !sweep.entries().contains(name) && !sweep.required().contains(name))
+                                .collect(Collectors.toSet());
+
+        assertThat(skipped).containsExactlyElementsIn(registered);
+    }
+
+    /// C-4029-5b: a sealed framework type is provided through its registered variants (`Option` through `Some` and
+    /// `None`, `Result` through `Success` and `Failure`), and a primitive through its box, so neither gets an entry.
+    /// A primitive reaches the sweep as one of several parameters (a lone primitive parameter is not a slice request
+    /// type the generator accepts), so the one entry is the request record of that method.
+    @Test
+    void codecSweep_skipsSealedFrameworkTypesAndPrimitives() throws Exception {
+        var sweep = sweepOf(List.of(single("org.pragmatica.lang.Option<String>"),
+                                    single("org.pragmatica.lang.Result<String>"),
+                                    "long count, boolean flag"));
+
+        assertThat(sweep.entries()).containsExactly("test.SweepServiceFactory.M2Request");
+        assertThat(sweep.required()).isEmpty();
+    }
+
+    /// A primitive is skipped from javac's `TypeKind`, not from the registry, on the ground that it boxes at runtime.
+    /// This row ties that ground to `FrameworkCodecs`: every primitive's box must be registered.
+    @Test
+    void frameworkCodecs_registersTheBoxOfEveryPrimitive() {
+        var boxes = Arrays.stream(TypeKind.values())
+                          .filter(TypeKind::isPrimitive)
+                          .map(kind -> Class.forPrimitiveName(kind.name().toLowerCase(Locale.ROOT)))
+                          .map(primitive -> MethodType.methodType(primitive).wrap().returnType().getCanonicalName())
+                          .toList();
+
+        assertThat(registeredTypeNames()).containsAtLeastElementsIn(boxes);
+    }
+
+    /// C-4029-5b: platform enums keep their generated ENUM codecs. C-4029-6: a concrete class that is neither a record
+    /// nor an enum goes on the startup checklist, never an OPAQUE entry, whose body dispatches back to itself. The load
+    /// check then resolves `ArrayList` through the `List` codec and refuses `UUID` by name.
+    @Test
+    void codecSweep_generatesPlatformEnumsAndListsConcreteClassesForTheLoadCheck() throws Exception {
+        var sweep = sweepOf(Stream.of("java.time.DayOfWeek", "java.time.temporal.ChronoUnit", "java.math.RoundingMode",
+                                      "java.util.UUID", "java.util.ArrayList<String>")
+                                  .map(SliceProcessorTest::single)
+                                  .toList());
+
+        assertThat(sweep.entries()).containsExactly("java.time.DayOfWeek", "java.time.temporal.ChronoUnit",
+                                                    "java.math.RoundingMode");
+        assertThat(sweep.required()).containsExactly("java.util.UUID", "java.util.ArrayList");
+    }
+
+    private record Sweep(List<String> entries, List<String> required) {
+        static Sweep sweep(List<String> entries, List<String> required) {
+            return new Sweep(entries, required);
+        }
+    }
+
+    private static Set<String> registeredTypeNames() {
+        return FrameworkCodecs.frameworkCodecs()
+                              .registeredTypes()
+                              .keySet()
+                              .stream()
+                              .map(Class::getCanonicalName)
+                              .collect(Collectors.toSet());
+    }
+
+    private static String parameterSource(Class<?> type) {
+        var arity = type.getTypeParameters().length;
+
+        return arity == 0
+               ? type.getCanonicalName()
+               : type.getCanonicalName() + "<" + String.join(", ", Collections.nCopies(arity, "String")) + ">";
+    }
+
+    private static String single(String parameterType) {
+        return parameterType + " value";
+    }
+
+    /// Compile a slice with one method `m<i>` per parameter list and read the factory's codec sweep: the types it
+    /// generates an entry for, and the types it puts on the startup checklist.
+    private Sweep sweepOf(List<String> parameterLists) throws Exception {
+        var methods = new StringBuilder();
+
+        for (int i = 0; i < parameterLists.size(); i++) {
+            methods.append("    Promise<String> m").append(i).append("(").append(parameterLists.get(i)).append(");\n");
+        }
+
+        var slice = JavaFileObjects.forSourceString("test.SweepService",
+                                                    """
+            package test;
+
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface SweepService {
+            %s
+                static SweepService sweepService() {
+                    return null;
+                }
+            }
+            """.formatted(methods));
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .compile(sources);
+
+        assertCompilation(compilation).succeeded();
+
+        var factory = compilation.generatedSourceFile("test.SweepServiceFactory")
+                                 .get()
+                                 .getCharContent(false)
+                                 .toString();
+        var entries = Pattern.compile("new SliceCodec\\.TypeCodec<([^>(]+)>\\(")
+                             .matcher(factory)
+                             .results()
+                             .map(match -> match.group(1))
+                             .toList();
+        var required = Pattern.compile("Set\\.of\\(([^;]*)\\)\\);")
+                              .matcher(factory)
+                              .results()
+                              .flatMap(match -> Pattern.compile("([\\w.\\[\\]]+)\\.class").matcher(match.group(1)).results())
+                              .map(match -> match.group(1))
+                              .toList();
+
+        return Sweep.sweep(entries, required);
     }
 
     /// A cross-slice dependency coordinate must be keyed on the MODULE, never on package adjacency.
@@ -1160,7 +1425,7 @@ class SliceProcessorTest {
         sources.add(provider);
         sources.add(consumer);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor())
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor())
                                          .withOptions("-Aslice.groupId=com.example", "-Aslice.artifactId=app")
                                          .compile(sources);
 
@@ -1239,7 +1504,7 @@ class SliceProcessorTest {
         sources.add(plainStep);
         sources.add(consumer);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor())
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor())
                                          .withOptions("-Aslice.groupId=com.example", "-Aslice.artifactId=app")
                                          .compile(sources);
 
@@ -1342,7 +1607,7 @@ class SliceProcessorTest {
     }
 
     private Compilation compileSharedStepConsumer(String... options) {
-        return javac().withProcessors(new SliceProcessor())
+        return javac().withProcessors(new CapturingSliceProcessor())
                       .withOptions(options)
                       .compile(sharedStepSources("com.example.app.steps"));
     }
@@ -1412,7 +1677,7 @@ class SliceProcessorTest {
                                         null,
                                         sources);
 
-            task.setProcessors(List.of(new SliceProcessor()));
+            task.setProcessors(List.of(new CapturingSliceProcessor()));
             return task.call();
         }
     }
@@ -1483,7 +1748,7 @@ class SliceProcessorTest {
         sources.add(provider);
         sources.add(consumer);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor())
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor())
                                          .withOptions("-Aslice.groupId=com.example", "-Aslice.artifactId=app")
                                          .compile(sources);
 
@@ -1533,7 +1798,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -1592,7 +1857,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).failed();
@@ -1642,7 +1907,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).failed();
@@ -1834,7 +2099,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).failed();
@@ -1899,7 +2164,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -1955,7 +2220,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -2363,7 +2628,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -2405,7 +2670,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -2474,7 +2739,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -2532,7 +2797,7 @@ class SliceProcessorTest {
         sources.add(source);
 
         Compilation compilation = javac()
-                                       .withProcessors(new SliceProcessor())
+                                       .withProcessors(new CapturingSliceProcessor())
                                        .compile(sources);
 
         assertCompilation(compilation).succeeded();
@@ -2564,7 +2829,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("Invalid slice method name");
     }
@@ -2584,7 +2849,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("must return Promise<T>");
     }
@@ -2604,7 +2869,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.TestServiceFactory")
@@ -2635,7 +2900,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(dependency);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("must be an interface");
     }
@@ -2656,7 +2921,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("with type argument");
     }
@@ -2678,7 +2943,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -2709,7 +2974,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.MixedServiceFactory")
@@ -2738,7 +3003,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("Overloaded slice methods not supported");
     }
@@ -2771,7 +3036,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(healthService);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.MonitorServiceFactory")
@@ -2809,7 +3074,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(searchService);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.AggregatorServiceFactory")
@@ -2842,7 +3107,7 @@ class SliceProcessorTest {
             """);
         var sources = aggregatorSources("Promise<String> aggregate(Collider71027 query);");
         sources.add(collider);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).hadErrorContaining("test.Collider71027 and external.SearchServiceFactory.SearchRequest both derive tag 101652");
     }
@@ -2858,7 +3123,7 @@ class SliceProcessorTest {
             """);
         var sources = aggregatorSources("Promise<String> aggregate(Collider71027 query);");
         sources.add(collider);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).hadErrorContaining("both derive tag 101652");
     }
@@ -2872,7 +3137,7 @@ class SliceProcessorTest {
             """);
         var sources = aggregatorSources("Promise<String> aggregate(Collider71027 query);");
         sources.add(collider);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).hadErrorContaining("both derive tag 101652");
     }
@@ -2908,7 +3173,7 @@ class SliceProcessorTest {
     }
 
     private String generatedFactory(List<JavaFileObject> sources) throws Exception {
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         return compilation.generatedSourceFile("test.AggregatorServiceFactory")
                           .get().getCharContent(false).toString();
@@ -2944,7 +3209,7 @@ class SliceProcessorTest {
         sources.add(response);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.UserServiceFactory")
@@ -2998,7 +3263,7 @@ class SliceProcessorTest {
         sources.add(databaseConnector);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderRepositoryFactory")
@@ -3057,7 +3322,7 @@ class SliceProcessorTest {
         sources.add(inventoryService);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderRepositoryFactory")
@@ -3136,7 +3401,7 @@ class SliceProcessorTest {
         sources.add(auditLevel);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
 
@@ -3183,7 +3448,7 @@ class SliceProcessorTest {
         sources.add(opaqueState);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
 
@@ -3235,7 +3500,7 @@ class SliceProcessorTest {
         sources.add(databaseConnector);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
 
@@ -3298,7 +3563,7 @@ class SliceProcessorTest {
         sources.add(databaseConnector);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("Duplicate resource dependency");
     }
@@ -3336,7 +3601,7 @@ class SliceProcessorTest {
         sources.add(withRetry);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -3395,7 +3660,7 @@ class SliceProcessorTest {
         sources.add(withCache);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -3438,7 +3703,7 @@ class SliceProcessorTest {
         sources.add(withRetry);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -3468,7 +3733,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.UserServiceFactory")
@@ -3517,7 +3782,7 @@ class SliceProcessorTest {
         sources.add(withCache);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("Multiple @Key annotations");
     }
@@ -3588,7 +3853,7 @@ class SliceProcessorTest {
         sources.add(withCache);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.LookupServiceFactory")
@@ -3665,7 +3930,7 @@ class SliceProcessorTest {
         sources.add(withCache);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.UserServiceFactory")
@@ -3710,7 +3975,7 @@ class SliceProcessorTest {
         sources.add(withRetry);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.SimpleServiceFactory")
@@ -3771,7 +4036,7 @@ class SliceProcessorTest {
         sources.add(withRetry);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -3800,7 +4065,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.TestServiceFactory")
@@ -3848,7 +4113,7 @@ class SliceProcessorTest {
         sources.add(outerInterface);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.LoanServiceFactory")
@@ -3954,7 +4219,7 @@ class SliceProcessorTest {
         sources.add(kycStep);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.LoanServiceFactory")
@@ -4041,7 +4306,7 @@ class SliceProcessorTest {
         sources.add(fraudCheck);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.LoanServiceFactory")
@@ -4094,7 +4359,7 @@ class SliceProcessorTest {
         sources.add(outerInterface);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.PaymentServiceFactory")
@@ -4140,7 +4405,7 @@ class SliceProcessorTest {
         sources.add(withCache);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -4183,7 +4448,7 @@ class SliceProcessorTest {
         sources.add(withCache);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("Multiple @Key annotations");
     }
@@ -4206,7 +4471,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.ValidatedServiceFactory")
                                         .get().getCharContent(false).toString();
@@ -4232,7 +4497,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.OptionalServiceFactory")
                                         .get().getCharContent(false).toString();
@@ -4256,7 +4521,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.AsyncServiceFactory")
                                         .get().getCharContent(false).toString();
@@ -4303,7 +4568,7 @@ class SliceProcessorTest {
         sources.add(primaryDb);
         sources.add(databaseConnector);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.ValidatedRepositoryFactory")
                                         .get().getCharContent(false).toString();
@@ -4344,7 +4609,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(withRetry);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.ValidatedOrderServiceFactory")
                                         .get().getCharContent(false).toString();
@@ -4371,7 +4636,7 @@ class SliceProcessorTest {
             """);
         var sources = commonSources();
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("does not match slice type");
     }
@@ -4460,7 +4725,7 @@ class SliceProcessorTest {
         sources.add(orderStream);
         sources.add(orderEvent);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
                                         .get().getCharContent(false).toString();
@@ -4504,7 +4769,7 @@ class SliceProcessorTest {
         sources.add(orderAccess);
         sources.add(orderEvent);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.AuditServiceFactory")
                                         .get().getCharContent(false).toString();
@@ -4584,7 +4849,7 @@ class SliceProcessorTest {
         sources.add(qualifier);
         sources.add(slice);
 
-        return javac().withProcessors(new SliceProcessor()).compile(sources);
+        return javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
     }
 
     @Test
@@ -4708,7 +4973,7 @@ class SliceProcessorTest {
         sources.add(publisherAnnotation("LegacyPublisher", "order-events"));
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
 
@@ -4757,7 +5022,7 @@ class SliceProcessorTest {
         sources.add(orderConsumer);
         sources.add(orderEvent);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
         assertCompilation(compilation).generatedSourceFile("test.EventProcessorFactory");
     }
@@ -4791,7 +5056,7 @@ class SliceProcessorTest {
         var sources = streamSources();
         sources.add(orderConsumer);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("must return Promise<Unit>");
     }
@@ -4826,7 +5091,7 @@ class SliceProcessorTest {
         var sources = streamSources();
         sources.add(orderConsumer);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("must have exactly one parameter");
     }
@@ -4890,7 +5155,7 @@ class SliceProcessorTest {
         sources.add(orderConsumer);
         sources.add(orderEvent);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         // Verify manifest was generated
@@ -4965,7 +5230,7 @@ class SliceProcessorTest {
         sources.add(serviceConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -5049,7 +5314,7 @@ class SliceProcessorTest {
         sources.add(serviceConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -5103,7 +5368,7 @@ class SliceProcessorTest {
         sources.add(cacheConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.CacheServiceFactory")
@@ -5166,7 +5431,7 @@ class SliceProcessorTest {
         sources.add(gatewayConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.GatewayServiceFactory")
@@ -5219,7 +5484,7 @@ class SliceProcessorTest {
         sources.add(serverConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.ServerServiceFactory")
@@ -5283,7 +5548,7 @@ class SliceProcessorTest {
         sources.add(serverConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.ServerServiceFactory")
@@ -5340,7 +5605,7 @@ class SliceProcessorTest {
         sources.add(corsConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.CorsServiceFactory")
@@ -5404,7 +5669,7 @@ class SliceProcessorTest {
         sources.add(proxyConfig);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.ProxyServiceFactory")
@@ -5493,7 +5758,7 @@ class SliceProcessorTest {
         sources.add(proxyConfig);
         sources.add(source);
 
-        return javac().withProcessors(new SliceProcessor()).compile(sources);
+        return javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
     }
 
     /// Calls the generated `ProxyServiceFactory.proxyService(ctx)` with a config whose `fallback_url` is `fallback`.
@@ -5632,7 +5897,7 @@ class SliceProcessorTest {
         sources.add(orderListener);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         // Verify manifest contains transitive subscription entry with qualified method name
@@ -5722,7 +5987,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("MessageContext requires a durable topic");
@@ -5757,7 +6022,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).hadErrorContaining("could not be read");
         assertCompilation(compilation).hadErrorContaining("refused rather than assumed");
@@ -5790,7 +6055,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("must have exactly one parameter");
@@ -5828,7 +6093,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("must have exactly one parameter");
@@ -5874,7 +6139,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
 
@@ -5931,7 +6196,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         var manifestContent = compilation.generatedFile(StandardLocation.CLASS_OUTPUT,
                                                         "META-INF/slice/OrderService.manifest")
                                          .get().getCharContent(false).toString();
@@ -5983,7 +6248,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("cannot carry the delivery context");
@@ -6038,7 +6303,7 @@ class SliceProcessorTest {
         sources.add(orderEventRecord());
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("does not have to be on this handler");
@@ -6085,7 +6350,7 @@ class SliceProcessorTest {
         sources.add(listener);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("not remotely invocable");
@@ -6141,7 +6406,7 @@ class SliceProcessorTest {
         sources.add(orderListener);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -6230,7 +6495,7 @@ class SliceProcessorTest {
         sources.add(orderListener);
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
 
         // Verify manifest has BOTH subscription entries
@@ -6279,7 +6544,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(PRINCIPAL);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("exactly one request record");
         assertCompilation(compilation).hadErrorContaining("ProfileService.updateProfile");
@@ -6302,7 +6567,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(PRINCIPAL);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         assertCompilation(compilation).succeeded();
     }
 
@@ -6336,7 +6601,7 @@ class SliceProcessorTest {
         sources.add(PRINCIPAL);
         sources.add(REQUEST_HEADERS);
         sources.add(source);
-        return javac().withProcessors(new SliceProcessor()).compile(sources);
+        return javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
     }
 
     @Test
@@ -6438,7 +6703,7 @@ class SliceProcessorTest {
         sources.add(REQUEST_HEADERS);
         sources.add(dependency);
         sources.add(caller);
-        return javac().withProcessors(new SliceProcessor()).compile(sources);
+        return javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
     }
 
     // ========== Promise.all() dependency-count batching (issues #395 / arity-15 ceiling) ==========
@@ -6486,7 +6751,7 @@ class SliceProcessorTest {
         var sources = commonSources();
         sources.add(manyOps);
         sources.add(source);
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
         // 16 injected method handles exceed the flat Promise.all arity-15 ceiling: the processor now
         // batches them into Tuple parts and generates compilable code instead of failing (#395).
         assertCompilation(compilation).succeeded();
@@ -6627,7 +6892,7 @@ class SliceProcessorTest {
         sources.add(publisherAnnotation("OrderPublisher", "ORDER_EVENTS"));
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -6662,7 +6927,7 @@ class SliceProcessorTest {
         sources.add(publisherAnnotation("MissingPublisher", "MISSING_TOPIC"));
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("names no visible");
@@ -6691,7 +6956,7 @@ class SliceProcessorTest {
         sources.add(publisherAnnotation("OrderPublisher", "ORDER_EVENTS"));
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("payload type");
@@ -6720,7 +6985,7 @@ class SliceProcessorTest {
         sources.add(subscriptionAnnotation("OrderSubscription", "ORDER_EVENTS"));
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
         var manifest = compilation.generatedFile(StandardLocation.CLASS_OUTPUT, "META-INF/slice/OrderSink.manifest")
@@ -6753,7 +7018,7 @@ class SliceProcessorTest {
         sources.add(subscriptionAnnotation("OrderSubscription", "ORDER_EVENTS"));
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).failed();
         assertCompilation(compilation).hadErrorContaining("payload type");
@@ -6779,7 +7044,7 @@ class SliceProcessorTest {
         sources.add(publisherAnnotation("LegacyPublisher", "order-events"));
         sources.add(source);
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.OrderServiceFactory")
@@ -6833,7 +7098,7 @@ class SliceProcessorTest {
         sources.add(interceptorAnnotation("Cached", "cache.availability.seat-status"));
         sources.add(interceptedSlice("Cached"));
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.SeatServiceFactory")
@@ -6849,7 +7114,7 @@ class SliceProcessorTest {
         sources.add(interceptorAnnotation("Cached", "cache.availability"));
         sources.add(interceptedSlice("Cached"));
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.SeatServiceFactory")
@@ -6864,7 +7129,7 @@ class SliceProcessorTest {
         sources.add(interceptorAnnotation("Underscored", "cache.seat_status"));
         sources.add(interceptedSlice("Hyphenated", "Underscored"));
 
-        Compilation compilation = javac().withProcessors(new SliceProcessor()).compile(sources);
+        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
         assertCompilation(compilation).succeeded();
         var factoryContent = compilation.generatedSourceFile("test.SeatServiceFactory")

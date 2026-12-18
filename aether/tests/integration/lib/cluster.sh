@@ -5028,7 +5028,7 @@ schema_undo() {
 # Streams
 # ---------------------------------------------------------------------------
 stream_list() {
-    aether_json "streams list" 2>/dev/null || api_get "/api/v1/streams"
+    aether_json "stream list" 2>/dev/null || api_get "/api/v1/streams"
 }
 
 # Resolve a BARE stream name to its catalog coordinate "namespace/stream/version".
@@ -5227,7 +5227,7 @@ stream_publish() {
 # `stream_coordinate` emits the slash form because management ROUTES are path-shaped; the CLI takes
 # the colon form. Both descend from the same catalog lookup, so they cannot disagree.
 #
-# Callers must use this rather than a bare name. `aether streams read|status|publish|delete` document
+# Callers must use this rather than a bare name. `aether stream read|publish` document
 # a bare-name convenience that "defaults to system:name:1.0.0" — harmless while the engine also keyed
 # app streams by their bare section name, and WRONG since #1040 qualified them: the bare form now
 # resolves to the `system` namespace, which `StreamEngineKey` reduces back to a bare key that holds
@@ -5243,7 +5243,7 @@ stream_identity() {
 #
 # The four call sites are hygiene, not assertions: two pre-clean a stale stream before pushing a
 # blueprint (so the partition under test starts at offset 0) and two are cleanup traps. They were
-# written as `aether_failover streams delete "$STREAM_NAME" ... || true`, which since #1044 is a
+# written as `aether_failover stream delete "$STREAM_NAME" ... || true`, which since #1044 is a
 # bare-name hard error on EVERY invocation — so the pre-clean silently stopped pre-cleaning and the
 # cleanup silently stopped cleaning, both while looking like they still worked. `|| true` is what
 # made it invisible.
@@ -5257,14 +5257,14 @@ stream_delete_if_present() {
         log_info "stream_delete_if_present: ${name} not in catalog — nothing to delete"
         return 0
     }
-    # `--force` is REQUIRED, not hygiene: `streams delete` prompts "Are you sure…? (y/N)" and the
+    # `--force` is REQUIRED, not hygiene: `stream delete` prompts "Are you sure…? (y/N)" and the
     # suite gives it no tty, so without it the command blocks on the prompt and exits non-zero even
     # for a perfectly-addressed stream. The original `|| true` was concealing TWO stacked defects —
     # the bare name AND this — so fixing only the address would have produced a delete that still
     # silently did nothing. Measured against a live cluster: without --force the stream is still in
     # the catalog afterwards; with it, it is gone.
-    aether_failover streams delete "$identity" --force >/dev/null 2>&1 \
-        || log_warn "stream_delete_if_present: 'streams delete ${identity} --force' failed (stream is in the catalog)"
+    aether_failover stream delete "$identity" --force >/dev/null 2>&1 \
+        || log_warn "stream_delete_if_present: 'stream delete ${identity} --force' failed (stream is in the catalog)"
     return 0
 }
 

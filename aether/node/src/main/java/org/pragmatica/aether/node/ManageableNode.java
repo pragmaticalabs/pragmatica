@@ -86,14 +86,9 @@ public interface ManageableNode {
         return org.pragmatica.consensus.rabia.VoterReconfigurationStatus.unavailable();
     }
 
-    /// Why this node's own persisted consensus history could not be restored, while that fences it from
-    /// activating (#1468). `OwnRestoreWatchdog` bounds the stop this causes.
-    default Option<org.pragmatica.lang.Cause> ownRestoreFailure() {
-        return Option.none();
-    }
-
     /// Why the re-persist of a restored or adopted state failed, while that fences this node from activating
-    /// (#1516). `OwnRestoreWatchdog` bounds the stop this causes.
+    /// (#1516). [OwnRestoreWatchdog] bounds the stop this causes. Kept by ruling C-RHa-2 (a) on #4115 and deleted
+    /// with the re-persist fence in RHc.
     default Option<org.pragmatica.lang.Cause> restoredStateSaveFailure() {
         return Option.none();
     }
@@ -332,15 +327,12 @@ public interface ManageableNode {
     /// with the same clock, preserving causal ordering across the admission path.
     HlcClock hlcClock();
     /// P-NEW-B / P-NEW-F (RC1, 2026-05-21) — exposes the node's local DHT client so management
-    /// routes (`DhtRoutes`) can issue versioned puts with explicit HLC for deterministic
-    /// version-conflict tests, and surface the active replication map for operator inspection.
+    /// routes (`DhtRoutes`) can surface the active replication map for operator inspection.
     /// `Option.none()` only in tests that wire a `ManageableNode` proxy without DHT.
     Option<DHTClient> dhtClient();
     /// P-NEW-B / P-NEW-F (RC1, 2026-05-21) — exposes the local `DHTNode` for storage iteration
-    /// (`storage().keys()` powers the replication-map inspector) and direct versioned local
-    /// puts (`putLocalVersioned`, used by the dev-mode `/api/dht/inject` test hook to write a
-    /// value with an explicit HLC, bypassing the live-clock advancement the regular `put` path
-    /// performs). `Option.none()` only in tests that wire a `ManageableNode` proxy without DHT.
+    /// (`storage().keys()` powers the replication-map inspector).
+    /// `Option.none()` only in tests that wire a `ManageableNode` proxy without DHT.
     Option<DHTNode> dhtNode();
     /// H.1 (spec §H): derived cluster-membership view. Computed from the local SWIM
     /// `HealthSnapshot` — SWIM is authoritative for "alive". Reader-side replacement for

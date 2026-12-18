@@ -406,6 +406,30 @@ public class SegmentIndex {
         return option(partitions.get(PartitionKey.partitionKey(streamName, partition))).flatMap(map -> option(map.higherKey(fromOffset)));
     }
 
+    /// What the tiered reader decides a read from, taken in ONE call (#4107, ruling C-4107-1): the contiguous sealed
+    /// watermark ([#lastSealedOffset]), the end of the sealed run holding `fromOffset` ([#contiguousSealedEnd]) and the next
+    /// sealed start above it ([#nextSealedOffset]). The watermark is read FIRST and the map after it. [#addSegment] puts the
+    /// segment and then computes the watermark from the map, so a watermark covering `fromOffset` was written after the
+    /// segment holding it was put: the map lookups that follow see that segment (unless retention reclaimed it, which is
+    /// what the watermark then says). A snapshot can show a segment the watermark does not yet cover (an unheld offset above
+    /// the watermark, a retryable hole) but never the watermark ahead of the map, which would answer an offset the index
+    /// holds as reclaimed.
+    public ReadSnapshot readSnapshot(String streamName, int partition, long fromOffset) {
+        var watermark = lastSealedOffset(streamName, partition);
+
+        return ReadSnapshot.readSnapshot(watermark,
+                                         contiguousSealedEnd(streamName, partition, fromOffset),
+                                         nextSealedOffset(streamName, partition, fromOffset));
+    }
+
+    /// The values one [#readSnapshot] call read together: `sealedThrough` as [#lastSealedOffset], `heldEnd` as
+    /// [#contiguousSealedEnd] and `nextSealed` as [#nextSealedOffset], each at the read's `fromOffset`.
+    public record ReadSnapshot(long sealedThrough, Option<Long> heldEnd, Option<Long> nextSealed) {
+        public static ReadSnapshot readSnapshot(long sealedThrough, Option<Long> heldEnd, Option<Long> nextSealed) {
+            return new ReadSnapshot(sealedThrough, heldEnd, nextSealed);
+        }
+    }
+
     public Set<PartitionKey> listPartitionKeys() {
         return Set.copyOf(partitions.keySet());
     }

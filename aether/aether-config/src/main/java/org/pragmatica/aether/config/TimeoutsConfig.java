@@ -208,17 +208,9 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
     }
 
-    public record ConsensusTimeouts(TimeSpan syncRetryInterval,
-                                    TimeSpan cleanupInterval,
-                                    TimeSpan proposalTimeout,
-                                    TimeSpan phaseStallCheck,
-                                    TimeSpan gitPersistence) {
+    public record ConsensusTimeouts(TimeSpan syncRetryInterval, TimeSpan cleanupInterval, TimeSpan proposalTimeout) {
         public static ConsensusTimeouts consensusTimeouts() {
-            return new ConsensusTimeouts(timeSpan(5).seconds(),
-                                         timeSpan(60).seconds(),
-                                         timeSpan(8).seconds(),
-                                         timeSpan(500).millis(),
-                                         timeSpan(30).seconds());
+            return new ConsensusTimeouts(timeSpan(5).seconds(), timeSpan(60).seconds(), timeSpan(8).seconds());
         }
     }
 

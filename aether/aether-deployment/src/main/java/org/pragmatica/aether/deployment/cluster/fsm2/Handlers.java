@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
@@ -14,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
@@ -30,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
@@ -69,6 +72,17 @@ public sealed interface Handlers {
                                                                             DepartureCause.WORKER_LEAVE);
             case ClusterInput.ProcessKnown known -> Joins.onProcessKnown(m, ctx, known.node(), known.token());
             case ClusterInput.NodeDraining draining -> Drains.onDraining(m, ctx, draining.node());
+            // Lane L5a: the node-originated membership inputs reach the step; nothing produces them until L7 (ruling C-L5A-1).
+            case ClusterInput.NodeReady ready -> MembershipSlice.onInput(m,
+                                                                         ctx,
+                                                                         Input.NodeReady.nodeReady(ready.from(),
+                                                                                                   ready.boot(),
+                                                                                                   ready.ep()));
+            case ClusterInput.AdmitBootOffer offer -> MembershipSlice.onInput(m,
+                                                                              ctx,
+                                                                              Input.AdmitStatic.admitStatic(offer.node(),
+                                                                                                            offer.boot(),
+                                                                                                            offer.ring()));
             case ClusterInput.Reconcile _ -> Reconcile.run(m, ctx);
             case ClusterInput.Flush _ -> Outbox.flush(m, ctx, Lifecycle.isSuspended(m, ctx));
             case ClusterInput.Timer timer -> Lifecycle.onTimer(m, ctx, timer.timer());
@@ -131,6 +145,8 @@ public sealed interface Handlers {
                                                                                                                                v),
                                                                                                           ctx);
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
+            // Lane L5a: a committed membership record only updates the slice; nothing reacts to it until L7 arms the step.
+            case NodeRecordKey k when value instanceof NodeRecordValue v -> Indexer.indexNodeRecord(m, k.nodeId(), v);
             default -> Judgments.onPut(m, ctx, key, value);
         };
     }
@@ -156,6 +172,7 @@ public sealed interface Handlers {
             case DeploymentOutcomeKey k -> Indexer.removeOutcome(m, k.blueprintId());
             case DirectiveReceiptKey k -> Reconcile.request(Indexer.removeReceipt(m, k.nodeId()),
                                                             ctx);
+            case NodeRecordKey k -> Indexer.removeNodeRecord(m, k.nodeId());
             default -> Judgments.onRemove(m, ctx, key);
         };
     }

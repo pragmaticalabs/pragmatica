@@ -305,12 +305,10 @@ class LeaderInboundTaskOnlyTest {
         }
     }
 
-    private static void ignoreChange(LeaderChange change) {}
-
     private LeaderElectionContext dormantContext() {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderInboundTaskOnlyTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-inbound-task-only",
                                                                  f -> context(f, router).dormant());
 

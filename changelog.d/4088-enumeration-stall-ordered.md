@@ -1,0 +1,3 @@
+### Fixed (2026-12-17 — #4088: DHTDepartureReceiverViewTest.slowEnumeration raced a wall clock)
+- **The stalled-enumeration pin passed or failed on host load**: the slow drainer's `stamps()` answered after a 100 ms executor delay while the run's 50 ms timeout timer had to fire first, so a loaded host produced a clean report instead of `NOT_ENUMERATED`.
+- The test seam now answers only after the run's own timeout has resolved the promise the seam handed out, an ordering instead of a margin; no production change. `[verified: integrations/dht/src/test/java/org/pragmatica/dht/DHTDepartureReceiverViewTest.java]`

@@ -15,6 +15,11 @@
     <name>Pragmatica Examples</name>
     <description>Example projects for Pragmatica ecosystem</description>
 
+    <properties>
+        <!-- C-4035-4: opt in to the root slice-netty-scope enforcer rule. -->
+        <slice.netty.scope.skip>false</slice.netty.scope.skip>
+    </properties>
+
     <modules>
         <module>pragmatica-lite</module>
         <!-- url-shortener and url-shortener-v2 are standalone projects with independent versions
