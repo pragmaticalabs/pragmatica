@@ -115,7 +115,9 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                                                Map.of(),
                                                                Map.of(),
                                                                Map.of(),
-                                                               0L),
+                                                               0L,
+                                                               Map.of(),
+                                                               Set.of()),
                                Map.of());
     }
 
@@ -217,6 +219,10 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
             case Effect.RemoveNodeLease _ -> Stream.empty();
             // Lane L10: the owned-effect clear, atomic with the record.
             case Effect.ClearOwnedEffects _ -> Stream.empty();
+            // Lane L5b: the DrainCommand to the ring's commanded head.
+            case Effect.DrainCommand _ -> Stream.empty();
+            // Lane L5b: the FenceRequest that starts the deposed head's push-lease window.
+            case Effect.FenceRequest _ -> Stream.empty();
         };
     }
 
@@ -252,6 +258,16 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
             case Input.PeerDead dead -> some(dead.node());
             case Input.Failover _ -> none();
             case Input.HeartbeatTick _ -> none();
+            // Lane L5b: the drain inputs, routed by the drain wiring.
+            case Input.RequestDrain _ -> none();
+            case Input.StartReplacementDrain _ -> none();
+            case Input.CancelQueuedDrain _ -> none();
+            case Input.DrainReport _ -> none();
+            case Input.DrainHeadTimeout _ -> none();
+            case Input.LeaseWindowElapsed _ -> none();
+            case Input.QueuedDrainFail _ -> none();
+            case Input.ReplicaReadyReport _ -> none();
+            case Input.ElectReplacement _ -> none();
         };
     }
 
@@ -284,7 +300,9 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                                                state.commanded(),
                                                                state.ringFenceHolder(),
                                                                state.ringEpoch(),
-                                                               state.committedSlot()),
+                                                               state.committedSlot(),
+                                                               state.nextDrainSeq(),
+                                                               state.replicaReported()),
                                committed);
     }
 
