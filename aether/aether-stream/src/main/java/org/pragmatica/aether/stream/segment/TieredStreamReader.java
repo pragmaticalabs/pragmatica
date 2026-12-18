@@ -39,6 +39,8 @@ public sealed interface TieredStreamReader {
 final class TieredReader implements TieredStreamReader {
     private static final Logger log = LoggerFactory.getLogger(TieredReader.class);
     private static final double PREFETCH_THRESHOLD = 0.8;
+    /// How many times one read may decide again from a fresh snapshot after the segment read came back empty. See [#startingAt].
+    private static final int REDECIDES = 1;
 
     private final SegmentIndex index;
     private final SegmentReader reader;
@@ -62,10 +64,19 @@ final class TieredReader implements TieredStreamReader {
     /// seen before the seal with the watermark it raised, answering a held offset as reclaimed.
     @Override
     public Promise<List<RawEvent>> read(String streamName, int partition, long fromOffset, int maxEvents) {
+        return decide(streamName, partition, fromOffset, maxEvents, REDECIDES);
+    }
+
+    private Promise<List<RawEvent>> decide(String streamName,
+                                           int partition,
+                                           long fromOffset,
+                                           int maxEvents,
+                                           int redecides) {
         return readFrom(streamName,
                         partition,
                         fromOffset,
                         maxEvents,
+                        redecides,
                         index.readSnapshot(streamName, partition, fromOffset));
     }
 
@@ -73,28 +84,37 @@ final class TieredReader implements TieredStreamReader {
                                              int partition,
                                              long fromOffset,
                                              int maxEvents,
+                                             int redecides,
                                              SegmentIndex.ReadSnapshot snapshot) {
         return snapshot.heldEnd()
                        .map(end -> readContiguous(streamName,
                                                   partition,
                                                   fromOffset,
-                                                  boundedCount(fromOffset, end, maxEvents)))
+                                                  boundedCount(fromOffset, end, maxEvents),
+                                                  redecides))
                        .or(() -> holeOrNothingSealed(streamName, partition, fromOffset, snapshot));
     }
 
-    private Promise<List<RawEvent>> readContiguous(String streamName, int partition, long fromOffset, int maxEvents) {
+    private Promise<List<RawEvent>> readContiguous(String streamName,
+                                                   int partition,
+                                                   long fromOffset,
+                                                   int maxEvents,
+                                                   int redecides) {
         return reader.readEvents(streamName, partition, fromOffset, maxEvents)
-                     .flatMap(events -> startingAt(streamName, partition, fromOffset, maxEvents, events))
+                     .flatMap(events -> startingAt(streamName, partition, fromOffset, maxEvents, redecides, events))
                      .onSuccess(events -> triggerPrefetchIfNearEnd(streamName, partition, fromOffset, maxEvents, events));
     }
 
     /// #2224 (I-32): the index answered `contiguousSealedEnd` and `segmentRange` in two calls, and retention may remove segments
     /// between them. The answer is events starting at `fromOffset`, or the expiry:
-    ///   - nothing came back: the cursor's segment was removed under the read, so the read is decided again from a fresh
-    ///     snapshot, where it is answered like any unheld offset ([#holeOrNothingSealed]: `CursorExpired` naming the next
-    ///     sealed offset). Not from the first snapshot: that one held the offset, and a held offset is never answered
-    ///     `CursorExpired`. The second pass reads segments again only if a segment holding `fromOffset` was put back in
-    ///     between, and each further pass needs another removal and re-put racing it;
+    ///   - nothing came back: the cursor's segment was removed under the read (or `maxEvents` is not positive, so nothing was
+    ///     asked for), so the read is decided again from a fresh snapshot, ONCE ([#REDECIDES]), where it is answered like any
+    ///     unheld offset ([#holeOrNothingSealed]: `CursorExpired` naming the next sealed offset). Not from the first snapshot:
+    ///     that one held the offset, and a held offset is never answered `CursorExpired`. The second pass reads segments again
+    ///     only if a segment holding `fromOffset` was put back in between; if that read is empty too, the answer is `[]`, the
+    ///     tier's "nothing here" (what an unsealed range answers), which the caller settles from the ring. The bound holds for
+    ///     every input: a writer that keeps removing and re-putting the segment, or `maxEvents <= 0`, costs one extra pass, not an
+    ///     unbounded recursion, and the answer is still never `CursorExpired` for an offset a snapshot held;
     ///   - the first event is above `fromOffset`: the cursor's segment was removed and the range started at the next one, so
     ///     `CursorExpired(fromOffset, firstOffset)`;
     ///   - otherwise the events [SegmentReader] returned, which stop at the first gap between segments (a segment removed
@@ -106,10 +126,21 @@ final class TieredReader implements TieredStreamReader {
                                                int partition,
                                                long fromOffset,
                                                int maxEvents,
+                                               int redecides,
                                                List<RawEvent> events) {
         return events.isEmpty()
-               ? read(streamName, partition, fromOffset, maxEvents)
+               ? redecide(streamName, partition, fromOffset, maxEvents, redecides)
                : startingAtFirst(fromOffset, events);
+    }
+
+    private Promise<List<RawEvent>> redecide(String streamName,
+                                             int partition,
+                                             long fromOffset,
+                                             int maxEvents,
+                                             int redecides) {
+        return redecides > 0
+               ? decide(streamName, partition, fromOffset, maxEvents, redecides - 1)
+               : Promise.success(List.of());
     }
 
     private static Promise<List<RawEvent>> startingAtFirst(long fromOffset, List<RawEvent> events) {
