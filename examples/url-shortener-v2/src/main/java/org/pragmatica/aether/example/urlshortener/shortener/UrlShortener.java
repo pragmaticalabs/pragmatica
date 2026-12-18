@@ -97,6 +97,11 @@ public interface UrlShortener {
 
         record StorageError(String operation, Throwable cause) implements UrlError {
             @Override
+            public String clientMessage() {
+                return "Storage error";
+            }
+
+            @Override
             public String message() {
                 return "Storage error during " + operation + ": " + cause.getMessage();
             }

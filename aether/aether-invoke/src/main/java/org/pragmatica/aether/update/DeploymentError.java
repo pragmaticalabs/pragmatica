@@ -127,6 +127,11 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
 
         @Override
+        public String clientMessage() {
+            return "Consensus apply failed: " + cause.clientMessage();
+        }
+
+        @Override
         public HttpStatus httpStatus() {
             return HttpStatus.INTERNAL_SERVER_ERROR;
         }

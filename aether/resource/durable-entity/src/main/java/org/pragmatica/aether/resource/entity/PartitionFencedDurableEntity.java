@@ -1327,13 +1327,13 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
                      .async();
     }
 
-    private static final Fn1<Cause, Throwable> FORWARD_KEY_UNDECODABLE = throwable -> Causes.cause("forwarded entity key could not be decoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_KEY_UNDECODABLE = throwable -> Causes.cause("forwarded entity key could not be decoded");
 
-    private static final Fn1<Cause, Throwable> FORWARD_COMMAND_UNDECODABLE = throwable -> Causes.cause("forwarded entity command could not be decoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_COMMAND_UNDECODABLE = throwable -> Causes.cause("forwarded entity command could not be decoded");
 
-    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNDECODABLE = throwable -> Causes.cause("forwarded entity initial state could not be decoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNDECODABLE = throwable -> Causes.cause("forwarded entity initial state could not be decoded");
 
-    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNENCODABLE = throwable -> Causes.cause("forwarded entity result state could not be encoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNENCODABLE = throwable -> Causes.cause("forwarded entity result state could not be encoded");
 
     private static final Cause FORWARD_UNWIRED = Causes.cause("entity owner-forward transport disappeared between the target check and the send");
 

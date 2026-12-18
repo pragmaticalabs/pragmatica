@@ -141,10 +141,13 @@ class ClusterBootstrapCommand implements Callable<Integer> {
 
     @SuppressWarnings("JBCT-EX-01")
     private static Result<String> readFileContent(Path path) {
-        return Result.lift(e -> new ClusterConfigError.ParseFailed("Failed to read file: " + path
-                                                                  + " (" + e.getMessage()
-                                                                  + ")"),
-                           () -> Files.readString(path));
+        return Result.lift(e -> readFailed(path, e), () -> Files.readString(path));
+    }
+
+    /// The I/O failure text stays in `detail` for the log; the client text names the file only (#2108).
+    static ClusterConfigError readFailed(Path path, Throwable failure) {
+        return new ClusterConfigError.ParseFailed("Failed to read file: " + path + " (" + failure.getMessage() + ")",
+                                                  "Failed to read file: " + path);
     }
 
     private Result<ClusterBootstrapOrchestrator.BootstrapResult> confirmAndBootstrap(ParsedConfig parsed) {

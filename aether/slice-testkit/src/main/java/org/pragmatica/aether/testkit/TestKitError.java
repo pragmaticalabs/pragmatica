@@ -52,6 +52,11 @@ public sealed interface TestKitError extends Cause {
         }
 
         @Override
+        public String clientMessage() {
+            return "Failed to apply schema migrations from '" + location + "': " + causeSource.clientMessage();
+        }
+
+        @Override
         public Option<Cause> source() {
             return some(causeSource);
         }

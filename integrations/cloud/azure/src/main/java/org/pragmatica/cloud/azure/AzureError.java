@@ -41,6 +41,12 @@ public sealed interface AzureError extends Cause {
             return "Azure authentication error: " + details + cause.map(t -> " - " + Causes.fromThrowable(t).message())
                                                                    .or("");
         }
+
+        @Override
+        public String clientMessage() {
+            return "Azure authentication error: " + details + cause.map(t -> " - " + Causes.fromThrowable(t).clientMessage())
+                                                                   .or("");
+        }
     }
 
     /// Failed to parse API response.
@@ -48,6 +54,12 @@ public sealed interface AzureError extends Cause {
         @Override
         public String message() {
             return "Failed to parse Azure response: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).message())
+                                                                       .or("");
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse Azure response: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).clientMessage())
                                                                        .or("");
         }
     }
