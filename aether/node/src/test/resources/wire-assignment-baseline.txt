@@ -258,6 +258,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ObservabilityConfigKey (arti
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$PreviousVersionKey (artifactBase:org.pragmatica.aether.artifact.ArtifactBase)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ProvisioningSlotKey (slotId:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$QuorumHeartbeatKey ()
+SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$RingStateKey (ringId:org.pragmatica.dht.api.RingId)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskClaimKey (configSection:java.lang.String,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskKey (configSection:java.lang.String,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskPauseKey (configSection:java.lang.String,artifact:org.pragmatica.aether.artifact.Artifact,methodName:org.pragmatica.aether.slice.MethodName)
@@ -356,6 +357,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$PartitionRecoveryReason (k
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$PreviousVersionValue (artifactBase:org.pragmatica.aether.artifact.ArtifactBase,previousVersion:org.pragmatica.aether.artifact.Version,currentVersion:org.pragmatica.aether.artifact.Version,updatedAt:long,rollbackCount:int,lastRollbackAt:long,failedVersions:java.util.List<org.pragmatica.aether.artifact.Version>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation (bootIncarnation:long,bootToken:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ProvisioningSlotValue (spawnedAtMs:long,assignedNodeId:org.pragmatica.lang.Option<org.pragmatica.consensus.NodeId>,occupantEpoch:long,supersededNodeId:org.pragmatica.lang.Option<org.pragmatica.consensus.NodeId>)
+SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$RingStateValue (ringEpoch:org.pragmatica.lang.Option<java.lang.Long>,lastDrainSeq:long,fence:org.pragmatica.lang.Option<org.pragmatica.aether.slice.kvstore.RingFence>)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskClaimValue (holder:org.pragmatica.consensus.NodeId,term:long,token:java.lang.String,claimedAt:long,held:boolean,version:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskPauseValue (pausedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskStateValue (lastExecutionAt:long,nextFireAt:long,consecutiveFailures:int,totalExecutions:int,lastFailureMessage:java.lang.String,updatedAt:long,skippedOverlaps:int,lastOutcome:java.lang.String,fireSeq:int,newestFireAt:long,completionTimeouts:int,lateResolutions:int,boundHolder:org.pragmatica.lang.Option<java.lang.String>)
@@ -399,6 +401,7 @@ SHAPE org.pragmatica.aether.slice.kvstore.LegacyScheduledTaskStateValue (lastExe
 SHAPE org.pragmatica.aether.slice.kvstore.LegacySchemaVersionValue (datasourceName:java.lang.String,currentVersion:int,lastMigration:java.lang.String,status:org.pragmatica.aether.slice.kvstore.AetherValue$SchemaStatus,artifactCoords:java.lang.String,owningBlueprint:org.pragmatica.aether.slice.blueprint.BlueprintId,attemptCount:int,updatedAt:long)
 SHAPE org.pragmatica.aether.slice.kvstore.LegacyTopicSubscriptionValue (nodeId:org.pragmatica.consensus.NodeId)
 SHAPE org.pragmatica.aether.slice.kvstore.NodePlacement (sourceName:java.lang.String,observedZone:org.pragmatica.lang.Option<java.lang.String>,providerInstanceId:java.lang.String)
+SHAPE org.pragmatica.aether.slice.kvstore.RingFence (nodeId:org.pragmatica.consensus.NodeId,bootToken:org.pragmatica.aether.slice.kvstore.BootToken,drainSeq:long)
 SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Declared ()
 SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Failed (reason:java.lang.String)
 SHAPE org.pragmatica.aether.slice.kvstore.RouteState$Published ()
@@ -770,6 +773,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ObservabilityConfigKey 1115
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$PreviousVersionKey 1116
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ProvisioningSlotKey 1117
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$QuorumHeartbeatKey 3146
+TAG  org.pragmatica.aether.slice.kvstore.AetherKey$RingStateKey 3147
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskClaimKey 2166
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskKey 1118
 TAG  org.pragmatica.aether.slice.kvstore.AetherKey$ScheduledTaskPauseKey 1707
@@ -886,6 +890,7 @@ TAG  org.pragmatica.aether.slice.kvstore.AetherValue$PreviousVersionValue 1631
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ProcessIncarnation 2154
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ProvisioningSlotValue 1632
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ProvisioningSource 1633
+TAG  org.pragmatica.aether.slice.kvstore.AetherValue$RingStateValue 3148
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskClaimValue 2167
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskPauseValue 1708
 TAG  org.pragmatica.aether.slice.kvstore.AetherValue$ScheduledTaskStateValue 2168
@@ -943,6 +948,7 @@ TAG  org.pragmatica.aether.slice.kvstore.LegacyTopicSubscriptionValue 1655
 TAG  org.pragmatica.aether.slice.kvstore.NodePhase 3135
 TAG  org.pragmatica.aether.slice.kvstore.NodePlacement 3133
 TAG  org.pragmatica.aether.slice.kvstore.NodeRecordRole 3134
+TAG  org.pragmatica.aether.slice.kvstore.RingFence 3149
 TAG  org.pragmatica.aether.slice.kvstore.RouteState$Declared 3112
 TAG  org.pragmatica.aether.slice.kvstore.RouteState$Failed 3114
 TAG  org.pragmatica.aether.slice.kvstore.RouteState$Published 3113
