@@ -24,6 +24,7 @@ import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.CloudConfig;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -260,9 +261,10 @@ class ApplyResumeTest {
         for (var edited : PARSE_EQUAL_EDITS) {
             var scenario = scenarioWithMatchingHash();
 
+            String outcome = resumeWithText(scenario, edited).fold(Cause::message, _ -> "accepted");
+
             assertThat(edited).isNotEqualTo(DOCKER);
-            assertThat(resumeWithText(scenario, edited).fold(cause -> cause.message(), _ -> "accepted")).as(TS_PR0_LANE_B)
-                                                                                                       .doesNotContain("hash mismatch");
+            assertThat(outcome).as(TS_PR0_LANE_B).doesNotContain("hash mismatch");
         }
     }
 
