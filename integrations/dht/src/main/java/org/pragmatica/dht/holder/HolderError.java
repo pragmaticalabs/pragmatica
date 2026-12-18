@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.dht.holder;
+
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.DelSeq;
+import org.pragmatica.dht.api.GcStamp;
+import org.pragmatica.dht.api.RingId;
+import org.pragmatica.dht.api.RingVersion;
+import org.pragmatica.dht.api.RingView;
+import org.pragmatica.dht.holder.StorageMutation.IncarnationClose;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.Functions.Fn3;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.BlockId;
+
+
+/// Why a [GlobalHolder] refused a step. Each refusal leaves the holder's state and its block store unchanged; the model
+/// action it stands for is not enabled (DhtDataPlane.tla), except [PutStaleGcEpoch], which is the model's reply.
+public sealed interface HolderError extends Cause {
+    enum General implements HolderError {
+        HOLDER_DOWN("Holder is down"),
+        HOLDER_UP("Holder is already up");
+        private final String message;
+        General(String message) {
+            this.message = message;
+        }
+        @Override
+        public String message() {
+            return message;
+        }
+    }
+
+    /// D-I4: a put addressed to another ring version, or to a holder outside its own write view (DP:373-374).
+    record WrongEpoch(RingView localView, String message) implements HolderError {
+        public static final Fn1<WrongEpoch, RingView> FACTORY = Causes.forOneValue("Put does not match the holder's view %s",
+                                                                                   WrongEpoch::new);
+
+        public static WrongEpoch wrongEpoch(RingView localView) {
+            return FACTORY.apply(localView);
+        }
+    }
+
+    /// D-I8: the payload does not hash to the block id (DP:375).
+    record ContentHashMismatch(BlockId blockId, String message) implements HolderError {
+        public static final Fn1<ContentHashMismatch, BlockId> FACTORY = Causes.forOneValue("Payload does not hash to block %s",
+                                                                                           ContentHashMismatch::new);
+
+        public static ContentHashMismatch contentHashMismatch(BlockId blockId) {
+            return FACTORY.apply(blockId);
+        }
+    }
+
+    /// D-I2b: the put's effective stamp is at or below the collected stamp or the block's tombstone (DP:376-385).
+    record PutStaleGcEpoch(BlockId blockId, GcStamp reqGcStamp, RingView localView, String message) implements HolderError {
+        public static final Fn3<PutStaleGcEpoch, BlockId, GcStamp, RingView> FACTORY = Causes.forThreeValues("Put of block %s at %s is stale under view %s",
+                                                                                                             PutStaleGcEpoch::new);
+
+        public static PutStaleGcEpoch putStaleGcEpoch(BlockId blockId, GcStamp reqGcStamp, RingView localView) {
+            return FACTORY.apply(blockId, reqGcStamp, localView);
+        }
+    }
+
+    /// The holder is not in its own write view, so it neither digests, repairs nor collects (DP:428, :443, :475).
+    record NotInWriteView(NodeId self, RingView localView, String message) implements HolderError {
+        public static final Fn2<NotInWriteView, NodeId, RingView> FACTORY = Causes.forTwoValues("Holder %s is not in its write view %s",
+                                                                                                NotInWriteView::new);
+
+        public static NotInWriteView notInWriteView(NodeId self, RingView localView) {
+            return FACTORY.apply(self, localView);
+        }
+    }
+
+    /// The delete is not the next one of the gap-free order (DP:409-410).
+    record DeleteOutOfOrder(DelSeq applied, DelSeq offered, String message) implements HolderError {
+        public static final Fn2<DeleteOutOfOrder, DelSeq, DelSeq> FACTORY = Causes.forTwoValues("Delete is not next after the applied prefix %s: offered %s",
+                                                                                                DeleteOutOfOrder::new);
+
+        public static DeleteOutOfOrder deleteOutOfOrder(DelSeq applied, DelSeq offered) {
+            return FACTORY.apply(applied, offered);
+        }
+    }
+
+    /// The close is not for the applied incarnation, or not every retained delete of it is applied yet (DP:358-359).
+    record IncarnationNotClosable(DelSeq applied, IncarnationClose close, String message) implements HolderError {
+        public static final Fn2<IncarnationNotClosable, DelSeq, IncarnationClose> FACTORY = Causes.forTwoValues("Applied prefix %s cannot cross %s",
+                                                                                                                IncarnationNotClosable::new);
+
+        public static IncarnationNotClosable incarnationNotClosable(DelSeq applied, IncarnationClose close) {
+            return FACTORY.apply(applied, close);
+        }
+    }
+
+    /// The digest is from this holder, from outside its write view, or of another ring version (DP:446-448).
+    record DigestRefused(NodeId from, RingVersion offered, RingView localView, String message) implements HolderError {
+        public static final Fn3<DigestRefused, NodeId, RingVersion, RingView> FACTORY = Causes.forThreeValues("Digest from %s at %s does not match the holder's view %s",
+                                                                                                              DigestRefused::new);
+
+        public static DigestRefused digestRefused(NodeId from, RingVersion offered, RingView localView) {
+            return FACTORY.apply(from, offered, localView);
+        }
+    }
+
+    /// Applying the digest would change neither the sender's recorded prefix nor any live block (DP:463).
+    record RepairChangedNothing(NodeId from, String message) implements HolderError {
+        public static final Fn1<RepairChangedNothing, NodeId> FACTORY = Causes.forOneValue("Digest from %s changes nothing",
+                                                                                           RepairChangedNothing::new);
+
+        public static RepairChangedNothing repairChangedNothing(NodeId from) {
+            return FACTORY.apply(from);
+        }
+    }
+
+    /// The collection to `target` is not enabled (DP:476-481): `target` is not a delete of the applied incarnation above
+    /// the floor and applied here, a write-view member has not reported it, or a delete up to it is not of an earlier
+    /// sweep than the current one.
+    record CollectNotEnabled(DelSeq target, DelSeq gcFloor, DelSeq applied, String message) implements HolderError {
+        public static final Fn3<CollectNotEnabled, DelSeq, DelSeq, DelSeq> FACTORY = Causes.forThreeValues("Collection to %s is not enabled (floor %s, applied %s)",
+                                                                                                           CollectNotEnabled::new);
+
+        public static CollectNotEnabled collectNotEnabled(DelSeq target, DelSeq gcFloor, DelSeq applied) {
+            return FACTORY.apply(target, gcFloor, applied);
+        }
+    }
+
+    /// The view is of another ring than the one this holder holds.
+    record WrongRing(RingId holderRing, RingId offered, String message) implements HolderError {
+        public static final Fn2<WrongRing, RingId, RingId> FACTORY = Causes.forTwoValues("Holder of ring %s was offered a view of ring %s",
+                                                                                         WrongRing::new);
+
+        public static WrongRing wrongRing(RingId holderRing, RingId offered) {
+            return FACTORY.apply(holderRing, offered);
+        }
+    }
+
+    /// The block store holds no block with this id.
+    record BlockMissing(BlockId blockId, String message) implements HolderError {
+        public static final Fn1<BlockMissing, BlockId> FACTORY = Causes.forOneValue("Block %s is not stored",
+                                                                                    BlockMissing::new);
+
+        public static BlockMissing blockMissing(BlockId blockId) {
+            return FACTORY.apply(blockId);
+        }
+    }
+}

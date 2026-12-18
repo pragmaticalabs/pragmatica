@@ -103,8 +103,6 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 | `sync_retry_interval` | `5s` | Interval for retrying consensus state synchronization |
 | `cleanup_interval` | `60s` | Interval for cleaning up old consensus phases |
 | `proposal_timeout` | `8s` | Maximum time to wait for a consensus proposal to complete |
-| `phase_stall_check` | `500ms` | Interval for checking stalled consensus phases |
-| `git_persistence` | `30s` | Interval for persisting consensus state to git backup |
 
 ### `[timeouts.election]`
 
@@ -284,10 +282,8 @@ Typical detection latency: 1-2 seconds (vs 15s-2min with TCP disconnect detectio
 | Timeout | Purpose |
 |---------|---------|
 | `proposal_timeout` (8s) | Maximum time for a single Rabia consensus round |
-| `phase_stall_check` (500ms) | Detects stuck phases and triggers recovery |
 | `sync_retry_interval` (5s) | Catches up nodes that fell behind |
 | `cleanup_interval` (60s) | Removes phases older than 100 behind current |
-| `git_persistence` (30s) | Snapshot interval for durable backup |
 
 ### Leader Election
 

@@ -35,7 +35,6 @@ class ForgeServerStartupDeployBudgetTest {
                                      base.managementPort(),
                                      base.forgePort(),
                                      base.appHttpPort(),
-                                     base.h2Config(),
                                      base.observability(),
                                      base.lbEnabled(),
                                      base.lbPort(),
