@@ -104,7 +104,7 @@ class MembershipInputRoutesTest {
     }
 
     private static Option<NodePhase> phaseOf(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
-        return mutation.value()
+        return mutation.replacement()
                        .map(NodeRecordValue.class::cast)
                        .map(NodeRecordValue::phase);
     }
