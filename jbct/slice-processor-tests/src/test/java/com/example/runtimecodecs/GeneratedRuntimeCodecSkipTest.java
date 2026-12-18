@@ -10,6 +10,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.example.uuidslice.UuidSliceFactory;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.JsonCodecSettings;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
@@ -30,6 +31,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// C-4029-6: a concrete class that is neither a record nor an enum goes to the startup checklist, never an OPAQUE
 /// entry. The load check resolves `ArrayList` through the `List` codec and refuses `UUID`, naming it. An OPAQUE entry
 /// for either one would dispatch back to itself and overflow the stack at the first write.
+///
+/// `UuidSlice` lives in its own package (`com.example.uuidslice`): the processor allows one slice per package.
 class GeneratedRuntimeCodecSkipTest {
     @Test
     void codec_platformEnums_roundTripThroughGeneratedEnumCodecs() {
