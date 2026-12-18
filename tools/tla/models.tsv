@@ -226,9 +226,9 @@ CommittedMembership	aether/aether-deployment/src/main/java	code_leader	pass	-	-	
 CommittedMembership	aether/aether-deployment/src/main/java	code_leader_tx	pass	-	-	isolated 3-term stagedTx term fencing without drain interleaving
 CommittedMembership	aether/aether-deployment/src/main/java	code_lifecycle	pass	-	-	intent-before-RPC and idempotent retries (AtMostOneCreatePerNode), observed VM start/stop, EpochSkip, REPLACE
 CommittedMembership	aether/aether-deployment/src/main/java	code_multiring	pass	-	-	two disjoint rings, per-ring INV-L1 and INV-P isolation
-CommittedMembership	aether/aether-deployment/src/main/java	code_quorum_echo	pass	-	-	heartbeat-only NoServingWithoutQuorum across leader change
+CommittedMembership	aether/aether-deployment/src/main/java	code_quorum_echo	pass	-	heavy	heartbeat-only NoServingWithoutQuorum across leader change; heavy (#4141): 10,548,596 states, 985-994 s on a hosted runner when fast and exit 124 at 1200 s when slow
 CommittedMembership	aether/aether-deployment/src/main/java	code_rejoin	pass	-	-	observed termination and second-life rejoin (FREED->ADMITTED, MaxBoot=2); the code has no rejoin (A-2), a subset
-CommittedMembership	aether/aether-deployment/src/main/java	code_replace	pass	-	-	make-before-break REPLACE drain (ReplacementHasCopyBeforeDrain)
+CommittedMembership	aether/aether-deployment/src/main/java	code_replace	pass	-	heavy	make-before-break REPLACE drain (ReplacementHasCopyBeforeDrain); heavy (#4141): 415-774 s on hosted runners over 5 runs, median 640 s, under the 2x margin
 CommittedMembership	aether/aether-deployment/src/main/java	code_two_unplanned	pass	-	-	two unplanned departures (crash plus timeout) with per-life NoLastCopyLoss
 CommittedMembership	aether/aether-deployment/src/main/java	live_drain	pass	-	-	GenesisEventuallyCommits, DrainEventuallyCompletes with head timeouts, lease expiry and replacement leader election
 CommittedMembership	aether/aether-deployment/src/main/java	live_quorum	pass	-	-	heartbeat-only NoServingWithoutQuorum plus non-vacuous MinorityEventuallyHalts

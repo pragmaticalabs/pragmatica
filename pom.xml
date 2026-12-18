@@ -285,11 +285,6 @@
             </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
-                <artifactId>jpa</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.pragmatica-lite</groupId>
                 <artifactId>jooq</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -772,11 +767,6 @@
                 <groupId>io.micrometer</groupId>
                 <artifactId>micrometer-registry-otlp</artifactId>
                 <version>${micrometer.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>jakarta.persistence</groupId>
-                <artifactId>jakarta.persistence-api</artifactId>
-                <version>${jakarta.persistence.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.jooq</groupId>

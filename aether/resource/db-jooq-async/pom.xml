@@ -40,15 +40,23 @@
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>core</artifactId>
         </dependency>
+        <!-- #3927 (C-3927-1): the R2DBC adapter code this connector runs on lives in this module's private
+             `internal` package. These are the libraries it needs (formerly arriving through the three deleted
+             R2DBC modules); r2dbc-spi stays below as a transitive implementation detail, never published as API. -->
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
-            <artifactId>postgres-r2dbc-adapter</artifactId>
+            <artifactId>postgres-async</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
-            <groupId>org.pragmatica-lite</groupId>
-            <artifactId>jooq-r2dbc</artifactId>
-            <version>${project.version}</version>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+            <version>3.7.6</version>
+        </dependency>
+        <dependency>
+            <groupId>jakarta.xml.bind</groupId>
+            <artifactId>jakarta.xml.bind-api</artifactId>
+            <version>4.0.5</version>
         </dependency>
         <dependency>
             <groupId>org.jooq</groupId>
@@ -96,6 +104,18 @@
         <dependency>
             <groupId>org.pragmatica-lite.aether</groupId>
             <artifactId>resource-interceptors</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Tests moved with the adapter code (#3927): ReactiveOperations over an in-memory R2DBC H2; logging. -->
+        <dependency>
+            <groupId>io.r2dbc</groupId>
+            <artifactId>r2dbc-h2</artifactId>
+            <version>1.1.0.RELEASE</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>test-logging</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
