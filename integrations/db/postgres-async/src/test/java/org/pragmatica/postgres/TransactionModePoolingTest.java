@@ -508,8 +508,11 @@ public class TransactionModePoolingTest {
                         .toList();
     }
 
+    /// Waits (up to 5 s) for the backend to exit, not only for the signal to be sent (PostgreSQL >= 14; the container is
+    /// postgres:15), so a command sent next cannot reach the backend before it acts on SIGTERM; `true` means it exited.
     private static void terminate(long pid) {
-        blockWithin(dbr.pool().completeQuery("SELECT pg_terminate_backend($1)", (int) pid));
+        assertTrue(blockWithin(dbr.pool().completeQuery("SELECT pg_terminate_backend($1, 5000)", (int) pid)).index(0)
+                                                                                                         .getBoolean(0));
     }
 
     /// The pending begin starts on a backend other than the terminated one; once every transaction ends, every slot is
