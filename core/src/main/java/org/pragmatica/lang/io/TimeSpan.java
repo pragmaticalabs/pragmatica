@@ -305,11 +305,39 @@ public sealed interface TimeSpan extends Comparable<TimeSpan> {
         };
     }
 
+    // Human form: components d, h, m, s, ms, us, ns, zero components omitted, "0s" for zero. A negative
+    // value is "-" followed by the form of its magnitude. Long.MIN_VALUE has no positive counterpart, so
+    // magnitudes are handled as unsigned 64-bit values.
+    private static String format(long nanos) {
+        return nanos < 0
+               ? "-" + formatMagnitude(-nanos)
+               : formatMagnitude(nanos);
+    }
+
+    private static String formatMagnitude(long unsignedNanos) {
+        var sizes = new long[] {86_400_000_000_000L, 3_600_000_000_000L, 60_000_000_000L, 1_000_000_000L, 1_000_000L, 1_000L, 1L};
+        var symbols = new String[] {"d", "h", "m", "s", "ms", "us", "ns"};
+        var builder = new StringBuilder();
+        var rest = unsignedNanos;
+
+        for (var i = 0; i < sizes.length; i++) {
+            var count = Long.divideUnsigned(rest, sizes[i]);
+
+            rest = Long.remainderUnsigned(rest, sizes[i]);
+            if (count != 0) {
+                builder.append(count)
+                       .append(symbols[i]);
+            }
+        }
+        return builder.isEmpty()
+               ? "0s"
+               : builder.toString();
+    }
+
     record TimeSpanImpl(long nanos) implements TimeSpan {
         @Override
         public String toString() {
-            return "TimeSpan(" + duration().toString()
-                                         .substring(2) + ")";
+            return format(nanos);
         }
     }
 

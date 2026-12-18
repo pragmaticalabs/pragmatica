@@ -5,12 +5,14 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.lang.io.TimeSpan.TimeSpanError;
 
 import java.time.Duration;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 class TimeSpanTest {
@@ -469,6 +471,75 @@ class TimeSpanTest {
             timeSpan(text)
                     .onSuccessRun(Assertions::fail)
                     .onFailure(cause -> assertInstanceOf(TimeSpanError.InvalidValue.class, cause));
+        }
+    }
+
+    @Nested
+    class ToStringFormatting {
+
+        @Test
+        void toString_formatsSimpleDuration() {
+            timeSpan("100ms")
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals("100ms", ts.toString()));
+        }
+
+        @Test
+        void toString_formatsComplexDuration() {
+            timeSpan("1d 2h 3m 4s")
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals("1d2h3m4s", ts.toString()));
+        }
+
+        @Test
+        void toString_formatsZeroDuration() {
+            timeSpan("0s")
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals("0s", ts.toString()));
+        }
+
+        @Test
+        void toString_omitsZeroComponents() {
+            timeSpan("1h30m")
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals("1h30m", ts.toString()));
+        }
+
+        @Test
+        void toString_includesSubsecondUnits() {
+            timeSpan("1s500ms250us125ns")
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals("1s500ms250us125ns", ts.toString()));
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+                "0,                         0s",
+                "1,                         1ns",
+                "999,                       999ns",
+                "1000,                      1us",
+                "1000000,                   1ms",
+                "1000000000,                1s",
+                "60000000000,               1m",
+                "3600000000000,             1h",
+                "86400000000000,            1d",
+                "93784005006007,            1d2h3m4s5ms6us7ns",
+                "-5000000000,               -5s",
+                "9223372036854775807,       106751d23h47m16s854ms775us807ns",
+                "-9223372036854775808,      -106751d23h47m16s854ms775us808ns"
+        })
+        void toString_rendersHumanForm(long nanos, String expected) {
+            assertEquals(expected, timeSpan(nanos).nanos().toString());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"0", "1ns", "999ns", "1us", "1ms", "1s", "1m", "1h", "1d", "1d2h3m4s5ms6us7ns", "9223372036854775807ns",
+                "106751d23h47m16s854ms775us807ns", "100ms", "5s", "2m", "3h", "2d", "500us", "1000ns", "1d16h10m18s", "1d 16h 10m 18s",
+                "1s500ms", "100", "365d", "  100ms", "100ms  ", "1440m", "86400s", "86400000ms", "1s1s", "9999999999ns", "5s3d"})
+        void toString_roundTripsThroughParser(String text) {
+            timeSpan(text)
+                    .onFailureRun(Assertions::fail)
+                    .onSuccess(ts -> assertEquals(success(ts), timeSpan(ts.toString())));
         }
     }
 }
