@@ -33,9 +33,10 @@ import static org.pragmatica.serialization.SliceCodec.*;
 
 class SliceCodecTest {
 
-    // The encoder changed from Netty's to the JDK's. The wire bytes must stay Netty's for every input except
-    // where Netty 4.2.9 emits invalid UTF-8: an unpaired high surrogate followed by a non-ASCII char that is
-    // not its low surrogate (Netty writes '?' plus that char's low byte). There they must equal the JDK's.
+    // The encoder changed from Netty's to the JDK's. The wire bytes must stay Netty's for every input. Netty up to
+    // 4.2.20 emitted invalid UTF-8 for an unpaired high surrogate followed by a non-ASCII char that is not its low
+    // surrogate ('?' plus that char's low byte); 4.2.21 writes what the JDK writes (measured on 4.2.18-4.2.22), so no
+    // input diverges on the pinned Netty any more. The JDK branch below stays as the reference for such inputs.
     @Nested
     class StringEncodingTests {
 
@@ -67,19 +68,21 @@ class SliceCodecTest {
         }
 
         @Test
-        void writeString_staysValidUtf8AfterUnpairedHighSurrogate_whereNettyDoesNot() {
+        void writeString_staysValidUtf8AfterUnpairedHighSurrogate_andNettyAgreesSince4_2_21() {
             var ours = Unpooled.buffer();
 
             writeString(ours, "\uD800\uD800\uDC00");
             assertEquals("?\uD800\uDC00", readString(ours));
-            // Netty: '?', then the low byte of the second high surrogate, then '?' for the orphaned low one.
-            assertEquals(3, io.netty.buffer.ByteBufUtil.getBytes(nettyEncoded("\uD800\uD800\uDC00")).length);
+            // Netty 4.2.21+: '?' for the unpaired high surrogate, then the pair (4.2.18-4.2.20 wrote 3 bytes of '?' and a low byte).
+            assertArrayEquals(new byte[]{'?', (byte) 0xF0, (byte) 0x90, (byte) 0x80, (byte) 0x80},
+                              io.netty.buffer.ByteBufUtil.getBytes(nettyEncoded("\uD800\uD800\uDC00")));
 
             var mixed = Unpooled.buffer();
 
             writeString(mixed, "\uDA62\u6FDC");
             assertEquals("?\u6FDC", readString(mixed));
-            assertArrayEquals(new byte[]{'?', (byte) 0xDC}, io.netty.buffer.ByteBufUtil.getBytes(nettyEncoded("\uDA62\u6FDC")));
+            assertArrayEquals(new byte[]{'?', (byte) 0xE6, (byte) 0xBF, (byte) 0x9C},
+                              io.netty.buffer.ByteBufUtil.getBytes(nettyEncoded("\uDA62\u6FDC")));
         }
 
         private static ByteBuf nettyEncoded(String text) {

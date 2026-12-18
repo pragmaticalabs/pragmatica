@@ -444,13 +444,6 @@
                 <artifactId>netty-codec-http3</artifactId>
                 <version>${netty.version}</version>
             </dependency>
-
-            <!-- CLI -->
-            <dependency>
-                <groupId>info.picocli</groupId>
-                <artifactId>picocli</artifactId>
-                <version>4.7.6</version>
-            </dependency>
         </dependencies>
     </dependencyManagement>
 
