@@ -34,12 +34,9 @@ import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
 import io.netty.buffer.Unpooled;
-import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 /// One round-trip table over every `@Codec` type nested in [Streams] (the real slice codec, not the harness's no-op serializer). The `@Codec`
 /// processor does not walk a plain nested interface, so a type that loses its annotation is only caught by a round trip: removing `@Codec` from
@@ -97,10 +94,19 @@ class StreamsAllValuesRoundTripTest {
         return CODEC.read(buffer);
     }
 
-    @TestFactory
-    Stream<DynamicTest> everyStreamsType_roundTripsThroughTheRealCodec() {
-        return table().map(row -> dynamicTest(row.name(),
-                                              () -> assertThat(roundTrip(row.value())).isEqualTo(row.value())));
+    @Test
+    void everyStreamsType_roundTripsThroughTheRealCodec() {
+        var broken = table().filter(row -> !roundTripsToItself(row)).map(Row::name).toList();
+
+        assertThat(broken).as("rows that do not decode to the value written").isEmpty();
+    }
+
+    private static boolean roundTripsToItself(Row row) {
+        try {
+            return row.value().equals(roundTrip(row.value()));
+        } catch (RuntimeException failure) {
+            return false;
+        }
     }
 
     @Test

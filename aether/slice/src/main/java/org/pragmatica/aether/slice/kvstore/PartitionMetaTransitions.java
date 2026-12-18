@@ -24,10 +24,10 @@ import org.pragmatica.lang.Option;
 /// | Step | Legal when |
 /// |---|---|
 /// | first write | `activeOwner == owner`, `owner` in `isr`, `isr` within `replicas`, `\|isr\| >= cf >= 1`, no `pendingFence`, `epochStarts` empty or the one start `(epoch, 0)` |
-/// | Planned/Failover move | epoch rises; owner changes; `pendingFence` = the old `activeOwner`, none when the new owner is that node |
+/// | Planned/Failover move | epoch rises; owner changes to one of the committed `replicas`; `pendingFence` = the old `activeOwner`, none when the new owner is that node |
 /// | RestartEpochBump | epoch rises; same owner; the current epoch already has a committed start; `pendingFence` as for a move |
 /// | IsrShrink | same owner and epoch; `isr` minus one non-owner; refused when `\|isr\| <= cf` |
-/// | FinishIsrExpand | same owner and epoch; `isr` plus one |
+/// | FinishIsrExpand | same owner and epoch; `isr` plus one, within the committed `replicas` |
 /// | CommitEpochStart | same owner and epoch; no committed start for the epoch; the appended start is `(epoch, offset)` with `offset` at least the last one; `activeOwner := owner`; `isr` becomes `{owner}` at `cf == 1`, else gains `owner` |
 /// | CfRaise | same everything but `cf`, which rises; admitted only when the committed `\|isr\| >= newCf` |
 final class PartitionMetaTransitions {
@@ -67,8 +67,11 @@ final class PartitionMetaTransitions {
     }
 
     private static boolean isOwnerMove(PartitionMetaValue from, PartitionMetaValue to) {
-        return isEpochBump(from, to) && !to.owner()
-                                           .equals(from.owner());
+        return isEpochBump(from, to)
+               && !to.owner()
+                     .equals(from.owner())
+               && from.replicas()
+                      .contains(to.owner());
     }
 
     private static boolean isRestartEpochBump(PartitionMetaValue from, PartitionMetaValue to) {
@@ -103,7 +106,9 @@ final class PartitionMetaTransitions {
                     .size() == from.isr()
                                    .size() + 1
                && to.isr()
-                    .containsAll(from.isr());
+                    .containsAll(from.isr())
+               && from.replicas()
+                      .containsAll(to.isr());
     }
 
     private static boolean isCommitEpochStart(PartitionMetaValue from, PartitionMetaValue to) {

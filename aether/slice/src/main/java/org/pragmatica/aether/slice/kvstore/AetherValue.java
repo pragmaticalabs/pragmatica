@@ -5870,12 +5870,14 @@ public sealed interface AetherValue {
             private static final Fn1<Cause, String> NOT_A_BLOCK_ID = Causes.forOneValue("Checkpoint block id is not 64 lowercase hex digits: %s");
 
             public static Result<CheckpointBlockId> checkpointBlockId(String hex) {
-                return Result.success(new CheckpointBlockId(0L, 0L, 0L, 0L)); // STUB (red-first, removed in the next commit)
+                return Verify.ensure(hex, Verify.Is::matches, SHA256_LOWER_HEX, NOT_A_BLOCK_ID).map(CheckpointBlockId::ofValidHex);
             }
 
             /// The 64 lowercase hex digits; `checkpointBlockId(id.hex())` is `id`.
             public String hex() {
-                return ""; // STUB
+                var format = HexFormat.of();
+
+                return format.toHexDigits(w0) + format.toHexDigits(w1) + format.toHexDigits(w2) + format.toHexDigits(w3);
             }
 
             private static CheckpointBlockId ofValidHex(String hex) {

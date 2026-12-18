@@ -12,12 +12,9 @@ import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
 import io.netty.buffer.Unpooled;
-import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 /// The checkpoint block id is a parsed value (ruling C-STR-V-1 F1): four longs, with one text entry, a `Result` factory that accepts exactly the
 /// form `BlockId.hexString()` emits, `[0-9a-f]{64}`. `BlockId.fromHex` is not that form: it accepts any even length, uppercase and empty.
@@ -39,12 +36,11 @@ class StreamsCheckpointBlockIdTest {
                          new Refused("0x prefix on 62 digits", "0x" + VALID.substring(2)));
     }
 
-    @TestFactory
-    Stream<DynamicTest> malformedText_isRefused() {
-        return refusals().map(refused -> dynamicTest(refused.name(),
-                                                     () -> assertThat(CheckpointBlockId.checkpointBlockId(refused.text()).isFailure())
-                                                         .as("%s must be refused", refused.name())
-                                                         .isTrue()));
+    @Test
+    void malformedText_isRefused() {
+        var accepted = refusals().filter(refused -> CheckpointBlockId.checkpointBlockId(refused.text()).isSuccess()).map(Refused::name).toList();
+
+        assertThat(accepted).as("malformed texts the factory accepted").isEmpty();
     }
 
     @Test
