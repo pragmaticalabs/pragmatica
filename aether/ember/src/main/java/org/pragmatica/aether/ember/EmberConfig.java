@@ -210,7 +210,7 @@ public record EmberConfig(int nodes,
                                               managementPort,
                                               forgePort,
                                               appHttpPort,
-                                                                 observability,
+                                              observability,
                                               lbEnabled,
                                               lbPort,
                                               coreMax,
@@ -333,8 +333,9 @@ public record EmberConfig(int nodes,
         record EmbeddedH2Key(String key) implements EmberConfigError {
             @Override
             public String message() {
-                return "[database] " + key + " configures an embedded H2 server, which Forge no longer provides;"
-                       + " remove the key and use an external PostgreSQL datasource";
+                return "[database] " + key
+                     + " configures an embedded H2 server, which Forge no longer provides;"
+                     + " remove the key and use an external PostgreSQL datasource";
             }
         }
 
