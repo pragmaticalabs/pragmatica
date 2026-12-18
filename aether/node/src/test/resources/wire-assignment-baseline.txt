@@ -568,7 +568,9 @@ TAG  java.lang.Integer 13
 TAG  java.lang.Long 14
 TAG  java.lang.Short 11
 TAG  java.lang.String 17
+TAG  java.math.BigDecimal 191
 TAG  java.net.InetSocketAddress 102
+TAG  java.time.Instant 190
 TAG  java.util.List 18
 TAG  java.util.Map 20
 TAG  java.util.Set 9
