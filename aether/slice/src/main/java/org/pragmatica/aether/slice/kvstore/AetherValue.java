@@ -970,6 +970,7 @@ public sealed interface AetherValue {
     /// No [VersionFenced] or [HolderFenced]: the writer commits it as a CAS on the committed value verbatim.
     record RingStateValue(Option<Long> ringEpoch, long lastDrainSeq, Option<RingFence> fence) implements AetherValue {
         static final Cause GLOBAL_RING_EPOCH_REFUSED = Causes.cause("The GLOBAL ring state carries no ringEpoch: GlobalRingAuthority is the one writer of GLOBAL ring epochs (C-L5B-3)");
+
         static final Cause COMMUNITY_RING_EPOCH_MISSING = Causes.cause("A community ring state carries its ringEpoch (A-6)");
 
         public static Result<RingStateValue> ringStateValue(RingId ringId,
@@ -979,7 +980,9 @@ public sealed interface AetherValue {
             return switch (ringId) {
                 case RingId.Global _ when ringEpoch.isPresent() -> GLOBAL_RING_EPOCH_REFUSED.result();
                 case RingId.Community _ when ringEpoch.isEmpty() -> COMMUNITY_RING_EPOCH_MISSING.result();
-                case RingId.Global _, RingId.Community _ -> Result.success(new RingStateValue(ringEpoch, lastDrainSeq, fence));
+                case RingId.Global _, RingId.Community _ -> Result.success(new RingStateValue(ringEpoch,
+                                                                                              lastDrainSeq,
+                                                                                              fence));
             };
         }
     }

@@ -2386,14 +2386,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return RING_STATE_KEY_FORMAT_ERROR.apply(key).result();
             }
 
-            return parseRingId(key, key.substring(PREFIX.length())).map(RingStateKey::new);
+            return parseRingId(key,
+                               key.substring(PREFIX.length())).map(RingStateKey::new);
         }
 
         private static String ringText(RingId ringId) {
             return switch (ringId) {
                 case RingId.Global _ -> GLOBAL_RING;
-                case RingId.Community community -> COMMUNITY_RING + community.communityId()
-                                                                             .value();
+                case RingId.Community community -> COMMUNITY_RING + community.communityId().value();
             };
         }
 
