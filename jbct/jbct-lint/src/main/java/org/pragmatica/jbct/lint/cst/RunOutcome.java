@@ -228,20 +228,23 @@ public sealed interface RunOutcome permits RunOutcome.unused {
 
     /// The recorded outcomes of one file: one per activity, `NotAsked` where the activity was not asked, and the
     /// non-blank line count the score needs, and the package it declares (`""` when the file was not read or declares
-    /// none) for the layer census.
+    /// none) for the layer census. `facts` are what the run rules read of the file ([FileFacts]): present when the file
+    /// was parsed and linted, none when it was not read, not parsed, not asked to lint or skipped by its root's mode.
     record FileResult(Path file,
                       Path root,
                       LintOutcome lint,
                       FormatOutcome format,
                       int linesOfCode,
-                      String packageName) {
+                      String packageName,
+                      Option<FileFacts> facts) {
         public static FileResult fileResult(Path file,
                                             Path root,
                                             LintOutcome lint,
                                             FormatOutcome format,
                                             int linesOfCode,
-                                            String packageName) {
-            return new FileResult(file, root, lint, format, linesOfCode, packageName);
+                                            String packageName,
+                                            Option<FileFacts> facts) {
+            return new FileResult(file, root, lint, format, linesOfCode, packageName, facts);
         }
     }
 

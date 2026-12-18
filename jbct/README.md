@@ -188,7 +188,18 @@ run and report. `infrastructure`, `format-only` and `disabled` roots never read 
   ancestor of `P`. A workflow importing its sibling workflow is sideways.
 - `JBCT-TREE-02` (WARNING): a main file is declared under `R`. Test roots are judged by no tree rule.
 
-Both rules print a coverage line per run, `JBCT-TREE-01: judged K of N file(s)` (`0 of N` included).
+### Anchors
+
+A type is an **anchor** when it carries `@UseCase` (`org.pragmatica.lang`) or `@Slice`
+(`org.pragmatica.aether.slice.annotation`), named through an import of the annotation, an on-demand import of its package,
+or its fully qualified name; a `@Slice` of another library, or a simple name with no import, is not one. A type with both
+annotations is one anchor.
+
+- `JBCT-ANC-05` (WARNING): an interface with the use-case shape (an `execute` entry with nested `Request`/`Response`
+  records or a static factory returning its own type) that carries no anchor. Judged only in a main root with a
+  package tree, inside it.
+
+Every structure rule prints a coverage line per run, `JBCT-TREE-01: judged K of N file(s)` (`0 of N` included).
 
 ### Architecture / layering rules
 
