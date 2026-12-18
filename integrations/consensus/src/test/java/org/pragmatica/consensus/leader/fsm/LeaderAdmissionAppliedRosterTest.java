@@ -4,11 +4,11 @@
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
  */
-
 package org.pragmatica.consensus.leader.fsm;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
@@ -16,18 +16,21 @@ import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.PassiveDirectory;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.FsmTestHarness;
 
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Promise.promise;
 import static org.pragmatica.consensus.fsm.Observations.seq;
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeaderOnDrainer;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// C-RV-LE-1 (rc6-plan/rulings.md): one membership source for leader admission. A `Passive` node admits a committed
 /// leader iff that leader is in the node's APPLIED voter roster (the `PassiveDirectory` members `Passive.onEntry`
@@ -66,28 +69,21 @@ class LeaderAdmissionAppliedRosterTest {
     @Test
     void removedLeader_followsCommittedSuccessorInAppliedRoster() {
         removedOldLeaderInPassive();
-
         commitLeaderOnDrainer(harness, REPLACEMENT, N + 1);
-
         assertThat(harness.state().ctx().currentLeader()).as("C-RV-LE-1: the removed old leader follows the committed successor in its "
-                                                             + "applied roster, whatever its stored transport view lacks")
-                                                         .isEqualTo(Option.some(REPLACEMENT));
-        assertThat(changes).as("the successor is announced")
-                           .last()
-                           .isEqualTo(Option.some(REPLACEMENT));
+                                                            + "applied roster, whatever its stored transport view lacks")
+                  .isEqualTo(some(REPLACEMENT));
+        assertThat(changes).as("the successor is announced").last().isEqualTo(some(REPLACEMENT));
     }
 
     @Test
     void removedLeader_skipsCommittedLeaderAbsentFromAppliedRoster() {
         removedOldLeaderInPassive();
-
         OnDrainer.dispatch(harness, LeaderCommitted.leaderCommitted(OUTSIDER, N + 1));
-
         assertThat(harness.state().ctx().currentLeader()).as("a committed leader outside the applied roster is skipped, even though the "
-                                                             + "stored transport view holds it")
-                                                         .isEqualTo(Option.none());
-        assertThat(changes).as("nothing names the outsider")
-                           .doesNotContain(Option.some(OUTSIDER));
+                                                            + "stored transport view holds it")
+                  .isEqualTo(none());
+        assertThat(changes).as("nothing names the outsider").doesNotContain(some(OUTSIDER));
     }
 
     /// The t5 diag order at the state-machine level: `Led(OLD_LEADER)` at N over a stored transport view that holds the
@@ -95,23 +91,24 @@ class LeaderAdmissionAppliedRosterTest {
     private void removedOldLeaderInPassive() {
         startDormant();
         OnDrainer.dispatch(harness, new ClusterFsmEvent.QuorumEstablished());
-        OnDrainer.dispatch(harness, new ClusterFsmEvent.NodeAdded(OLD_LEADER, List.of(OLD_LEADER, PEER_2, PEER_3, OUTSIDER), seq()));
+        OnDrainer.dispatch(harness,
+                           new ClusterFsmEvent.NodeAdded(OLD_LEADER,
+                                                         List.of(OLD_LEADER, PEER_2, PEER_3, OUTSIDER),
+                                                         seq()));
         OnDrainer.dispatch(harness, new LeaderElectionEvents.ConsensusReady());
         commitLeaderOnDrainer(harness, OLD_LEADER, N);
         assertThat(harness.state()).as("instrument: the old leader leads at N")
-                                   .isInstanceOf(LeaderElectionState.Led.class);
+                  .isInstanceOf(LeaderElectionState.Led.class);
         var ctx = harness.state().ctx();
 
         OnDrainer.run(ctx, () -> ctx.installVoters(ROSTER_AFTER_ADD));
         OnDrainer.dispatch(harness, new PassiveDirectory(ROSTER_AFTER_REMOVE));
         assertThat(harness.state()).as("instrument: the applied removal moved the old leader to Passive")
-                                   .isInstanceOf(LeaderElectionState.Passive.class);
-        assertThat(ctx.isEligible(REPLACEMENT)).as("instrument: the replacement is in the applied roster")
-                                               .isTrue();
-        assertThat(ctx.isEligible(OUTSIDER)).as("instrument: the outsider is not in the applied roster")
-                                            .isFalse();
+                  .isInstanceOf(LeaderElectionState.Passive.class);
+        assertThat(ctx.isEligible(REPLACEMENT)).as("instrument: the replacement is in the applied roster").isTrue();
+        assertThat(ctx.isEligible(OUTSIDER)).as("instrument: the outsider is not in the applied roster").isFalse();
         assertThat(ctx.currentTopology()).as("instrument: the stored view lacks the replacement")
-                                         .doesNotContain(REPLACEMENT);
+                  .doesNotContain(REPLACEMENT);
     }
 
     private void startDormant() {
@@ -126,13 +123,12 @@ class LeaderAdmissionAppliedRosterTest {
         changes.add(change.leaderId());
     }
 
-    private static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
-                                                 MessageRouter router) {
-        LeaderProposalHandler neverSettling = (_, _) -> Promise.promise();
+    private static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm, MessageRouter router) {
+        LeaderProposalHandler neverSettling = (_, _) -> promise();
 
         return new LeaderElectionContext(fsm,
                                          OLD_LEADER,
-                                         Option.some(neverSettling),
+                                         some(neverSettling),
                                          ORIGINAL_ROSTER,
                                          router,
                                          LONG,
