@@ -5,6 +5,7 @@ package org.pragmatica.aether.cli.cluster;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.concurrent.Callable;
 
 import org.pragmatica.aether.cli.ExitCode;
@@ -182,12 +183,11 @@ class ClusterApplyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> sendApplyRequest(String tomlContent, long expectedVersion) {
-        var jsonBody = buildApplyJson(tomlContent,
-                                      dryRun
-                                      ? 0
-                                      : expectedVersion);
-
-        return ClusterHttpClient.post(CLUSTER_CONFIG_APPLY, jsonBody).map(this::printResult);
+        return buildApplyJson(tomlContent,
+                              dryRun
+                              ? 0
+                              : expectedVersion).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY, jsonBody))
+                                                .map(this::printResult);
     }
 
     private int printResult(String json) {
@@ -198,18 +198,9 @@ class ClusterApplyCommand implements Callable<Integer> {
                                            : "Applied successfully.");
     }
 
-    private static String buildApplyJson(String tomlContent, long expectedVersion) {
-        var escapedToml = escapeJsonString(tomlContent);
-
-        return "{\"tomlContent\":\"" + escapedToml + "\",\"expectedVersion\":" + expectedVersion + "}";
-    }
-
-    private static String escapeJsonString(String value) {
-        return value.replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                    .replace("\r", "\\r")
-                    .replace("\t", "\\t");
+    /// R-WIRE (TS PR0): serialised by `JsonMapper`, so the cluster stores exactly the text read from the file.
+    private static Result<String> buildApplyJson(String tomlContent, long expectedVersion) {
+        return MAPPER.writeAsString(Map.of("tomlContent", tomlContent, "expectedVersion", expectedVersion));
     }
 
     private static int onFailure(Cause cause) {

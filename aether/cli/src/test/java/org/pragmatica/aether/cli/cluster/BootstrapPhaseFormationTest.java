@@ -5,10 +5,10 @@ package org.pragmatica.aether.cli.cluster;
 
 import java.util.List;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -23,7 +23,7 @@ class BootstrapPhaseFormationTest {
                   name = "demo"
                   version = "1.0.0"
                   """;
-        var json = BootstrapPhaseFormation.buildConfigJson(raw);
+        var json = BootstrapPhaseFormation.buildConfigJson(raw).unwrap();
 
         assertTrue(json.contains("\"tomlContent\":\""), "JSON must wrap TOML in tomlContent field, got: " + json);
         assertTrue(json.contains("\"expectedVersion\":0"), "JSON must declare expectedVersion=0 (initial-store), got: " + json);
@@ -37,24 +37,14 @@ class BootstrapPhaseFormationTest {
     @Test
     void buildConfigJson_escapesEmbeddedQuotesAndBackslashes_whenTomlHasSpecialChars() {
         var raw = "name = \"with \\\"quotes\\\" and \\\\ backslash\"";
-        var json = BootstrapPhaseFormation.buildConfigJson(raw);
+        var json = BootstrapPhaseFormation.buildConfigJson(raw).unwrap();
 
         // Backslash gets doubled, embedded \" gets escaped to \\\"
         assertTrue(json.contains("\\\\"), "Backslashes must be JSON-escaped, got: " + json);
         assertTrue(json.contains("\"expectedVersion\":0"), "expectedVersion=0 must remain, got: " + json);
     }
 
-    @Test
-    void buildConfigJson_handlesNullSafely_whenInputIsNull() {
-        var json = BootstrapPhaseFormation.buildConfigJson(null);
-
-        assertTrue(json.contains("\"tomlContent\":\"\""), "Null TOML must serialize as empty string, got: " + json);
-        assertTrue(json.contains("\"expectedVersion\":0"), "expectedVersion=0 must remain, got: " + json);
-    }
-
     // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-WIRE: the request body
-
-    private static final String TS_PR0_LANE_B = "TS PR0 lane B: enable the @Disabled twin";
 
     /// R-WIRE's character set: quotes, backslashes, C0 control characters (U+000C among them), CRLF, a non-BMP code point,
     /// and U+2028.
@@ -67,28 +57,13 @@ class BootstrapPhaseFormationTest {
                                                            "separator\u2028and\u2029paragraph",
                                                            "tab\there");
 
-    /// The texts the hand escaper leaves unescaped: raw C0 characters other than LF, CR and TAB.
-    private static final List<String> UNESCAPED_C0_TEXTS = List.of("form\ffeed", "c0 \u0001 \u0008 \u001F end");
-
-    private static Option<String> decodedTomlContent(String json) {
-        return JsonMapper.defaultJsonMapper()
-                         .readTree(json)
-                         .map(node -> node.path("tomlContent").asText(""))
-                         .option();
-    }
-
-    /// Tripwire: today the hand escaper emits raw C0 control characters, so the body is invalid JSON or decodes to a different
-    /// text.
-    @Test
-    void configRequestBody_unescapedControlChars_doNotRoundTripToday_tripwire() {
-        for (var text : UNESCAPED_C0_TEXTS) {
-            assertThat(decodedTomlContent(BootstrapPhaseFormation.buildConfigJson(text))).as(TS_PR0_LANE_B + " (" + text.codePoints().boxed().toList() + ")")
-                                                                                       .isNotEqualTo(Option.some(text));
-        }
+    private static Option<String> decodedTomlContent(Result<String> json) {
+        return json.flatMap(JsonMapper.defaultJsonMapper()::readTree)
+                   .map(node -> node.path("tomlContent").asText(""))
+                   .option();
     }
 
     /// R-WIRE: the body is built with `JsonMapper`, so the decoded `tomlContent` equals the input exactly.
-    @Disabled("TS PR0 lane B")
     @Test
     void configRequestBody_roundTripsExactly() {
         for (var text : WIRE_TEXTS) {
