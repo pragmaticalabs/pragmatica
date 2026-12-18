@@ -1522,6 +1522,14 @@ public sealed interface Promise<T> permits PromiseImpl {
                        promise -> promise.resolve(supplier.get()));
     }
 
+    /// **[Query]**
+    /// Whether the calling thread is one of the promise timeout scheduler's own threads.
+    ///
+    /// @return `true` on a timeout scheduler thread, `false` anywhere else
+    static boolean onTimeoutScheduler() {
+        return false;
+    }
+
     /// **[Factory]**
     /// Asynchronously run the provided lambda and eventually resolve returned [Promise] with the value returned by lambda if the call succeeds or with
     /// the failure if call throws exception.

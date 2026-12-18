@@ -30,6 +30,7 @@ import static org.pragmatica.dht.holder.HolderFixtures.C;
 import static org.pragmatica.dht.holder.HolderFixtures.assertRefused;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.bytes;
+import static org.pragmatica.dht.holder.HolderFixtures.onVirtualThread;
 import static org.pragmatica.dht.holder.HolderFixtures.putOf;
 import static org.pragmatica.dht.holder.HolderFixtures.refusal;
 import static org.pragmatica.dht.holder.HolderFixtures.succeeded;
@@ -72,6 +73,20 @@ class GlobalHolderUnknownOutcomeTest {
         assertRefused(holder.restart(), HOLDER_AWAITS_REPLAY);
         assertThat(holder.isUp()).as("restart must not resume with the in-memory state").isFalse();
         assertThat(holder.state().live()).isEmpty();
+    }
+
+    @Test
+    void lateTierWrite_fromAVirtualThread_isOutcomeUnknownAndAwaitsReplay() {
+        var late = Promise.<Unit> promise();
+        var tier = fakeTier().whenPut((_, _) -> late);
+        var holder = holderOver(tier);
+
+        var outcome = onVirtualThread(() -> holder.applyStorageMutation(putOf("x", 1, 1)));
+        late.resolve(Result.success(unit()));
+
+        assertThat(refusal(outcome)).isInstanceOf(OutcomeUnknown.class);
+        assertThat(holder.isUp()).isFalse();
+        assertRefused(holder.restart(), HOLDER_AWAITS_REPLAY);
     }
 
     /// Tripwire: D9a has no replay, so a holder taken down by an unknown outcome stays down. When D9b lands this goes red:

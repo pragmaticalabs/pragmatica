@@ -5,7 +5,6 @@ package org.pragmatica.dht.holder;
 
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -32,11 +31,12 @@ import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.pragmatica.dht.holder.FakeTier.fakeTier;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.bytes;
 import static org.pragmatica.dht.holder.HolderFixtures.gs;
+import static org.pragmatica.dht.holder.HolderFixtures.onSchedulerThread;
+import static org.pragmatica.dht.holder.HolderFixtures.onVirtualThread;
 import static org.pragmatica.dht.holder.HolderFixtures.refusal;
 import static org.pragmatica.dht.holder.HolderFixtures.succeeded;
 import static org.pragmatica.lang.Option.some;
@@ -307,17 +307,38 @@ class GlobalBlockStoreTest {
         assertThat(refusal(storeOver(disk()).read(X))).isInstanceOf(BlockMissing.class);
     }
 
-    // --- C-D9-PORT-1 deadlock guard: the await never runs on the tier's own executor
+    // --- C-D9-PORT-1 am.1 deadlock guard: the await is refused only on a thread whose blocking stops the result or its timeout
 
     @Test
-    void storeCall_isRefusedWithoutHanging_whenIssuedFromTheTierExecutor() {
+    void storeCall_isRefusedWithoutHanging_whenIssuedFromATimeoutSchedulerThread() {
         var tier = fakeTier();
         var store = storeOver(tier);
 
-        var outcome = assertTimeoutPreemptively(Duration.ofSeconds(5),
-                                                () -> Promise.promise(() -> store.put(X, bytes("x"), gs(1))).await());
+        var outcome = onSchedulerThread(() -> store.put(X, bytes("x"), gs(1)));
 
         assertThat(refusal(outcome)).isInstanceOf(StoreCalledOnTierExecutor.class);
         assertThat(succeeded(tier.holds(X).await())).as("a refused call never reaches the tier").isFalse();
+    }
+
+    @Test
+    void storeCall_completes_whenIssuedFromAVirtualThread() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(onVirtualThread(() -> store.put(X, bytes("x"), gs(1))));
+
+        assertThat(succeeded(tier.holds(X).await())).isTrue();
+        assertThat(store.stampOf(X)).isEqualTo(some(gs(1)));
+    }
+
+    @Test
+    void storeCall_isOutcomeUnknownAfterTheTimeout_whenIssuedFromAVirtualThreadOverALateTier() {
+        var late = Promise.<Unit> promise();
+        var store = storeOver(fakeTier().whenPut((_, _) -> late));
+
+        var outcome = onVirtualThread(() -> store.put(X, bytes("x"), gs(1)));
+        late.resolve(Result.success(unit()));
+
+        assertThat(refusal(outcome)).isInstanceOf(OutcomeUnknown.class);
     }
 }
