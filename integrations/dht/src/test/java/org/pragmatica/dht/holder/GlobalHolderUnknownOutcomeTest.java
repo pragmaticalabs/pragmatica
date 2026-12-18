@@ -4,12 +4,11 @@
 package org.pragmatica.dht.holder;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,6 +24,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.StorageError;
 import org.pragmatica.storage.TierLevel;
+import org.pragmatica.testing.Pause;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.holder.FakeTier.fakeTier;
@@ -346,9 +346,10 @@ class GlobalHolderUnknownOutcomeTest {
                                              : tier.applyPut(id, content));
     }
 
-    /// The late unlink: after `millis` the tier really removes x's file, then answers the store's call.
+    /// The late unlink: after `millis` the tier really removes x's file, then answers the store's call. A plain pause on
+    /// purpose: the unlink lands at a time inside the restart bound, whatever the restart is doing then.
     private static Unit landedAfter(FakeTier tier, Promise<Unit> landing, long millis) {
-        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(millis));
+        Pause.pause(Duration.ofMillis(millis));
         tier.applyDelete(block("x")).await();
         landing.resolve(Result.success(unit()));
 
