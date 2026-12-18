@@ -7,14 +7,11 @@ package org.pragmatica.aether.stream.storage;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.zip.CRC32C;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.BlockTooLarge;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.BlockUnreadable;
-import org.pragmatica.aether.stream.storage.PartitionStorageError.ChecksumMismatch;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.ThrowingFn0;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
@@ -22,8 +19,6 @@ import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.MINI_INDEX_MISMATCH;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.TrailingBytes.trailingBytes;
-import static org.pragmatica.aether.stream.storage.PartitionStorageError.Truncated.truncated;
-import static org.pragmatica.aether.stream.storage.PartitionStorageError.UnknownFormat.unknownFormat;
 
 
 /// The persisted form of a [StreamBlock] (streams spec 4.2). LEVEL A: a wrong decode on a surviving volume is silent and
@@ -44,7 +39,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.Unknown
 /// 1 KiB records that is a scan of at most 64 KiB behind a 12-byte entry per 64 KiB, and a block of an 8 MiB seal carries
 /// about 1.5 KiB of index.
 ///
-/// **Enforcers.** The format byte is checked before anything else, so an unknown one is named and never read as format 1.
+/// **Enforcers** ([FrameIntegrity]). The format byte is checked before anything else, so an unknown one is named and never read as format 1.
 /// The CRC32C is the ONE integrity check: a flipped byte anywhere in the header, a record or the mini-index fails it.
 /// A frame cut short fails the length floor or the CRC. The content invariants (consecutive offsets, count, maximum
 /// timestamp) are [StreamBlock#streamBlock]'s, and the stored mini-index is compared with the one derived from the
@@ -59,10 +54,9 @@ public final class StreamBlockCodec {
     static final int RECORD_FIXED_BYTES = 8 + 8 + 8 + 8 + 4;
     static final int MINI_INDEX_ENTRY_BYTES = 8 + 4;
     private static final int COUNT_BYTES = 4;
-    private static final int CRC_BYTES = 4;
+    private static final int CRC_BYTES = FrameIntegrity.CRC_BYTES;
     private static final int MINIMUM_BYTES = HEADER_BYTES + COUNT_BYTES + CRC_BYTES;
     private static final long MAX_BLOCK_BYTES = Integer.MAX_VALUE - 8L;
-    private static final Cause CHECKSUM_MISMATCH = ChecksumMismatch.checksumMismatch(ARTIFACT);
 
     private StreamBlockCodec() {}
 
@@ -75,9 +69,10 @@ public final class StreamBlockCodec {
 
     /// The block `bytes` hold, or the reason they do not.
     public static Result<StreamBlock> decode(byte[] bytes) {
-        return longEnough(bytes).flatMap(StreamBlockCodec::knownFormat)
-                         .flatMap(StreamBlockCodec::intact)
-                         .flatMap(StreamBlockCodec::parse);
+        return FrameIntegrity.longEnough(bytes, MINIMUM_BYTES, ARTIFACT)
+                             .flatMap(found -> FrameIntegrity.knownFormat(found, FORMAT, ARTIFACT))
+                             .flatMap(found -> FrameIntegrity.intact(found, ARTIFACT))
+                             .flatMap(StreamBlockCodec::parse);
     }
 
     /// The mini-index entries of `block`: one per `miniIndexStride` records from the first, at the byte position the
@@ -119,7 +114,7 @@ public final class StreamBlockCodec {
         block.records().forEach(record -> putRecord(buffer, record));
         putMiniIndex(buffer, miniIndex(block));
 
-        return buffer.putInt(crcOf(buffer.array(), buffer.position())).array();
+        return buffer.putInt(FrameIntegrity.crcOf(buffer.array(), buffer.position())).array();
     }
 
     private static void putHeader(ByteBuffer buffer, StreamBlockHeader header) {
@@ -145,34 +140,6 @@ public final class StreamBlockCodec {
     private static void putMiniIndex(ByteBuffer buffer, List<MiniIndexEntry> entries) {
         buffer.putInt(entries.size());
         entries.forEach(entry -> buffer.putLong(entry.offset()).putInt(entry.bytePosition()));
-    }
-
-    // ---- decode: framing
-
-    private static Result<byte[]> longEnough(byte[] bytes) {
-        return Verify.ensure(bytes, found -> found.length >= MINIMUM_BYTES, found -> truncated(ARTIFACT, found.length));
-    }
-
-    private static Result<byte[]> knownFormat(byte[] bytes) {
-        return Verify.ensure(bytes, found -> found[0] == FORMAT, found -> unknownFormat(ARTIFACT, found[0] & 0xFF));
-    }
-
-    private static Result<byte[]> intact(byte[] bytes) {
-        return Verify.ensure(bytes, StreamBlockCodec::checksumHolds, CHECKSUM_MISMATCH);
-    }
-
-    private static boolean checksumHolds(byte[] bytes) {
-        var trailer = bytes.length - CRC_BYTES;
-
-        return crcOf(bytes, trailer) == ByteBuffer.wrap(bytes, trailer, CRC_BYTES).getInt();
-    }
-
-    private static int crcOf(byte[] bytes, int length) {
-        var crc = new CRC32C();
-
-        crc.update(bytes, 0, length);
-
-        return (int) crc.getValue();
     }
 
     // ---- decode: fields. The reads below throw on a field that runs past the frame; `unreadable` is the boundary that

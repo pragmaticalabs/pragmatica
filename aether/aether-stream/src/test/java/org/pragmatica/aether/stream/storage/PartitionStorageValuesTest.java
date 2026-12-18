@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.aether.stream.storage.BlockFixtures.UID;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
 import static org.pragmatica.aether.stream.storage.BlockFixtures.failureOf;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.COUNT_BELOW_ZERO;
