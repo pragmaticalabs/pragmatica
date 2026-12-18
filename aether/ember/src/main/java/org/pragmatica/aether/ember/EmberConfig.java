@@ -267,7 +267,8 @@ public record EmberConfig(int nodes,
     // #1455: every typed read here answers Option and takes the default for a present-but-wrong-typed
     // value; the document records those reads and the load refuses naming every one.
     private static Result<EmberConfig> fromDocument(org.pragmatica.config.toml.TomlDocument doc, Option<Path> baseDir) {
-        return refuseRenamedKeys(doc).flatMap(_ -> assembleFromDocument(doc, baseDir))
+        return refuseRenamedKeys(doc).flatMap(_ -> refuseH2DatabaseKeys(doc))
+                                .flatMap(_ -> assembleFromDocument(doc, baseDir))
                                 .flatMap(config -> doc.requireNoTypeMismatches()
                                                       .map(_ -> config));
     }
@@ -275,6 +276,25 @@ public record EmberConfig(int nodes,
     private static Result<Unit> refuseRenamedKeys(org.pragmatica.config.toml.TomlDocument doc) {
         if (doc.hasKey("cluster", "dashboard_port")) {
             return EmberConfigError.renamedKey("cluster", "dashboard_port", "forge_port").result();
+        }
+
+        return Result.unitResult();
+    }
+
+    /// C-DEL-1218 (3): Forge has no embedded H2 server. Only the keys that configured it are refused; the rest of
+    /// `[database]` is the datasource record (`name`, `port`, ...) and stays readable (#1047). `enabled = false`
+    /// is the same as absent and loads.
+    private static Result<Unit> refuseH2DatabaseKeys(org.pragmatica.config.toml.TomlDocument doc) {
+        if (doc.getBoolean("database", "enabled").or(false)) {
+            return EmberConfigError.embeddedH2Key("enabled = true").result();
+        }
+
+        if (doc.hasKey("database", "persistent")) {
+            return EmberConfigError.embeddedH2Key("persistent").result();
+        }
+
+        if (doc.hasKey("database", "init_script")) {
+            return EmberConfigError.embeddedH2Key("init_script").result();
         }
 
         return Result.unitResult();
@@ -380,12 +400,25 @@ public record EmberConfig(int nodes,
             }
         }
 
+        /// A `[database]` key that configured the removed embedded H2 server (C-DEL-1218 item 3).
+        record EmbeddedH2Key(String key) implements EmberConfigError {
+            @Override
+            public String message() {
+                return "[database] " + key + " configures an embedded H2 server, which Forge no longer provides;"
+                       + " remove the key and use an external PostgreSQL datasource";
+            }
+        }
+
         static EmberConfigError invalidValue(String field, int value, String reason) {
             return new InvalidValue(field, value, reason);
         }
 
         static EmberConfigError portConflict(int port) {
             return new PortConflict(port);
+        }
+
+        static EmberConfigError embeddedH2Key(String key) {
+            return new EmbeddedH2Key(key);
         }
 
         static EmberConfigError renamedKey(String section, String oldKey, String newKey) {
