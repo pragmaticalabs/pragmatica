@@ -3,11 +3,12 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.slice.generator;
 
-import org.pragmatica.jbct.platform.PlatformTypes;
-
 import java.util.Arrays;
 import java.util.Locale;
 import javax.lang.model.type.TypeKind;
+
+import org.pragmatica.jbct.platform.PlatformTypes;
+
 
 /// What the slice's runtime provides by itself, so the processor neither declares it in the manifest nor sweeps it into
 /// the codecs: `void`, a primitive, or a class of the JDK platform's exported packages. The class half is the one shared
@@ -28,6 +29,8 @@ final class ProvidedTypes {
     private static boolean isPrimitiveOrVoid(String name) {
         return Arrays.stream(TypeKind.values())
                      .filter(kind -> kind.isPrimitive() || kind == TypeKind.VOID)
-                     .anyMatch(kind -> kind.name().toLowerCase(Locale.ROOT).equals(name));
+                     .anyMatch(kind -> kind.name()
+                                           .toLowerCase(Locale.ROOT)
+                                           .equals(name));
     }
 }
