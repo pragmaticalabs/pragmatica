@@ -43,6 +43,7 @@ public final class ConfigLoader {
     /// The only key a `[storage.streams]` section carries (#634-3); the `streams` instance is built from the
     /// node's stream settings, not from this section.
     private static final Set<String> STREAMS_SECTION_KEYS = Set.of("wal_path");
+
     private static final List<String> REMOVED_CONSENSUS_TIMEOUT_KEYS = List.of("phase_stall_check", "git_persistence");
 
     private ConfigLoader() {}
@@ -174,8 +175,9 @@ public final class ConfigLoader {
     }
 
     private static Result<Unit> removedConsensusTimeoutKey(String key) {
-        return ConfigError.invalidConfig("[timeouts.consensus] " + key + " is removed: the Rabia stall check is fixed "
-                                         + "by the protocol, not configurable").result();
+        return ConfigError.invalidConfig("[timeouts.consensus] " + key
+                                        + " is removed: the Rabia stall check is fixed "
+                                        + "by the protocol, not configurable").result();
     }
 
     /// Parse the `[durable-entity] read-linearization` ops knob (spec §8.1, durable-entity primitive).
