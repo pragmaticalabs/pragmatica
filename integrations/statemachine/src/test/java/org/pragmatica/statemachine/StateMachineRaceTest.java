@@ -233,7 +233,7 @@ class StateMachineRaceTest {
     }
 
     private static Option<StateInfo<State>> current(StateMachine<State, Event, String> machine) {
-        return machine.getState(ID).await().unwrap();
+        return machine.state(ID).await().unwrap();
     }
 
     /// A transition action that signals entry, then completes only when the test opens it.

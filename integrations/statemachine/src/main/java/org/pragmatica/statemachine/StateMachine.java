@@ -42,7 +42,7 @@ public interface StateMachine<S, E, C> {
     ///
     /// @param machineId Machine instance ID
     /// @return Current state info, or empty if not found
-    Promise<Option<StateInfo<S>>> getState(String machineId);
+    Promise<Option<StateInfo<S>>> state(String machineId);
 
     /// Checks if a machine instance exists.
     ///
@@ -60,7 +60,7 @@ public interface StateMachine<S, E, C> {
     ///
     /// @param machineId Machine instance ID
     /// @return Set of valid events
-    Promise<Set<E>> getAvailableEvents(String machineId);
+    Promise<Set<E>> availableEvents(String machineId);
 
     /// Resets a machine instance to its initial state, by compare-and-swap against the instance it read. A reset that
     /// loses to a concurrent send fails with [StateMachineError.ConcurrentTransition], one that loses to a delete with
@@ -84,7 +84,7 @@ public interface StateMachine<S, E, C> {
     /// Gets the state machine definition.
     ///
     /// @return The definition
-    StateMachineDefinition<S, E, C> getDefinition();
+    StateMachineDefinition<S, E, C> definition();
 
     /// Factory method to create a state machine from a definition.
     static <S, E, C> StateMachine<S, E, C> stateMachine(StateMachineDefinition<S, E, C> definition) {

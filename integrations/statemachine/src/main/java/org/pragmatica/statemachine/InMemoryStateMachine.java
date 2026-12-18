@@ -118,7 +118,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     }
 
     @Override
-    public Promise<Option<StateInfo<S>>> getState(String machineId) {
+    public Promise<Option<StateInfo<S>>> state(String machineId) {
         return Promise.success(option(instances.get(machineId)).map(i -> i.stateInfo));
     }
 
@@ -129,7 +129,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
 
     @Override
     public Promise<Boolean> isComplete(String machineId) {
-        return getState(machineId).map(this::checkComplete);
+        return state(machineId).map(this::checkComplete);
     }
 
     private boolean checkComplete(Option<StateInfo<S>> opt) {
@@ -138,12 +138,12 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     }
 
     @Override
-    public Promise<Set<E>> getAvailableEvents(String machineId) {
-        return getState(machineId).map(this::eventsForState);
+    public Promise<Set<E>> availableEvents(String machineId) {
+        return state(machineId).map(this::eventsForState);
     }
 
     private Set<E> eventsForState(Option<StateInfo<S>> opt) {
-        return opt.map(info -> definition.getEventsFrom(info.currentState()))
+        return opt.map(info -> definition.eventsFrom(info.currentState()))
                   .or(Set.of());
     }
 
@@ -169,7 +169,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     }
 
     @Override
-    public StateMachineDefinition<S, E, C> getDefinition() {
+    public StateMachineDefinition<S, E, C> definition() {
         return definition;
     }
 

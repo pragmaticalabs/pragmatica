@@ -56,7 +56,7 @@ public record StateMachineDefinition<S, E, C>(String name,
     }
 
     /// Gets all possible events from a given state.
-    public Set<E> getEventsFrom(S state) {
+    public Set<E> eventsFrom(S state) {
         var fromState = transitions.stream().filter(t -> t.fromState()
                                                           .equals(state));
 
