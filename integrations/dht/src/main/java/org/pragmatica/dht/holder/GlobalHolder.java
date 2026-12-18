@@ -184,8 +184,9 @@ public final class GlobalHolder {
     }
 
     /// The holder comes back up (DP:508-515) with the state its journal holds: the store is closed and opened again, and
-    /// the state replayed from it ([HolderReplay]), from DOWN and from AWAITING_REPLAY alike (G11). A failed replay leaves
-    /// the holder down, AWAITING_REPLAY.
+    /// the state replayed from it ([HolderReplay]), from DOWN and from AWAITING_REPLAY alike (G11). The replay runs only
+    /// after the old store's tier calls settled (C-D9B-UNLINK.am1). A failed replay, or calls still in flight after the
+    /// bound (retryable), leaves the holder down, AWAITING_REPLAY.
     public Result<Unit> restart() {
         return region(RESTART, this::restartStep, Result::isSuccess);
     }
@@ -563,9 +564,12 @@ public final class GlobalHolder {
     }
 
     /// G11: never the memory. The old store is closed and a new one opened over the same files; the new store is kept even
-    /// when its replay fails, so the next restart reopens the files again rather than a closed store.
+    /// when its replay fails, so the next restart reopens the files again rather than a closed store. C-D9B-UNLINK.am1:
+    /// the old store first quiesces, so no late tier call of it (a timed-out unlink) lands after the replay; when one is
+    /// still in flight after the bound, restart fails retryable ([HolderError.StoreNotQuiesced]) and the old store stays.
     private Result<Unit> replayFromDisk() {
-        return store.reopened()
+        return store.quiesced()
+                    .flatMap(_ -> store.reopened())
                     .map(this::useStore)
                     .flatMap(fresh -> HolderReplay.replayed(self,
                                                             none(),
@@ -663,6 +667,11 @@ public final class GlobalHolder {
         @Override
         public Result<BlockStore> reopened() {
             return delegate.reopened();
+        }
+
+        @Override
+        public Result<Unit> quiesced() {
+            return delegate.quiesced();
         }
     }
 

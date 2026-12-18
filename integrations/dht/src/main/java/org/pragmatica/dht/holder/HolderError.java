@@ -192,6 +192,18 @@ public sealed interface HolderError extends Cause {
         }
     }
 
+    /// C-D9B-UNLINK.am1: a restart found tier calls of the old store still in flight after the restart bound, so it did not
+    /// replay (a late unlink could remove a re-put's file after the replay). Retryable: the holder stays awaiting replay
+    /// and a later restart replays once the calls settled.
+    record StoreNotQuiesced(Integer inFlight, String message) implements HolderError, Cause.Transient {
+        public static final Fn1<StoreNotQuiesced, Integer> FACTORY = Causes.forOneValue("Store still has %s tier call(s) in flight after the restart bound; restart again later",
+                                                                                        StoreNotQuiesced::new);
+
+        public static StoreNotQuiesced storeNotQuiesced(int inFlight) {
+            return FACTORY.apply(inFlight);
+        }
+    }
+
     /// A block store call issued from the tier's own executor: refused, because awaiting the tier there can deadlock.
     record StoreCalledOnTierExecutor(String operation, String message) implements HolderError {
         public static final Fn1<StoreCalledOnTierExecutor, String> FACTORY = Causes.forOneValue("Store %s was called on the tier's executor and is refused",

@@ -93,6 +93,11 @@ class GlobalHolderStoreConsistencyTest {
         public Result<BlockStore> reopened() {
             return inner.reopened();
         }
+
+        @Override
+        public Result<Unit> quiesced() {
+            return inner.quiesced();
+        }
     }
 
     private static GlobalHolder holderOver(BlockStore store) {

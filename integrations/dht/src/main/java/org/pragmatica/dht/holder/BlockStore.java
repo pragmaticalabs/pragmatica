@@ -42,6 +42,10 @@ public interface BlockStore {
     /// Whether the payload of block `blockId` exists, judged by the payload itself and not by any record (replay's
     /// reach of an entry, C-D9-LAYOUT-1).
     Result<Boolean> exists(BlockId blockId);
+    /// Every tier call this store issued has settled, a timed-out one included; the retryable
+    /// [HolderError.StoreNotQuiesced] when one has not within the store's bound (C-D9B-UNLINK.am1). Restart calls it
+    /// before [#reopened], so no late call of this store lands after the replay.
+    Result<Unit> quiesced();
     /// The store opened again over the same durable data, after this one is closed: its [#replayed] is what that data
     /// holds now (G11). This store is not used again.
     Result<BlockStore> reopened();
@@ -129,6 +133,12 @@ public interface BlockStore {
         @Override
         public Result<Boolean> exists(BlockId blockId) {
             return Result.success(blocks.containsKey(blockId));
+        }
+
+        /// No tier, so nothing is ever in flight.
+        @Override
+        public Result<Unit> quiesced() {
+            return unitResult();
         }
 
         @Override

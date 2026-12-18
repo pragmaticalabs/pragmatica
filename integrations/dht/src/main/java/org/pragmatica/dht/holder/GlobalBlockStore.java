@@ -6,6 +6,7 @@ package org.pragmatica.dht.holder;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -31,6 +32,7 @@ import static org.pragmatica.dht.holder.HolderError.BlockMissing.blockMissing;
 import static org.pragmatica.dht.holder.HolderError.OutcomeUnknown.outcomeUnknown;
 import static org.pragmatica.dht.holder.HolderError.StoreCalledOnTierExecutor.storeCalledOnTierExecutor;
 import static org.pragmatica.dht.holder.HolderError.StoreFailed.storeFailed;
+import static org.pragmatica.dht.holder.HolderError.StoreNotQuiesced.storeNotQuiesced;
 import static org.pragmatica.dht.holder.HolderError.TierListRefused.tierListRefused;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Result.success;
@@ -84,11 +86,14 @@ public final class GlobalBlockStore implements BlockStore {
     private static final String READ = "read";
     private static final String EXISTS = "exists";
     private static final String UNLINK = "unlink";
+    private static final String QUIESCE = "quiesce";
 
     private final StorageTier disk;
     private final StampJournal journal;
     private final ConcurrentMap<BlockId, GcStamp> stamps;
     private final TimeSpan callTimeout;
+    /// Every tier call this store issued that has not settled, a timed-out one included (C-D9B-UNLINK.am1).
+    private final Set<Promise<?>> inFlight = ConcurrentHashMap.newKeySet();
 
     private GlobalBlockStore(StorageTier disk,
                              StampJournal journal,
@@ -267,6 +272,30 @@ public final class GlobalBlockStore implements BlockStore {
                       .map(reopenedJournal -> overJournal(disk, reopenedJournal, callTimeout));
     }
 
+    /// C-D9B-UNLINK.am1: waits until every tier call this store issued has settled, a timed-out one included, so no late
+    /// unlink of this store can land after a replay and remove a re-put's file. Settling is the only evidence: the tier's
+    /// executor is not this store's to stop, so abandonment is never assumed. The bound is the store's call timeout; a call
+    /// still in flight after it is the retryable [HolderError.StoreNotQuiesced]. Like [#awaited], refused on the promise
+    /// timeout scheduler's threads.
+    @Override
+    public Result<Unit> quiesced() {
+        return refuseOnTierExecutor(QUIESCE).flatMap(_ -> settledWithin(callTimeout));
+    }
+
+    private Result<Unit> settledWithin(TimeSpan bound) {
+        return Promise.allOf(inFlight.stream().map(Promise::mapToUnit).toList())
+                      .await(bound)
+                      .fold(_ -> storeNotQuiesced(inFlight.size()).<Unit> result(),
+                            _ -> unitResult());
+    }
+
+    /// Registers `call` as in flight until it settles (C-D9B-UNLINK.am1).
+    private <T> Promise<T> tracked(Promise<T> call) {
+        inFlight.add(call);
+
+        return call.onResultRun(() -> inFlight.remove(call));
+    }
+
     @Override
     public Result<byte[]> read(BlockId blockId) {
         return stampOf(blockId).fold(() -> blockMissing(blockId).<byte[]> result(), _ -> readListed(blockId));
@@ -296,7 +325,7 @@ public final class GlobalBlockStore implements BlockStore {
         return cause instanceof StorageError.TierFull;
     }
 
-    /// THE await point of the store. `committedNothing` says, for a failure of this call, whether the operation is
+    /// THE await point of the store's tier calls ([#quiesced] is the other await, on calls this one let go of). `committedNothing` says, for a failure of this call, whether the operation is
     /// all-or-nothing (the failure is [HolderError.StoreFailed]) or not (it is [HolderError.OutcomeUnknown]); the timeout
     /// the store was built with is the only bound, and a timeout is judged by `committedNothing` like any other failure
     /// cause, which makes every effectful call's timeout unknown.
@@ -304,8 +333,7 @@ public final class GlobalBlockStore implements BlockStore {
                                   String subject,
                                   Fn0<Promise<T>> call,
                                   Fn1<Boolean, Cause> committedNothing) {
-        return refuseOnTierExecutor(operation).flatMap(_ -> call.apply()
-                                                                .await(callTimeout))
+        return refuseOnTierExecutor(operation).flatMap(_ -> tracked(call.apply()).await(callTimeout))
                                    .fold(cause -> classified(operation, subject, cause, committedNothing),
                                          Result::success);
     }
