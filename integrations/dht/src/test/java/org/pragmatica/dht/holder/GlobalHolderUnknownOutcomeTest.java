@@ -210,7 +210,7 @@ class GlobalHolderUnknownOutcomeTest {
         });
         var holder = holderOver(tier);
 
-        assertThat(refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY())))).isInstanceOf(StoreFailed.class);
+        assertThat(refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY()))).message()).contains("tier full");
 
         assertThat(unlinks.get()).as("the undo reached the unlink").isGreaterThan(0);
         assertThat(holder.isUp()).isTrue();

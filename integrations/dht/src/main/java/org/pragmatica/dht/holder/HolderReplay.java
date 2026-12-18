@@ -4,6 +4,7 @@
 package org.pragmatica.dht.holder;
 
 import java.util.List;
+import java.util.Set;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.RingView;
@@ -117,7 +118,21 @@ final class HolderReplay {
     }
 
     private static Result<Replayed> reached(Replayed replayed, BlockStore store) {
-        return Result.allOf(replayed.state().live().keySet().stream().map(blockId -> fileOf(blockId, store)).toList()).map(_ -> replayed);
+        return everyFileReached(replayed.state().live().keySet(),
+                                store).map(_ -> replayed);
+    }
+
+    /// One block at a time, stopping at the first missing file, so the cause is that block's [HolderError.BlockFileMissing].
+    private static Result<Unit> everyFileReached(Set<BlockId> live, BlockStore store) {
+        return live.stream()
+                   .reduce(Result.unitResult(),
+                           (reached, blockId) -> reached.flatMap(_ -> fileOf(blockId, store)),
+                           HolderReplay::bothReached);
+    }
+
+    /// The combiner of the sequential reduce in [#everyFileReached]; the first missing file is the cause.
+    private static Result<Unit> bothReached(Result<Unit> first, Result<Unit> second) {
+        return first.flatMap(_ -> second);
     }
 
     private static Result<Unit> fileOf(BlockId blockId, BlockStore store) {

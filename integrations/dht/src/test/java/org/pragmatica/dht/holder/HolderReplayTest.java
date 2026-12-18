@@ -190,7 +190,7 @@ class HolderReplayTest {
         succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
         tier.whenDelete(_ -> Causes.cause("crash before the unlink").promise());
 
-        succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
+        succeeded(holder.applyStorageMutation(deleteOf(1, "x", 3)));
         var reopened = booted(tier);
 
         assertThat(reopened.state().live()).isEmpty();
@@ -363,7 +363,13 @@ class HolderReplayTest {
         content[(int) afterX - 10] ^= 0x5A;
         Files.write(journalFile(), content);
 
-        assertThat(refusal(boot(tier))).isInstanceOf(JournalDamaged.class);
+        assertThat(refusal(GlobalBlockStore.globalBlockStore(PARTITION,
+                                                             dir.resolve("journal"),
+                                                             tier,
+                                                             CALL_TIMEOUT,
+                                                             StampJournal.forcing())))
+            .as("the store refuses to open a damaged journal, so no holder boots over it")
+            .isInstanceOf(JournalDamaged.class);
     }
 
     @Test
