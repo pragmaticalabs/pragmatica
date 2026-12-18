@@ -8,7 +8,6 @@ import java.util.List;
 import org.pragmatica.aether.api.DynamicConfigManager;
 import org.pragmatica.aether.deployment.config.ConfigNotificationManager;
 import org.pragmatica.aether.deployment.config.DefaultConfigChangeFeed;
-import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
 import org.pragmatica.aether.slice.ConfigChangeFeed;
 
 import org.junit.jupiter.api.Test;
@@ -21,10 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// existed end to end except for its trigger — `ConfigNotificationManager.notifyChange` had no caller,
 /// so only the ACTIVATE-time notification ever fired. These assertions pin the chain that now carries
 /// a committed `ConfigKey` change to the registered slices, one production call site each:
-/// `AetherNode.collectRouteEntries` -> `DynamicConfigManager.onApplied(nodeDeploymentManager::onConfigChanged)`
-/// -> `NodeDeploymentState.Active.handleConfigChanged` -> `ConfigNotificationManager.notifyChange`.
+/// `AetherNode.collectRouteEntries` -> `DynamicConfigManager.onApplied(<deployment wiring config hook>)`
+/// -> the slice-runtime adapter's config notification -> `ConfigNotificationManager.notifyChange`.
 /// Structural on purpose: a boot test with a deployed `@ConfigUpdate` slice is the only runtime
-/// observation, and none exists; deleting any one of the three call sites reddens the matching line.
+/// observation, and none exists; deleting either checked call site reddens the matching line.
 class ConfigChangePushLivenessTest {
     private static final List<java.nio.file.Path> PRODUCTION_ROOTS = ReactorRoots.productionRoots();
 
@@ -45,12 +44,8 @@ class ConfigChangePushLivenessTest {
                                                                                                            String.class,
                                                                                                            org.pragmatica.lang.Functions.Fn1.class))),
                    "#381: ConfigNotificationManager.notifyChange must be called by production code "
-                   + "(NodeDeploymentState.Active on a ConfigChanged event); with no caller the slice "
+                   + "(the slice-runtime adapter on a ConfigChanged event); with no caller the slice "
                    + "notifyConfigUpdate callbacks never fire after activation");
-        assertTrue(reachability.isReachable(MethodRef.of(NodeDeploymentManager.class.getDeclaredMethod("onConfigChanged",
-                                                                                                       String.class))),
-                   "#381: NodeDeploymentManager.onConfigChanged must be the DynamicConfigManager listener "
-                   + "registered by AetherNode.collectRouteEntries");
         assertTrue(reachability.isReachable(MethodRef.of(DynamicConfigManager.class.getDeclaredMethod("onApplied",
                                                                                                       String.class,
                                                                                                       java.util.function.Consumer.class))),

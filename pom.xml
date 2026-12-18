@@ -168,14 +168,6 @@
         <f4.fence.bound.s>${test.unset}</f4.fence.bound.s>
         <f4.fsm2only>${test.unset}</f4.fsm2only>
         <f4.observe.s>${test.unset}</f4.observe.s>
-        <f4.out>${test.unset}</f4.out>
-        <f4.partition.ms>${test.unset}</f4.partition.ms>
-        <f4.quiescence.bound.ms>${test.unset}</f4.quiescence.bound.ms>
-        <f4.quiet.ms>${test.unset}</f4.quiet.ms>
-        <f4.round>${test.unset}</f4.round>
-        <f4.scale.window.ms>${test.unset}</f4.scale.window.ms>
-        <f4.scenario>${test.unset}</f4.scenario>
-        <f4.tick.ms>${test.unset}</f4.tick.ms>
         <gate.parallel>${test.unset}</gate.parallel>
         <golden.regenerate>${test.unset}</golden.regenerate>
         <history.fixture.capture>${test.unset}</history.fixture.capture>
@@ -730,14 +722,6 @@
                             <f4.fence.bound.s>${f4.fence.bound.s}</f4.fence.bound.s>
                             <f4.fsm2only>${f4.fsm2only}</f4.fsm2only>
                             <f4.observe.s>${f4.observe.s}</f4.observe.s>
-                            <f4.out>${f4.out}</f4.out>
-                            <f4.partition.ms>${f4.partition.ms}</f4.partition.ms>
-                            <f4.quiescence.bound.ms>${f4.quiescence.bound.ms}</f4.quiescence.bound.ms>
-                            <f4.quiet.ms>${f4.quiet.ms}</f4.quiet.ms>
-                            <f4.round>${f4.round}</f4.round>
-                            <f4.scale.window.ms>${f4.scale.window.ms}</f4.scale.window.ms>
-                            <f4.scenario>${f4.scenario}</f4.scenario>
-                            <f4.tick.ms>${f4.tick.ms}</f4.tick.ms>
                             <gate.parallel>${gate.parallel}</gate.parallel>
                             <golden.regenerate>${golden.regenerate}</golden.regenerate>
                             <history.fixture.capture>${history.fixture.capture}</history.fixture.capture>
@@ -843,14 +827,6 @@
                             <f4.fence.bound.s>${f4.fence.bound.s}</f4.fence.bound.s>
                             <f4.fsm2only>${f4.fsm2only}</f4.fsm2only>
                             <f4.observe.s>${f4.observe.s}</f4.observe.s>
-                            <f4.out>${f4.out}</f4.out>
-                            <f4.partition.ms>${f4.partition.ms}</f4.partition.ms>
-                            <f4.quiescence.bound.ms>${f4.quiescence.bound.ms}</f4.quiescence.bound.ms>
-                            <f4.quiet.ms>${f4.quiet.ms}</f4.quiet.ms>
-                            <f4.round>${f4.round}</f4.round>
-                            <f4.scale.window.ms>${f4.scale.window.ms}</f4.scale.window.ms>
-                            <f4.scenario>${f4.scenario}</f4.scenario>
-                            <f4.tick.ms>${f4.tick.ms}</f4.tick.ms>
                             <gate.parallel>${gate.parallel}</gate.parallel>
                             <golden.regenerate>${golden.regenerate}</golden.regenerate>
                             <history.fixture.capture>${history.fixture.capture}</history.fixture.capture>

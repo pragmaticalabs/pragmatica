@@ -7,7 +7,6 @@ package org.pragmatica.aether.node;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.AppHttpConfig;
-import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentContext;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.node.ClusterNode;
@@ -51,8 +50,7 @@ class WorkerRuntimeCommitWiringTest {
         var switchable = (SwitchableClusterNode<KVCommand<AetherKey>>) component(node, "switchableCluster");
         assertThat(switchable.current()).as("first metadata LOAD must already use forwarding before activation")
             .isInstanceOf(org.pragmatica.cluster.node.ForwardingClusterNode.class);
-        var context = (NodeDeploymentContext) field(component(node, "nodeDeploymentManager"), "ctx");
-        var publisherCluster = (ClusterNode<KVCommand<AetherKey>>) field(context.httpRoutePublisher().unwrap(), "cluster");
+        var publisherCluster = (ClusterNode<KVCommand<AetherKey>>) field(node.appHttpServer().httpRoutePublisher().unwrap(), "cluster");
         var schedulerContext = component(component(node, "scheduledTaskManager"), "ctx");
         var schedulerWriter = (Consumer<KVCommand<AetherKey>>) field(schedulerContext, "stateWriter");
         var committed = new ArrayList<List<KVCommand<AetherKey>>>();
@@ -71,11 +69,10 @@ class WorkerRuntimeCommitWiringTest {
         var projectionCursors = (org.pragmatica.aether.node.projection.ProjectionAwareCursorStore) runtimeCursors.unwrap();
         var clusterCursors = (org.pragmatica.aether.node.stream.ClusterCursorStore) projectionCursors.delegate();
         var command = new KVCommand.Noop<AetherKey>(AetherKey.ClusterConfigKey.CURRENT);
-        assertThat(context.cluster().apply(List.of(command)).await().isSuccess()).isTrue();
         assertThat(publisherCluster.apply(List.of(command)).await().isSuccess()).isTrue();
         schedulerWriter.accept(command);
         assertThat(clusterCursors.commandWriter().apply(List.of(command)).await().isSuccess()).isTrue();
-        assertThat(committed).containsExactly(List.of(command), List.of(command), List.of(command), List.of(command));
+        assertThat(committed).containsExactly(List.of(command), List.of(command), List.of(command));
     }
 
     @Test

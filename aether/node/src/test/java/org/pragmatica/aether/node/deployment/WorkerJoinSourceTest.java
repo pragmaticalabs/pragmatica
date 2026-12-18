@@ -42,7 +42,7 @@ class WorkerJoinSourceTest {
             activate(harness);
 
             harness.memberSources.put(WORKER, SOURCE);
-            harness.wiring.workerJoin("B10.cdm.WorkerJoin", _ -> {}).accept(workerJoined(WORKER));
+            harness.wiring.workerJoin("B10.cdm.WorkerJoin").accept(workerJoined(WORKER));
 
             harness.awaitThat(() -> directive(harness, WORKER).isPresent());
             assertThat(communityOf(harness, WORKER)).as("#3172: the join is placed with the source membership had when it emitted the join")
@@ -62,9 +62,9 @@ class WorkerJoinSourceTest {
             assertThat(await(held)).as("the cluster consumer is held while it samples the seams for Rebuild").isTrue();
 
             harness.memberSources.put(WORKER, SOURCE);
-            harness.wiring.workerJoin("B10.cdm.WorkerJoin", _ -> {}).accept(workerJoined(WORKER));
+            harness.wiring.workerJoin("B10.cdm.WorkerJoin").accept(workerJoined(WORKER));
             harness.memberSources.put(OTHER_WORKER, SOURCE);
-            harness.wiring.workerJoin("B10.cdm.WorkerJoin", _ -> {}).accept(workerJoined(OTHER_WORKER));
+            harness.wiring.workerJoin("B10.cdm.WorkerJoin").accept(workerJoined(OTHER_WORKER));
             release.countDown();
 
             harness.awaitThat(() -> directive(harness, WORKER).isPresent() && directive(harness, OTHER_WORKER).isPresent());

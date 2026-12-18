@@ -10,7 +10,6 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -56,18 +55,15 @@ import io.micrometer.core.instrument.MeterRegistry;
 import static org.pragmatica.lang.Promise.promise;
 
 
-/// **The only place an engine-dependent hook is bound** (phase-3 design 8.3, D2, W-15, W-32). Every deployment hook of the node that differs
-/// between the legacy and the FSM2 engine goes through here, and each binding is recorded as `<branch point> -> <target>`; the record is compared
-/// with the checked-in baseline of the engine (`wiring-legacy.txt`, `wiring-fsm2.txt`), so a hook bound to the wrong engine, or a branch point
-/// nobody bound, is a red test and not a silent behaviour.
+/// **The only place a deployment hook of the node is bound** (phase-3 design 8.3, D2, W-15, W-32). Every deployment hook of the node goes through
+/// here, and each binding is recorded as `<branch point> -> <target>`; the record is compared with the checked-in baseline (`wiring-fsm2.txt`), so
+/// a hook bound to the wrong target, or a branch point nobody bound, is a red test and not a silent behaviour.
 ///
-/// | Engine | A legacy hook (`legacy(...)`) | A FSM2 hook |
-/// |---|---|---|
-/// | LEGACY | the legacy target, unchanged (and unwrapped, so the LEGACY hot path pays nothing) | not bound |
-/// | FSM2 | an explicit **counted drop** (`aether_deployment_fsm2_dropped_total{point}`): CDM and NDM are constructed and never reach an input | bound through [Fsm2System] and [Fsm2Routes] |
+/// A hook is bound through [Fsm2System] and [Fsm2Routes], or, where the FSM2 side exists only on a core (or only on a worker), it is an explicit
+/// **counted drop** on the other role (`aether_deployment_fsm2_dropped_total{point}`).
 ///
-/// The activation hooks (B2 the quorum edge, B3 the level-heal, B7 the leader toggle) are additionally gated by the [EngineMarkerGuard], under
-/// both engines: a node whose engine disagrees with the cluster's activates neither engine's FSMs during its window (design 8.2).
+/// The activation hooks (B2 the quorum edge, B7 the leader toggle) are additionally gated by the [EngineMarkerGuard]: a node whose marker
+/// disagrees with the cluster's activates no FSMs during its window (design 8.2).
 ///
 /// **N-2, discharged.** `ConfigChanged` (B5) reaches the node interpreter on a FSM2 core: the adapter executes every `LocalStep`, `NOTIFY_CONFIG`
 /// included (its switch is exhaustive, so a step it could not run is a compile error), and the hook is bound without a condition, on a core
@@ -78,7 +74,6 @@ import static org.pragmatica.lang.Promise.promise;
 /// hook (B5), the self-ready signal (B6) and the stop drain (B13). Every cluster-side hook (B1.cluster, B7, B8, B9, B12, B14, B16) stays
 /// unbound or a counted drop on a worker: a worker never leads.
 public final class DeploymentWiring {
-    private static final String LEGACY_TARGET = "legacy";
     private static final String DROPPED_TARGET = "dropped";
     /// The drop point of a config change applied before the FSM2 system is attached (#2757).
     static final String B5_PRE_ATTACH = "B5.ConfigApplied.preAttach";
@@ -87,7 +82,6 @@ public final class DeploymentWiring {
     /// of tokens and incarnations, delta 7).
     public record Node(NodeId self, LongSupplier revision, BooleanSupplier replaying, AdmissionSeam admissions) {}
 
-    private final DeploymentEngine engine;
     private final boolean worker;
     private final MeterRegistry registry;
     private final EngineMarkerGuard guard;
@@ -95,23 +89,17 @@ public final class DeploymentWiring {
     private final Fsm2Routes routes;
     private final Map<String, String> bindings = new ConcurrentSkipListMap<>();
     private volatile Option<Fsm2System> system = Option.none();
-    private volatile Option<Runnable> legacyNodeStop = Option.none();
 
-    private DeploymentWiring(DeploymentEngine engine,
-                             boolean worker,
-                             MeterRegistry registry,
-                             EngineMarkerGuard guard,
-                             Node node) {
-        this.engine = engine;
+    private DeploymentWiring(boolean worker, MeterRegistry registry, EngineMarkerGuard guard, Node node) {
         this.worker = worker;
         this.registry = registry;
         this.guard = guard;
         this.admissions = node.admissions();
-        bindings.put("B13.Stop", engineTarget("fsm2:Fsm2System.deactivateCluster"));
-        bindings.put("B13.StopDrain", nodeTarget("fsm2:Fsm2System.drainNode"));
-        bindings.put("B16.Seams", engineTarget("fsm2:SeamPoller"));
-        bindings.put("B20.LineageMint", "marker=" + engine);
-        bindings.put("B21.SliceRows", nodeTarget("fsm2:SliceRowSource.observed"));
+        bindings.put("B13.Stop", fsm2TargetOrDrop("fsm2:Fsm2System.deactivateCluster"));
+        bindings.put("B13.StopDrain", "fsm2:Fsm2System.drainNode");
+        bindings.put("B16.Seams", fsm2TargetOrDrop("fsm2:SeamPoller"));
+        bindings.put("B20.LineageMint", "marker=" + DeploymentEngine.FSM2);
+        bindings.put("B21.SliceRows", "fsm2:SliceRowSource.observed");
         this.routes = Fsm2Routes.fsm2Routes(routeTargets(node, this::deliverToNode, this::deliverToCluster));
     }
 
@@ -136,8 +124,7 @@ public final class DeploymentWiring {
                                                     MeterRegistry registry,
                                                     OperatorWarningSink warnings,
                                                     Runnable exit) {
-        var guard = EngineMarkerGuard.engineMarkerGuard(config.deploymentEngine(),
-                                                        config.self(),
+        var guard = EngineMarkerGuard.engineMarkerGuard(config.self(),
                                                         engineMismatchWindowMs(config),
                                                         EngineMarkerGuard.readerOver(store),
                                                         FsmTimers.sharedScheduler(),
@@ -150,8 +137,7 @@ public final class DeploymentWiring {
         // thread, a wiring bug) maps to 0, which FsmRuntime drops and counts as dropped_revision (watermark >= 0): the fail-safe Fsm2Routes
         // documents. NodeFsmInterpreterTest (aRevisionZeroKvInput_againstAFreshWatermark_isDropped_notStepped) pins the drop; the binding itself is
         // pinned by DeploymentWiringProductionBindingTest; Fsm2RoutesTest pins only that the stamp reads 0 outside the dispatch.
-        var wiring = deploymentWiring(config.deploymentEngine(),
-                                      worker,
+        var wiring = deploymentWiring(worker,
                                       registry,
                                       guard,
                                       new Node(config.self(),
@@ -166,7 +152,7 @@ public final class DeploymentWiring {
     /// D8: on an FSM2 worker every replay item of the store, the replica feed's and the metadata channel's alike, tells the node FSM which snapshot it
     /// installs. A core registers nothing: its interpreter drops replay-flagged inputs.
     static DeploymentWiring listeningForInstalls(DeploymentWiring wiring, KVStore<AetherKey, AetherValue> store) {
-        if (wiring.isFsm2() && wiring.worker) {
+        if (wiring.worker) {
             store.onReplayStart(wiring::snapshotInstalled);
         }
 
@@ -182,12 +168,11 @@ public final class DeploymentWiring {
 
     /// The routes resolve the interpreters when an input arrives, not when the routes are built: the system is assembled after the route table
     /// is, and a notification can only arrive once the table is wired.
-    public static DeploymentWiring deploymentWiring(DeploymentEngine engine,
-                                                    boolean worker,
+    public static DeploymentWiring deploymentWiring(boolean worker,
                                                     MeterRegistry registry,
                                                     EngineMarkerGuard guard,
                                                     Node node) {
-        return new DeploymentWiring(engine, worker, registry, guard, node);
+        return new DeploymentWiring(worker, registry, guard, node);
     }
 
     private boolean deliverToNode(NodeFsmInput input, long revision, boolean replay) {
@@ -202,20 +187,7 @@ public final class DeploymentWiring {
                      .or(false);
     }
 
-    /// The target of a hook whose FSM2 side exists only on a core: the FSM2 target there, a drop on a FSM2 worker (a worker never leads), the legacy one otherwise.
-    private String engineTarget(String fsm2Target) {
-        return isFsm2()
-               ? fsm2TargetOrDrop(fsm2Target)
-               : LEGACY_TARGET;
-    }
-
-    /// The target of a hook the node FSM serves, on a core and on a worker alike: the FSM2 target under FSM2, the legacy one otherwise.
-    private String nodeTarget(String fsm2Target) {
-        return isFsm2()
-               ? fsm2Target
-               : LEGACY_TARGET;
-    }
-
+    /// The target of a hook whose FSM2 side exists only on a core: the FSM2 target there, a drop on a FSM2 worker (a worker never leads).
     private String fsm2TargetOrDrop(String fsm2Target) {
         return worker
                ? DROPPED_TARGET
@@ -227,26 +199,16 @@ public final class DeploymentWiring {
         return registry;
     }
 
-    public DeploymentEngine engine() {
-        return engine;
-    }
-
-    /// The committed model the FSM2 cluster FSM holds, for the management API's community count (#3159): none under LEGACY; under FSM2 a read
-    /// of the interpreter's published state at answer time, a dormant state while the system is not attached.
+    /// The committed model the FSM2 cluster FSM holds, for the management API's community count (#3159): a read of the interpreter's
+    /// published state at answer time, a dormant state while the system is not attached.
     public Option<Supplier<ClusterState>> clusterModel() {
-        return isFsm2()
-               ? Option.some(this::clusterState)
-               : Option.none();
+        return Option.some(this::clusterState);
     }
 
     private ClusterState clusterState() {
         return system.map(fsm2 -> fsm2.clusterInterpreter()
                                       .state())
                      .or(ClusterState.initial());
-    }
-
-    public boolean isFsm2() {
-        return engine == DeploymentEngine.FSM2;
     }
 
     public EngineMarkerGuard guard() {
@@ -258,21 +220,18 @@ public final class DeploymentWiring {
         return admissions;
     }
 
-    /// B21 (deployment state machine spec 1.6.1): where a reader that scans the store reads the per-node slice rows. The `NodeArtifactKey`
-    /// rows under LEGACY; under FSM2 the current `SliceObservedKey` rows, stale only when the seam's token for the node is known and differs
-    /// from the row's (C8: an unknown token reads current).
+    /// B21 (deployment state machine spec 1.6.1): where a reader that scans the store reads the per-node slice rows: the current
+    /// `SliceObservedKey` rows, stale only when the seam's token for the node is known and differs from the row's (C8: an unknown token reads current).
     public SliceRowSource sliceRows() {
-        return isFsm2()
-               ? SliceRowSource.observed(admissions::tokenOf)
-               : SliceRowSource.legacy();
+        return SliceRowSource.observed(admissions::tokenOf);
     }
 
     // -- the FSM2 engine -------------------------------------------------------------------------------------------
-    /// Attaches the assembled FSM2 system: a core's whole system, a worker's node half. Refused under LEGACY, and refused when the system's role
+    /// Attaches the assembled FSM2 system: a core's whole system, a worker's node half. Refused when the system's role
     /// is not the node's (a core's system handed to a worker, or the reverse).
     @Contract
     public void attach(Fsm2System assembled) {
-        if (isFsm2() && assembled.worker() == worker) {
+        if (assembled.worker() == worker) {
             system = Option.some(assembled);
             bindings.put("B15.construction", "fsm2:Fsm2System");
             bindings.put("B6.SelfReady", "fsm2:SelfReady effect");
@@ -283,59 +242,15 @@ public final class DeploymentWiring {
         return system;
     }
 
-    // -- legacy hooks ------------------------------------------------------------------------------------------------
-    /// A legacy hook taking one event. Under LEGACY the target itself; under FSM2 a counted drop.
-    public <T> Consumer<T> legacy(String point, Consumer<T> target) {
-        return isFsm2()
-               ? recorded(point, DROPPED_TARGET, dropped(point))
-               : recorded(point, LEGACY_TARGET, target);
+    // -- counted drops -----------------------------------------------------------------------------------------------
+    /// A hook taking one event that has no FSM2 target in this node's role: a counted drop.
+    private <T> Consumer<T> droppedHook(String point) {
+        return recorded(point, DROPPED_TARGET, dropped(point));
     }
 
-    /// A legacy hook without an event.
-    public Runnable legacy(String point, Runnable target) {
-        return isFsm2()
-               ? recorded(point, DROPPED_TARGET, () -> dropCounter(point).increment())
-               : recorded(point, LEGACY_TARGET, target);
-    }
-
-    /// A legacy activation hook (B2, B3, B4; B7 is [#legacyGatedLeaderToggle]): the legacy target, run only while the engine marker guard is open.
-    /// The guard is inert under LEGACY unless a mismatching marker is committed.
-    public <T> Consumer<T> legacyGated(String point, Consumer<T> target) {
-        return isFsm2()
-               ? recorded(point, DROPPED_TARGET, dropped(point))
-               : recorded(point,
-                          LEGACY_TARGET + "+gate",
-                          event -> guard.whenOpen(point, () -> target.accept(event)));
-    }
-
-    /// A legacy activation hook without an event, gated like [#legacyGated(String, Consumer)].
-    public Runnable legacyGated(String point, Runnable target) {
-        return isFsm2()
-               ? recorded(point, DROPPED_TARGET, () -> dropCounter(point).increment())
-               : recorded(point, LEGACY_TARGET + "+gate", () -> guard.whenOpen(point, target));
-    }
-
-    /// The legacy leader toggle (B7), gated like [#legacyGated(String, Consumer)] except for what a parked election does (#3262, the #3253 shape
-    /// on the legacy path): a change that makes this node the leader is parked behind what is already parked under `point`, because a parked
-    /// leave followed by a parked election must reach the target as both, in order (`deactivate`, then `activate`, the re-incarnation), while an
-    /// Active legacy cluster FSM ignores the `activate` alone. A change away from this node still replaces the whole parked sequence (a later
-    /// leave supersedes a parked election).
-    public Consumer<LeaderNotification.LeaderChange> legacyGatedLeaderToggle(String point,
-                                                                             Consumer<LeaderNotification.LeaderChange> target) {
-        return isFsm2()
-               ? recorded(point, DROPPED_TARGET, dropped(point))
-               : recorded(point, LEGACY_TARGET + "+gate+toggle", change -> gateLeaderToggle(point, target, change));
-    }
-
-    @Contract
-    private void gateLeaderToggle(String point,
-                                  Consumer<LeaderNotification.LeaderChange> target,
-                                  LeaderNotification.LeaderChange change) {
-        if (change.localNodeIsLeader()) {
-            guard.whenOpenAfterParked(point, () -> target.accept(change));
-        } else {
-            guard.whenOpen(point, () -> target.accept(change));
-        }
+    /// A hook without an event that has no FSM2 target in this node's role: a counted drop.
+    private Runnable droppedRunnable(String point) {
+        return recorded(point, DROPPED_TARGET, () -> dropCounter(point).increment());
     }
 
     private <T> Consumer<T> dropped(String point) {
@@ -353,12 +268,12 @@ public final class DeploymentWiring {
     }
 
     // -- FSM2 hooks --------------------------------------------------------------------------------------------------
-    /// B1, B8: the KV routes of both FSMs. Under LEGACY nothing is registered; for a worker the node FSM's routes only.
+    /// B1, B8: the KV routes of both FSMs; for a worker the node FSM's routes only.
     @Contract
     public void registerKv(KVNotificationRouter.Builder<AetherKey, AetherValue> builder) {
-        if (isFsm2() && worker) {
+        if (worker) {
             registerNodeKv(builder);
-        } else if (isFsm2()) {
+        } else {
             registerFsm2Kv(builder);
         }
     }
@@ -382,21 +297,18 @@ public final class DeploymentWiring {
                                                                                                                              "fsm2:Fsm2Routes"));
     }
 
-    /// B21 (deployment state machine spec 1.6.1, R-1.6.6): the routes of the readers outside the two FSMs that follow the observed rows. Under
-    /// FSM2, on a core and on a worker alike, the `SliceObservedKey` puts and removes feed the `state` listeners through a state feed and the
+    /// B21 (deployment state machine spec 1.6.1, R-1.6.6): the routes of the readers outside the two FSMs that follow the observed rows. On a core and on a worker alike, the `SliceObservedKey` puts and removes feed the `state` listeners through a state feed and the
     /// `traffic` listeners through a traffic feed, which also follows the `NodeDepartureKey` records; both read tokens through the admission
-    /// seam. Under LEGACY nothing is registered here: those readers keep their `NodeArtifactKey` routes, each bound through [#legacy].
+    /// seam.
     @Contract
     public void registerReaders(KVNotificationRouter.Builder<AetherKey, AetherValue> builder,
                                 List<ObservedSliceListener> state,
                                 List<ObservedSliceListener> traffic) {
-        if (isFsm2()) {
-            registerObservedFeeds(builder,
-                                  ObservedSliceFeed.stateFeed(admissions::tokenOf, state),
-                                  ObservedSliceFeed.trafficFeed(admissions::tokenOf, traffic),
-                                  readerNames(state),
-                                  readerNames(traffic));
-        }
+        registerObservedFeeds(builder,
+                              ObservedSliceFeed.stateFeed(admissions::tokenOf, state),
+                              ObservedSliceFeed.trafficFeed(admissions::tokenOf, traffic),
+                              readerNames(state),
+                              readerNames(traffic));
     }
 
     private void registerObservedFeeds(KVNotificationRouter.Builder<AetherKey, AetherValue> builder,
@@ -429,12 +341,12 @@ public final class DeploymentWiring {
         return name.substring(name.lastIndexOf('.') + 1);
     }
 
-    /// B2, B7, B8, B9: the message routes the FSM2 engine consumes. Under LEGACY none; for a worker the quorum edge (B2) only.
+    /// B2, B7, B8, B9: the message routes the FSM2 engine consumes; for a worker the quorum edge (B2) only.
     @Contract
     public void registerEntries(List<MessageRouter.Entry<?>> entries) {
-        if (isFsm2() && worker) {
+        if (worker) {
             registerQuorumEdge(entries);
-        } else if (isFsm2()) {
+        } else {
             registerFsm2Entries(entries);
         }
     }
@@ -462,18 +374,16 @@ public final class DeploymentWiring {
         bindings.put("B9.NodeRemoved", "fsm2:MembershipInputs");
     }
 
-    /// B3: the 5 s activation level-heal. Under LEGACY the legacy driver; under FSM2 the interpreter's entry request.
-    public Runnable activationDriver(BooleanSupplier consensusActive, Runnable legacyDriver) {
-        return isFsm2() && system.isPresent()
-               ? recorded("B3.ActivationDriver", "fsm2:Fsm2System.reconcileActivation", fsm2Driver(consensusActive))
-               : legacyGated("B3.ActivationDriver", legacyDriver);
+    /// B3: the 5 s activation level-heal: the interpreter's entry request, resolved when it fires (the system is attached right after the wiring is built).
+    public Runnable activationDriver(BooleanSupplier consensusActive) {
+        return recorded("B3.ActivationDriver", "fsm2:Fsm2System.reconcileActivation", fsm2Driver(consensusActive));
     }
 
     private Runnable fsm2Driver(BooleanSupplier consensusActive) {
         return () -> system.onPresent(fsm2 -> fsm2.reconcileActivation(consensusActive));
     }
 
-    /// B6: the self-ready signal is driven by the NDM under LEGACY and by the `SelfReady` effect under FSM2.
+    /// B6: the self-ready signal is driven by the `SelfReady` effect.
     public Unit selfReady(String target) {
         bindings.put("B6.SelfReady", target);
 
@@ -481,22 +391,20 @@ public final class DeploymentWiring {
     }
 
     /// B4: the passive-client switch. Under FSM2 on a worker, the worker's entry edge ([Fsm2System#onPassiveClientReady], resolved when it fires:
-    /// the hook is built before the system is attached); on a FSM2 core a counted drop; under LEGACY the legacy reconcile, gated.
-    public Runnable passiveClientSwitch(Runnable legacy) {
-        return isFsm2() && worker
+    /// the hook is built before the system is attached); on a core a counted drop.
+    public Runnable passiveClientSwitch() {
+        return worker
                ? recorded("B4.PassiveClientSwitch", "fsm2:Fsm2System.onPassiveClientReady", this::passiveClientReady)
-               : legacyGated("B4.PassiveClientSwitch", legacy);
+               : droppedRunnable("B4.PassiveClientSwitch");
     }
 
     private void passiveClientReady() {
         system.onPresent(Fsm2System::onPassiveClientReady);
     }
 
-    /// B5: a config applied. Under FSM2, on a core and on a worker (#2757), the node interpreter's `ConfigChanged` (NI-5).
-    public Consumer<String> configApplied(Consumer<String> legacy) {
-        return isFsm2()
-               ? recorded("B5.ConfigApplied", "fsm2:NodeFsmInput.ConfigChanged", this::configChanged)
-               : legacy("B5.ConfigApplied", legacy);
+    /// B5: a config applied. On a core and on a worker (#2757), the node interpreter's `ConfigChanged` (NI-5).
+    public Consumer<String> configApplied() {
+        return recorded("B5.ConfigApplied", "fsm2:NodeFsmInput.ConfigChanged", this::configChanged);
     }
 
     /// #2757: a change applied before [#attach] is dropped and counted (`aether_deployment_fsm2_dropped_total{point=B5.ConfigApplied.preAttach}`).
@@ -508,25 +416,24 @@ public final class DeploymentWiring {
               .onEmpty(() -> dropCounter(B5_PRE_ATTACH).increment());
     }
 
-    /// B12: a node reported itself DRAINING. Under FSM2 on a core, the cluster interpreter's `NodeDraining` (CI-10); on a worker a counted drop (a worker runs no cluster FSM);
-    /// under LEGACY the legacy eviction target, unchanged. The membership FSM's acknowledgement is not part of this hook and runs under both engines.
-    public Consumer<NodeId> drainReport(Consumer<NodeId> legacy) {
-        return isFsm2() && !worker
-               ? recorded("B12.DrainReport", "fsm2:Fsm2System.onNodeDraining", this::nodeDraining)
-               : legacy("B12.DrainReport", legacy);
+    /// B12: a node reported itself DRAINING. On a core, the cluster interpreter's `NodeDraining` (CI-10); on a worker a counted drop (a worker runs no cluster FSM).
+    /// The membership FSM's acknowledgement is not part of this hook.
+    public Consumer<NodeId> drainReport() {
+        return worker
+               ? droppedHook("B12.DrainReport")
+               : recorded("B12.DrainReport", "fsm2:Fsm2System.onNodeDraining", this::nodeDraining);
     }
 
     private void nodeDraining(NodeId node) {
         system.onPresent(fsm2 -> fsm2.onNodeDraining(node));
     }
 
-    /// B10: membership admitted a worker (the direct admission call and the `WorkerJoinDecision` route). Under FSM2 on a core, the cluster
-    /// interpreter's `WorkerJoin` (CI-7) with the admission membership attaches; on a worker a counted drop (a worker runs no cluster FSM); under
-    /// LEGACY the legacy target, unchanged.
-    public Consumer<WorkerJoinDecision> workerJoin(String point, Consumer<WorkerJoinDecision> legacy) {
-        return isFsm2() && !worker
-               ? recorded(point, "fsm2:MembershipInputs.onWorkerJoin", this::workerJoined)
-               : legacy(point, legacy);
+    /// B10: membership admitted a worker (the direct admission call and the `WorkerJoinDecision` route). On a core, the cluster
+    /// interpreter's `WorkerJoin` (CI-7) with the admission membership attaches; on a worker a counted drop (a worker runs no cluster FSM).
+    public Consumer<WorkerJoinDecision> workerJoin(String point) {
+        return worker
+               ? droppedHook(point)
+               : recorded(point, "fsm2:MembershipInputs.onWorkerJoin", this::workerJoined);
     }
 
     private void workerJoined(WorkerJoinDecision decision) {
@@ -534,12 +441,12 @@ public final class DeploymentWiring {
                                      .onWorkerJoin(decision));
     }
 
-    /// B11: a worker's placement record was written. Under FSM2 on a core, translated to the cluster interpreter's `WorkerJoin` (design 8.3), as
-    /// the legacy re-drive translates it to `onWorkerJoin`; on a worker a counted drop; under LEGACY the legacy target, unchanged.
-    public Consumer<ValuePut<AetherKey.NodePlacementKey, AetherValue.NodePlacementValue>> placementRedrive(Consumer<ValuePut<AetherKey.NodePlacementKey, AetherValue.NodePlacementValue>> legacy) {
-        return isFsm2() && !worker
-               ? recorded("B11.PlacementRedrive", "fsm2:MembershipInputs.onWorkerJoin", this::placementPut)
-               : legacy("B11.PlacementRedrive", legacy);
+    /// B11: a worker's placement record was written. On a core, translated to the cluster interpreter's `WorkerJoin` (design 8.3);
+    /// on a worker a counted drop.
+    public Consumer<ValuePut<AetherKey.NodePlacementKey, AetherValue.NodePlacementValue>> placementRedrive() {
+        return worker
+               ? droppedHook("B11.PlacementRedrive")
+               : recorded("B11.PlacementRedrive", "fsm2:MembershipInputs.onWorkerJoin", this::placementPut);
     }
 
     private void placementPut(ValuePut<AetherKey.NodePlacementKey, AetherValue.NodePlacementValue> put) {
@@ -548,12 +455,11 @@ public final class DeploymentWiring {
                                                            HlcTimestamp.ZERO));
     }
 
-    /// B9 (worker arm): a worker left. Under FSM2 on a core, the cluster interpreter's `WorkerLeave` (CI-9); on a worker a counted drop; under
-    /// LEGACY the legacy target, unchanged.
-    public Consumer<WorkerLeaveDecision> workerLeave(Consumer<WorkerLeaveDecision> legacy) {
-        return isFsm2() && !worker
-               ? recorded("B9.cdm.WorkerLeave", "fsm2:MembershipInputs.onWorkerLeave", this::workerLeft)
-               : legacy("B9.cdm.WorkerLeave", legacy);
+    /// B9 (worker arm): a worker left. On a core, the cluster interpreter's `WorkerLeave` (CI-9); on a worker a counted drop.
+    public Consumer<WorkerLeaveDecision> workerLeave() {
+        return worker
+               ? droppedHook("B9.cdm.WorkerLeave")
+               : recorded("B9.cdm.WorkerLeave", "fsm2:MembershipInputs.onWorkerLeave", this::workerLeft);
     }
 
     private void workerLeft(WorkerLeaveDecision decision) {
@@ -561,82 +467,42 @@ public final class DeploymentWiring {
                                      .onWorkerLeave(decision));
     }
 
-    /// B14: the committed snapshot was restored (`onStateRestored`). Under FSM2 on a core, the leader FSM's re-incarnation rule; on a worker a counted
-    /// drop (the node FSM needs nothing, design 4.4); under LEGACY nothing is added to what the node registers itself (`refreshCommittedLeader` and the rest), recorded as legacy.
+    /// B14: the committed snapshot was restored (`onStateRestored`). On a core, the leader FSM's re-incarnation rule; on a worker a counted
+    /// drop (the node FSM needs nothing, design 4.4).
     public Runnable stateRestored() {
-        return isFsm2() && !worker
-               ? recorded("B14.StateRestored", "fsm2:Fsm2System.onStateRestored", this::restored)
-               : legacy("B14.StateRestored", DeploymentWiring::nothing);
-    }
-
-    private static Unit nothing() {
-        return Unit.unit();
+        return worker
+               ? droppedRunnable("B14.StateRestored")
+               : recorded("B14.StateRestored", "fsm2:Fsm2System.onStateRestored", this::restored);
     }
 
     private void restored() {
         system.onPresent(Fsm2System::onStateRestored);
     }
 
-    /// C3 (#3028): the registrar through which the legacy node manager subscribes to the KV store's replay-end signal: bound under LEGACY, a recorded
-    /// drop under FSM2.
-    public Consumer<LongConsumer> replayEnd(KVStore<AetherKey, AetherValue> kvStore) {
-        return target -> legacyBinding("C3.ndm.ReplayEnd", () -> kvStore.onReplayEnd(target));
-    }
-
-    /// B13 (#3754): the registrar through which the legacy node manager hands over its stop, run by [#stop()]: bound under LEGACY, a recorded drop under
-    /// FSM2 (the legacy node FSM is unbound there, so it has no timer to end).
-    public Consumer<Runnable> nodeStop() {
-        return target -> legacyBinding("B13.ndm.Stop", () -> legacyNodeStop = Option.some(target));
-    }
-
-    /// A one-time legacy registration (B6, the callbacks the NDM is handed): run now under LEGACY, not run under FSM2. Recorded either way; not
-    /// an event, so nothing is counted as dropped.
-    @Contract
-    public void legacyBinding(String point, Runnable registration) {
-        if (isFsm2()) {
-            bindings.put(point, DROPPED_TARGET);
-        } else {
-            bindings.put(point, LEGACY_TARGET);
-            registration.run();
-        }
-    }
-
     // -- 4a sources (F5b, phase-3 design 8.2 D-10) ------------------------------------------------------------------
-    /// B22: a source read on demand: FSM2's observed rows under FSM2, the legacy source under LEGACY.
-    public <T> Supplier<T> source(String point, Supplier<T> fsm2, Supplier<T> legacy) {
-        return isFsm2()
-               ? recorded(point, "fsm2:observed", fsm2)
-               : recorded(point, LEGACY_TARGET, legacy);
+    /// B22: a source read on demand: FSM2's observed rows.
+    public <T> Supplier<T> source(String point, Supplier<T> fsm2) {
+        return recorded(point, "fsm2:observed", fsm2);
     }
 
-    /// B17 (Q8): whether the blueprint publish batch writes the apply record: on under FSM2, off under LEGACY.
+    /// B17 (Q8): whether the blueprint publish batch writes the apply record: on.
     public boolean applyRecords() {
-        bindings.put("B17.ApplyRecord",
-                     isFsm2()
-                     ? "on"
-                     : "off");
+        bindings.put("B17.ApplyRecord", "on");
 
-        return isFsm2();
+        return true;
     }
 
-    /// B18 (Q1b, 12 item 4b): what the CTM's confirmed reap retires. Under FSM2 the node's directive and departure record, in one transaction;
-    /// under LEGACY nothing (the legacy cluster FSM deletes the directive at `NodeRemoved`, and a second delete would race it).
+    /// B18 (Q1b, 12 item 4b): what the CTM's confirmed reap retires. The node's directive and departure record, in one transaction.
     public TerminationRetirement reaperRetirement(TerminationRetirement retirement) {
-        return gatedRetirement("B18.CtmReaperDirectiveDelete", retirement);
+        return recorded("B18.CtmReaperDirectiveDelete", "on", retirement);
     }
 
-    /// B19 (C3, 12 item 4b): what the operator `--force` clear retires, gated like [#reaperRetirement].
+    /// B19 (C3, 12 item 4b): what the operator `--force` clear retires, retired like [#reaperRetirement].
     public TerminationRetirement forceClearRetirement(TerminationRetirement retirement) {
-        return gatedRetirement("B19.ForceClearDirectiveDelete", retirement);
+        return recorded("B19.ForceClearDirectiveDelete", "on", retirement);
     }
 
-    private TerminationRetirement gatedRetirement(String point, TerminationRetirement retirement) {
-        return isFsm2()
-               ? recorded(point, "on", retirement)
-               : recorded(point, "off", TerminationRetirement.NONE);
-    }
-
-    /// B20: the engine marker guard's own triggers: the three keys it reads, and the leader edge. Bound under both engines.
+    /// B20: the engine marker guard's own triggers: the three keys it reads, and the leader edge.
     public List<MessageRouter.Entry<?>> guardEntries() {
         bindings.put("B20.EngineMarkerGuard", "guard");
 
@@ -677,24 +543,21 @@ public final class DeploymentWiring {
     }
 
     // -- lifecycle -----------------------------------------------------------------------------------------------------
-    /// Starts the FSM2 consumers and the seam cadence, and reads the marker once (a boot read). Under LEGACY only the boot read.
+    /// Starts the FSM2 consumers and the seam cadence, and reads the marker once (a boot read).
     @Contract
     public void start() {
         guard.evaluate();
         system.onPresent(Fsm2System::start);
     }
 
-    /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7), and under LEGACY the legacy node FSM is stopped (#3754: its
-    /// `Shutdown` ends the scheduling lifetime of its remediation, park-escalation and FAILED-retry timers and closes its consensus door).
-    /// Idempotent.
+    /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7). Idempotent.
     @Contract
     public void stop() {
         system.onPresent(Fsm2System::stop);
-        legacyNodeStop.onPresent(Runnable::run);
     }
 
-    /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). The orchestrator
-    /// is engine-neutral: it runs under either deployment engine and no engine marker gates it, so neither does its stop. It ends renewal
+    /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). No engine
+    /// marker gates the orchestrator, so none gates its stop. It ends renewal
     /// and releases nothing (a held lock lapses by TTL); it is NOT ended by [#deactivateCluster], because a lease outlives leader deactivation.
     /// Idempotent (the orchestrator's stop is), and called once.
     public Unit stopSchemaOrchestrator(SchemaOrchestratorService orchestrator) {
@@ -703,7 +566,6 @@ public final class DeploymentWiring {
 
     /// B13, the first half of the node's stop (design 7, 2a and 2b): the PASSIVE edge is routed, the FSM2 node interpreter drains (the `SUSPEND`s of the
     /// quorum loss run, within a bound), and only then the router is quiesced (design 7's order, W-16 (a): the quiesce never precedes the drain).
-    /// Under LEGACY the drain is a no-op and the order is the one the node always had.
     ///
     /// #2688: `delivered` is taken right after PASSIVE is routed and resolves once the reactions that edge queued (the `LeaderChange` the FSM routes onto
     /// a react executor) have run; the quiesce, which would drop them, waits for it. The returned promise resolves after the quiesce.
@@ -749,11 +611,9 @@ public final class DeploymentWiring {
         return Result.unitResult();
     }
 
-    /// The first step of the stop sequence (B13): under LEGACY the legacy deactivation; under FSM2 the cluster interpreter deactivates and closes.
-    public Promise<Unit> deactivateCluster(Supplier<Promise<Unit>> legacy) {
-        return isFsm2() && system.isPresent()
-               ? fsm2Deactivation()
-               : legacy.get();
+    /// The first step of the stop sequence (B13): the cluster interpreter deactivates and closes.
+    public Promise<Unit> deactivateCluster() {
+        return fsm2Deactivation();
     }
 
     private Promise<Unit> fsm2Deactivation() {

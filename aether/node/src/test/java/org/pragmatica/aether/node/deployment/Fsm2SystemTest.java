@@ -125,15 +125,13 @@ class Fsm2SystemTest {
         @Test
         void theActivationDriver_entersADormantNode_onlyWhileConsensusIsLive() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
-                var legacy = new AtomicInteger();
-                var driver = harness.wiring.activationDriver(() -> false, legacy::incrementAndGet);
+                var driver = harness.wiring.activationDriver(() -> false);
 
                 driver.run();
                 await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> !activeNode(harness));
 
-                harness.wiring.activationDriver(() -> true, legacy::incrementAndGet).run();
+                harness.wiring.activationDriver(() -> true).run();
                 harness.awaitThat(() -> activeNode(harness));
-                assertThat(legacy).as("MT-14b, the H1 hazard: the legacy driver never runs under FSM2").hasValue(0);
             }
         }
 
@@ -143,7 +141,7 @@ class Fsm2SystemTest {
         void aGenuineEntry_andTheHeal_parkedBehindAClosedGuard_bothSurviveTheOpening() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false, false).assembled()) {
                 harness.router.route(ClusterStateNotification.active());
-                harness.wiring.activationDriver(() -> true, () -> {}).run();
+                harness.wiring.activationDriver(() -> true).run();
                 assertThat(activeNode(harness)).as("closed: nothing ran").isFalse();
 
                 harness.markerCommitted.set(true);
@@ -170,36 +168,31 @@ class Fsm2SystemTest {
             }
         }
 
-        /// W-20 / MT-14d (B5): a committed config change reaches the node interpreter as `ConfigChanged`, and never the NDM. The adapter now runs
+        /// W-20 / MT-14d (B5): a committed config change reaches the node interpreter as `ConfigChanged`. The adapter now runs
         /// `NOTIFY_CONFIG` (N-2 is discharged: the hook was a counted drop only while that step was unwired), so the hook is bound.
         @Test
         void theConfigHook_isBoundToTheNodeInterpreter_underFsm2() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
-                var legacy = new AtomicInteger();
-                var hook = harness.wiring.configApplied(_ -> legacy.incrementAndGet());
+                var hook = harness.wiring.configApplied();
 
                 enterQuorum(harness);
                 hook.accept("orders.banner");
 
                 harness.awaitThat(() -> harness.count("ConfigChanged", "applied", "node") == 1.0);
-                assertThat(legacy).as("never the NDM under FSM2").hasValue(0);
                 assertThat(harness.registry.find("aether_deployment_fsm2_dropped_total").tags("point", "B5.ConfigApplied").counters()).as("not a drop").isEmpty();
                 assertThat(harness.wiring.recorded()).contains("B5.ConfigApplied -> fsm2:NodeFsmInput.ConfigChanged");
             }
         }
 
-        /// #2757 (F3, MT-14d worker arm): a worker's config hook reaches its node interpreter's `ConfigChanged`, never the NDM and never a drop.
+        /// #2757 (F3, MT-14d worker arm): a worker's config hook reaches its node interpreter's `ConfigChanged`, never a drop.
         @Test
         void theConfigHook_ofAWorker_reachesItsNodeFsm_underFsm2() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                var legacy = new AtomicInteger();
-
-                harness.wiring.passiveClientSwitch(() -> {}).run();
+                harness.wiring.passiveClientSwitch().run();
                 harness.awaitThat(() -> activeNode(harness));
-                harness.wiring.configApplied(_ -> legacy.incrementAndGet()).accept("orders.banner");
+                harness.wiring.configApplied().accept("orders.banner");
 
                 harness.awaitThat(() -> harness.count("ConfigChanged", "applied", "node") == 1.0);
-                assertThat(legacy).as("never the NDM under FSM2").hasValue(0);
                 assertThat(harness.registry.find("aether_deployment_fsm2_dropped_total").tags("point", "B5.ConfigApplied").counters()).as("not a drop").isEmpty();
                 assertThat(harness.registry.find("aether_deployment_fsm2_dropped_total").tags("point", "B5.ConfigApplied.preAttach").counters())
                     .as("attached: not a pre-attach drop").isEmpty();
@@ -209,18 +202,16 @@ class Fsm2SystemTest {
 
         /// #2757: a config change applied before the FSM2 system is attached is dropped and COUNTED. It stays a design-out (no FSM2 chain has run
         /// before attach, so no slice is registered for config, and REGISTER_CONFIG reads the current value at registration), but a reachable drop is
-        /// never silent. Red when: the pre-attach arm stops counting, or reaches the NDM.
+        /// never silent. Red when: the pre-attach arm stops counting.
         @Test
         void theConfigHook_beforeAttach_isACountedDrop_underFsm2() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false)) {
-                var legacy = new AtomicInteger();
-                var hook = harness.wiring.configApplied(_ -> legacy.incrementAndGet());
+                var hook = harness.wiring.configApplied();
 
                 assertThat(harness.wiring.system()).as("control: nothing attached yet").isEqualTo(Option.none());
                 hook.accept("orders.banner");
                 hook.accept("orders.limit");
 
-                assertThat(legacy).as("never the NDM under FSM2").hasValue(0);
                 assertThat(harness.registry.counter("aether_deployment_fsm2_dropped_total", "point", "B5.ConfigApplied.preAttach").count())
                     .as("each pre-attach change is counted").isEqualTo(2.0);
             }
@@ -259,22 +250,19 @@ class Fsm2SystemTest {
         }
 
         /// B10, B11, B9 worker arms (#2762, W-23): a worker's admission, its placement re-drive (translated to the same join) and its leave reach
-        /// the cluster interpreter as `WorkerJoin` and `WorkerLeave`, never the legacy target, each followed by one sample. Without them a FSM2
+        /// the cluster interpreter as `WorkerJoin` and `WorkerLeave`, each followed by one sample. Without them a FSM2
         /// leader never writes a worker's activation directive (`worker-assignment-overdue`).
         @Test
-        void aWorkerJoin_aPlacementRedrive_andAWorkerLeave_reachTheClusterFsm_neverTheLegacyTarget() {
+        void aWorkerJoin_aPlacementRedrive_andAWorkerLeave_reachTheClusterFsm() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
-                var legacy = new AtomicInteger();
-
                 harness.awaitThat(() -> harness.samples.get() >= 1);
                 var before = harness.samples.get();
 
-                harness.wiring.workerJoin("B10.WorkerAdmission", _ -> legacy.incrementAndGet()).accept(workerJoined(WORKER));
-                harness.wiring.placementRedrive(_ -> legacy.incrementAndGet()).accept(placementPut(OTHER_WORKER));
-                harness.wiring.workerLeave(_ -> legacy.incrementAndGet()).accept(WorkerLeaveDecision.workerLeaveDecision(WORKER, HlcTimestamp.ZERO));
+                harness.wiring.workerJoin("B10.WorkerAdmission").accept(workerJoined(WORKER));
+                harness.wiring.placementRedrive().accept(placementPut(OTHER_WORKER));
+                harness.wiring.workerLeave().accept(WorkerLeaveDecision.workerLeaveDecision(WORKER, HlcTimestamp.ZERO));
 
                 harness.awaitThat(() -> stepped(harness, "cluster", "WorkerJoin") == 2 && stepped(harness, "cluster", "WorkerLeave") == 1);
-                assertThat(legacy).as("never the CDM under FSM2").hasValue(0);
                 assertThat(harness.samples.get()).as("a sample after each worker input").isEqualTo(before + 3);
                 assertThat(harness.wiring.recorded()).contains("B10.WorkerAdmission -> fsm2:MembershipInputs.onWorkerJoin",
                                                               "B11.PlacementRedrive -> fsm2:MembershipInputs.onWorkerJoin",
@@ -329,8 +317,8 @@ class Fsm2SystemTest {
                 harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
                 harness.awaitThat(() -> activeModel(harness).isPresent());
 
-                harness.wiring.workerJoin("B10.cdm.WorkerJoin", _ -> {}).accept(workerJoined(WORKER));
-                harness.wiring.placementRedrive(_ -> {}).accept(placementPut(OTHER_WORKER));
+                harness.wiring.workerJoin("B10.cdm.WorkerJoin").accept(workerJoined(WORKER));
+                harness.wiring.placementRedrive().accept(placementPut(OTHER_WORKER));
 
                 harness.awaitThat(() -> admitted(harness, OTHER_WORKER) && admitted(harness, WORKER));
                 assertThat(activeModel(harness).flatMap(model -> model.admission(WORKER)).map(admission -> admission.token())).isEqualTo(Option.some(77L));
@@ -364,14 +352,14 @@ class Fsm2SystemTest {
                 harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
                 harness.awaitThat(() -> activeModel(harness).isPresent());
 
-                harness.wiring.workerJoin("B10.cdm.WorkerJoin", _ -> {}).accept(workerJoined(WORKER));
+                harness.wiring.workerJoin("B10.cdm.WorkerJoin").accept(workerJoined(WORKER));
                 harness.awaitThat(() -> held.get() != null);
                 harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.PEER), false));
                 harness.awaitThat(() -> stepped(harness, "cluster", "Deactivate") == 1);
                 settleHeld(harness, held.get(), heldCommands.get(), committed, heldWriteCommits);
                 harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
                 harness.awaitThat(() -> stepped(harness, "cluster", "Rebuild") == 2 && activeModel(harness).isPresent());
-                harness.wiring.placementRedrive(_ -> {}).accept(placementPut(WORKER));
+                harness.wiring.placementRedrive().accept(placementPut(WORKER));
 
                 harness.awaitThat(() -> admitted(harness, WORKER) && harness.store.snapshot().containsKey(new AetherKey.ActivationDirectiveKey(WORKER)));
                 await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(3)).until(() -> committed.get() == 1);
@@ -419,21 +407,6 @@ class Fsm2SystemTest {
                                                                                                          .anyMatch(mutation -> mutation.key().equals(key)));
         }
 
-        /// Under LEGACY the worker arms keep their legacy target: the CDM's join, re-drive and leave.
-        @Test
-        void underLegacy_theWorkerArms_reachTheLegacyTarget() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
-                var legacy = new AtomicInteger();
-
-                harness.wiring.workerJoin("B10.cdm.WorkerJoin", _ -> legacy.incrementAndGet()).accept(workerJoined(WORKER));
-                harness.wiring.placementRedrive(_ -> legacy.incrementAndGet()).accept(placementPut(OTHER_WORKER));
-                harness.wiring.workerLeave(_ -> legacy.incrementAndGet()).accept(WorkerLeaveDecision.workerLeaveDecision(WORKER, HlcTimestamp.ZERO));
-
-                assertThat(legacy).hasValue(3);
-                assertThat(harness.wiring.recorded()).contains("B10.cdm.WorkerJoin -> legacy", "B11.PlacementRedrive -> legacy", "B9.cdm.WorkerLeave -> legacy");
-            }
-        }
-
         /// W-14 / W-33 wired: the seam poller's samples reach the cluster interpreter, coalesced, and a token learned later is reported once.
         @Test
         void theSeamPoller_deliversSamples_andProcessKnownOnce() {
@@ -473,7 +446,7 @@ class Fsm2SystemTest {
     @Nested
     class Workers {
         private static void enterWorker(Fsm2Harness worker) {
-            worker.wiring.passiveClientSwitch(() -> {}).run();
+            worker.wiring.passiveClientSwitch().run();
             worker.awaitThat(() -> activeNode(worker));
         }
 
@@ -490,8 +463,8 @@ class Fsm2SystemTest {
         @Test
         void aWorker_getsTheNodeHalf_andNoClusterBinding() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                worker.wiring.passiveClientSwitch(() -> {});
-                worker.wiring.configApplied(_ -> {});
+                worker.wiring.passiveClientSwitch();
+                worker.wiring.configApplied();
 
                 assertThat(worker.system.map(Fsm2System::worker)).as("the node half is attached").isEqualTo(Option.some(true));
                 assertThat(worker.wiring.recorded()).contains("B1.node.SliceDesiredKey -> fsm2:Fsm2Routes",
@@ -520,22 +493,19 @@ class Fsm2SystemTest {
             }
         }
 
-        /// B4 is the worker's entry edge: the passive-client switch enters the node FSM (never the legacy reconcile), and then the worker's own
+        /// B4 is the worker's entry edge: the passive-client switch enters the node FSM and then the worker's own
         /// goal, delivered as a committed `SliceDesiredKey`, is stepped. A peer's goal is not (the own-node filter, NI-2).
         @Test
         void aWorker_entersOnThePassiveClientSwitch_andStepsOnlyItsOwnGoal() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                var legacy = new AtomicInteger();
-
                 worker.commitLeader();
                 worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
-                worker.wiring.passiveClientSwitch(legacy::incrementAndGet).run();
+                worker.wiring.passiveClientSwitch().run();
                 worker.awaitThat(() -> activeNode(worker));
                 worker.leaderPut(AetherKey.SliceDesiredKey.sliceDesiredKey(Fsm2Harness.PEER, ORDERS), desired());
                 worker.leaderPut(AetherKey.SliceDesiredKey.sliceDesiredKey(Fsm2Harness.SELF, ORDERS), desired());
 
                 worker.awaitThat(() -> worker.count("DesiredPut", "applied", "node") == 1.0);
-                assertThat(legacy).as("never the NDM under FSM2").hasValue(0);
                 assertThat(worker.count("QuorumEstablished", "applied", "node")).as("the genuine entry, not the heal").isEqualTo(1.0);
             }
         }
@@ -546,7 +516,7 @@ class Fsm2SystemTest {
         @Test
         void thePassiveClientSwitch_behindAClosedGuard_entersOnlyWhenTheGuardOpens() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true, false).assembled()) {
-                worker.wiring.passiveClientSwitch(() -> {}).run();
+                worker.wiring.passiveClientSwitch().run();
                 await().during(Duration.ofMillis(400)).atMost(Duration.ofSeconds(3)).until(() -> !activeNode(worker));
 
                 worker.markerCommitted.set(true);
@@ -557,34 +527,15 @@ class Fsm2SystemTest {
             }
         }
 
-        /// B findings 2 and 3 of v-2770: under LEGACY a worker's passive-client switch runs its legacy delegate (the NDM's reconcile), through
-        /// the gate, and attaches no FSM2 system. Mutations d-b4-legacy-fsm2 (`isFsm2() && worker` -> `worker`: the FSM2 binding, a no-op with no
-        /// system) and d-b4-legacy-swallow (the delegate replaced by a no-op): the delegate is never invoked.
-        @Test
-        void underLegacy_aWorkersPassiveClientSwitch_invokesTheLegacyDelegate() {
-            try (var worker = new Fsm2Harness(DeploymentEngine.LEGACY, true).assembled()) {
-                var legacy = new AtomicInteger();
-
-                worker.wiring.passiveClientSwitch(legacy::incrementAndGet).run();
-
-                worker.awaitThat(() -> legacy.get() == 1);
-                assertThat(worker.wiring.recorded()).contains("B4.PassiveClientSwitch -> legacy+gate");
-                assertThat(worker.system.isPresent()).as("no FSM2 system under LEGACY").isFalse();
-            }
-        }
-
-        /// A worker runs no cluster FSM, so the worker membership arms (B9, B10, B11) are counted drops on a FSM2 worker: no cluster step, no
-        /// legacy target. MT: the core branch taken on a worker would bind `fsm2:MembershipInputs` here.
+        /// A worker runs no cluster FSM, so the worker membership arms (B9, B10, B11) are counted drops on a FSM2 worker: no cluster step.
+        /// MT: the core branch taken on a worker would bind `fsm2:MembershipInputs` here.
         @Test
         void aWorker_dropsTheWorkerMembershipArms_andCountsThem() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                var legacy = new AtomicInteger();
+                worker.wiring.workerJoin("B10.cdm.WorkerJoin").accept(workerJoined(WORKER));
+                worker.wiring.placementRedrive().accept(placementPut(OTHER_WORKER));
+                worker.wiring.workerLeave().accept(WorkerLeaveDecision.workerLeaveDecision(WORKER, HlcTimestamp.ZERO));
 
-                worker.wiring.workerJoin("B10.cdm.WorkerJoin", _ -> legacy.incrementAndGet()).accept(workerJoined(WORKER));
-                worker.wiring.placementRedrive(_ -> legacy.incrementAndGet()).accept(placementPut(OTHER_WORKER));
-                worker.wiring.workerLeave(_ -> legacy.incrementAndGet()).accept(WorkerLeaveDecision.workerLeaveDecision(WORKER, HlcTimestamp.ZERO));
-
-                assertThat(legacy).hasValue(0);
                 assertThat(worker.wiring.recorded()).contains("B10.cdm.WorkerJoin -> dropped", "B11.PlacementRedrive -> dropped", "B9.cdm.WorkerLeave -> dropped");
                 assertThat(worker.registry.counter("aether_deployment_fsm2_dropped_total", "point", "B10.cdm.WorkerJoin").count()).isEqualTo(1.0);
                 assertThat(worker.registry.find("aether_deployment_fsm_step_seconds").tags("fsm", "cluster").timers()).as("no cluster step").isEmpty();
@@ -666,7 +617,7 @@ class Fsm2SystemTest {
                 worker.store.replayNotifications();
                 worker.slot.set(1);
                 worker.leaderPut(AetherKey.SliceDesiredKey.sliceDesiredKey(Fsm2Harness.SELF, PAYMENTS), desired());
-                worker.wiring.passiveClientSwitch(() -> {}).run();
+                worker.wiring.passiveClientSwitch().run();
 
                 worker.awaitThat(() -> worker.count("DesiredPut", "applied", "node") == 2.0);
                 assertThat(worker.count("DesiredPut", "dropped_revision", "node")).isZero();
@@ -677,7 +628,7 @@ class Fsm2SystemTest {
         /// worker already stepped, is stepped as the authoritative diff, and the goal it lacks is restored when that core catches up (its next entry
         /// re-delivers it above the install's revision). The worker converges.
         ///
-        /// Named limit #2776 (out of F3 scope, the same under LEGACY): the regressed burst is stepped, so the goal is removed until the catch-up.
+        /// Named limit #2776 (out of F3 scope): the regressed burst is stepped, so the goal is removed until the catch-up.
         /// This test pins that as the current behaviour; when #2776 is fixed, the `DesiredRemove` assertion turns red and becomes zero.
         @Test
         void aLaggingCoresInstall_isSteppedAsTheDiff_andTheCatchUpRestoresTheGoal_onAWorker() {
@@ -747,17 +698,10 @@ class Fsm2SystemTest {
         @Test
         void stop_closesBothInterpreters_andTheClusterDeactivationIsTheFirstStep() {
             var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled();
-            var legacy = new AtomicInteger();
-
             enterQuorum(harness);
             var system = harness.system.unwrap();
 
-            harness.wiring.deactivateCluster(() -> {
-                legacy.incrementAndGet();
-
-                return Promise.unitPromise();
-            });
-            assertThat(legacy).as("B13: the FSM2 stop does not run the legacy deactivation").hasValue(0);
+            harness.wiring.deactivateCluster();
             assertThat(system.clusterInterpreter().deliver(new ClusterInput.Flush())).as("closed").isFalse();
 
             harness.close();
@@ -795,22 +739,6 @@ class Fsm2SystemTest {
                 assertThat(settled).as("a closed executor runs nothing").isEmpty();
             }
         }
-
-        @Test
-        void underLegacy_theLegacyDeactivationRuns() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
-                var legacy = new AtomicInteger();
-
-                harness.wiring.deactivateCluster(() -> {
-                    legacy.incrementAndGet();
-
-                    return Promise.unitPromise();
-                });
-
-                assertThat(legacy).hasValue(1);
-                assertThat(harness.system.isPresent()).isFalse();
-            }
-        }
     }
 
     // -- design 7: the stop drain (B13, W-16 (a), MT-15) -----------------------------------------------------------------------
@@ -838,23 +766,11 @@ class Fsm2SystemTest {
             }
         }
 
-        @Test
-        void leaveQuorum_underLegacy_routesPassiveThenQuiesces_withNothingToDrain() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
-                var order = new CopyOnWriteArrayList<String>();
-
-                var left = harness.wiring.leaveQuorum(() -> order.add("passive"), Promise::unitPromise, () -> order.add("quiesce"));
-
-                assertThat(left.await(LEFT_BOUND).isSuccess()).as("the quorum is left").isTrue();
-                assertThat(order).containsExactly("passive", "quiesce");
-            }
-        }
-
         /// #2688: the quiesce, which would drop the queued `LeaderChange` reaction, waits for the reactions of the PASSIVE edge to have run, and the
         /// wait is taken only after PASSIVE was routed (taken before it, it could not cover the reactions PASSIVE queues).
         @Test
         void leaveQuorum_quiescesOnlyOnceTheQueuedReactionsHaveRun() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
                 var order = new CopyOnWriteArrayList<String>();
                 var delivered = Promise.<Unit> promise();
                 var left = harness.wiring.leaveQuorum(() -> order.add("passive"), () -> taken(order, delivered), () -> order.add("quiesce"));
@@ -877,7 +793,7 @@ class Fsm2SystemTest {
         void leaveQuorum_quiescesOffTheThreadThatResolvedTheWait_whenTheWaitResolvesAfterTheCall() throws InterruptedException {
             var resolver = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "resolver-2806"));
 
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
                 for (var round = 0; round < ROUNDS; round++) {
                     var quiescedOn = new CopyOnWriteArrayList<Thread>();
                     var resolvedOn = new AtomicReference<Thread>();
@@ -899,7 +815,7 @@ class Fsm2SystemTest {
         /// #2806, ordering (a): the wait is already resolved when the quiesce is requested; the quiesce is still pooled, not run on the caller.
         @Test
         void leaveQuorum_quiescesOffTheCallerThread_whenTheWaitIsAlreadyResolved() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
                 for (var round = 0; round < ROUNDS; round++) {
                     var quiescedOn = new CopyOnWriteArrayList<Thread>();
                     var left = harness.wiring.leaveQuorum(() -> {},
@@ -922,7 +838,7 @@ class Fsm2SystemTest {
         void leaveQuorum_continuationRunsOnTheHop_neverOnTheThreadThatResolvedTheWait() {
             var resolver = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "resolver-3002"));
 
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
                 for (var round = 0; round < ROUNDS; round++) {
                     var continuedOn = new AtomicReference<Thread>();
                     var resolvedOn = new AtomicReference<Thread>();
@@ -949,7 +865,7 @@ class Fsm2SystemTest {
         void leaveQuorum_continuationRunsOffTheQuiesceAndOffTheResolver() {
             var resolver = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "resolver-3002"));
 
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
                 for (var round = 0; round < ROUNDS; round++) {
                     var continuedOn = new AtomicReference<Thread>();
                     var quiescedOn = new AtomicReference<Thread>();
@@ -1006,7 +922,7 @@ class Fsm2SystemTest {
         /// node's bound is reached; the bound armed is the node's, and when it is reached the quorum is left, quiesce after PASSIVE.
         @Test
         void leaveQuorum_withALeaderThatNeverStepsDown_quiescesWhenTheNodesBoundIsReached() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
                 var executor = ReactExecutor.reactExecutor("LeaderManager", ReactGate.reactGate(() -> true, () -> false), ReactFailureSink.loggingOnly());
                 var order = new CopyOnWriteArrayList<String>();
                 var armed = new AtomicReference<Promise<Unit>>();
@@ -1231,31 +1147,15 @@ class Fsm2SystemTest {
             harness.awaitThat(() -> stepped(harness, "cluster", "Rebuild") == 1);
         }
 
-        /// B12 / MT-14k: under FSM2 a drain report is the cluster FSM's `NodeDraining`, and the legacy eviction target never runs.
+        /// B12 / MT-14k: under FSM2 a drain report is the cluster FSM's `NodeDraining`, and nothing else.
         @Test
-        void aDrainReport_underFsm2_reachesTheClusterFsm_notTheLegacyTarget() {
+        void aDrainReport_underFsm2_reachesTheClusterFsm_() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
-                var legacy = new CopyOnWriteArrayList<NodeId>();
-
                 activateLeader(harness);
-                harness.wiring.drainReport(legacy::add).accept(Fsm2Harness.PEER);
+                harness.wiring.drainReport().accept(Fsm2Harness.PEER);
 
                 harness.awaitThat(() -> stepped(harness, "cluster", "NodeDraining") == 1);
-                assertThat(legacy).as("MT-14k: the legacy target is not bound under FSM2").isEmpty();
                 assertThat(harness.wiring.recorded()).contains("B12.DrainReport -> fsm2:Fsm2System.onNodeDraining");
-            }
-        }
-
-        @Test
-        void aDrainReport_underLegacy_runsTheLegacyTarget_andNoClusterFsmExists() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
-                var legacy = new CopyOnWriteArrayList<NodeId>();
-
-                harness.wiring.drainReport(legacy::add).accept(Fsm2Harness.PEER);
-
-                assertThat(legacy).containsExactly(Fsm2Harness.PEER);
-                assertThat(harness.system.isPresent()).isFalse();
-                assertThat(harness.wiring.recorded()).contains("B12.DrainReport -> legacy");
             }
         }
 
@@ -1263,17 +1163,14 @@ class Fsm2SystemTest {
         @Test
         void aDrainReport_ofAWorker_isACountedDrop_underFsm2() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                var legacy = new CopyOnWriteArrayList<NodeId>();
+                harness.wiring.drainReport().accept(Fsm2Harness.PEER);
 
-                harness.wiring.drainReport(legacy::add).accept(Fsm2Harness.PEER);
-
-                assertThat(legacy).isEmpty();
                 assertThat(harness.registry.counter("aether_deployment_fsm2_dropped_total", "point", "B12.DrainReport").count()).isEqualTo(1.0);
             }
         }
 
         /// B14 / MT-14m / W-25: a restore under an Active leader's FSM re-incarnates it (the rule that is expected never to fire); the hook is the
-        /// FSM2 one, not a legacy no-op.
+        /// FSM2 one.
         @Test
         void aStateRestore_underAnActiveLeaderFsm_reincarnatesIt() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
@@ -1300,16 +1197,6 @@ class Fsm2SystemTest {
         }
 
         @Test
-        void aStateRestore_underLegacy_addsNothing() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
-                harness.wiring.stateRestored().run();
-
-                assertThat(harness.wiring.recorded()).contains("B14.StateRestored -> legacy");
-                assertThat(harness.system.isPresent()).isFalse();
-            }
-        }
-
-        @Test
         void aStateRestore_ofAWorker_isACountedDrop_underFsm2() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
                 harness.wiring.stateRestored().run();
@@ -1322,122 +1209,6 @@ class Fsm2SystemTest {
     // -- the wiring's own bindings -------------------------------------------------------------------------------------------
     @Nested
     class Bindings {
-        /// B17: the apply record is written under FSM2 and not under LEGACY; the answer is the engine's, not a constant.
-        @Test
-        void theApplyRecord_isOnUnderFsm2_andOffUnderLegacy() {
-            try (var fsm2 = new Fsm2Harness(DeploymentEngine.FSM2, false); var legacy = new Fsm2Harness(DeploymentEngine.LEGACY, false)) {
-                assertThat(fsm2.wiring.applyRecords()).isTrue();
-                assertThat(legacy.wiring.applyRecords()).isFalse();
-            }
-        }
-
-        /// B6: a one-time legacy registration runs under LEGACY and not under FSM2 (where the `SelfReady` effect drives the signal instead).
-        @Test
-        void aLegacyRegistration_runsUnderLegacyOnly() {
-            var legacyRuns = new AtomicInteger();
-            var fsm2Runs = new AtomicInteger();
-
-            try (var fsm2 = new Fsm2Harness(DeploymentEngine.FSM2, false); var legacy = new Fsm2Harness(DeploymentEngine.LEGACY, false)) {
-                legacy.wiring.legacyBinding("B6.test", legacyRuns::incrementAndGet);
-                fsm2.wiring.legacyBinding("B6.test", fsm2Runs::incrementAndGet);
-            }
-
-            assertThat(legacyRuns).hasValue(1);
-            assertThat(fsm2Runs).as("MT-14: the legacy registration never runs under FSM2").hasValue(0);
-        }
-
-        /// B2, B3, B4, B7: a legacy activation hook runs only while the engine marker guard is open. A LEGACY node whose cluster committed an FSM2
-        /// marker is mismatched, so the hook parks and runs, once and with the latest event, when the guard opens.
-        @Test
-        void aGatedLegacyHook_isParkedWhileTheGuardIsClosed_andRunsWithTheLatestEventWhenItOpens() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false)) {
-                var seen = new CopyOnWriteArrayList<String>();
-                var hook = harness.wiring.legacyGated("B2.test", (String event) -> seen.add(event));
-                var runnableRuns = new AtomicInteger();
-                var runnable = harness.wiring.legacyGated("B3.test", runnableRuns::incrementAndGet);
-
-                harness.markerEngine = DeploymentEngine.FSM2;
-                harness.guard.evaluate();
-                hook.accept("first");
-                hook.accept("second");
-                runnable.run();
-
-                assertThat(seen).as("closed: nothing ran").isEmpty();
-                assertThat(runnableRuns).hasValue(0);
-
-                harness.markerEngine = DeploymentEngine.LEGACY;
-                harness.guard.evaluate();
-
-                assertThat(seen).as("level-triggered: the latest event, once").containsExactly("second");
-                assertThat(runnableRuns).hasValue(1);
-            }
-        }
-
-        /// #3262 (the #3253 shape on the legacy path): the B7 leader toggle parked behind a closed guard as a leave then an election reaches the
-        /// legacy CDM as `deactivate` then `activate` (the re-incarnation), not as the `activate` alone, which an Active legacy cluster FSM ignores.
-        /// Red when: `legacyGatedLeaderToggle` parks the election through `whenOpen` (it replaces the parked leave, and only `activate` runs).
-        @Test
-        void aLegacyLeaderToggle_parkedAsLeaveThenElection_reachesTheTargetAsDeactivateThenActivate() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false)) {
-                var toggles = new CopyOnWriteArrayList<String>();
-                var hook = harness.wiring.legacyGatedLeaderToggle("B7.test", change -> toggles.add(toggleOf(change)));
-
-                harness.markerEngine = DeploymentEngine.FSM2;
-                harness.guard.evaluate();
-                hook.accept(LeaderNotification.leaderChange(Option.some(Fsm2Harness.PEER), false));
-                hook.accept(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
-
-                assertThat(toggles).as("closed: nothing ran").isEmpty();
-
-                harness.markerEngine = DeploymentEngine.LEGACY;
-                harness.guard.evaluate();
-
-                assertThat(toggles).as("the parked leave is kept ahead of the parked election").containsExactly("deactivate", "activate");
-            }
-        }
-
-        /// #3262: a leave parked behind a parked election supersedes it: the legacy CDM sees the `deactivate` alone, never the `activate`. Red
-        /// when: `legacyGatedLeaderToggle` parks the leave through `whenOpenAfterParked` (both run, the `activate` first).
-        @Test
-        void aLegacyLeaderToggle_parkedAsElectionThenLeave_reachesTheTargetAsTheLeaveAlone() {
-            try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false)) {
-                var toggles = new CopyOnWriteArrayList<String>();
-                var hook = harness.wiring.legacyGatedLeaderToggle("B7.test", change -> toggles.add(toggleOf(change)));
-
-                harness.markerEngine = DeploymentEngine.FSM2;
-                harness.guard.evaluate();
-                hook.accept(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
-                hook.accept(LeaderNotification.leaderChange(Option.some(Fsm2Harness.PEER), false));
-                harness.markerEngine = DeploymentEngine.LEGACY;
-                harness.guard.evaluate();
-
-                assertThat(toggles).as("the later leave supersedes the parked election").containsExactly("deactivate");
-            }
-        }
-
-        /// #3262: the B7 leader toggle runs each change at once while the guard is open, and is a counted drop under FSM2 (where
-        /// `Fsm2System.onLeaderChange` owns B7).
-        @Test
-        void aLegacyLeaderToggle_runsEachChangeWhileOpen_andIsACountedDropUnderFsm2() {
-            var fsm2Toggles = new CopyOnWriteArrayList<String>();
-
-            try (var legacy = new Fsm2Harness(DeploymentEngine.LEGACY, false); var fsm2 = new Fsm2Harness(DeploymentEngine.FSM2, false)) {
-                var toggles = new CopyOnWriteArrayList<String>();
-                var hook = legacy.wiring.legacyGatedLeaderToggle("B7.test", change -> toggles.add(toggleOf(change)));
-                var dropped = fsm2.wiring.legacyGatedLeaderToggle("B7.test", change -> fsm2Toggles.add(toggleOf(change)));
-
-                hook.accept(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
-                hook.accept(LeaderNotification.leaderChange(Option.some(Fsm2Harness.PEER), false));
-                dropped.accept(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
-
-                assertThat(toggles).as("open: each change ran, in order").containsExactly("activate", "deactivate");
-                assertThat(legacy.wiring.recorded()).contains("B7.test -> legacy+gate+toggle");
-                assertThat(fsm2.registry.counter("aether_deployment_fsm2_dropped_total", "point", "B7.test").count()).isEqualTo(1.0);
-            }
-
-            assertThat(fsm2Toggles).as("never runs under FSM2").isEmpty();
-        }
-
         /// B20: the guard re-reads the marker when the marker key commits.
         @Test
         void theCommittedMarkerKey_triggersTheGuard() {
@@ -1612,11 +1383,5 @@ class Fsm2SystemTest {
                                                                                       0,
                                                                                       List.of(),
                                                                                       1L);
-    }
-
-    private static String toggleOf(LeaderNotification.LeaderChange change) {
-        return change.localNodeIsLeader()
-               ? "activate"
-               : "deactivate";
     }
 }

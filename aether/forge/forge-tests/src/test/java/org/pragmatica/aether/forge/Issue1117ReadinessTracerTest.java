@@ -8,32 +8,19 @@ import java.net.URI;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
-import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
 import org.pragmatica.aether.deployment.node.fsm.ActivationWriteFault;
-import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentContext;
-import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentState;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.ember.EmberCluster;
-import org.pragmatica.aether.ember.EngineSelector;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -43,15 +30,11 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.stream.replication.ReplicaPlacement;
 import org.pragmatica.config.ConfigurationProvider;
-import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Option;
 
-import org.apache.logging.log4j.Level;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.core.LogEvent;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -69,44 +52,28 @@ import static org.awaitility.Awaitility.await;
 
 /// #1117 tracer T (deployment-FSM rewrite, phase 3, design §13.1). The scenario is the
 /// [DeclarativeStreamConsumerTest] shape: a declarative stream-consumer blueprint on five nodes. The property is that
-/// the blueprint's outcome reading "deployed", the cluster deployment map and every node's own view of its instance
+/// the blueprint's outcome reading "deployed", the committed per-node rows and every node's own serving view of its instance
 /// AGREE, and that nothing papers over a disagreement late.
 ///
-/// **What makes it red on the legacy engine.** A node's ACTIVE is one consensus write that nothing acknowledges except
-/// its own commit. When that write's submission goes unanswered, the instance stays ROUTING in both the committed map
-/// and the node's local view until either the write's own 30 s consensus timeout resubmits it or the 30 s ROUTING
-/// remediation timer re-drives it, while the leader's outcome already reads SUCCEEDED (first instance per slice). The
-/// late ACTIVE then moves the stream-consumer assignment of the partition that node owns. The natural trigger is rare
-/// (about 1 in 7 build-host runs), so the tracer injects it: [ActivationWriteFault], a test-only fault inert unless
-/// armed, leaves the FIRST submission of every ACTIVE write by ONE node unanswered; retries go through. The node is
-/// the HRW owner of `consumer-events` partition 0, so its late ACTIVE has a partition to move.
+/// **The fault.** A node's ACTIVE is one consensus write; when its submission goes unanswered the instance stays non-ACTIVE until the
+/// write is probed and resubmitted, while the leader's outcome may already read SUCCEEDED. The natural trigger is rare, so the tracer
+/// injects it: [ActivationWriteFault], a test-only fault inert unless armed, leaves the FIRST submission of every ACTIVE write by ONE node
+/// unanswered (consulted at the first ACTIVE submission of the target, `attempt == 1`, `probe == 0`); retries go through. The node is
+/// the HRW owner of `consumer-events` partition 0. #1117 itself was the removed LEGACY engine's defect; the FSM2 property is what remains.
 ///
 /// **Control.** `-Dt1117.inject=false` runs the same test with the fault disarmed. A run that armed the fault but in
 /// which it never fired fails as SETUP, never as a tracer verdict; so does a control run in which it fired.
 ///
 /// **Assertions** (X = [#GRACE], a guess, 10 s):
-///   - (a) no instance is non-ACTIVE, in the map or in its node's local view, more than X after the outcome reads
+///   - (a) no instance is non-ACTIVE, in the committed row or in its node's serving view, more than X after the outcome reads
 ///     SUCCEEDED;
-///   - (b) no stuck-ROUTING/ACTIVATING remediation fires (the legacy "forced" transition, which since #2148 adopts or
-///     re-drives instead of writing a bare ACTIVE, and logs `still <STATE> locally after`);
-///   - (c) no consumer assignment moves later than X after the outcome reads SUCCEEDED (a move inside X is the normal
-///     activation skew between instances, which the control shows);
-///   - (d) the map reaches all-ACTIVE and agrees with every node's local view, and no node's map and local states
-///     disagree for longer than X.
+///   - (b) reads the `write-probe-resubmit` / `write-confirm-timeout` sensor lines and the `submissions_total` arms, and every WARN of the
+///     deployment FSM loggers and every operator warning must be on `fsm2/expected-warns-t1117.txt` (design 9.5 O6);
+///   - (d) the rows reach all-ACTIVE and agree with every node's serving view, and no node's row and view disagree for longer than X.
 ///
-/// **Both engines, one class** (phase-3 design 13.1; the global selector `-Daether.deployment.engine=legacy|fsm2`, default legacy). Under FSM2 the cluster is constructed with
-/// `DeploymentEngine.FSM2` and the same fault is consulted at FSM2's submission point (the first ACTIVE submission of the target, `attempt == 1`,
-/// `probe == 0`). What changes in the assertions:
-///   - the map view is the committed `SliceObservedKey` row of each node; the local view is the node's SERVING SURFACE (the slice's bridge is
-///     registered), per the spec's O1 ruling, falling back to the node FSM's own instance state while the bridge is absent;
-///   - (b) reads the `write-probe-resubmit` / `write-confirm-timeout` sensor lines and the `submissions_total` arms instead of the legacy remediation
-///     line, and every WARN of the deployment FSM loggers and every operator warning must be on `fsm2/expected-warns-t1117.txt` (design 9.5 O6);
-///   - (c) is NOT DETERMINABLE under FSM2 in phase 3: the stream-consumer reader (`StreamConsumerManager`, fed by the legacy `DeploymentMap`) is not
-///     migrated until phase 4a, so no assignment exists to move. It is reported, never faked.
-///
-/// The node-local view is read in-JVM from the node's deployment FSM. No production accessor exposes it, so the read
-/// goes through two reflective hops ([#localStates]); that is test-only coupling to the legacy engine's shape, which
-/// is what this tracer measures.
+/// The map view is the committed `SliceObservedKey` row of each node; the local view is the node's SERVING SURFACE (the slice's bridge is
+/// registered), per the spec's O1 ruling, falling back to the node FSM's own instance state while the bridge is absent. The consumer-assignment
+/// move check (c) belonged to the removed engine and is not asserted; assignments are still sampled into the timeline for diagnosis.
 @Tag("Heavy")
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -126,12 +93,6 @@ class Issue1117ReadinessTracerTest {
     private static final Duration SAMPLE_INTERVAL = Duration.ofMillis(200);
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final boolean INJECT = Boolean.parseBoolean(System.getProperty("t1117.inject", "true"));
-
-    /// The global selector `-Daether.deployment.engine=fsm2` ([EngineSelector], which replaced this class's private `t1117.engine`) runs the
-    /// cluster on the FSM2 engine; the default keeps the LEGACY mode the tracer was written for. EmberCluster already constructs its nodes with
-    /// the selected engine; this flag only switches the assertions.
-    private static final boolean FSM2 = EngineSelector.fromSystemProperty().or(DeploymentEngine.LEGACY) == DeploymentEngine.FSM2;
-
     private static final String EXPECTED_WARNS = "/fsm2/expected-warns-t1117.txt";
     private static final String CONSUMER_SLICE = TestArtifacts.STREAM_CONSUMER_SLICE;
     private static final String BLUEPRINT_ID = "forge.test:t1117-tracer:1.0.0";
@@ -141,32 +102,21 @@ class Issue1117ReadinessTracerTest {
                                                         TestArtifacts.streamEngineKey(BLUEPRINT_ID, "order-events"),
                                                         TestArtifacts.streamEngineKey(BLUEPRINT_ID, "spread-events"));
 
-    private static final String REMEDIATION_MARKER = " locally after ";
-    private static final String CAPTURE_LOGGER = "org.pragmatica.aether.deployment.node.fsm";
     private static final String ERROR_FALLBACK = "{\"error\":\"request failed\"}";
 
     private final HttpOperations http = jdkHttpOperations();
-    private final List<String> remediationLines = new CopyOnWriteArrayList<>();
     private Fsm2Sensors sensors;
     private EmberCluster cluster;
-    private LogCapture capture;
 
     @BeforeAll
     void setUp() {
-        installCapture();
-        sensors = FSM2
-                  ? Fsm2Sensors.capture()
-                  : null;
+        sensors = Fsm2Sensors.capture();
         var configProvider = ConfigurationProvider.builder()
                                                   .withSystemProperties("aether.")
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
         cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "t11", Option.some(configProvider));
-        if (FSM2) {
-            cluster.withDeploymentEngine(DeploymentEngine.FSM2);
-        }
-
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT)
              .pollInterval(Duration.ofMillis(500))
@@ -178,18 +128,13 @@ class Issue1117ReadinessTracerTest {
     @AfterAll
     void tearDown() {
         ActivationWriteFault.disarm();
-        if (sensors != null) {
-            sensors.close();
-        }
-
+        sensors.close();
         if (cluster != null) {
             var leaderPort = cluster.getLeaderManagementPort().or(cluster.status().nodes().getFirst().mgmtPort());
 
             httpDelete(leaderPort, "/api/v1/blueprints/" + BLUEPRINT_ID);
             LifecycleAwait.bestEffort("cluster stop in tearDown()", cluster, cluster.stop());
         }
-
-        removeCapture();
     }
 
     @Test
@@ -203,22 +148,13 @@ class Issue1117ReadinessTracerTest {
             ActivationWriteFault.disarm();
         }
 
-        System.out.printf("T1117 engine=%s inject=%s target=%s (HRW owner of %s[0])%n",
-                          FSM2
-                          ? "FSM2"
-                          : "LEGACY",
-                          INJECT,
-                          target.id(),
-                          TARGET_STREAM);
+        System.out.printf("T1117 inject=%s target=%s (HRW owner of %s[0])%n", INJECT, target.id(), TARGET_STREAM);
         deployBlueprint();
         var samples = sample(artifact);
         var succeededAt = samples.stream().filter(Sample::succeeded).findFirst().map(Sample::atMs);
 
         printTimeline(samples);
-        System.out.printf("T1117 unanswered submissions=%d remediation lines=%d%n",
-                          ActivationWriteFault.unansweredSubmissions(),
-                          remediationLines.size());
-        remediationLines.forEach(line -> System.out.println("T1117 remediation: " + line));
+        System.out.printf("T1117 unanswered submissions=%d%n", ActivationWriteFault.unansweredSubmissions());
         assertSetup(succeededAt, target);
         assertTracer(samples, succeededAt.orElseThrow(), artifact, target);
     }
@@ -238,19 +174,6 @@ class Issue1117ReadinessTracerTest {
         if (!INJECT && unanswered != 0) {
             fail("SETUP: the control run left %d submissions unanswered; the fault was not disarmed", unanswered);
         }
-
-        if (FSM2) {
-            return;
-        }
-
-        var reportedOwner = reportedOwner(TARGET_STREAM, 0);
-
-        if (INJECT && !reportedOwner.equals(target.id())) {
-            fail("SETUP: the injected node %s is not the reported owner of %s[0] (%s); (c) would measure nothing",
-                 target.id(),
-                 TARGET_STREAM,
-                 reportedOwner);
-        }
     }
 
     // --- the tracer's assertions ------------------------------------------------------------------------------
@@ -258,46 +181,9 @@ class Issue1117ReadinessTracerTest {
         var late = lateNonActive(samples, succeededAt);
         var violations = new ArrayList<String>(late);
 
-        violations.addAll(FSM2
-                          ? fsm2Sensors(target)
-                          : forcedTransitions(artifact));
-        violations.addAll(FSM2
-                          ? notDeterminable()
-                          : lateAssignmentMoves(samples, succeededAt));
+        violations.addAll(fsm2Sensors(target));
         violations.addAll(mapLocalDisagreement(samples, succeededAt));
-        if (!FSM2 && INJECT) {
-            assertLegacyReproducerStillRed(late);
-
-            return;
-        }
-
-        assertThat(violations).describedAs("T1117 tracer violations (engine=%s, inject=%s); timeline above",
-                                           FSM2
-                                           ? "FSM2"
-                                           : "LEGACY",
-                                           INJECT)
-                  .isEmpty();
-    }
-
-    /// #1117 is the LEGACY engine's defect and this tracer is its reproducer: with the fault armed, LEGACY is RED BY DESIGN
-    /// (10 of 10 inject runs red, 10 of 10 control runs green; oss `sweep-state/s34/t-1117-report.md`), and the defect closes only when
-    /// LEGACY is deleted (plan F7). So on LEGACY with the fault armed the enabled assertion is a tripwire on the CURRENT behaviour: the late
-    /// ACTIVE (a) must still be there. The real assertion (no violations) is what runs in the other three arms: LEGACY control
-    /// (`-Dt1117.inject=false`) and FSM2 with or without the fault. If this tripwire goes red, LEGACY stopped reproducing #1117 (it was
-    /// fixed, or the fault no longer reaches the write): drop the tripwire and let LEGACY+inject use the real assertion.
-    private static void assertLegacyReproducerStillRed(List<String> late) {
-        assertThat(late).describedAs("#1117 no longer reproduces on LEGACY with the fault armed (no instance stayed non-ACTIVE past X after "
-                                    + "SUCCEEDED); the tracer's LEGACY+inject arm is a tripwire that expects the defect. Remove the "
-                                    + "tripwire and assert 'no violations' for this arm")
-                  .isNotEmpty();
-    }
-
-    /// (c) under FSM2: the stream-consumer reader is not FSM2-fed until phase 4a, so no assignment exists to move. Reported, not faked; not a
-    /// violation, and not a pass of (c) either.
-    private List<String> notDeterminable() {
-        System.out.println("T1117 (c) NOT DETERMINABLE under FSM2 in phase-3 scope: the stream-consumer reader is fed by the legacy deployment map (phase 4a)");
-
-        return List.of();
+        assertThat(violations).describedAs("T1117 tracer violations (inject=%s); timeline above", INJECT).isEmpty();
     }
 
     /// (a) The last sample at which an instance was non-ACTIVE, in the map or in its node's local view, must lie
@@ -336,38 +222,6 @@ class Issue1117ReadinessTracerTest {
         }
 
         return last;
-    }
-
-    /// (b) The legacy stuck-slice remediation logs `Node <id> slice <artifact> still <STATE> locally after <timer>`
-    /// from both of its timers and from nowhere else.
-    private List<String> forcedTransitions(Artifact artifact) {
-        return remediationLines.stream()
-                               .filter(line -> line.contains(artifact.asString()))
-                               .map(line -> "T(b) remediation fired: " + line)
-                               .toList();
-    }
-
-    /// (c) Any change of a partition's committed assignee later than X after the SUCCEEDED outcome.
-    private List<String> lateAssignmentMoves(List<Sample> samples, long succeededAt) {
-        var violations = new ArrayList<String>();
-        var lastAssignee = new LinkedHashMap<String, String>();
-
-        for (var sample : samples) {
-            var afterMs = sample.atMs() - succeededAt;
-
-            for (var entry : sample.assignments().entrySet()) {
-                var previous = lastAssignee.put(entry.getKey(), entry.getValue());
-
-                if (previous != null && !previous.equals(entry.getValue()) && afterMs > GRACE.toMillis()) {
-                    violations.add("T(c) %s moved %s -> %s at %.1f s after the outcome read SUCCEEDED".formatted(entry.getKey(),
-                                                                                                                 previous,
-                                                                                                                 entry.getValue(),
-                                                                                                                 afterMs / 1000.0));
-                }
-            }
-        }
-
-        return violations;
     }
 
     /// (d) The last sample must show all-ACTIVE in the map, agreeing with every local view; and no node's map and
@@ -495,34 +349,14 @@ class Issue1117ReadinessTracerTest {
                       .or(false);
     }
 
-    /// The cluster deployment map as the current leader mirrors it.
+    /// The committed per-node rows of the artifact.
     private Map<String, SliceState> mapStates(Artifact artifact) {
-        if (FSM2) {
-            return committedRows(artifact);
-        }
-
-        var states = new TreeMap<String, SliceState>();
-
-        nodeIds().forEach(node -> states.put(node, null));
-        leaderNode().deploymentMap().byArtifact(artifact).forEach((node, state) -> states.put(node.id(), state));
-
-        return states;
+        return committedRows(artifact);
     }
 
-    /// Every node's OWN view of its instance: the `deployments` map of its node-deployment FSM's Active state.
+    /// Every node's OWN view of its instance: its serving surface.
     private Map<String, SliceState> localStates(Artifact artifact) {
-        if (FSM2) {
-            return servingSurfaces(artifact);
-        }
-
-        var states = new TreeMap<String, SliceState>();
-
-        for (var node : cluster.allNodes()) {
-            states.put(node.self().id(),
-                       localState(node, artifact));
-        }
-
-        return states;
+        return servingSurfaces(artifact);
     }
 
     // --- FSM2: the committed rows, the serving surface, the sensors -----------------------------------------------------
@@ -629,42 +463,6 @@ class Issue1117ReadinessTracerTest {
         return violations;
     }
 
-    private static SliceState localState(AetherNode node, Artifact artifact) {
-        var current = nodeDeploymentContext(node).fsm().current();
-
-        if (! (current instanceof NodeDeploymentState.Active active)) {
-            return null;
-        }
-
-        return active.deployments()
-                     .values()
-                     .stream()
-                     .filter(deployment -> deployment.key()
-                                                     .artifact()
-                                                     .equals(artifact))
-                     .map(NodeDeploymentManager.SliceDeployment::state)
-                     .findFirst()
-                     .orElse(null);
-    }
-
-    /// Two reflective hops, test-only: the node record's `nodeDeploymentManager` component, then the adapter's `ctx`.
-    private static NodeDeploymentContext nodeDeploymentContext(AetherNode node) {
-        try {
-            var accessor = node.getClass().getDeclaredMethod("nodeDeploymentManager");
-
-            accessor.setAccessible(true);
-            var manager = accessor.invoke(node);
-            var ctxField = manager.getClass().getDeclaredField("ctx");
-
-            ctxField.setAccessible(true);
-
-            return (NodeDeploymentContext) ctxField.get(manager);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("SETUP: cannot reach the node-deployment FSM of " + node.self().id(),
-                                     e);
-        }
-    }
-
     private Map<String, String> assignments() {
         var assigned = new TreeMap<String, String>();
 
@@ -703,37 +501,13 @@ class Issue1117ReadinessTracerTest {
 
     // --- target selection and topology -------------------------------------------------------------------------
     /// The HRW owner of `(stream, partition)` over the five members, as a fresh cluster with no committed owner
-    /// computes it ([ReplicaPlacement#place]). [#assertSetup] checks it against the owner the node reports.
+    /// computes it (ReplicaPlacement place).
     private NodeId partitionOwner(String stream, int partition) {
         var members = cluster.allNodes().stream().map(AetherNode::self).toList();
 
         return ReplicaPlacement.place(stream, partition, members, 1)
                                .map(ReplicaPlacement.Placement::owner)
                                .unwrap();
-    }
-
-    private String reportedOwner(String stream, int partition) {
-        var row = Pattern.compile("\\{\"partition\":" + partition
-                                 + ",(?:\"consumerNode\":\"[^\"]*\",)?\"ownerNode\":\"([^\"]*)\"\\}");
-
-        return cluster.status()
-                      .nodes()
-                      .stream()
-                      .map(node -> consumerFragment(httpGet(node.mgmtPort(),
-                                                            "/api/v1/streams/declarative-consumers"),
-                                                    stream))
-                      .map(row::matcher)
-                      .filter(Matcher::find)
-                      .map(matcher -> matcher.group(1))
-                      .findFirst()
-                      .orElse("unreported");
-    }
-
-    private static String consumerFragment(String body, String stream) {
-        return Arrays.stream(body.split("\\{\"stream\":\""))
-                     .filter(fragment -> fragment.startsWith(stream + "\""))
-                     .findFirst()
-                     .orElse("");
     }
 
     private List<String> nodeIds() {
@@ -784,42 +558,6 @@ class Issue1117ReadinessTracerTest {
         assertThat(response).describedAs("SETUP: declarative-consumer blueprint deployment")
                   .doesNotContain("\"error\"")
                   .contains("\"status\":\"applied\"");
-    }
-
-    // --- log capture for (b) -------------------------------------------------------------------------------------
-    /// Captures the remediation WARN lines of the node-deployment FSM package. The shared `LogCapture` installs that logger's config at
-    /// the capture threshold, the inherited level raised to WARN, so for the life of this class the package's INFO and DEBUG lines are
-    /// suppressed: they reach neither the capture nor the run log (under forge-core's log4j2.xml the package inherits the root's INFO).
-    /// Its WARN and worse lines still reach the console (the config is additive). No forge-tests assertion reads those INFO lines: this
-    /// class asserts on the captured WARN lines, the KV and the nodes' FSM state, and FSM2 mode reads its sensor lines through
-    /// `Fsm2Sensors`, whose loggers are other packages.
-    private void installCapture() {
-        capture = LogCapture.capture(CAPTURE_LOGGER, captureThreshold(), true, this::collectRemediationLine);
-    }
-
-    /// The inherited level, with the WARN floor the capture reads.
-    private static Level captureThreshold() {
-        var inherited = LogManager.getLogger(CAPTURE_LOGGER).getLevel();
-
-        return inherited.isMoreSpecificThan(Level.WARN)
-               ? inherited
-               : Level.WARN;
-    }
-
-    private void collectRemediationLine(LogEvent event) {
-        var message = event.getMessage().getFormattedMessage();
-
-        if (message.contains(REMEDIATION_MARKER) && message.contains(" still ")) {
-            remediationLines.add(message);
-        }
-    }
-
-    private void removeCapture() {
-        if (capture == null) {
-            return;
-        }
-
-        capture.close();
     }
 
     // --- HTTP ----------------------------------------------------------------------------------------------------

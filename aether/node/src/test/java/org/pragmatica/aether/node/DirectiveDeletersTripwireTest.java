@@ -52,10 +52,7 @@ class DirectiveDeletersTripwireTest {
     /// `RetirementUnit#removals` and names no key. The scan drops the sanctioned region and flags what is left.
     private static final Map<String, Pattern> RECEIPT_SITES = Map.of("Directory.java",
                                                                       Pattern.compile("import [^;]*DirectiveReceiptKey;|private static KVCommand\\.Mutation<AetherKey, AetherValue> receiptMutation\\([^}]*\\}"));
-    private static final Map<String, String> FROZEN = Map.ofEntries(Map.entry("ClusterDeploymentState.java", "LEGACY: deletes the directive at NodeRemoved (B9), unbound under FSM2"),
-                                                                     Map.entry("ClusterDeploymentManager.java", "LEGACY: the onActivationDirectiveRemove route target (B1), a reader"),
-                                                                     Map.entry("ClusterDeploymentEvents.java", "LEGACY: the remove event type, a reader"),
-                                                                     Map.entry("CommunityPlacementReconciler.java", "CPR COMPLETE: directive, placement and record in one transaction (4b)"),
+    private static final Map<String, String> FROZEN = Map.ofEntries(Map.entry("CommunityPlacementReconciler.java", "CPR COMPLETE: directive, placement and record in one transaction (4b)"),
                                                                      Map.entry("TerminationRetirement.java", "B18/B19: directive and record in one transaction (4b)"),
                                                                      Map.entry("Directory.java", "fsm2: the directive writer (J5) and its R-4.3.3 directive-removal with the record"),
                                                                      Map.entry("DepartureFlow.java", "fsm2 C17b: a departed WORKER's directive and its record in one transaction, the record's exact-value removal the guard (4b, #3193)"),
@@ -64,7 +61,7 @@ class DirectiveDeletersTripwireTest {
                                                                      Map.entry("Outbox.java", "fsm2: re-reads the expected values of its drafts, a reader"),
                                                                      Map.entry("ClusterConfigRoutes.java", "management: a read witness, a reader"),
                                                                      Map.entry("NodeLifecycleRoutes.java", "management: reads the directive, a reader"),
-                                                                     Map.entry("AetherNode.java", "the LEGACY route registration (B1), a reader"),
+                                                                     Map.entry("AetherNode.java", "a read witness (selfPlacementOperation), a reader"),
                                                                      Map.entry("OwnDirectiveRetirement.java", "the worker's halt on the removal of its own directive (#3193), a reader"),
                                                                      Map.entry("WorkerHierarchyAssembly.java", "the worker's own onRemove reaction, a reader"),
                                                                      Map.entry("Fsm2Routes.java", "the FSM2 KV routes, a reader"),

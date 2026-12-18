@@ -96,7 +96,6 @@ final class RepoWalkExceptions {
     /// The root is a fixed path inside the module's own sources (`src/main/java`, `src/test/java`, a resource or docs directory)
     /// or a fixed package of them: sources, never build output.
     private static final List<String> OWN_SOURCE = List.of(
-        "aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/cluster/fsm/write/LeaderWriteScanTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/api/routes/ManagementRouteCoverageTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/docs/ManagementCurlPathsDocsTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/CheckpointFrameTest.java",
@@ -117,7 +116,6 @@ final class RepoWalkExceptions {
     /// The root is a class directory (the code source of a class the test loaded): complete before the forked JVM that runs the
     /// test started, and written by no module after that.
     private static final List<String> CLASSES = List.of(
-        "aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/cluster/fsm/write/LeaderWriteReflectionTest.java",
         "aether/dead-surface-gate/src/test/java/org/pragmatica/aether/deadsurface/BytecodeReachability.java",
         "aether/dead-surface-gate/src/test/java/org/pragmatica/aether/deadsurface/ReactorRootsTest.java",
         "aether/dead-surface-gate/src/test/java/org/pragmatica/aether/deadsurface/ReflectiveConfigExemptions.java",
