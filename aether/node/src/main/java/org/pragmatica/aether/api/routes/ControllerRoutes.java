@@ -15,6 +15,7 @@ import org.pragmatica.aether.controller.ControllerConfig;
 import org.pragmatica.aether.controller.fsm.ScalingDecisionRecord;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.lang.Option;
@@ -106,32 +107,42 @@ public final class ControllerRoutes implements RouteSource {
                                                        decision.atMs());
     }
 
+    /// The control loop reads `warmUpPeriod`, `sliceCooldown` and `scalingConfig`, none of which the request carries; the four fields it
+    /// does carry are read by nothing, so each is refused with the scaling setting that does the job (#4056). A request naming nothing
+    /// changes nothing and says so.
     private Promise<ControllerConfigUpdatedResponse> handleControllerConfig(ControllerConfigRequest req) {
-        var node = nodeSupplier.get();
-        var currentConfig = node.controlLoop().configuration();
-
-        return mergeConfig(req, currentConfig).async()
-                          .withSuccess(node.controlLoop()::updateConfiguration)
-                          .map(newConfig -> new ControllerConfigUpdatedResponse("updated", newConfig));
+        return refuseUnreadFields(req).async()
+                                 .map(_ -> nodeSupplier.get()
+                                                       .controlLoop()
+                                                       .configuration())
+                                 .map(config -> new ControllerConfigUpdatedResponse("unchanged", config));
     }
 
-    private static Result<ControllerConfig> mergeConfig(ControllerConfigRequest req, ControllerConfig current) {
-        return ControllerConfig.controllerConfig(mergeDouble(option(req.cpuScaleUpThreshold()),
-                                                             current.cpuScaleUpThreshold()),
-                                                 mergeDouble(option(req.cpuScaleDownThreshold()),
-                                                             current.cpuScaleDownThreshold()),
-                                                 mergeDouble(option(req.callRateScaleUpThreshold()),
-                                                             current.callRateScaleUpThreshold()),
-                                                 mergeLong(option(req.evaluationIntervalMs()),
-                                                           current.evaluationInterval().millis()));
+    private static Result<ControllerConfigRequest> refuseUnreadFields(ControllerConfigRequest req) {
+        var refusals = Stream.of(refusal("cpuScaleUpThreshold",
+                                         req.cpuScaleUpThreshold(),
+                                         "scalingConfig.scaleUpThreshold"),
+                                 refusal("cpuScaleDownThreshold",
+                                         req.cpuScaleDownThreshold(),
+                                         "scalingConfig.scaleDownThreshold"),
+                                 refusal("callRateScaleUpThreshold",
+                                         req.callRateScaleUpThreshold(),
+                                         "scalingConfig.weights"),
+                                 refusal("evaluationIntervalMs",
+                                         req.evaluationIntervalMs(),
+                                         "scalingConfig.evaluationInterval"))
+                             .flatMap(Option::stream)
+                             .toList();
+
+        return refusals.isEmpty()
+               ? Result.success(req)
+               : HttpStatus.BAD_REQUEST.with(String.join("; ", refusals)).result();
     }
 
-    private static double mergeDouble(Option<Double> requested, double current) {
-        return requested.or(current);
-    }
-
-    private static long mergeLong(Option<Long> requested, long current) {
-        return requested.or(current);
+    private static Option<String> refusal(String field, Object requested, String setting) {
+        return option(requested).map(_ -> field
+                                         + " is not read by the control loop; use " + setting
+                                         + " in the scaling configuration");
     }
 
     private ControllerConfig buildControllerConfigResponse() {
@@ -145,7 +156,7 @@ public final class ControllerRoutes implements RouteSource {
         var config = node.controlLoop().configuration();
 
         return new ControllerStatusResponse(true,
-                                            config.evaluationInterval().millis(),
+                                            config.scalingConfig().evaluationInterval().millis(),
                                             config);
     }
 }

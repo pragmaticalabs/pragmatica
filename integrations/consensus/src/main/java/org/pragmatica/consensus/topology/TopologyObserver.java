@@ -2,7 +2,6 @@ package org.pragmatica.consensus.topology;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.time.Instant;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -15,13 +14,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetworkMessage;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NodeInfo;
-import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -30,7 +27,6 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
-import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
@@ -73,14 +69,14 @@ public interface TopologyObserver extends TopologyManager {
     /// `BOOTING` — the cluster has never observed a `MembershipView` whose projected
     /// `coreMemberIds` reaches quorum (`clusterSize/2 + 1`). During this window
     /// `reportedActiveNodeCount`, `readyNodeCount`, and the private quorum-eval
-    /// `healthyActivePeerCount` fall back to the in-memory `nodeStatesById` map so
+    /// `connectedPeerCount` fall back to the in-memory `nodeStatesById` map so
     /// `/health/ready` does not stall waiting on a snapshot that itself requires
     /// quorum to be published.
     ///
     /// The two fallbacks are NOT the same read (#557). `reportedActiveNodeCount` /
     /// `readyNodeCount` still count the raw discovery-derived map. The quorum-eval
-    /// fallback `healthyActivePeerCount` counts only the map entries that the transport
-    /// has ALSO reported as connected — see `connectedPeerCount`. Quorum is a
+    /// fallback `connectedPeerCount` counts only the map entries that the transport
+    /// has ALSO reported as connected. Quorum is a
     /// reachability claim and must not be satisfiable by discovery alone; a readiness
     /// count is not.
     ///
@@ -130,10 +126,6 @@ public interface TopologyObserver extends TopologyManager {
     @MessageReceiver
     void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes);
 
-    @Contract
-    @MessageReceiver
-    void handleSetClusterSize(TopologyManagementMessage.SetClusterSize message);
-
     /// Which membership source (`SNAPSHOT` vs `LEGACY`) the observer would serve reads
     /// from right now, plus the resulting core-id set. Lets tests and diagnostics verify
     /// that the snapshot-backed path is actually engaged.
@@ -170,148 +162,37 @@ public interface TopologyObserver extends TopologyManager {
     /// legacy call sites). Preserves pre-rc1 behaviour: nothing is treated as
     /// DECOMMISSIONED, so `initReconcile` reseeds every `config.coreNodes()` entry.
     Predicate<NodeId> NEVER_DECOMMISSIONED = _ -> false;
-    /// RC1 Step 2 default HLC supplier used by legacy factory overloads / tests that
-    /// haven't wired `HlcClock`. Always returns `HlcTimestamp.ZERO` — subscribers that
-    /// dedup on `stampedAt` must treat ZERO as a cold-replay sentinel.
-    Supplier<HlcTimestamp> ZERO_HLC_SUPPLIER = () -> HlcTimestamp.ZERO;
 
+    /// Test/README convenience: no snapshot source, nothing treated as decommissioned, and the
+    /// quorum established/lost signal shares the `router` bus.
     static Result<TopologyObserver> topologyObserver(TopologyConfig config, MessageRouter router) {
-        return topologyObserver(config,
-                                router,
-                                TimeSource.system(),
-                                GenerationSnapshotSource.noop(),
-                                NEVER_DECOMMISSIONED,
-                                ZERO_HLC_SUPPLIER);
+        return topologyObserver(config, router, GenerationSnapshotSource.noop(), NEVER_DECOMMISSIONED, router);
     }
 
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     TimeSource timeSource) {
-        return topologyObserver(config,
-                                router,
-                                timeSource,
-                                GenerationSnapshotSource.noop(),
-                                NEVER_DECOMMISSIONED,
-                                ZERO_HLC_SUPPLIER);
-    }
-
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     GenerationSnapshotSource snapshotSource) {
-        return topologyObserver(config,
-                                router,
-                                TimeSource.system(),
-                                snapshotSource,
-                                NEVER_DECOMMISSIONED,
-                                ZERO_HLC_SUPPLIER);
-    }
-
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     TimeSource timeSource,
-                                                     GenerationSnapshotSource snapshotSource) {
-        return topologyObserver(config, router, timeSource, snapshotSource, NEVER_DECOMMISSIONED, ZERO_HLC_SUPPLIER);
-    }
-
-    /// Production overload: accepts a `isDecommissioned` predicate driven by the local
-    /// KV-Store tombstone atoms, so a DECOMMISSIONED ghost peer that survived a
-    /// process restart (consensus log replay) is not silently re-added from
-    /// `config.coreNodes()`. RETAINED in Wave 7 (cluster-topology-overhaul): this is the
-    /// cross-restart persisted-tombstone hook the in-memory membership FSM cannot cover (the
-    /// FSM's incarnation fence does not survive a process restart). The former in-memory
+    /// Production factory: constructs the `Manager` record.
+    ///
+    /// `isDecommissioned` is driven by the local KV-Store tombstone atoms, so a DECOMMISSIONED
+    /// ghost peer that survived a process restart (consensus log replay) is not silently
+    /// re-added from `config.coreNodes()`. RETAINED in Wave 7 (cluster-topology-overhaul): this
+    /// is the cross-restart persisted-tombstone hook the in-memory membership FSM cannot cover
+    /// (the FSM's incarnation fence does not survive a process restart). The former in-memory
     /// `tombstonedNodes` set — which covered the just-removed-this-session window — is RETIRED:
     /// nothing ever added to it since the Wave-4 delta-projector cutover (it was inert), and the
     /// aether `MembershipFsm` incarnation fence now owns same-session resurrect protection (a
     /// DEAD identity is retained and only a strictly higher incarnation reopens it; the
     /// projector prunes via {@link #pruneDeparted}).
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     Predicate<NodeId> isDecommissioned) {
-        return topologyObserver(config,
-                                router,
-                                TimeSource.system(),
-                                GenerationSnapshotSource.noop(),
-                                isDecommissioned,
-                                ZERO_HLC_SUPPLIER);
-    }
-
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     GenerationSnapshotSource snapshotSource,
-                                                     Predicate<NodeId> isDecommissioned) {
-        return topologyObserver(config, router, TimeSource.system(), snapshotSource, isDecommissioned, ZERO_HLC_SUPPLIER);
-    }
-
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     TimeSource timeSource,
-                                                     GenerationSnapshotSource snapshotSource,
-                                                     Predicate<NodeId> isDecommissioned) {
-        return topologyObserver(config, router, timeSource, snapshotSource, isDecommissioned, ZERO_HLC_SUPPLIER);
-    }
-
-    /// RC1 Step 2 production overload: accepts an `hlcSupplier` that stamps every
-    /// `MembershipDecision` emission with the current local HLC timestamp. Subscribers
-    /// rely on `stampedAt` for cross-node causal ordering.
     ///
-    /// Backward-compatible quorum-presence default: the established/lost
-    /// `ClusterStateNotification` signal is routed through `router` (the shared bus),
-    /// preserving pre-rewiring behaviour for every caller that does not supply a
-    /// dedicated `quorumPresenceRouter`.
+    /// `quorumPresenceRouter` carries the quorum established/lost `ClusterStateNotification`
+    /// edge to a dedicated single-subscriber channel (RabiaEngine ONLY), instead of the
+    /// cluster-wide shared bus `router`. Production (`RabiaNode`) passes a dedicated router so
+    /// the established/lost edge feeds consensus privately while `ConsensusBridge` remains the
+    /// sole shared-bus emitter of Rabia's active status; callers that do not need the split
+    /// pass `router` for shared-bus behaviour. All OTHER emissions (`MembershipDecision`,
+    /// transport service messages) use `router`.
     static Result<TopologyObserver> topologyObserver(TopologyConfig config,
                                                      MessageRouter router,
                                                      GenerationSnapshotSource snapshotSource,
                                                      Predicate<NodeId> isDecommissioned,
-                                                     Supplier<HlcTimestamp> hlcSupplier) {
-        return topologyObserver(config,
-                                router,
-                                TimeSource.system(),
-                                snapshotSource,
-                                isDecommissioned,
-                                hlcSupplier,
-                                router);
-    }
-
-    /// Quorum-presence rewiring overload: accepts an explicit `quorumPresenceRouter` that
-    /// carries the quorum established/lost `ClusterStateNotification` signal to a dedicated
-    /// single-subscriber channel (RabiaEngine ONLY), instead of the cluster-wide shared bus
-    /// `router`. Production (`RabiaNode`) calls this so the established/lost edge feeds
-    /// consensus privately while `ConsensusBridge` remains the sole shared-bus emitter of
-    /// Rabia's active status. All OTHER emissions (`MembershipDecision`, transport service
-    /// messages) continue to use `router`.
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     GenerationSnapshotSource snapshotSource,
-                                                     Predicate<NodeId> isDecommissioned,
-                                                     Supplier<HlcTimestamp> hlcSupplier,
-                                                     MessageRouter quorumPresenceRouter) {
-        return topologyObserver(config,
-                                router,
-                                TimeSource.system(),
-                                snapshotSource,
-                                isDecommissioned,
-                                hlcSupplier,
-                                quorumPresenceRouter);
-    }
-
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     TimeSource timeSource,
-                                                     GenerationSnapshotSource snapshotSource,
-                                                     Predicate<NodeId> isDecommissioned,
-                                                     Supplier<HlcTimestamp> hlcSupplier) {
-        return topologyObserver(config, router, timeSource, snapshotSource, isDecommissioned, hlcSupplier, router);
-    }
-
-    /// Deepest builder: constructs the `Manager` record. `quorumPresenceRouter` carries the
-    /// quorum established/lost `ClusterStateNotification` edge; callers default it to `router`
-    /// for shared-bus behaviour or pass a dedicated single-subscriber channel.
-    static Result<TopologyObserver> topologyObserver(TopologyConfig config,
-                                                     MessageRouter router,
-                                                     TimeSource timeSource,
-                                                     GenerationSnapshotSource snapshotSource,
-                                                     Predicate<NodeId> isDecommissioned,
-                                                     Supplier<HlcTimestamp> hlcSupplier,
                                                      MessageRouter quorumPresenceRouter) {
         // Validate that self node is in coreNodes - required for self() to work
         var selfInCoreNodes = config.coreNodes().stream().anyMatch(info -> info.id()
@@ -326,7 +207,6 @@ public interface TopologyObserver extends TopologyManager {
                        MessageRouter router,
                        MessageRouter quorumPresenceRouter,
                        TopologyConfig config,
-                       TimeSource timeSource,
                        AtomicBoolean active,
                        AtomicInteger effectiveClusterSize,
                        Set<NodeId> coreNodeIds,
@@ -338,7 +218,6 @@ public interface TopologyObserver extends TopologyManager {
                        AtomicReference<Option<ScheduledFuture<?>>> reconcileFuture,
                        AtomicReference<Set<NodeId>> observedConnections,
                        AtomicReference<TopologyMode> mode,
-                       Supplier<HlcTimestamp> hlcSupplier,
                        AtomicReference<Predicate<NodeId>> consensusMembership,
                        AtomicReference<Predicate<NodeId>> stateTransferMembership,
                        AtomicReference<Option<org.pragmatica.consensus.rabia.VoterConfiguration>> installedVoters) implements TopologyObserver {
@@ -349,7 +228,6 @@ public interface TopologyObserver extends TopologyManager {
                     MessageRouter router,
                     MessageRouter quorumPresenceRouter,
                     TopologyConfig config,
-                    TimeSource timeSource,
                     AtomicBoolean active,
                     AtomicInteger effectiveClusterSize,
                     Set<NodeId> coreNodeIds,
@@ -361,7 +239,6 @@ public interface TopologyObserver extends TopologyManager {
                     AtomicReference<Option<ScheduledFuture<?>>> reconcileFuture,
                     AtomicReference<Set<NodeId>> observedConnections,
                     AtomicReference<TopologyMode> mode,
-                    Supplier<HlcTimestamp> hlcSupplier,
                     AtomicReference<Predicate<NodeId>> consensusMembership,
                     AtomicReference<Predicate<NodeId>> stateTransferMembership,
                     AtomicReference<Option<org.pragmatica.consensus.rabia.VoterConfiguration>> installedVoters) {
@@ -370,7 +247,6 @@ public interface TopologyObserver extends TopologyManager {
                 this.quorumPresenceRouter = quorumPresenceRouter;
                 this.nodeStatesById = nodeStatesById;
                 this.nodeIdsByAddress = nodeIdsByAddress;
-                this.timeSource = timeSource;
                 this.active = active;
                 this.effectiveClusterSize = effectiveClusterSize;
                 this.coreNodeIds = coreNodeIds;
@@ -382,7 +258,6 @@ public interface TopologyObserver extends TopologyManager {
                 this.reconcileFuture = reconcileFuture;
                 this.observedConnections = observedConnections;
                 this.mode = mode;
-                this.hlcSupplier = hlcSupplier;
                 this.consensusMembership = consensusMembership;
                 this.stateTransferMembership = stateTransferMembership;
                 this.installedVoters = installedVoters;
@@ -421,10 +296,6 @@ public interface TopologyObserver extends TopologyManager {
                 // firing for the lifetime of the JVM after the observer was stopped.
             }
 
-            private Instant now() {
-                return Instant.ofEpochSecond(0, timeSource.nanoTime());
-            }
-
             private void initReconcile() {
                 if (active.get()) {
                     // ORDER IS LOAD-BEARING (#557): refresh the transport observation FIRST,
@@ -455,7 +326,7 @@ public interface TopologyObserver extends TopologyManager {
                     router().route(new NetworkServiceMessage.ListConnectedNodes());
                     // Periodic quorum-presence re-evaluation (missed-edge safety net). The
                     // structural triggers of `evaluateQuorumState` (addNode / removeNode /
-                    // handleSetClusterSize / start) fire only on MEMBERSHIP-SET changes, but the
+                    // start) fire only on MEMBERSHIP-SET changes, but the
                     // production quorum decision reads `healthyOnDutyCount()` off the PULL-BASED
                     // `MembershipView` snapshot, which receives no push on change. A transient
                     // QUIC/SWIM flap that drops then RESTORES the snapshot healthy count WITHOUT a
@@ -534,8 +405,7 @@ public interface TopologyObserver extends TopologyManager {
             }
 
             private void addNode(NodeInfo nodeInfo) {
-                var now = now();
-                var initialState = NodeState.discovered(nodeInfo, now);
+                var initialState = NodeState.discovered(nodeInfo);
                 // To avoid reliance on the networking layer behavior, adding is done
                 // atomically and the command to establish the connection is sent only once.
                 Option.option(nodeStatesById().putIfAbsent(nodeInfo.id(), initialState)).onEmpty(() -> {
@@ -689,7 +559,7 @@ public interface TopologyObserver extends TopologyManager {
                 }
 
                 if (mode.get() == TopologyMode.BOOTING) {
-                    return legacyActiveNodeCount();
+                    return discoveredNodeCount();
                 }
 
                 return 0;
@@ -738,23 +608,14 @@ public interface TopologyObserver extends TopologyManager {
                 }
             }
 
-            /// Legacy active-node count for `readyNodeCount` BOOTING fallback. Counts
-            /// non-passive entries in `nodeStatesById` — discovery is all that map records, because
-            /// the early-bootstrap path needs to count provisionally-joined peers before
-            /// any successful Ack establishes their HEALTHY edge.
-            private int legacyActiveNodeCount() {
-                return (int) nodeStatesById.values()
-                                           .stream()
-                                           .count();
-            }
-
-            /// Legacy healthy-active-node count for `reportedActiveNodeCount` BOOTING
-            /// fallback. INCLUDES self (matching the snapshot-derived
-            /// `healthyOnDutyCount` shape used by `NORMAL`-mode callers).
+            /// BOOTING fallback for `readyNodeCount` and `reportedActiveNodeCount`: the number of
+            /// entries in the `nodeStatesById` dial set. Nothing is filtered — every entry counts,
+            /// whatever its role or reachability, because the map records discovery only. INCLUDES
+            /// self (matching the snapshot-derived counts used by `NORMAL`-mode callers). The
+            /// early-bootstrap path needs the provisionally-joined peers counted before the first
+            /// snapshot exists.
             private int discoveredNodeCount() {
-                return (int) nodeStatesById.values()
-                                           .stream()
-                                           .count();
+                return nodeStatesById.size();
             }
 
             /// Updates the `quorumEstablished` atomic so that `inQuorum()` reads the latest
@@ -767,7 +628,7 @@ public interface TopologyObserver extends TopologyManager {
             /// lives entirely in the aether `MembershipDeltaProjector`, driven by the
             /// `MembershipFsm` delta edge. This evaluator is load-bearing and timing-sensitive
             /// and is invoked ONLY by its pre-existing triggers (`addNode`, `removeNode`,
-            /// `handleSetClusterSize`, `start`) — never broaden it, and never route a new path
+            /// `start`) — never broaden it, and never route a new path
             /// into it (the promotion-edge invocation variant caused the bisect-proven 600s
             /// restore-READY flap).
             ///
@@ -888,60 +749,6 @@ public interface TopologyObserver extends TopologyManager {
                                  .count();
             }
 
-            /// Healthy active peers, excluding self. Used by the canonical quorum-state
-            /// publisher: `+ 1` is added back to include self, matching the formula
-            /// formerly used by the QUIC/Netty transports.
-            /// BOOTING vs NORMAL semantics:
-            ///   BOOTING — snapshot is published only after Rabia commits, which itself
-            ///     requires quorum to be established. Falling back to the legacy
-            ///     `nodeStatesById` count avoids the catch-22 where `/health/ready` never
-            ///     flips and bootstrap times out.
-            ///   NORMAL — count peers that are (a) in the snapshot's `coreMemberIds` AND
-            ///     (b) HEALTHY in the live SWIM `nodeStatesById` map. Using `coreMemberIds`
-            ///     (not `onDutyMemberIds`) bridges the auto-heal lag window: replacement
-            ///     nodes start as JOINING in the snapshot (not yet ON_DUTY) but SWIM has
-            ///     already verified their connectivity. Peers outside `coreMemberIds` are
-            ///     NOT counted even if SWIM-healthy, preserving the minority-partition
-            ///     safety invariant — a truly-partitioned node is absent from the
-            ///     authoritative snapshot's coreMemberIds.
-            private int healthyActivePeerCount() {
-                var view = snapshotSource.currentMembershipView();
-
-                if (view.isPresent()) {
-                    maybeTransitionToNormal(view.unwrap());
-
-                    return knownCorePeerCount(view.unwrap().coreMemberIds());
-                }
-
-                if (mode.get() == TopologyMode.BOOTING) {
-                    return connectedPeerCount();
-                }
-
-                return 0;
-            }
-
-            /// Count peers that are both in the authoritative core-member set (from the snapshot)
-            /// and KNOWN to this observer, excluding self. The NORMAL-mode quorum count that
-            /// bridges the JOINING lag window while respecting minority-partition safety: a node
-            /// absent from the snapshot's `coreMemberIds` is not counted, which is what preserves
-            /// the minority-partition invariant.
-            ///
-            /// #558 — this docstring previously said "HEALTHY in the live SWIM `nodeStatesById`
-            /// map". That was never true: `nodeStatesById` carried no SWIM-driven health, the
-            /// `health == HEALTHY` filter it referred to was constant-true, and the name said
-            /// `swimHealthyCorePeerCount`. Membership of `coreMemberIds` is doing all the work
-            /// here; the observed-reachability guarantee for the NORMAL path lives upstream in
-            /// `MembershipFsm.coreObservedMembers`, which is what feeds that snapshot (#557).
-            private int knownCorePeerCount(Set<NodeId> coreMembers) {
-                return (int) nodeStatesById.values()
-                                           .stream()
-                                           .filter(state -> !state.info()
-                                                                  .id()
-                                                                  .equals(config.self()))
-                                           .filter(state -> coreMembers.contains(state.info().id()))
-                                           .count();
-            }
-
             /// Pre-snapshot fallback — the BOOT-TIME quorum count, sourced from OBSERVED
             /// TRANSPORT CONNECTIVITY rather than from discovery (#557).
             ///
@@ -971,9 +778,8 @@ public interface TopologyObserver extends TopologyManager {
             /// no consensus commit, which is what lets bootstrap escape the deadlock described
             /// on `haveQuorum`.
             ///
-            /// Callers: `haveQuorum` and `healthyActivePeerCount` (the bootstrap quorum publish)
-            /// ONLY. The public `reportedActiveNodeCount` / `readyNodeCount` reads go through
-            /// `discoveredNodeCount` / `legacyActiveNodeCount` and are unaffected.
+            /// Caller: `haveQuorum` ONLY. The public `reportedActiveNodeCount` / `readyNodeCount`
+            /// reads go through `discoveredNodeCount` and are unaffected.
             private int connectedPeerCount() {
                 // Read the observation once — a concurrent `reconcile` must not split the count.
                 var connected = observedConnections.get();
@@ -985,72 +791,6 @@ public interface TopologyObserver extends TopologyManager {
                                                                   .equals(config.self()))
                                            .filter(state -> connected.contains(state.info().id()))
                                            .count();
-            }
-
-            /// Updates the quorum denominator from a `SetClusterSize` message.
-            ///
-            /// **One quorum denominator (cluster-topology-overhaul Wave 9 item 1).**
-            /// `ClusterConfigKey.coreCount` is the single SOURCE of truth for the cluster's
-            /// core-count denominator; this `effectiveClusterSize` atomic is a DERIVED cell. In
-            /// production the aether-side `ClusterConfigKey` subscription (`ClusterBootstrapAssembly.onClusterConfigPut`)
-            /// drives THIS method with the committed `coreCount` on every config commit — the
-            /// observer is consensus-side and cannot read aether KV directly, so this is the
-            /// single bridge from KV → the atomic. §3.1: this remains exactly one of
-            /// `evaluateQuorumState`'s pre-existing triggers; only the origin of the value
-            /// changed (KV commit, not a separately-routed operator path). Boot ordering: the
-            /// atomic is seeded from `TopologyConfig.clusterSize()` at construction and holds that
-            /// (config-derived, equal) value until the first `ClusterConfigKey` commit supersedes it.
-            @Contract
-            @Override
-            public void handleSetClusterSize(TopologyManagementMessage.SetClusterSize message) {
-                if (installedVoters.get().isPresent()) {
-                    return;
-                }
-
-                int newSize = message.clusterSize();
-                int currentSize = effectiveClusterSize.get();
-
-                if (newSize < 3) {
-                    log.info("rejected: cluster size change to {} below minimum 3 for Byzantine fault tolerance",
-                             newSize);
-
-                    return;
-                }
-
-                if (newSize > currentSize) {
-                    int newQuorum = newSize / 2 + 1;
-                    // RC1-9 audit Step 5: handleSetClusterSize uses the same snapshot-derived
-                    // healthy count as `healthyActivePeerCount`; the legacy
-                    // `activeTopologySize()` (transport-only count) is gone.
-                    int activeNodes = healthyActivePeerCount() + 1;
-
-                    if (activeNodes < newQuorum) {
-                        log.info("rejected: insufficient healthy nodes for cluster size {} -> {} (active={}, required quorum={})",
-                                 currentSize,
-                                 newSize,
-                                 activeNodes,
-                                 newQuorum);
-
-                        return;
-                    }
-                }
-
-                int oldQuorum = currentSize / 2 + 1;
-                int newQuorum = newSize / 2 + 1;
-
-                effectiveClusterSize.set(newSize);
-                log.info("Cluster size changed from {} to {} (quorum: {} -> {})",
-                         currentSize,
-                         newSize,
-                         oldQuorum,
-                         newQuorum);
-                // Cluster-size changes shift the quorum threshold without touching
-                // `nodeStatesById`. Route through the canonical edge-transition publisher
-                // so the same latch state is used everywhere — preserving the original
-                // size-shrink "quorum re-established" fire while also covering the
-                // size-grow "quorum lost because threshold rose above current healthy"
-                // case that the legacy single-direction check missed.
-                evaluateQuorumState();
             }
 
             @Override
@@ -1077,9 +817,10 @@ public interface TopologyObserver extends TopologyManager {
                         log.trace("Starting topology observer at {}", config.self());
                         // Flip the startup gate before publishing so racing mutations
                         // observe a fully wired router. Constructor-time `addNode`
-                        // fires for self and any non-decommissioned core nodes ran
-                        // with `started=false` and were no-ops; the explicit call
-                        // below publishes the initial edge exactly once.
+                        // fires for self only (the dial set is self-only until SWIM
+                        // discovers peers) and ran with `started=false`, so it was a
+                        // no-op; the explicit call below publishes the initial edge
+                        // exactly once.
                         started.set(true);
                         var future = SharedScheduler.scheduleAtFixedRate(this::initReconcile,
                                                                          config.reconciliationInterval());
@@ -1143,7 +884,6 @@ public interface TopologyObserver extends TopologyManager {
                                           router,
                                           quorumPresenceRouter,
                                           config,
-                                          timeSource,
                                           new AtomicBoolean(false),
                                           new AtomicInteger(config.clusterSize()),
                                           ConcurrentHashMap.newKeySet(),
@@ -1155,7 +895,6 @@ public interface TopologyObserver extends TopologyManager {
                                           new AtomicReference<>(Option.none()),
                                           new AtomicReference<>(Set.of()),
                                           new AtomicReference<>(TopologyMode.BOOTING),
-                                          hlcSupplier,
                                           new AtomicReference<>(id -> config.coreNodes()
                                                                             .stream()
                                                                             .anyMatch(node -> node.id()

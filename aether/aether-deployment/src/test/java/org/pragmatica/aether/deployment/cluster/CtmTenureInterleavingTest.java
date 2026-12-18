@@ -89,6 +89,18 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
+    void chainC1_staleChainReadsTheFenceBeforeTheChainUnderTest_hookStillRunsAtTheFenceOfTheChainUnderTest() {
+        world.confirmedReapRunsToTheAct(PEER_E);
+        var acts = world.actsAfterReplacementAtConfirmedReapAfterRivalRead(PEER_D, PEER_E);
+
+        assertThat(world.hookRanOnTheChainUnderTest()).as("the replacement ran at the fence of another chain (a retry of the control's reap), not at the fence of the "
+                                                         + "chain under test; the act then ran on a tenure nothing replaced (#4054)")
+                                                      .isTrue();
+        assertThat(acts).as("the act ran on the tenure the fence checked (e) and found gone; it must not list or terminate under e+1")
+                  .isZero();
+    }
+
+    @Test
     void chainC2_tenureReplacedBetweenRecheckUnconfirmedFenceAndRecheckMarkedAct_noActInTheNewTenure() {
         world.markedNodeIsRechecked(PEER_E);
         var acts = world.actsAfterReplacementAtMarkRecheck(PEER_D);

@@ -22,12 +22,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.TreeMap;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
@@ -38,6 +41,7 @@ import org.pragmatica.jbct.slice.SliceManifest;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.type.PlatformTypes;
 
 import org.apache.maven.archiver.MavenArchiveConfiguration;
 import org.apache.maven.archiver.MavenArchiver;
@@ -74,6 +78,15 @@ import static org.pragmatica.lang.Result.success;
 public class PackageSlicesMojo extends AbstractMojo {
     private static final String SLICE_MANIFEST_DIR = "META-INF/slice/";
     private static final String CLASS_SUFFIX = ".class";
+
+    private static final Set<String> PRIMITIVE_TYPES = Set.of("boolean",
+                                                              "byte",
+                                                              "char",
+                                                              "short",
+                                                              "int",
+                                                              "long",
+                                                              "float",
+                                                              "double");
 
     /// Candidate internal names as they appear in a class file's UTF-8 constants: slash-separated
     /// Java identifiers (`org/example/Order`, `org/example/Order$Line`). Deliberately over-matches —
@@ -461,6 +474,9 @@ public class PackageSlicesMojo extends AbstractMojo {
             getLog().info("Created Impl JAR: " + jarFile.getName()
                          + " (fat JAR with " + classification.externalDeps().size()
                          + " bundled libs)");
+        } catch (MojoExecutionException e) {
+            // A refusal (#767 closure gate, undeliverable dependency) already says what is wrong; wrapping it would bury it.
+            throw e;
         } catch (Exception e) {
             throw new MojoExecutionException("Failed to create Impl JAR", e);
         }
@@ -487,6 +503,8 @@ public class PackageSlicesMojo extends AbstractMojo {
         addSharedCode(archiver, manifest, bundled);
         // Close the bundle under bytecode reference
         addReferencedClasses(archiver, bundled);
+        // Refuse to ship what the closure could not close (#767)
+        verifyClosure(manifest, bundled);
     }
 
     private void addSharedCode(JarArchiver archiver, SliceManifest manifest, Set<String> bundled) {
@@ -528,7 +546,7 @@ public class PackageSlicesMojo extends AbstractMojo {
     /// unnecessary: the scan over-matches freely (string literals, fragments of unrelated constants),
     /// and a candidate that is not a real compiled class of this module simply finds no file and is
     /// dropped. Only this module's own output is pulled in — dependencies stay dependencies.
-    private void addReferencedClasses(JarArchiver archiver, Set<String> bundled) {
+    private void addReferencedClasses(JarArchiver archiver, Set<String> bundled) throws MojoExecutionException {
         var classesPath = classesDirectory.toPath();
         var available = compiledClassNames(classesPath);
         var pending = new ArrayDeque<>(bundled);
@@ -552,8 +570,169 @@ public class PackageSlicesMojo extends AbstractMojo {
         }
     }
 
+    /// The build-time gate of #767: a bundle that is not closed under bytecode reference must fail the
+    /// BUILD, not ship. The closure above makes today's bundles correct; this makes a regression of it,
+    /// or any silent drop on the way to the archive, impossible to ship.
+    ///
+    /// Rule. Every reference from a bundled class to a PROJECT-ROOT name must be accounted for by the
+    /// bundle or by a classpath jar; anything else is a class the slice needs and cannot get.
+    /// - Project root: the longest common package prefix of the module output; when that is shorter than
+    ///   two segments (a module spanning unrelated roots) the exact packages of the module output.
+    /// - Accounted for: bundle contents, and classes in any readable jar of the resolved classpath (a
+    ///   bundled library is in the bundle; a provided, shared, infra or slice jar is a declared dependency
+    ///   or supplied by the node). The module's own output directory accounts for NOTHING: a class there
+    ///   that is absent from the bundle is the defect itself.
+    /// - Names outside the project root are not gated: the slice compiled against them, so the classpath
+    ///   is complete for them, and the node's framework jars are not visible at build time.
+    /// - A name that is a package of the output or of a classpath jar is a string constant, not a class.
+    /// - A class DECLARED in the slice manifest must resolve, under that exact name, in the module output, a
+    ///   classpath jar or an exported package of the JDK platform; see [#declaredClassResolves] and [#resolves].
+    /// Limits: a class path assembled at run time is not seen; a project-root string constant that looks
+    /// like a class path would be a false positive (none in the 27 bundles measured for #767).
+    private void verifyClosure(SliceManifest manifest, Set<String> bundled) throws MojoExecutionException {
+        var classesPath = classesDirectory.toPath();
+        var available = compiledClassNames(classesPath);
+        var accounted = classpathClassNames();
+        var knownPackages = packagesOf(available);
+
+        knownPackages.addAll(packagesOf(accounted));
+        var inScope = projectScope(available);
+        var problems = new ArrayList<String>();
+
+        for (var className : manifest.allImplClasses()) {
+            if (!declaredClassResolves(className, available, accounted)) {
+                problems.add(className
+                            + " (declared in the slice manifest, in none of the module output, the classpath jars and the JDK platform's exported packages)");
+            }
+        }
+
+        var unresolved = new TreeMap<String, String>();
+
+        for (var bundledClass : bundled.stream().sorted().toList()) {
+            for (var reference : scanReferences(classesPath.resolve(bundledClass + CLASS_SUFFIX))) {
+                if (inScope.test(reference) && !resolves(reference, bundled, accounted) && !knownPackages.contains(reference)) {
+                    unresolved.putIfAbsent(reference, bundledClass);
+                }
+            }
+        }
+
+        unresolved.forEach((name, referrer) -> problems.add(name + " (referenced by " + referrer + ")"));
+        if (!problems.isEmpty()) {
+            failBuild("Slice " + manifest.sliceName()
+                     + " is not closed under bytecode reference (#767): " + problems.size()
+                     + " class(es) the bundle needs are in neither the bundle nor any classpath jar: " + String.join("; ",
+                                                                                                                     problems.stream()
+                                                                                                                             .limit(20)
+                                                                                                                             .toList()) + (problems.size() > 20
+                                                                                                                                           ? "; ..."
+                                                                                                                                           : ""));
+        }
+    }
+
+    /// Whether a class named in the slice manifest would resolve in the slice's runtime loader, under EXACTLY that
+    /// name: through [#resolves], with the module output as the own view. The output counts because a request,
+    /// response or message type may be compiled there (annotation-processor output included), and a classpath jar
+    /// because those types commonly live in a shared module.
+    ///
+    /// An array type (`byte[]`) is a type, not a class: its element type is looked up, and a primitive element
+    /// has no file. A method-local class is never matched by a source name: javac numbers it `Outer$<n>name`, the
+    /// number is not stable and two methods can declare the same simple name, so a loose match could satisfy one
+    /// class with another. The generator therefore does not declare local records; the factory's bytecode reaches
+    /// them and the reference rule gates them.
+    private static boolean declaredClassResolves(String declared, Set<String> available, Set<String> accounted) {
+        var element = declared.replace("[]", "");
+
+        return PRIMITIVE_TYPES.contains(element) || resolves(toInternalName(SliceManifest.classToPath(element)),
+                                                             available,
+                                                             accounted);
+    }
+
+    /// THE resolver of the closure gate (#767, C-4029-2): a class is accepted if and only if the slice's runtime
+    /// loader would resolve it, looked up in this order: `own` (what the caller counts as the slice's own classes:
+    /// the module output for a declared class, the bundle for a reference), the classpath jars, and the JDK
+    /// platform's exported packages ([PlatformTypes], the same predicate the processor uses to leave platform
+    /// classes out of the manifest). Never `jdk.internal` or another unexported package. Both closure loops call
+    /// this method; neither keeps a list of its own.
+    private static boolean resolves(String internalName, Set<String> own, Set<String> classpath) {
+        return own.contains(internalName) || classpath.contains(internalName) || PlatformTypes.isPlatformClass(internalName);
+    }
+
+    /// Which names the gate considers project references; see [#verifyClosure].
+    private static Predicate<String> projectScope(Set<String> available) {
+        var packages = packagesOf(available);
+        var root = commonPackagePrefix(packages);
+
+        return root.contains("/")
+               ? name -> name.startsWith(root + "/")
+               : name -> packages.contains(packageOf(name));
+    }
+
+    /// Longest common package prefix, on whole segments; empty when the packages share none.
+    private static String commonPackagePrefix(Set<String> packages) {
+        var prefix = packages.stream().findFirst().map(p -> p.split("/")).orElse(new String[0]);
+        var length = prefix.length;
+
+        for (var pkg : packages) {
+            length = Math.min(length, commonSegments(prefix, pkg.split("/")));
+        }
+
+        return String.join("/", Arrays.copyOf(prefix, length));
+    }
+
+    private static int commonSegments(String[] left, String[] right) {
+        var common = 0;
+
+        while (common < left.length && common < right.length && left[common].equals(right[common])) {
+            common++;
+        }
+
+        return common;
+    }
+
+    private static Set<String> packagesOf(Set<String> classNames) {
+        return classNames.stream()
+                         .map(PackageSlicesMojo::packageOf)
+                         .collect(Collectors.toCollection(HashSet::new));
+    }
+
+    private static String packageOf(String internalName) {
+        var slash = internalName.lastIndexOf('/');
+
+        return slash < 0
+               ? ""
+               : internalName.substring(0, slash);
+    }
+
+    /// Internal names of every class in a readable jar of the resolved classpath. A jar that cannot be
+    /// read fails the build: skipping it would turn a real dependency into a false "unresolved".
+    private Set<String> classpathClassNames() throws MojoExecutionException {
+        var names = new HashSet<String>();
+
+        for (var artifact : project.getArtifacts()) {
+            var file = artifact.getFile();
+
+            if (file != null && file.isFile() && file.getName().endsWith(".jar")) {
+                addJarClassNames(file, names);
+            }
+        }
+
+        return names;
+    }
+
+    private static void addJarClassNames(File file, Set<String> names) throws MojoExecutionException {
+        try (var jar = new JarFile(file)) {
+            jar.stream()
+               .map(JarEntry::getName)
+               .filter(name -> name.endsWith(CLASS_SUFFIX))
+               .map(PackageSlicesMojo::toInternalName)
+               .forEach(names::add);
+        } catch (IOException e) {
+            throw new MojoExecutionException("Could not read classpath jar: " + file + " - " + e.getMessage(), e);
+        }
+    }
+
     /// Internal names of every class compiled into this module's output directory.
-    private Set<String> compiledClassNames(Path classesPath) {
+    private Set<String> compiledClassNames(Path classesPath) throws MojoExecutionException {
         if (!Files.isDirectory(classesPath)) {
             return Set.of();
         }
@@ -567,15 +746,15 @@ public class PackageSlicesMojo extends AbstractMojo {
                          .map(PackageSlicesMojo::toInternalName)
                          .collect(Collectors.toSet());
         } catch (IOException e) {
-            getLog().debug("Could not scan compiled output: " + classesPath + " - " + e.getMessage());
-
-            return Set.of();
+            // An unreadable output directory must not read as "nothing to bundle" (#767): the closure would find nothing, silently.
+            throw new MojoExecutionException("Could not scan compiled output: " + classesPath + " - " + e.getMessage(),
+                                             e);
         }
     }
 
     /// Candidate internal names appearing anywhere in a class file's bytes. Decoded as ISO-8859-1 so
     /// every byte maps to exactly one char — the scan needs byte positions preserved, not correct text.
-    private Set<String> scanReferences(Path classFile) {
+    private Set<String> scanReferences(Path classFile) throws MojoExecutionException {
         try {
             var content = new String(Files.readAllBytes(classFile), StandardCharsets.ISO_8859_1);
             var matcher = INTERNAL_NAME.matcher(content);
@@ -605,9 +784,8 @@ public class PackageSlicesMojo extends AbstractMojo {
 
             return names;
         } catch (IOException e) {
-            getLog().debug("Could not scan class references: " + classFile + " - " + e.getMessage());
-
-            return Set.of();
+            // A class whose references cannot be read would drop its whole subtree from the closure (#767).
+            throw new MojoExecutionException("Could not scan class references: " + classFile + " - " + e.getMessage(), e);
         }
     }
 
@@ -647,11 +825,17 @@ public class PackageSlicesMojo extends AbstractMojo {
         }
     }
 
-    private void bundleExternalLibs(JarArchiver archiver, List<Artifact> externalDeps) {
+    private void bundleExternalLibs(JarArchiver archiver, List<Artifact> externalDeps) throws MojoExecutionException {
         for (var artifact : externalDeps) {
             var file = artifact.getFile();
 
-            if (file == null || !file.exists() || !file.getName().endsWith(".jar")) {
+            if (file == null || !file.exists()) {
+                throw new MojoExecutionException("Dependency " + artifact.getId()
+                                                + " has no file to bundle; the bundle would not be closed (#767)");
+            }
+
+            if (!file.getName().endsWith(".jar")) {
+                // pom-type dependencies carry no classes
                 continue;
             }
 
@@ -683,7 +867,9 @@ public class PackageSlicesMojo extends AbstractMojo {
                     }
                 }
             } catch (IOException e) {
-                getLog().warn("Could not bundle library: " + file.getName() + " - " + e.getMessage());
+                // A half-bundled library is a non-closed bundle that builds green (#767).
+                throw new MojoExecutionException("Could not bundle library: " + file.getName() + " - " + e.getMessage(),
+                                                 e);
             }
         }
     }

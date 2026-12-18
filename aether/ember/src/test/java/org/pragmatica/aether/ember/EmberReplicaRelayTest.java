@@ -209,7 +209,7 @@ class EmberReplicaRelayTest {
 
         load.start();
         await("the load is flowing", () -> load.applied.get() >= 5);
-        cluster.killNode(killed, false).await(STOP_BOUND);
+        assertThat(cluster.killNode(killed, false).await(STOP_BOUND).isSuccess()).as("%s stops", killed).isTrue();
         workers.remove(killed);
 
         var notReady = new AtomicInteger();
@@ -237,8 +237,8 @@ class EmberReplicaRelayTest {
     ///
     /// The stall sits on the cores, which exist before the joiner, and not on the joiner: a joiner's filter can only be installed after its node has
     /// started, and a joiner that fetched its snapshot in that interval (a small snapshot, a fast core) is ready and has nothing to restart. It stays on
-    /// the one core for good, so it needs no release: `killNode(core, false)` returns after its one-second stop bound whether or not the core has stopped,
-    /// and a core still alive cannot serve the snapshot either way. The other core answers from the start, so a joiner that leaves the dying core cannot
+    /// the one core for good, so it needs no release: `killNode(core, false)` resolves only once the core has stopped (a stop past its one-second bound fails the test),
+    /// and a core that is not alive cannot serve the snapshot. The other core answers from the start, so a joiner that leaves the dying core cannot
     /// be left waiting on a request nobody answers.
     private void phaseFourACoreDiesMidSnapshot() {
         var stalledCore = new AtomicReference<String>();
@@ -252,7 +252,7 @@ class EmberReplicaRelayTest {
 
         assertThat(client(joiner).counters().get("replica_snapshots_installed_total")).as("precondition: the snapshot is still under way").isZero();
         assertThat(ready(joiner)).as("precondition: the joiner is not ready without its snapshot").isFalse();
-        cluster.killNode(core, false).await(STOP_BOUND);
+        assertThat(cluster.killNode(core, false).await(STOP_BOUND).isSuccess()).as("core %s stops", core).isTrue();
 
         await(() -> "the joiner restarts on the other core and becomes ready; it follows " + sourceOf(joiner) + " (killed " + core + "), counters "
                     + new java.util.TreeMap<>(client(joiner).counters()),

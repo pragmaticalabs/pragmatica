@@ -84,7 +84,9 @@ public interface Lazy<T> {
 
     /// Internal implementation of a deferred lazy value.
     final class DeferredLazy<T> implements Lazy<T> {
-        private final Supplier<T> supplier;
+        // Guarded by `this`. Dropped after the first successful evaluation so the supplier and everything it captured
+        // (a parent Lazy, a mapping function) become collectable; kept after a failed one so the next get() retries.
+        private Supplier<T> supplier;
         private volatile boolean computed;
         private volatile T value;
 
@@ -99,6 +101,7 @@ public interface Lazy<T> {
                 synchronized (this) {
                     if (!computed) {
                         value = supplier.get();
+                        supplier = null;
                         computed = true;
                     }
                 }

@@ -133,13 +133,112 @@
              `report` lists every site with its verdict and passes (how the sites are enumerated). -->
         <port.bind.gate.mode>enforce</port.bind.gate.mode>
 
-        <!-- Default true to avoid reactor cycle; override with -Djbct.skip=false -pl !jbct -->
+        <!-- Default true to avoid reactor cycle; override with -Djbct.skip=false -pl !jbct.
+             Every module inherits it unless a pom on its parent chain sets false (aether/pom.xml, integrations/pom.xml, core/pom.xml
+             and others do), so a module that does not is outside CI's gate: docs/contributors/jbct-gate-coverage.md lists them
+             with the reason for each, generated from the poms; CI fails when a module is skipped with no reason there (#880). -->
         <jbct.skip>true</jbct.skip>
 
         <!-- Fork JVM baseline: compact object headers (JEP 519, a product flag on JDK 25, no unlock) plus the virtual thread
              carrier pool, min 8 to prevent deadlocks on low-vCPU CI runners. Every surefire/failsafe argLine reads this property.
              The flag comes first, so a later -XX:-UseCompactObjectHeaders in an argLine still turns it off. -->
         <vthread.argLine>-XX:+UseCompactObjectHeaders -Djdk.virtualThreadScheduler.parallelism=8</vthread.argLine>
+        <!-- #3759: every system property a test reads, so surefire/failsafe can declare it and a -D value is part of the effective test configuration.
+             An unset one defaults to the sentinel; test-plan-witness's UnsetPropertyPruner removes it in the fork, so the test reads
+             null exactly as before (surefire hands an empty entry to the fork as "", not null). The list: the PR body of #3759. -->
+        <test.unset>__unset__</test.unset>
+        <NODE_ID>${test.unset}</NODE_ID>
+        <aether.allowNonDurableStreams>${test.unset}</aether.allowNonDurableStreams>
+        <aether.config.path>${test.unset}</aether.config.path>
+        <aether.deployment.engine>${test.unset}</aether.deployment.engine>
+        <aether.ember.portLockDir>${test.unset}</aether.ember.portLockDir>
+        <aether.hideDocker>${test.unset}</aether.hideDocker>
+        <aether.journal.capacityPerLayer>${test.unset}</aether.journal.capacityPerLayer>
+        <aether.jvm-gate.runtime-version>${test.unset}</aether.jvm-gate.runtime-version>
+        <aether.live.hetzner>${test.unset}</aether.live.hetzner>
+        <aether.live.hetzner.image>${test.unset}</aether.live.hetzner.image>
+        <aether.live.hetzner.type>${test.unset}</aether.live.hetzner.type>
+        <aether.node.id>${test.unset}</aether.node.id>
+        <aether.replacement.timings.ms>${test.unset}</aether.replacement.timings.ms>
+        <aether.requireDocker>${test.unset}</aether.requireDocker>
+        <aether.s3.accessKey>${test.unset}</aether.s3.accessKey>
+        <aether.s3.bucket>${test.unset}</aether.s3.bucket>
+        <aether.s3.endpoint>${test.unset}</aether.s3.endpoint>
+        <aether.s3.image>${test.unset}</aether.s3.image>
+        <aether.s3.pathStyle>${test.unset}</aether.s3.pathStyle>
+        <aether.s3.region>${test.unset}</aether.s3.region>
+        <aether.s3.secretKey>${test.unset}</aether.s3.secretKey>
+        <aether.storage.defaultRoot>${test.unset}</aether.storage.defaultRoot>
+        <cstdump.out>${test.unset}</cstdump.out>
+        <durableTopic.forceUnknownFirstWarmup>${test.unset}</durableTopic.forceUnknownFirstWarmup>
+        <f4.fence.bound.s>${test.unset}</f4.fence.bound.s>
+        <f4.fsm2only>${test.unset}</f4.fsm2only>
+        <f4.observe.s>${test.unset}</f4.observe.s>
+        <f4.out>${test.unset}</f4.out>
+        <f4.partition.ms>${test.unset}</f4.partition.ms>
+        <f4.quiescence.bound.ms>${test.unset}</f4.quiescence.bound.ms>
+        <f4.quiet.ms>${test.unset}</f4.quiet.ms>
+        <f4.round>${test.unset}</f4.round>
+        <f4.scale.window.ms>${test.unset}</f4.scale.window.ms>
+        <f4.scenario>${test.unset}</f4.scenario>
+        <f4.tick.ms>${test.unset}</f4.tick.ms>
+        <gate.parallel>${test.unset}</gate.parallel>
+        <golden.regenerate>${test.unset}</golden.regenerate>
+        <history.fixture.capture>${test.unset}</history.fixture.capture>
+        <jbct.mode>${test.unset}</jbct.mode>
+        <knownred.fixtures>${test.unset}</knownred.fixtures>
+        <lifecycle.golden.update>${test.unset}</lifecycle.golden.update>
+        <lostTail.readForwardSeconds>${test.unset}</lostTail.readForwardSeconds>
+        <m1.base>${test.unset}</m1.base>
+        <m1.capture>${test.unset}</m1.capture>
+        <m1.captureSample>${test.unset}</m1.captureSample>
+        <m1.classes>${test.unset}</m1.classes>
+        <m1.communitySize>${test.unset}</m1.communitySize>
+        <m1.configOps>${test.unset}</m1.configOps>
+        <m1.echoClasses>${test.unset}</m1.echoClasses>
+        <m1.floodSlots>${test.unset}</m1.floodSlots>
+        <m1.host>${test.unset}</m1.host>
+        <m1.idleMs>${test.unset}</m1.idleMs>
+        <m1.label>${test.unset}</m1.label>
+        <m1.maxEventMs>${test.unset}</m1.maxEventMs>
+        <m1.minEventMs>${test.unset}</m1.minEventMs>
+        <m1.n>${test.unset}</m1.n>
+        <m1.out>${test.unset}</m1.out>
+        <m1.quietMs>${test.unset}</m1.quietMs>
+        <m1.raisedSwim>${test.unset}</m1.raisedSwim>
+        <m1.reps>${test.unset}</m1.reps>
+        <m1.s7.arms>${test.unset}</m1.s7.arms>
+        <m1.s7.attachTimeoutS>${test.unset}</m1.s7.attachTimeoutS>
+        <m1.s7.dumpAlways>${test.unset}</m1.s7.dumpAlways>
+        <m1.s7.floodSlots>${test.unset}</m1.s7.floodSlots>
+        <m1.s7.idleS>${test.unset}</m1.s7.idleS>
+        <m1.s7.idleWindows>${test.unset}</m1.s7.idleWindows>
+        <m1.s7.n>${test.unset}</m1.s7.n>
+        <m1.s7.producers>${test.unset}</m1.s7.producers>
+        <m1.s7.t>${test.unset}</m1.s7.t>
+        <m1.s7.warmupS>${test.unset}</m1.s7.warmupS>
+        <m1.s7.windowS>${test.unset}</m1.s7.windowS>
+        <m1.s7.windows>${test.unset}</m1.s7.windows>
+        <m1.sha>${test.unset}</m1.sha>
+        <m1.source>${test.unset}</m1.source>
+        <m1.stopOnFlood>${test.unset}</m1.stopOnFlood>
+        <pg.async.encoding>${test.unset}</pg.async.encoding>
+        <pg.io.buffer.length>${test.unset}</pg.io.buffer.length>
+        <quic.test.dropRate>${test.unset}</quic.test.dropRate>
+        <s8.durableWriteCost>${test.unset}</s8.durableWriteCost>
+        <s8.rounds>${test.unset}</s8.rounds>
+        <s8.writes>${test.unset}</s8.writes>
+        <storage.largeObject.dir>${test.unset}</storage.largeObject.dir>
+        <t1117.inject>${test.unset}</t1117.inject>
+        <t3348.size>${test.unset}</t3348.size>
+        <terra.test.jdbcUrl>${test.unset}</terra.test.jdbcUrl>
+        <tla.jar>${test.unset}</tla.jar>
+        <tla.rounds>${test.unset}</tla.rounds>
+        <tla.spec>${test.unset}</tla.spec>
+        <tla.trace.py>${test.unset}</tla.trace.py>
+        <tla.traces>${test.unset}</tla.traces>
+        <wire.baseline.record>${test.unset}</wire.baseline.record>
+        <wiring.baseline.record>${test.unset}</wiring.baseline.record>
     </properties>
 
     <dependencyManagement>
@@ -232,6 +331,11 @@
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
                 <artifactId>dht</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.pragmatica-lite</groupId>
+                <artifactId>dht-api</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -621,6 +725,99 @@
                         <!-- #1473: tests never write /var/lib/aether volume sentinels. -->
                         <systemPropertyVariables>
                             <aether.state.dir>${project.build.directory}/aether-state</aether.state.dir>
+                            <pragmatica.test.unsetSentinel>${test.unset}</pragmatica.test.unsetSentinel>
+                            <NODE_ID>${NODE_ID}</NODE_ID>
+                            <aether.allowNonDurableStreams>${aether.allowNonDurableStreams}</aether.allowNonDurableStreams>
+                            <aether.config.path>${aether.config.path}</aether.config.path>
+                            <aether.deployment.engine>${aether.deployment.engine}</aether.deployment.engine>
+                            <aether.ember.portLockDir>${aether.ember.portLockDir}</aether.ember.portLockDir>
+                            <aether.hideDocker>${aether.hideDocker}</aether.hideDocker>
+                            <aether.journal.capacityPerLayer>${aether.journal.capacityPerLayer}</aether.journal.capacityPerLayer>
+                            <aether.jvm-gate.runtime-version>${aether.jvm-gate.runtime-version}</aether.jvm-gate.runtime-version>
+                            <aether.live.hetzner>${aether.live.hetzner}</aether.live.hetzner>
+                            <aether.live.hetzner.image>${aether.live.hetzner.image}</aether.live.hetzner.image>
+                            <aether.live.hetzner.type>${aether.live.hetzner.type}</aether.live.hetzner.type>
+                            <aether.node.id>${aether.node.id}</aether.node.id>
+                            <aether.replacement.timings.ms>${aether.replacement.timings.ms}</aether.replacement.timings.ms>
+                            <aether.requireDocker>${aether.requireDocker}</aether.requireDocker>
+                            <aether.s3.accessKey>${aether.s3.accessKey}</aether.s3.accessKey>
+                            <aether.s3.bucket>${aether.s3.bucket}</aether.s3.bucket>
+                            <aether.s3.endpoint>${aether.s3.endpoint}</aether.s3.endpoint>
+                            <aether.s3.image>${aether.s3.image}</aether.s3.image>
+                            <aether.s3.pathStyle>${aether.s3.pathStyle}</aether.s3.pathStyle>
+                            <aether.s3.region>${aether.s3.region}</aether.s3.region>
+                            <aether.s3.secretKey>${aether.s3.secretKey}</aether.s3.secretKey>
+                            <aether.storage.defaultRoot>${aether.storage.defaultRoot}</aether.storage.defaultRoot>
+                            <cstdump.out>${cstdump.out}</cstdump.out>
+                            <durableTopic.forceUnknownFirstWarmup>${durableTopic.forceUnknownFirstWarmup}</durableTopic.forceUnknownFirstWarmup>
+                            <f4.fence.bound.s>${f4.fence.bound.s}</f4.fence.bound.s>
+                            <f4.fsm2only>${f4.fsm2only}</f4.fsm2only>
+                            <f4.observe.s>${f4.observe.s}</f4.observe.s>
+                            <f4.out>${f4.out}</f4.out>
+                            <f4.partition.ms>${f4.partition.ms}</f4.partition.ms>
+                            <f4.quiescence.bound.ms>${f4.quiescence.bound.ms}</f4.quiescence.bound.ms>
+                            <f4.quiet.ms>${f4.quiet.ms}</f4.quiet.ms>
+                            <f4.round>${f4.round}</f4.round>
+                            <f4.scale.window.ms>${f4.scale.window.ms}</f4.scale.window.ms>
+                            <f4.scenario>${f4.scenario}</f4.scenario>
+                            <f4.tick.ms>${f4.tick.ms}</f4.tick.ms>
+                            <gate.parallel>${gate.parallel}</gate.parallel>
+                            <golden.regenerate>${golden.regenerate}</golden.regenerate>
+                            <history.fixture.capture>${history.fixture.capture}</history.fixture.capture>
+                            <jbct.mode>${jbct.mode}</jbct.mode>
+                            <knownred.fixtures>${knownred.fixtures}</knownred.fixtures>
+                            <lifecycle.golden.update>${lifecycle.golden.update}</lifecycle.golden.update>
+                            <lostTail.readForwardSeconds>${lostTail.readForwardSeconds}</lostTail.readForwardSeconds>
+                            <m1.base>${m1.base}</m1.base>
+                            <m1.capture>${m1.capture}</m1.capture>
+                            <m1.captureSample>${m1.captureSample}</m1.captureSample>
+                            <m1.classes>${m1.classes}</m1.classes>
+                            <m1.communitySize>${m1.communitySize}</m1.communitySize>
+                            <m1.configOps>${m1.configOps}</m1.configOps>
+                            <m1.echoClasses>${m1.echoClasses}</m1.echoClasses>
+                            <m1.floodSlots>${m1.floodSlots}</m1.floodSlots>
+                            <m1.host>${m1.host}</m1.host>
+                            <m1.idleMs>${m1.idleMs}</m1.idleMs>
+                            <m1.label>${m1.label}</m1.label>
+                            <m1.maxEventMs>${m1.maxEventMs}</m1.maxEventMs>
+                            <m1.minEventMs>${m1.minEventMs}</m1.minEventMs>
+                            <m1.n>${m1.n}</m1.n>
+                            <m1.out>${m1.out}</m1.out>
+                            <m1.quietMs>${m1.quietMs}</m1.quietMs>
+                            <m1.raisedSwim>${m1.raisedSwim}</m1.raisedSwim>
+                            <m1.reps>${m1.reps}</m1.reps>
+                            <m1.s7.arms>${m1.s7.arms}</m1.s7.arms>
+                            <m1.s7.attachTimeoutS>${m1.s7.attachTimeoutS}</m1.s7.attachTimeoutS>
+                            <m1.s7.dumpAlways>${m1.s7.dumpAlways}</m1.s7.dumpAlways>
+                            <m1.s7.floodSlots>${m1.s7.floodSlots}</m1.s7.floodSlots>
+                            <m1.s7.idleS>${m1.s7.idleS}</m1.s7.idleS>
+                            <m1.s7.idleWindows>${m1.s7.idleWindows}</m1.s7.idleWindows>
+                            <m1.s7.n>${m1.s7.n}</m1.s7.n>
+                            <m1.s7.producers>${m1.s7.producers}</m1.s7.producers>
+                            <m1.s7.t>${m1.s7.t}</m1.s7.t>
+                            <m1.s7.warmupS>${m1.s7.warmupS}</m1.s7.warmupS>
+                            <m1.s7.windowS>${m1.s7.windowS}</m1.s7.windowS>
+                            <m1.s7.windows>${m1.s7.windows}</m1.s7.windows>
+                            <m1.sha>${m1.sha}</m1.sha>
+                            <m1.source>${m1.source}</m1.source>
+                            <m1.stopOnFlood>${m1.stopOnFlood}</m1.stopOnFlood>
+                            <pg.async.encoding>${pg.async.encoding}</pg.async.encoding>
+                            <pg.io.buffer.length>${pg.io.buffer.length}</pg.io.buffer.length>
+                            <quic.test.dropRate>${quic.test.dropRate}</quic.test.dropRate>
+                            <s8.durableWriteCost>${s8.durableWriteCost}</s8.durableWriteCost>
+                            <s8.rounds>${s8.rounds}</s8.rounds>
+                            <s8.writes>${s8.writes}</s8.writes>
+                            <storage.largeObject.dir>${storage.largeObject.dir}</storage.largeObject.dir>
+                            <t1117.inject>${t1117.inject}</t1117.inject>
+                            <t3348.size>${t3348.size}</t3348.size>
+                            <terra.test.jdbcUrl>${terra.test.jdbcUrl}</terra.test.jdbcUrl>
+                            <tla.jar>${tla.jar}</tla.jar>
+                            <tla.rounds>${tla.rounds}</tla.rounds>
+                            <tla.spec>${tla.spec}</tla.spec>
+                            <tla.trace.py>${tla.trace.py}</tla.trace.py>
+                            <tla.traces>${tla.traces}</tla.traces>
+                            <wire.baseline.record>${wire.baseline.record}</wire.baseline.record>
+                            <wiring.baseline.record>${wiring.baseline.record}</wiring.baseline.record>
                         </systemPropertyVariables>
                         <!-- #3688: setting <excludes> REPLACES surefire's default `**/*$*`, so `Outer$Inner` (every @Nested class) was
                              scanned as a test class of its own and, with forkCount > 1, ran twice (#3664). A child that needs more
@@ -641,6 +838,99 @@
                         <argLine>${vthread.argLine}</argLine>
                         <systemPropertyVariables>
                             <aether.state.dir>${project.build.directory}/aether-state</aether.state.dir>
+                            <pragmatica.test.unsetSentinel>${test.unset}</pragmatica.test.unsetSentinel>
+                            <NODE_ID>${NODE_ID}</NODE_ID>
+                            <aether.allowNonDurableStreams>${aether.allowNonDurableStreams}</aether.allowNonDurableStreams>
+                            <aether.config.path>${aether.config.path}</aether.config.path>
+                            <aether.deployment.engine>${aether.deployment.engine}</aether.deployment.engine>
+                            <aether.ember.portLockDir>${aether.ember.portLockDir}</aether.ember.portLockDir>
+                            <aether.hideDocker>${aether.hideDocker}</aether.hideDocker>
+                            <aether.journal.capacityPerLayer>${aether.journal.capacityPerLayer}</aether.journal.capacityPerLayer>
+                            <aether.jvm-gate.runtime-version>${aether.jvm-gate.runtime-version}</aether.jvm-gate.runtime-version>
+                            <aether.live.hetzner>${aether.live.hetzner}</aether.live.hetzner>
+                            <aether.live.hetzner.image>${aether.live.hetzner.image}</aether.live.hetzner.image>
+                            <aether.live.hetzner.type>${aether.live.hetzner.type}</aether.live.hetzner.type>
+                            <aether.node.id>${aether.node.id}</aether.node.id>
+                            <aether.replacement.timings.ms>${aether.replacement.timings.ms}</aether.replacement.timings.ms>
+                            <aether.requireDocker>${aether.requireDocker}</aether.requireDocker>
+                            <aether.s3.accessKey>${aether.s3.accessKey}</aether.s3.accessKey>
+                            <aether.s3.bucket>${aether.s3.bucket}</aether.s3.bucket>
+                            <aether.s3.endpoint>${aether.s3.endpoint}</aether.s3.endpoint>
+                            <aether.s3.image>${aether.s3.image}</aether.s3.image>
+                            <aether.s3.pathStyle>${aether.s3.pathStyle}</aether.s3.pathStyle>
+                            <aether.s3.region>${aether.s3.region}</aether.s3.region>
+                            <aether.s3.secretKey>${aether.s3.secretKey}</aether.s3.secretKey>
+                            <aether.storage.defaultRoot>${aether.storage.defaultRoot}</aether.storage.defaultRoot>
+                            <cstdump.out>${cstdump.out}</cstdump.out>
+                            <durableTopic.forceUnknownFirstWarmup>${durableTopic.forceUnknownFirstWarmup}</durableTopic.forceUnknownFirstWarmup>
+                            <f4.fence.bound.s>${f4.fence.bound.s}</f4.fence.bound.s>
+                            <f4.fsm2only>${f4.fsm2only}</f4.fsm2only>
+                            <f4.observe.s>${f4.observe.s}</f4.observe.s>
+                            <f4.out>${f4.out}</f4.out>
+                            <f4.partition.ms>${f4.partition.ms}</f4.partition.ms>
+                            <f4.quiescence.bound.ms>${f4.quiescence.bound.ms}</f4.quiescence.bound.ms>
+                            <f4.quiet.ms>${f4.quiet.ms}</f4.quiet.ms>
+                            <f4.round>${f4.round}</f4.round>
+                            <f4.scale.window.ms>${f4.scale.window.ms}</f4.scale.window.ms>
+                            <f4.scenario>${f4.scenario}</f4.scenario>
+                            <f4.tick.ms>${f4.tick.ms}</f4.tick.ms>
+                            <gate.parallel>${gate.parallel}</gate.parallel>
+                            <golden.regenerate>${golden.regenerate}</golden.regenerate>
+                            <history.fixture.capture>${history.fixture.capture}</history.fixture.capture>
+                            <jbct.mode>${jbct.mode}</jbct.mode>
+                            <knownred.fixtures>${knownred.fixtures}</knownred.fixtures>
+                            <lifecycle.golden.update>${lifecycle.golden.update}</lifecycle.golden.update>
+                            <lostTail.readForwardSeconds>${lostTail.readForwardSeconds}</lostTail.readForwardSeconds>
+                            <m1.base>${m1.base}</m1.base>
+                            <m1.capture>${m1.capture}</m1.capture>
+                            <m1.captureSample>${m1.captureSample}</m1.captureSample>
+                            <m1.classes>${m1.classes}</m1.classes>
+                            <m1.communitySize>${m1.communitySize}</m1.communitySize>
+                            <m1.configOps>${m1.configOps}</m1.configOps>
+                            <m1.echoClasses>${m1.echoClasses}</m1.echoClasses>
+                            <m1.floodSlots>${m1.floodSlots}</m1.floodSlots>
+                            <m1.host>${m1.host}</m1.host>
+                            <m1.idleMs>${m1.idleMs}</m1.idleMs>
+                            <m1.label>${m1.label}</m1.label>
+                            <m1.maxEventMs>${m1.maxEventMs}</m1.maxEventMs>
+                            <m1.minEventMs>${m1.minEventMs}</m1.minEventMs>
+                            <m1.n>${m1.n}</m1.n>
+                            <m1.out>${m1.out}</m1.out>
+                            <m1.quietMs>${m1.quietMs}</m1.quietMs>
+                            <m1.raisedSwim>${m1.raisedSwim}</m1.raisedSwim>
+                            <m1.reps>${m1.reps}</m1.reps>
+                            <m1.s7.arms>${m1.s7.arms}</m1.s7.arms>
+                            <m1.s7.attachTimeoutS>${m1.s7.attachTimeoutS}</m1.s7.attachTimeoutS>
+                            <m1.s7.dumpAlways>${m1.s7.dumpAlways}</m1.s7.dumpAlways>
+                            <m1.s7.floodSlots>${m1.s7.floodSlots}</m1.s7.floodSlots>
+                            <m1.s7.idleS>${m1.s7.idleS}</m1.s7.idleS>
+                            <m1.s7.idleWindows>${m1.s7.idleWindows}</m1.s7.idleWindows>
+                            <m1.s7.n>${m1.s7.n}</m1.s7.n>
+                            <m1.s7.producers>${m1.s7.producers}</m1.s7.producers>
+                            <m1.s7.t>${m1.s7.t}</m1.s7.t>
+                            <m1.s7.warmupS>${m1.s7.warmupS}</m1.s7.warmupS>
+                            <m1.s7.windowS>${m1.s7.windowS}</m1.s7.windowS>
+                            <m1.s7.windows>${m1.s7.windows}</m1.s7.windows>
+                            <m1.sha>${m1.sha}</m1.sha>
+                            <m1.source>${m1.source}</m1.source>
+                            <m1.stopOnFlood>${m1.stopOnFlood}</m1.stopOnFlood>
+                            <pg.async.encoding>${pg.async.encoding}</pg.async.encoding>
+                            <pg.io.buffer.length>${pg.io.buffer.length}</pg.io.buffer.length>
+                            <quic.test.dropRate>${quic.test.dropRate}</quic.test.dropRate>
+                            <s8.durableWriteCost>${s8.durableWriteCost}</s8.durableWriteCost>
+                            <s8.rounds>${s8.rounds}</s8.rounds>
+                            <s8.writes>${s8.writes}</s8.writes>
+                            <storage.largeObject.dir>${storage.largeObject.dir}</storage.largeObject.dir>
+                            <t1117.inject>${t1117.inject}</t1117.inject>
+                            <t3348.size>${t3348.size}</t3348.size>
+                            <terra.test.jdbcUrl>${terra.test.jdbcUrl}</terra.test.jdbcUrl>
+                            <tla.jar>${tla.jar}</tla.jar>
+                            <tla.rounds>${tla.rounds}</tla.rounds>
+                            <tla.spec>${tla.spec}</tla.spec>
+                            <tla.trace.py>${tla.trace.py}</tla.trace.py>
+                            <tla.traces>${tla.traces}</tla.traces>
+                            <wire.baseline.record>${wire.baseline.record}</wire.baseline.record>
+                            <wiring.baseline.record>${wiring.baseline.record}</wiring.baseline.record>
                         </systemPropertyVariables>
                         <includes>
                             <include>**/*IT.java</include>

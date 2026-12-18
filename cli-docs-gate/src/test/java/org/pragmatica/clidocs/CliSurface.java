@@ -264,7 +264,7 @@ final class CliSurface {
             var character = token.charAt(index);
 
             if (Character.isUpperCase(character) || character > 127) {
-                // `character > 127` catches the typographic ellipsis in `aether streams \u2026`, which is
+                // `character > 127` catches the typographic ellipsis in `aether stream \u2026`, which is
                 // an elision marker in prose, never a command name. Both CLIs name every command in
                 // lower-case ASCII with dashes.
                 return true;

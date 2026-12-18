@@ -173,10 +173,10 @@ class ResultsCheck(unittest.TestCase):
 
     def test_skipped_heavy_row_is_green_named_and_tallied_apart_from_passes(self):
         c0 = self.commit()
-        self.commit(self.table(row(c0), self.skipped_row(c0, module='RabiaSlot')))
+        self.commit(self.table(row(c0), self.skipped_row(c0, module='Alpha')))
         rc, out = self.run_check()
         self.assertEqual(rc, 0, out)
-        self.assertIn('tools/tla/results.tsv:3: NOTE SKIPPED-HEAVY RabiaSlot/live', out)
+        self.assertIn('tools/tla/results.tsv:3: NOTE SKIPPED-HEAVY Alpha/live', out)
         self.assertIn('not a pass', out)
         self.assertIn('OK 1, RED 0, ERROR 0, RESOURCE 0, SKIPPED-HEAVY 1', out)
 
@@ -263,13 +263,13 @@ class ResultsCheck(unittest.TestCase):
         self.assertIn('ERROR or RESOURCE and actual=error go together', out)
 
     def test_recorded_red_row_is_green_provenance_and_named(self):
-        # RabiaAdopt/ballotlossD5 (#3592): the evidence records the failure; the check verifies where the row came from
+        # Beta/ballotlossD5 (#3592): the evidence records the failure; the check verifies where the row came from
         c0 = self.commit()
-        self.commit(self.table(row(c0, module='RabiaAdopt', variant='ballotlossD5', expect='pass', actual='fail', violated='Agreement',
+        self.commit(self.table(row(c0, module='Beta', variant='ballotlossD5', expect='pass', actual='fail', violated='Agreement',
                                    distinct='28279', verdict='RED')))
         rc, out = self.run_check()
         self.assertEqual(rc, 0, out)
-        self.assertIn('NOTE RED RabiaAdopt/ballotlossD5: expect pass, actual fail, violated Agreement', out)
+        self.assertIn('NOTE RED Beta/ballotlossD5: expect pass, actual fail, violated Agreement', out)
         self.assertIn('OK 0, RED 1, ERROR 0, RESOURCE 0, SKIPPED-HEAVY 0', out)
 
     def test_skipped_row_naming_a_foreign_commit_is_still_red(self):

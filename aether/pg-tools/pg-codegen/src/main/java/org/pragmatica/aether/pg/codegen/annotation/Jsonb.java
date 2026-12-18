@@ -27,8 +27,16 @@ import java.lang.annotation.Target;
 /// - On a record component: that column of a row record (read or written) is the document. An `Option<T>`
 ///   component reads SQL NULL as empty and writes empty as NULL.
 ///
+/// - On a record or enum declaration (#2392): the type is a JSON document wherever it is a parameter or a record
+///   component, with no marker at the use site, and the processor emits a jOOQ converter for it, `<Type>JsonbConverter`
+///   beside the type (a nested type is named by its flat name, `Outer_Inner`). It converts a `jsonb` column;
+///   `<Type>JsonbConverter.Json` converts a `json` column. Name it as the `converter` of a jOOQ `forcedType` in the
+///   code generation configuration, with the type as `userType`. The converter reads and writes through a codec
+///   generated with fixed defaults, so no runtime JSON option changes a stored document. A type the codec generator
+///   cannot handle fails the build naming the type and the component.
+///
 /// Where the column's type is known (a CRUD method's table, a `WHERE column = :param` pair) it must be `json`
 /// or `jsonb`. `CLASS` retention keeps the marker visible on records compiled in another module.
 @Retention(RetentionPolicy.CLASS)
-@Target({ElementType.METHOD, ElementType.PARAMETER, ElementType.RECORD_COMPONENT})
+@Target({ElementType.METHOD, ElementType.PARAMETER, ElementType.RECORD_COMPONENT, ElementType.TYPE})
 public @interface Jsonb {}
