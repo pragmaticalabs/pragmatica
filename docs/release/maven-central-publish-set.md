@@ -184,7 +184,7 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/statemachine` | `org.pragmatica-lite:statemachine` | jar | publish | closure: compile dependency of `tcp` |
 | `integrations/storage` | `org.pragmatica-lite:storage` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/swim` | `org.pragmatica-lite:swim` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
-| `integrations/utility` | `org.pragmatica-lite:utility` | jar | publish | used by the in-repo example slices (banking, ecommerce, step-composition) as a provided dependency; not in the template. Kept: cheap (8 files) and a documented sample dependency |
+| `integrations/utility` | `org.pragmatica-lite:utility` | jar | publish | used by the in-repo example slices (banking, ecommerce, step-composition) as a provided dependency; not in the template. Kept: cheap (10 files) and a documented sample dependency |
 | `integrations/xml` | `org.pragmatica-lite:xml` | pom | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/xml/jackson-xml` | `org.pragmatica-lite:jackson-xml` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `jbct` | `org.pragmatica-lite:jbct-parent` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of jbct-maven-plugin) |

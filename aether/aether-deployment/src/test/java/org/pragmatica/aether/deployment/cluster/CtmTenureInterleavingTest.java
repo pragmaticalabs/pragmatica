@@ -34,6 +34,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The F3 pairs are a fence on the first line of a method and the act it then performs on the epoch it read: `reapDrainedNode`, `surplusTrimGraceExpired` and
 /// `terminateDeparted`. The code before the fix already captured the epoch once there, so these tests pass on it and on the fix alike: what they pin is the
 /// epoch staying fenced, a later edit that reads the tenure again for the act turns them red.
+///
+/// Chains F1-F7 (#4138) put the tenure change inside an ASYNC step of `reapRetiredIn`'s chain instead of after a tenure read: the step is issued under
+/// e, the tenure is replaced while it is pending (the world's lifecycle double holds it), and then it answers. The act after the step must re-check
+/// the tenure there, at the act: F1 the listing -> `terminateNode`; F2 the listing after the terminate -> the confirmation (`reapConfirmed`, which
+/// retires the directive and departure record); F3 an external node's `releaseExternal` -> the confirmation; F4 the last attempt of the bounded
+/// retries -> `reapUnconfirmed`'s mark and operator event; F5 an instance's termination -> the listing after it (`terminateThenConfirm`), which asks the
+/// provider nothing under e+1; F6 the mark re-check's listing -> its failure handler's second warning (`operatorOnlyOnceAbsent`); F7 a sourceless
+/// node's termination by id -> the confirmation in `reapOf`'s success answer. The incarnation check that follows each step does not stand in for it:
+/// activation clears the incarnations, so a node that joined before tenure e is incarnation 0 in e and in e+1 alike. Each row asserts an ABSENCE only
+/// after the fence of the node has answered: the world waits for the DEBUG line the fence logs when it drops the stale continuation, and a fence that
+/// never answers fails the row on that wait, naming the node, not on a count read too early.
 class CtmTenureInterleavingTest {
     private CtmTenureWorld world;
 
@@ -198,5 +209,80 @@ class CtmTenureInterleavingTest {
         assertThat(acts).as("parkRefusedReap read the tenure again instead of the epoch the fence checked (e); its retry must not act under e+1. "
                            + "Control: an undisturbed refused departed reap of the same shape was retried and acted")
                   .isZero();
+    }
+
+    @Test
+    void chainF1_tenureReplacedWhileReapListingPending_noTerminateInTheNewTenure() {
+        world.confirmedReapTerminates(PEER_E);
+        var terminations = world.terminationsAfterReplacementDuringListing(PEER_D);
+
+        assertThat(terminations).as("the listing was issued under e and answered under e+1; the terminate after it must re-check the tenure and not run under e+1. "
+                                   + "Control: an undisturbed confirmed reap of the same shape terminated the listed instance")
+                                .isZero();
+    }
+
+    @Test
+    void chainF2_tenureReplacedWhileRelistingAfterTerminatePending_noConfirmationInTheNewTenure() {
+        world.confirmedReapRetires(PEER_E);
+        var retirements = world.retirementsAfterReplacementDuringRelisting(PEER_D);
+
+        assertThat(retirements).as("the listing after the terminate was issued under e and answered under e+1; the confirmation after it must re-check the "
+                                  + "tenure and not retire the node's directive and departure record under e+1. "
+                                  + "Control: an undisturbed confirmed reap of the same shape confirmed and retired")
+                               .isZero();
+    }
+
+    @Test
+    void chainF3_tenureReplacedWhileExternalReleasePending_noConfirmationInTheNewTenure() {
+        world.externalReapRetires(PEER_E);
+        var retirements = world.retirementsAfterReplacementDuringRelease(PEER_D);
+
+        assertThat(retirements).as("the release of the external node was issued under e and answered under e+1; the confirmation after it must re-check the "
+                                  + "tenure and not retire the node's directive and departure record under e+1. "
+                                  + "Control: an undisturbed external reap of the same shape confirmed and retired")
+                               .isZero();
+    }
+
+    @Test
+    void chainF4_tenureReplacedWhileLastReapAttemptPending_noUnconfirmedMarkInTheNewTenure() {
+        world.reapSpendsItsRetriesAndMarks(PEER_E);
+        var marks = world.unconfirmedMarksAfterReplacementDuringLastAttempt(PEER_D);
+
+        assertThat(marks).as("the last attempt's listing was issued under e and failed under e+1; the failure handler must re-check the tenure and not mark "
+                            + "the termination unconfirmed (KV mark and operator event) under e+1. "
+                            + "Control: an undisturbed reap of the same shape spent its retries and marked")
+                         .isZero();
+    }
+
+    @Test
+    void chainF5_tenureReplacedWhileTerminationPending_noListingInTheNewTenure() {
+        world.confirmedReapRetires(PEER_E);
+        var listings = world.listingsAfterReplacementDuringTermination(PEER_D);
+
+        assertThat(listings).as("the termination was issued under e and answered under e+1; the listing after it must re-check the tenure and not ask the "
+                               + "provider anything under e+1, a read included. Control: an undisturbed confirmed reap of the same shape listed again and confirmed")
+                            .isZero();
+    }
+
+    @Test
+    void chainF6_tenureReplacedWhileMarkRecheckListingPending_noSecondWarningInTheNewTenure() {
+        world.adoptedMarkIsWarnedOnceAbsent(PEER_E);
+        var events = world.unconfirmedEventsAfterReplacementDuringMarkRecheck(PEER_D);
+
+        assertThat(events).as("the re-check's listing was issued under e and answered under e+1; its failure handler must re-check the tenure and not "
+                             + "warn and rewrite the mark under e+1: the new tenure's own re-check warned once. "
+                             + "Control: an undisturbed adopted mark of the same shape was warned")
+                          .isEqualTo(1L);
+    }
+
+    @Test
+    void chainF7_tenureReplacedWhileSourcelessTerminationPending_noConfirmationInTheNewTenure() {
+        world.sourcelessReapRetires(PEER_E);
+        var retirements = world.retirementsAfterReplacementDuringSourcelessTermination(PEER_D);
+
+        assertThat(retirements).as("the termination by node id was issued under e and answered under e+1; the confirmation after it must re-check the tenure "
+                                  + "and not retire the node's directive and departure record under e+1. "
+                                  + "Control: an undisturbed sourceless reap of the same shape confirmed and retired")
+                               .isZero();
     }
 }

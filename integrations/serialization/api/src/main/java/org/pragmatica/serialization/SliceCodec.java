@@ -232,10 +232,10 @@ public interface SliceCodec extends Serializer, Deserializer {
 
     // --- String helpers ---
     /// The JDK's UTF-8 encoder is vectorized; measured about 2x faster than a `ByteBufUtil.utf8Bytes` length
-    /// pass followed by `ByteBufUtil.writeUtf8`. The bytes equal Netty's for all well-formed text. They differ
-    /// only after an unpaired high surrogate followed by a non-ASCII char other than its low surrogate: Netty
-    /// 4.2.9 writes `?` and then just the low byte of that next char (invalid UTF-8, and a following pair is
-    /// destroyed); the JDK writes `?` and encodes the next char correctly. [SliceCodecTest] pins both facts.
+    /// pass followed by `ByteBufUtil.writeUtf8`. The bytes equal Netty's for all well-formed text, and since
+    /// Netty 4.2.21 for every text. Up to 4.2.20 they differed after an unpaired high surrogate followed by a non-ASCII
+    /// char other than its low surrogate: Netty wrote `?` and then just the low byte of that next char (invalid UTF-8,
+    /// and a following pair is destroyed); the JDK writes `?` and encodes the next char correctly. [SliceCodecTest] pins it.
     static void writeString(ByteBuf buf, String value) {
         var bytes = value.getBytes(StandardCharsets.UTF_8);
 
