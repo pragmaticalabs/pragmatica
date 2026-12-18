@@ -73,12 +73,13 @@ public sealed interface JsonError extends Cause {
         }
     }
 
-    /// A value object's factory refused the value it was read as. The refusal is the domain's own cause, carried typed
-    /// as `origin`: its `clientMessage()` is what the client reads, as it is on the generated codecs' path, never the
-    /// text of Jackson's exception that wrapped it (that stays in `details`, for logs).
-    record ValueObjectRefused(String details, Cause origin) implements JsonError, Cause.Wrapped {
-        public static ValueObjectRefused valueObjectRefused(String details, Cause origin) {
-            return new ValueObjectRefused(details, origin);
+    /// A read was refused by our own deserializer code: a value object's factory refusing its value, a missing or null
+    /// member, a `Patch` in an unsupported position. The refusal is a typed cause, carried as `origin`: its
+    /// `clientMessage()` is what the client reads, as it is on the generated codecs' path, never the text of Jackson's
+    /// exception that wrapped it (that stays in `details`, for logs).
+    record Refused(String details, Cause origin) implements JsonError, Cause.Wrapped {
+        public static Refused refused(String details, Cause origin) {
+            return new Refused(details, origin);
         }
 
         @Override
@@ -166,14 +167,13 @@ public sealed interface JsonError extends Cause {
     ///
     /// @return Corresponding Cause (JsonError for known types, generic Cause otherwise)
     static Cause fromException(Throwable throwable) {
-        return refusalOf(throwable).<Cause> map(refusal -> ValueObjectRefused.valueObjectRefused(throwable.getMessage(),
-                                                                                                 refusal))
+        return refusalOf(throwable).<Cause> map(refusal -> Refused.refused(throwable.getMessage(), refusal))
                         .or(() -> mapped(throwable));
     }
 
-    // A value object's refusal travels inside the exception Jackson wraps it in, as the deserializer threw it.
+    // The single reader of a refusal: it travels inside the exception Jackson wraps it in, as the deserializer threw it.
     private static Option<Cause> refusalOf(Throwable throwable) {
-        return throwable instanceof ValueObjectRefusal refusal
+        return throwable instanceof JsonRefusal refusal
                ? Option.some(refusal.refusal())
                : Option.option(throwable.getCause()).flatMap(JsonError::refusalOf);
     }

@@ -34,6 +34,8 @@ class JsonErrorClientTextTest {
 
     record Tags(List<Patch<String>> tags) {}
 
+    record Outcome(Result<String> outcome) {}
+
     record Dictionary(Map<String, Patch<String>> entries) {}
 
     private static Cause failure(String json, Class<?> type) {
@@ -46,7 +48,7 @@ class JsonErrorClientTextTest {
     void valueObjectRefusal_answersTheDomainCausesClientText_notTheExceptions() {
         var cause = failure("{\"value\":\"nope\"}", Token.class);
 
-        assertThat(cause).isInstanceOf(JsonError.ValueObjectRefused.class);
+        assertThat(cause).isInstanceOf(JsonError.Refused.class);
         assertThat(cause.clientMessage()).isEqualTo("token refused: nope");
         assertThat(cause.message()).contains(SENTINEL);
     }
@@ -78,6 +80,7 @@ class JsonErrorClientTextTest {
     void patchPosition_refusal_answersTheFixedReason_notATypeMismatch() {
         var cause = failure("{\"tags\":[\"a\",null]}", Tags.class);
 
+        assertThat(cause).isInstanceOf(JsonError.Refused.class);
         assertThat(cause.clientMessage()).isEqualTo(PatchDeserializer.POSITION);
         assertThat(cause.message()).contains(PatchDeserializer.POSITION);
     }
@@ -94,6 +97,7 @@ class JsonErrorClientTextTest {
     void missingMember_answersTheSchemaText_notATypeMismatch() {
         var cause = failure("{}", Token.class);
 
+        assertThat(cause).isInstanceOf(JsonError.Refused.class);
         assertThat(cause.clientMessage()).isEqualTo("Missing member 'value' of value object Token");
         assertThat(cause.message()).contains("Missing member 'value' of value object Token");
     }
@@ -102,6 +106,7 @@ class JsonErrorClientTextTest {
     void nullMember_answersTheSchemaText_notATypeMismatch() {
         var cause = failure("{\"value\":null}", Token.class);
 
+        assertThat(cause).isInstanceOf(JsonError.Refused.class);
         assertThat(cause.clientMessage()).isEqualTo("Null member 'value' of value object Token");
         assertThat(cause.message()).contains("Null member 'value' of value object Token");
     }
@@ -110,6 +115,14 @@ class JsonErrorClientTextTest {
     void missingMember_nestedInARecord_isFoundThroughJacksonsWrapping() {
         assertThat(failure("{\"token\":{}}", Holder.class).clientMessage())
             .isEqualTo("Missing member 'value' of value object Token");
+    }
+
+    @Test
+    void resultThatIsNotAnObject_answersTheFixedRefusalText() {
+        var cause = failure("{\"outcome\":\"" + SENTINEL + "\"}", Outcome.class);
+
+        assertThat(cause).isInstanceOf(JsonError.Refused.class);
+        assertThat(cause.clientMessage()).isEqualTo("Expected START_OBJECT token");
     }
 
     @Test
