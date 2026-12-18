@@ -3,6 +3,7 @@ package org.pragmatica.statemachine;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -56,6 +57,23 @@ class StateMachineTest {
                .await()
                .onSuccessRun(Assertions::fail)
                .onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.AlreadyStarted.class));
+    }
+
+    /// Pins `create` as `putIfAbsent`: a plain `put` still answers `AlreadyStarted` but overwrites the winner's instance.
+    @Test
+    void create_whenAlreadyStarted_keepsTheExistingInstance() {
+        var second = machine.create("order-1", "user-123")
+                            .flatMap(_ -> machine.send("order-1", OrderEvent.PAY))
+                            .flatMap(_ -> machine.create("order-1", "user-456"))
+                            .await();
+
+        assertThat(second.isFailure()).as("the second create is refused").isTrue();
+        second.onFailure(cause -> assertThat(cause).isInstanceOf(StateMachineError.AlreadyStarted.class));
+
+        var kept = machine.state("order-1").await().unwrap();
+
+        assertThat(kept.map(StateInfo::currentState)).as("the refused create recorded nothing").isEqualTo(Option.some(OrderState.PAID));
+        assertThat(kept.map(StateInfo::transitionCount)).as("the winner's transition is kept").isEqualTo(Option.some(1L));
     }
 
     // ========== Send Event Tests ==========
