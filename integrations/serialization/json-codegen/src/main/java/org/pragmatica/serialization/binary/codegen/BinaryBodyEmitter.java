@@ -40,6 +40,11 @@ import org.pragmatica.lang.Contract;
 ///
 /// Decoding the dispatched kinds stays a cast of whatever `codec.read` returns: the tag there names a codec, and any
 /// codec may legitimately answer a polymorphic field, so a check needs a runtime helper this emitter does not own.
+///
+/// It keeps its `PrintWriter` and plain indent string on purpose (ruling C-3931-1(4), #3931): the `@Codec` processor
+/// shares it and has no typed source writer, and the statements it writes name types only as the already-resolved
+/// `typeRef` text its caller hands in. The slice processor's typed `SourceWriter` reaches it through the one escape,
+/// `SourceWriter.withPrintWriter`, which hands over its own writer and the indentation of the current depth.
 public final class BinaryBodyEmitter {
     private BinaryBodyEmitter() {}
 
