@@ -36,6 +36,7 @@ import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Unit.unit;
 
+
 /// [PartitionStorage] of a memory-only stream over a `memory` [StorageInstance] (streams spec 4.2 "Memory-Only Streams").
 ///
 /// Records collect in a chunk buffer of at most `chunkBytes` of payload; the record that would overflow it first seals
@@ -153,8 +154,9 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     /// can be below the floor.
     @Override
     public Promise<Long> reclaimBefore(long floorOffset) {
-        return locked(() -> openLog().flatMap(current -> dropping(current, endingBelow(current, floorOffset)))).map(Log::low)
-                                                                                                                  .async();
+        return locked(() -> openLog().flatMap(current -> dropping(current,
+                                                                  endingBelow(current, floorOffset)))).map(Log::low)
+                     .async();
     }
 
     @Override
@@ -185,6 +187,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
 
     private Log publish(Log next) {
         log = next;
+
         return next;
     }
 
@@ -193,9 +196,9 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         var record = StoredRecord.storedRecord(current.next(), epoch, timestampMs, payload);
 
         return roomFor(current, record).flatMap(ready -> ready.appended(record))
-                                       .map(next -> buffered(next, record))
-                                       .flatMap(published -> AppendResult.appendResult(record.offset(),
-                                                                                       published.writeSeq()));
+                      .map(next -> buffered(next, record))
+                      .flatMap(published -> AppendResult.appendResult(record.offset(),
+                                                                      published.writeSeq()));
     }
 
     private Result<List<AppendResult>> appendAll(OwnerEpoch epoch, List<RawRecord> records) {
@@ -209,13 +212,12 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     }
 
     private Result<List<AppendResult>> appendOne(OwnerEpoch epoch, RawRecord raw, List<AppendResult> done) {
-        return append(epoch,
-                      raw.timestampMs(),
-                      raw.payload()).map(appended -> collected(done, appended));
+        return append(epoch, raw.timestampMs(), raw.payload()).map(appended -> collected(done, appended));
     }
 
     private static List<AppendResult> collected(List<AppendResult> done, AppendResult appended) {
         done.add(appended);
+
         return done;
     }
 
@@ -227,23 +229,22 @@ public final class MemoryPartitionStorage implements PartitionStorage {
 
     private Log buffered(Log next, StoredRecord record) {
         chunk.add(record);
+
         return publish(next);
     }
 
     // --- Seal and cap ---
     private Result<Log> sealAndCap(Log current) {
         return sealedBlock().flatMap(this::stored)
-                            .flatMap(entry -> current.sealedWith(entry, some(chunk.getLast().epoch())))
-                            .map(this::emptied)
-                            .flatMap(this::enforceCap);
+                          .flatMap(entry -> current.sealedWith(entry,
+                                                               some(chunk.getLast().epoch())))
+                          .map(this::emptied)
+                          .flatMap(this::enforceCap);
     }
 
     private Result<StreamBlock> sealedBlock() {
         var records = List.copyOf(chunk);
-        var maxTimestamp = records.stream()
-                                  .mapToLong(StoredRecord::timestampMs)
-                                  .max()
-                                  .orElse(0L);
+        var maxTimestamp = records.stream().mapToLong(StoredRecord::timestampMs).max().orElse(0L);
 
         return StreamBlockHeader.streamBlockHeader(streamUid,
                                                    partition,
@@ -272,20 +273,15 @@ public final class MemoryPartitionStorage implements PartitionStorage {
 
     private Log emptied(Log sealed) {
         chunk.clear();
+
         return publish(sealed);
     }
 
     private Result<Log> enforceCap(Log sealed) {
-        var floor = sealed.index()
-                          .lowestBaseWithin(maxBytes)
-                          .or(Long.MAX_VALUE);
+        var floor = sealed.index().lowestBaseWithin(maxBytes).or(Long.MAX_VALUE);
 
         return dropping(sealed,
-                        sealed.index()
-                              .entries()
-                              .stream()
-                              .filter(entry -> entry.baseOffset() < floor)
-                              .toList());
+                        sealed.index().entries().stream().filter(entry -> entry.baseOffset() < floor).toList());
     }
 
     private static List<BlockIndexEntry> endingBelow(Log current, long floorOffset) {
@@ -308,6 +304,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
 
     private Log released(Log next, List<BlockIndexEntry> dropped) {
         dropped.forEach(this::release);
+
         return next;
     }
 
@@ -338,9 +335,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     }
 
     private Result<Long> truncated(Log current, long fromOffset) {
-        var kept = chunk.stream()
-                        .filter(record -> record.offset() < fromOffset)
-                        .toList();
+        var kept = chunk.stream().filter(record -> record.offset() < fromOffset).toList();
 
         return current.cut(fromOffset, kept)
                       .map(next -> cutTo(next, kept))
@@ -350,6 +345,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private Log cutTo(Log next, List<StoredRecord> kept) {
         chunk.clear();
         chunk.addAll(kept);
+
         return publish(next);
     }
 
@@ -364,9 +360,8 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private Unit shut(Log current) {
         chunk.clear();
         publish(current.closedCopy());
-        current.index()
-               .entries()
-               .forEach(this::release);
+        current.index().entries().forEach(this::release);
+
         return unit();
     }
 
@@ -409,15 +404,18 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                    : records.getLast().offset() + 1);
     }
 
-    private Promise<List<StoredRecord>> gather(Reading reading, List<BlockIndexEntry> pending, List<StoredRecord> taken) {
+    private Promise<List<StoredRecord>> gather(Reading reading,
+                                               List<BlockIndexEntry> pending,
+                                               List<StoredRecord> taken) {
         var limits = reading.limits();
 
         return pending.isEmpty() || limits.reached(taken)
                ? Promise.success(limits.fill(taken, reading.tail(), reading.from()))
-               : fetch(pending.getFirst(),
-                       reading.from()).flatMap(records -> gather(reading,
-                                                                 pending.subList(1, pending.size()),
-                                                                 limits.fill(taken, records, reading.from())));
+               : fetch(pending.getFirst(), reading.from()).flatMap(records -> gather(reading,
+                                                                                     pending.subList(1, pending.size()),
+                                                                                     limits.fill(taken,
+                                                                                                 records,
+                                                                                                 reading.from())));
     }
 
     /// A block the index lists but the instance no longer holds was released by the cap after the read took its
@@ -445,14 +443,15 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private static boolean allMemory(StorageInstance instance) {
         var tiers = instance.tierInfo();
 
-        return !tiers.isEmpty() && tiers.stream()
-                                        .allMatch(tier -> tier.level() == TierLevel.MEMORY);
+        return ! tiers.isEmpty() && tiers.stream()
+                                         .allMatch(tier -> tier.level() == TierLevel.MEMORY);
     }
 
     private static String levelsOf(StorageInstance instance) {
         return instance.tierInfo()
                        .stream()
-                       .map(tier -> tier.level().name())
+                       .map(tier -> tier.level()
+                                        .name())
                        .toList()
                        .toString();
     }
@@ -481,17 +480,16 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                Option<OwnerEpoch> lastEpoch,
                                long cutGeneration,
                                long writeSeq) {
-            return LogBounds.logBounds(low, sealedOffsetOf(index, low), next, next, lastEpoch, cutGeneration)
-                            .map(bounds -> new Log(index,
-                                                   chunkBytes,
-                                                   low,
-                                                   next,
-                                                   sealedEpoch,
-                                                   lastEpoch,
-                                                   cutGeneration,
-                                                   writeSeq,
-                                                   false,
-                                                   bounds));
+            return LogBounds.logBounds(low, sealedOffsetOf(index, low), next, next, lastEpoch, cutGeneration).map(bounds -> new Log(index,
+                                                                                                                                    chunkBytes,
+                                                                                                                                    low,
+                                                                                                                                    next,
+                                                                                                                                    sealedEpoch,
+                                                                                                                                    lastEpoch,
+                                                                                                                                    cutGeneration,
+                                                                                                                                    writeSeq,
+                                                                                                                                    false,
+                                                                                                                                    bounds));
         }
 
         Result<Log> appended(StoredRecord record) {
@@ -514,9 +512,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         /// The log cut at `from`, its chunk now `kept`.
         Result<Log> cut(long from, List<StoredRecord> kept) {
             return log(index,
-                       kept.stream()
-                           .mapToInt(StoredRecord::payloadLength)
-                           .sum(),
+                       kept.stream().mapToInt(StoredRecord::payloadLength).sum(),
                        low,
                        from,
                        sealedEpoch,
@@ -530,38 +526,33 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         /// The log without its first `count` blocks; its low offset is then the first remaining base, or the old sealed
         /// offset when none remains.
         Result<Log> withoutBlocks(int count) {
-            var remaining = index.entries().subList(count, index.entries().size());
+            var remaining = index.entries().subList(count,
+                                                    index.entries().size());
 
-            return AnchorBlockIndex.anchorBlockIndex(remaining)
-                                   .flatMap(trimmed -> log(trimmed,
-                                                           chunkBytes,
-                                                           remaining.isEmpty()
-                                                           ? bounds.sealedOffset()
-                                                           : remaining.getFirst().baseOffset(),
-                                                           next,
-                                                           sealedEpoch,
-                                                           lastEpoch,
-                                                           cutGeneration,
-                                                           writeSeq));
+            return AnchorBlockIndex.anchorBlockIndex(remaining).flatMap(trimmed -> log(trimmed,
+                                                                                       chunkBytes,
+                                                                                       remaining.isEmpty()
+                                                                                       ? bounds.sealedOffset()
+                                                                                       : remaining.getFirst()
+                                                                                                  .baseOffset(),
+                                                                                       next,
+                                                                                       sealedEpoch,
+                                                                                       lastEpoch,
+                                                                                       cutGeneration,
+                                                                                       writeSeq));
         }
 
         Log closedCopy() {
-            return new Log(index,
-                           chunkBytes,
-                           low,
-                           next,
-                           sealedEpoch,
-                           lastEpoch,
-                           cutGeneration,
-                           writeSeq,
-                           true,
-                           bounds);
+            return new Log(index, chunkBytes, low, next, sealedEpoch, lastEpoch, cutGeneration, writeSeq, true, bounds);
         }
 
         private static long sealedOffsetOf(AnchorBlockIndex index, long low) {
-            return index.entries().isEmpty()
+            return index.entries()
+                        .isEmpty()
                    ? low
-                   : index.entries().getLast().endOffset() + 1;
+                   : index.entries()
+                          .getLast()
+                          .endOffset() + 1;
         }
     }
 
@@ -607,10 +598,7 @@ public final class MemoryPartitionStorage implements PartitionStorage {
 
     /// What a read needs from the log, taken under the lock: the blocks that end at or after `from` and the open chunk's
     /// records from there.
-    private record Reading(long from,
-                           Limits limits,
-                           List<BlockIndexEntry> blocks,
-                           List<StoredRecord> tail) {
+    private record Reading(long from, Limits limits, List<BlockIndexEntry> blocks, List<StoredRecord> tail) {
         static Reading reading(long from, Limits limits, List<BlockIndexEntry> blocks, List<StoredRecord> tail) {
             return new Reading(from, limits, blocks, tail);
         }
