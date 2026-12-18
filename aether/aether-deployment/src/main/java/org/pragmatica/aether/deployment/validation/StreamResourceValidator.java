@@ -619,11 +619,13 @@ public sealed interface StreamResourceValidator {
     /// slice failed at load with `UnboundStreamAlias`. Reported under [#RULE_STREAM_NAME_INVALID] (or the
     /// reserved-name variant of it), like a source address whose name part is refused.
     private static void guardOwnedName(String alias, List<StreamValidationFailure> failures) {
-        ResourceName.resourceName(alias).onFailure(cause -> failures.add(StreamValidationFailure.streamValidationFailure("[streams." + alias
-                                                                                                                        + "]",
-                                                                                                                         RULE_STREAM_NAME_INVALID,
-                                                                                                                         "Stream resource '" + alias
-                                                                                                                        + "': " + cause.message())));
+        ResourceName.resourceName(alias).onFailure(cause -> failures.add(ownedNameFailure(alias, cause)));
+    }
+
+    static StreamValidationFailure ownedNameFailure(String alias, Cause cause) {
+        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
+                                                               RULE_STREAM_NAME_INVALID,
+                                                               "Stream resource '" + alias + "': " + cause.message());
     }
 
     /// #1564 R7: an owned stream whose `replication_factor` exceeds the cluster's DESIRED core count could never
@@ -634,10 +636,13 @@ public sealed interface StreamResourceValidator {
                                        List<StreamValidationFailure> failures) {
         config.replication()
               .withinCoreCount(replication.desiredCoreCount())
-              .onFailure(cause -> failures.add(StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
-                                                                                               RULE_REPLICATION_EXCEEDS_CORE_COUNT,
-                                                                                               "Stream resource '" + alias
-                                                                                              + "': " + cause.message())));
+              .onFailure(cause -> failures.add(coreCountFailure(alias, cause)));
+    }
+
+    static StreamValidationFailure coreCountFailure(String alias, Cause cause) {
+        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
+                                                               RULE_REPLICATION_EXCEEDS_CORE_COUNT,
+                                                               "Stream resource '" + alias + "': " + cause.message());
     }
 
     /// #1564: the replication warnings of every ACCEPTED owned section, one [StreamValidationWarning] each, keyed by
@@ -778,7 +783,7 @@ public sealed interface StreamResourceValidator {
                                                                                                            failures)));
     }
 
-    private static StreamValidationFailure consumerFailure(String alias, Cause cause) {
+    static StreamValidationFailure consumerFailure(String alias, Cause cause) {
         return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
                                                                ruleFor(cause),
                                                                cause.message());
