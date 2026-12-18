@@ -73,10 +73,22 @@
         <!-- Terra backend compiler tests use the real target contract. -->
         <dependency><groupId>org.pragmatica-lite</groupId><artifactId>terra-runtime</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>org.pragmatica-lite.aether</groupId><artifactId>slice-annotations</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <!-- #3931 golden pin: the fixtures of slice-processor-tests (HTTP handler, slice API, Jackson annotations) compiled in place by FactoryGoldenTest. -->
+        <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>http-routing-adapter</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- Testing -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- FactoryGoldenTest runs SliceProcessorTest and TerraProcessorTest through the launcher API. -->
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

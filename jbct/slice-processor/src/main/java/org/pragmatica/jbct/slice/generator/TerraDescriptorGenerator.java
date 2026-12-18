@@ -78,7 +78,7 @@ public final class TerraDescriptorGenerator {
     // parameters used by FactoryClassGenerator instead of relying on that placeholder list.
     private boolean unsupportedStepResource(DependencyModel step) {
         var type = environment.getElementUtils().getTypeElement(step.interfaceQualifiedName());
-        var factoryName = FactoryClassGenerator.lowercaseFirst(step.interfaceSimpleName());
+        var factoryName = NamingHelpers.lowercaseFirst(step.interfaceSimpleName());
 
         return ElementFilter.methodsIn(type.getEnclosedElements())
                             .stream()
@@ -121,7 +121,7 @@ public final class TerraDescriptorGenerator {
                        + " implements org.pragmatica.terra.TerraFactory<" + model.simpleName()
                        + "> {");
             var options = environment.getOptions();
-            var suffix = FactoryClassGenerator.toKebabCase(model.simpleName());
+            var suffix = NamingHelpers.toKebabCase(model.simpleName());
             var artifact = options.get("slice.groupId")
                          + ":" + options.get("slice.artifactId")
                          + "-" + suffix
@@ -139,7 +139,7 @@ public final class TerraDescriptorGenerator {
 
             out.println("public java.util.List<Class<?>> dependencies() { return java.util.List.of(" + dependencies
                        + "); }");
-            var factoryMethod = FactoryClassGenerator.lowercaseFirst(model.simpleName());
+            var factoryMethod = NamingHelpers.lowercaseFirst(model.simpleName());
 
             out.println("public org.pragmatica.lang.Promise<" + model.simpleName()
                        + "> create(org.pragmatica.terra.TerraContext ctx) {");
