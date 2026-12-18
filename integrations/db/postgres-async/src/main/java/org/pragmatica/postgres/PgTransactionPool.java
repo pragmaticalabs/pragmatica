@@ -132,24 +132,54 @@ public class PgTransactionPool extends PgConnectible {
         return Promise.success(connection);
     }
 
+    /// The one return path: a live physical goes to the next pending borrower, or to the idle queue; a disconnected one
+    /// is discarded whether or not a borrower is pending.
     void returnConnection(PgConnection connection) {
         if (connection == null) {
             throw new IllegalArgumentException("'connection' should be not null");
         }
 
-        Runnable action = locked(() -> {
-            var nextUser = pendingBorrows.poll();
-
-            if (nextUser != null) {
-                return () -> nextUser.succeed(connection);
-            } else {
-                idle.add(connection);
-
-                return checkClosed();
-            }
-        });
+        Runnable action = locked(() -> connection.isConnected()
+                                       ? handOn(connection)
+                                       : discard(connection));
 
         Promise.async(action);
+    }
+
+    private Runnable handOn(PgConnection connection) {
+        var nextUser = pendingBorrows.poll();
+
+        if (nextUser != null) {
+            return () -> nextUser.succeed(connection);
+        }
+
+        idle.add(connection);
+
+        return checkClosed();
+    }
+
+    /// Frees the slot under the guard; a pending borrower gets a new physical in it, otherwise a closing pool may finish.
+    private Runnable discard(PgConnection connection) {
+        size--;
+        var refill = pendingBorrows.isEmpty()
+                     ? checkClosed()
+                     : reserveSlot();
+
+        return () -> refillThenShutDown(refill, connection);
+    }
+
+    private Runnable reserveSlot() {
+        size++;
+
+        return this::createPhysicalConnection;
+    }
+
+    /// FER: the shutdown outcome is dropped. The slot is already free and nothing hands this physical out again, so a
+    /// failed shutdown leaves at most a socket that the server or the OS ends on its own.
+    private static Promise<Unit> refillThenShutDown(Runnable refill, PgConnection connection) {
+        refill.run();
+
+        return connection.shutdown();
     }
 
     private void propagateFailure(org.pragmatica.lang.Cause cause) {

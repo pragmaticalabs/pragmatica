@@ -380,6 +380,51 @@ public class TransactionModePoolingTest {
         blockWithin(conn.close());
     }
 
+    // ---- D1 pool findings (au3-d1c): a physical whose session is lost or unknown is never handed out again.
+    private static final String TERMINATED = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1";
+
+    // F1: a disconnected physical returned while a borrower is pending is dropped, and that borrower gets a live one.
+    @Test
+    public void d1F1_deadPhysicalReturnedWithBorrowerPending_borrowerGetsLiveBackend() {
+        var pool = freshPool();
+        var held = holdEverySlot(pool);
+        var victim = held.getFirst();
+        var victimPid = backendPid(victim);
+        var pending = blockWithin(pool.getConnection()).begin();
+
+        terminate(victimPid);
+        awaitCondition(() -> blockWithin(dbr.pool().completeQuery(TERMINATED, victimPid)).index(0).getLong(0) == 0L);
+        victim.rollback().await(GUARD);
+
+        assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
+    }
+
+    private static List<Transaction> holdEverySlot(Connectible pool) {
+        return IntStream.range(0, CAPACITY)
+                        .mapToObj(_ -> blockWithin(blockWithin(pool.getConnection()).begin()))
+                        .toList();
+    }
+
+    private static void terminate(long pid) {
+        blockWithin(dbr.pool().completeQuery("SELECT pg_terminate_backend($1)", pid));
+    }
+
+    /// The pending begin starts on a backend other than the terminated one; once every transaction ends, every slot is
+    /// free again (the dropped physical's slot was refilled, not lost).
+    private static void assertBorrowerGetsLiveBackend(Connectible pool,
+                                                      List<Transaction> held,
+                                                      Promise<Transaction> pending,
+                                                      long deadPid) {
+        var borrower = blockWithin(pending);
+
+        assertTrue(backendPid(borrower) != deadPid);
+
+        blockWithin(borrower.rollback());
+        held.subList(1, held.size()).forEach(tx -> blockWithin(tx.rollback()));
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
     private static Connectible freshPool() {
         dbr.pool();
 
