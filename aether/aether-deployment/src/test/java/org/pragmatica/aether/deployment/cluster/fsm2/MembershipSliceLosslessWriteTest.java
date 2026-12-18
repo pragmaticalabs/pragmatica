@@ -17,6 +17,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -48,6 +49,28 @@ class MembershipSliceLosslessWriteTest {
         assertThat(slice.state().leaderReady()).isTrue();
         assertThat(stepped.drafts()).isEmpty();
         assertThat(stepped.slice()).isEqualTo(slice);
+    }
+
+    @Test
+    void drafts_overAPriorTheWireCannotProject_writeNoTransaction() {
+        var effect = Effect.RecordUpdate.recordUpdate(N, NodeRecord.admitted(42L, MembershipSlice.GLOBAL_RING, 7L));
+        var plain = value(NodeRecord.admitted(41L, MembershipSlice.GLOBAL_RING, 7L));
+        var withCommunity = NodeRecordValue.nodeRecordValue(plain.recordEpoch(),
+                                                            plain.phase(),
+                                                            plain.role(),
+                                                            some(CommunityId.communityId("c1")),
+                                                            plain.storageId(),
+                                                            plain.placement(),
+                                                            plain.bootToken(),
+                                                            plain.drain(),
+                                                            plain.drainOutcome(),
+                                                            plain.replacedBy(),
+                                                            plain.phaseEnteredAtMs(),
+                                                            plain.reapAttempts(),
+                                                            plain.freedAtMs());
+
+        assertThat(leaderSlice().drafts(List.of(effect), NOW).isEmpty()).isFalse();
+        assertThat(leaderSlice().withCommitted(N, withCommunity).drafts(List.of(effect), NOW).isEmpty()).isTrue();
     }
 
     @Test
