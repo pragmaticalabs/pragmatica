@@ -8,6 +8,8 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -58,6 +60,7 @@ import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.FsmTestHarness;
 import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -99,6 +102,7 @@ class SliceLegBuildersGoldenTest {
     private final StubCluster cluster = new StubCluster();
     private final List<OperatorWarning> legacyWarnings = new CopyOnWriteArrayList<>();
     private final List<OperatorWarning> adapterWarnings = new CopyOnWriteArrayList<>();
+    private final CountDownLatch resolveReachedPublisher = new CountDownLatch(1);
     private FsmTestHarness<NodeDeploymentState, ClusterFsmEvent> harness;
     private SliceLegBuilders builders;
 
@@ -120,7 +124,26 @@ class SliceLegBuildersGoldenTest {
     }
 
     private SliceLegBuilders newBuilders() {
-        return new SliceLegBuilders(new SliceLegBuilders.Sources(SELF, sliceStore, kv, () -> cluster, () -> CLOCK, () -> OperatorWarningSink.handingOffTo(adapterWarnings::add)));
+        return new SliceLegBuilders(new SliceLegBuilders.Sources(SELF, sliceStore, kv, () -> cluster, () -> CLOCK, () -> OperatorWarningSink.handingOffTo(this::publishHoldingTheRaiseUntilTheResolveArrives)));
+    }
+
+    /// Forces the hazard #4144 only hit by luck: the first raise of a pair is held until the resolve has reached the publisher (or the bound passes), so a
+    /// harness whose sinks do not share one FIFO publishes the resolve first. With one sink the resolve queues behind the held raise and the bound passes.
+    private void publishHoldingTheRaiseUntilTheResolveArrives(OperatorWarning warning) {
+        if (warning.code() == OperatorWarningCode.STREAM_CONSUMER_REGISTERED_AGAIN) {
+            resolveReachedPublisher.countDown();
+        } else if (warning.code() == OperatorWarningCode.STREAM_CONSUMER_NOT_REGISTERED) {
+            awaitResolveOrBound();
+        }
+        adapterWarnings.add(warning);
+    }
+
+    private void awaitResolveOrBound() {
+        try {
+            resolveReachedPublisher.await(300, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private NodeDeploymentState context(Fsm<NodeDeploymentState, ClusterFsmEvent> fsm, AtomicReference<NodeDeploymentContext> holder) {
