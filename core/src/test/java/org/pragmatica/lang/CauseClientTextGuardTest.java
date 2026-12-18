@@ -68,7 +68,6 @@ class CauseClientTextGuardTest {
                 "StorageFactory.StreamDiskTierUnavailable",
                 "StreamError.RepairPreserveFailed",
                 "StreamValidationFailure",
-                "PgStreamError.DatabaseFailure",
                 "StreamError.RingIndexCorrupted").forEach(name -> allowed.put(name, STREAMS));
         List.of("AetherCli.ArtifactCommand.PushArtifactCommand.ReadBlueprintFailed",
                 "ApplyLedger.SweepFailed",
