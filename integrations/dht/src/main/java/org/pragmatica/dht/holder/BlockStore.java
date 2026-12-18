@@ -3,6 +3,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht.holder;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -17,18 +20,30 @@ import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Result.unitResult;
 
 
-/// The holder's port to its stored blocks: a block's payload with its stamp, written durably. [GlobalHolder] calls it
+/// The holder's port to its stored blocks and its journal: a block's payload with its stamp, and every change to the
+/// holder's state as one [StateRecord] of one ordered journal (D9b-1, ruling G1), written durably. [GlobalHolder] calls it
 /// inside an atomic region, before the region's state change and before any acknowledgement, so what it acknowledged
-/// is stored. D9 implements it over the local disk tier; [#inMemoryBlockStore] is the in-memory port D4 runs over.
+/// is stored. The records a store was opened over ([#replayed]) are what boot and restart replay. D9 implements it over
+/// the local disk tier; [#inMemoryBlockStore] is the in-memory port D4 runs over.
 public interface BlockStore {
-    /// Store `payload` as block `blockId` at `stamp`, replacing any copy.
+    /// Store `payload` as block `blockId` at `stamp`, replacing any copy, and record it (PUT).
     Result<Unit> put(BlockId blockId, byte[] payload, GcStamp stamp);
-    /// Raise the stored stamp of block `blockId` to `stamp`; [HolderError.BlockMissing] when it is not stored.
+    /// Raise the stored stamp of block `blockId` to `stamp` (BUMP); [HolderError.BlockMissing] when it is not stored.
     Result<Unit> bump(BlockId blockId, GcStamp stamp);
-    /// Drop block `blockId`; dropping an absent block succeeds.
+    /// Drop block `blockId` (DROP); dropping an absent block succeeds and records nothing.
     Result<Unit> drop(BlockId blockId);
     /// The payload of block `blockId`; [HolderError.BlockMissing] when it is not stored.
     Result<byte[]> read(BlockId blockId);
+    /// Record `record` in order after every earlier record; a DELETE that covers a stored block drops it.
+    Result<Unit> journal(StateRecord.Direct record);
+    /// The records the store's journal held when the store was opened, in order.
+    List<StateRecord> replayed();
+    /// Whether the payload of block `blockId` exists, judged by the payload itself and not by any record (replay's
+    /// reach of an entry, C-D9-LAYOUT-1).
+    Result<Boolean> exists(BlockId blockId);
+    /// The store opened again over the same durable data, after this one is closed: its [#replayed] is what that data
+    /// holds now (G11). This store is not used again.
+    Result<BlockStore> reopened();
 
     static InMemoryBlockStore inMemoryBlockStore() {
         return InMemoryBlockStore.inMemoryBlockStore(new ConcurrentHashMap<>());
@@ -41,10 +56,19 @@ public interface BlockStore {
         }
     }
 
-    /// The block store over a map. Payloads are copied in and out, so a caller's array never aliases a stored block.
-    record InMemoryBlockStore(ConcurrentMap<BlockId, StoredBlock> blocks) implements BlockStore {
+    /// The block store over a map, with its journal as a list shared by every reopening. Payloads are copied in and out,
+    /// so a caller's array never aliases a stored block.
+    record InMemoryBlockStore(ConcurrentMap<BlockId, StoredBlock> blocks,
+                              List<StateRecord> records,
+                              List<StateRecord> replayed) implements BlockStore {
         public static InMemoryBlockStore inMemoryBlockStore(ConcurrentMap<BlockId, StoredBlock> blocks) {
-            return new InMemoryBlockStore(blocks);
+            return inMemoryBlockStore(blocks, Collections.synchronizedList(new ArrayList<>()));
+        }
+
+        /// The store over `blocks` whose journal is `records`, opened now: it replays what `records` holds.
+        public static InMemoryBlockStore inMemoryBlockStore(ConcurrentMap<BlockId, StoredBlock> blocks,
+                                                            List<StateRecord> records) {
+            return new InMemoryBlockStore(blocks, records, List.copyOf(records));
         }
 
         @Override
@@ -52,7 +76,7 @@ public interface BlockStore {
             blocks.put(blockId,
                        StoredBlock.storedBlock(payload.clone(), stamp));
 
-            return unitResult();
+            return recorded(StateRecord.Put.put(blockId, stamp));
         }
 
         @Override
@@ -60,14 +84,12 @@ public interface BlockStore {
             return option(blocks.computeIfPresent(blockId,
                                                   (_, stored) -> StoredBlock.storedBlock(stored.payload(),
                                                                                          stamp))).toResult(blockMissing(blockId))
-                         .mapToUnit();
+                         .flatMap(_ -> recorded(StateRecord.Bump.bump(blockId, stamp)));
         }
 
         @Override
         public Result<Unit> drop(BlockId blockId) {
-            blocks.remove(blockId);
-
-            return unitResult();
+            return option(blocks.remove(blockId)).fold(() -> unitResult(), _ -> recorded(StateRecord.Drop.drop(blockId)));
         }
 
         @Override
@@ -75,6 +97,42 @@ public interface BlockStore {
             return stored(blockId).map(stored -> stored.payload()
                                                        .clone())
                          .toResult(blockMissing(blockId));
+        }
+
+        @Override
+        public Result<Unit> journal(StateRecord.Direct record) {
+            return switch (record) {
+                case StateRecord.Delete delete -> deleted(delete);
+                case StateRecord.IncarnationClose _, StateRecord.Collect _, StateRecord.View _, StateRecord.Peer _ -> recorded(record);
+            };
+        }
+
+        private Result<Unit> deleted(StateRecord.Delete delete) {
+            stored(delete.blockId()).filter(stored -> delete.covers(stored.stamp()))
+                  .onPresent(_ -> blocks.remove(delete.blockId()));
+
+            return recorded(delete);
+        }
+
+        private Result<Unit> recorded(StateRecord record) {
+            records.add(record);
+
+            return unitResult();
+        }
+
+        @Override
+        public List<StateRecord> replayed() {
+            return replayed;
+        }
+
+        @Override
+        public Result<Boolean> exists(BlockId blockId) {
+            return Result.success(blocks.containsKey(blockId));
+        }
+
+        @Override
+        public Result<BlockStore> reopened() {
+            return Result.success(inMemoryBlockStore(blocks, records));
         }
 
         /// The stored block, if any: payload and stamp, for inspection.

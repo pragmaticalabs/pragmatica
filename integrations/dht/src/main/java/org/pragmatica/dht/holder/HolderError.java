@@ -24,7 +24,7 @@ public sealed interface HolderError extends Cause {
     enum General implements HolderError {
         HOLDER_DOWN("Holder is down"),
         HOLDER_UP("Holder is already up"),
-        HOLDER_AWAITS_REPLAY("Holder is down after a store call of unknown outcome: only boot replay brings it up");
+        JOURNAL_WITHOUT_VIEW("Holder journal does not begin with a VIEW record, so there is no state to replay");
         private final String message;
         General(String message) {
             this.message = message;
@@ -148,18 +148,20 @@ public sealed interface HolderError extends Cause {
     }
 
     /// A block store call that may or may not have taken effect: it timed out, or it failed on an operation the tier does
-    /// not document as all-or-nothing. The holder goes DOWN and leaves it only through boot replay (C-D9-PORT-1).
-    record OutcomeUnknown(String operation, BlockId blockId, String reason, String message) implements HolderError {
-        public static final Fn3<OutcomeUnknown, String, BlockId, String> FACTORY = Causes.forThreeValues("Store %s of block %s has an unknown outcome: %s",
-                                                                                                         OutcomeUnknown::new);
+    /// not document as all-or-nothing. The holder goes DOWN and leaves it only through a replay from the disk (C-D9-PORT-1).
+    /// `subject` is the block, or the journal record, the call was about.
+    record OutcomeUnknown(String operation, String subject, String reason, String message) implements HolderError {
+        public static final Fn3<OutcomeUnknown, String, String, String> FACTORY = Causes.forThreeValues("Store %s of %s has an unknown outcome: %s",
+                                                                                                        OutcomeUnknown::new);
 
-        public static OutcomeUnknown outcomeUnknown(String operation, BlockId blockId, String reason) {
-            return FACTORY.apply(operation, blockId, reason);
+        public static OutcomeUnknown outcomeUnknown(String operation, String subject, String reason) {
+            return FACTORY.apply(operation, subject, reason);
         }
     }
 
-    /// A stamp journal with unreadable bytes before its last frame: not a crash's torn tail (at most one frame), so
-    /// opening it is refused and the file is left as it is, with every record after the damage.
+    /// A holder journal with an invalid frame that is not a crash's torn tail (an invalid frame ending at the end of the
+    /// file within the largest frame, C-D9B-MECH): opening it is refused and the file is left as it is, with every record
+    /// after the damage.
     record JournalDamaged(String journal, long validEnd, long size, String message) implements HolderError {
         public static final Fn3<JournalDamaged, String, Long, Long> FACTORY = Causes.forThreeValues("Stamp journal %s is damaged: its records are valid up to byte %s, but the file has %s bytes",
                                                                                                     JournalDamaged::new);
@@ -170,12 +172,23 @@ public sealed interface HolderError extends Cause {
     }
 
     /// A block store call that failed on an all-or-nothing operation: it committed nothing, and the holder stays up.
-    record StoreFailed(String operation, BlockId blockId, String reason, String message) implements HolderError {
-        public static final Fn3<StoreFailed, String, BlockId, String> FACTORY = Causes.forThreeValues("Store %s of block %s failed and changed nothing: %s",
-                                                                                                      StoreFailed::new);
+    record StoreFailed(String operation, String subject, String reason, String message) implements HolderError {
+        public static final Fn3<StoreFailed, String, String, String> FACTORY = Causes.forThreeValues("Store %s of %s failed and changed nothing: %s",
+                                                                                                     StoreFailed::new);
 
-        public static StoreFailed storeFailed(String operation, BlockId blockId, String reason) {
-            return FACTORY.apply(operation, blockId, reason);
+        public static StoreFailed storeFailed(String operation, String subject, String reason) {
+            return FACTORY.apply(operation, subject, reason);
+        }
+    }
+
+    /// Replay found a journal entry whose block file is missing (C-D9-LAYOUT-1): the partition is damaged and the holder
+    /// stays down. Never dropped silently: a journal-first drop (#4188) never leaves an entry without its file.
+    record BlockFileMissing(BlockId blockId, String message) implements HolderError {
+        public static final Fn1<BlockFileMissing, BlockId> FACTORY = Causes.forOneValue("Journal lists block %s, but its file is missing",
+                                                                                        BlockFileMissing::new);
+
+        public static BlockFileMissing blockFileMissing(BlockId blockId) {
+            return FACTORY.apply(blockId);
         }
     }
 

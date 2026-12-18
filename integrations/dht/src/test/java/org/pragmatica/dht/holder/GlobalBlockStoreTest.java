@@ -247,8 +247,9 @@ class GlobalBlockStoreTest {
         assertThat(store.stampOf(X)).as("the journal never listed the block").isEqualTo(Option.none());
     }
 
+    /// Journal-first (#4188): the DROP is forced before the unlink, and a late unlink is absorbed.
     @Test
-    void drop_isOutcomeUnknown_whenTheTierAnswersAfterTheTimeout() {
+    void drop_succeedsAndUnlistsTheBlock_whenTheUnlinkAnswersAfterTheTimeout() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier();
         var store = storeOver(tier);
@@ -256,7 +257,21 @@ class GlobalBlockStoreTest {
         succeeded(store.put(X, bytes("x"), gs(1)));
         tier.whenDelete(_ -> late);
 
+        succeeded(store.drop(X));
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(storeOver(tier).stampOf(X)).as("the DROP is in the journal").isEqualTo(Option.none());
+    }
+
+    @Test
+    void drop_isOutcomeUnknown_whenTheDropRecordForceFails() {
+        var failing = new AtomicInteger();
+        var tier = fakeTier();
+        var store = storeOver(tier, channel -> failingAfterFirst(failing, channel));
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+
         assertThat(refusal(store.drop(X))).isInstanceOf(OutcomeUnknown.class);
+        assertThat(succeeded(tier.holds(X).await())).as("no unlink before the record is forced").isTrue();
     }
 
     // --- C-D9-PORT-1 (2): a failure of a non-atomic operation is not "nothing committed"
@@ -307,17 +322,19 @@ class GlobalBlockStoreTest {
         assertThat(succeeded(tier.holds(X).await())).isFalse();
     }
 
+    /// Journal-first (#4188): a failed unlink after the forced DROP leaves an orphan file, never a failed call.
     @Test
-    void drop_isFailedAndChangesNothing_whenTheTierDeleteFails() {
+    void drop_succeedsAndLeavesAnOrphan_whenTheUnlinkFails() {
         var tier = fakeTier();
         var store = storeOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
 
-        assertThat(refusal(store.drop(X))).isInstanceOf(StoreFailed.class);
-        assertThat(store.stampOf(X)).isEqualTo(some(gs(1)));
-        assertThat(succeeded(tier.holds(X).await())).isTrue();
+        succeeded(store.drop(X));
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(tier.holds(X).await())).as("the orphan file").isTrue();
+        assertThat(refusal(storeOver(tier).read(X))).isInstanceOf(BlockMissing.class);
     }
 
     @Test

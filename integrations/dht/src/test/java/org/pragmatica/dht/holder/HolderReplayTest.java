@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.Partition;
 import org.pragmatica.dht.api.RingViewError.StaleView;
+import org.pragmatica.dht.holder.HolderError.BlockFileMissing;
 import org.pragmatica.dht.holder.HolderError.JournalDamaged;
 import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.lang.Promise;
@@ -87,10 +88,6 @@ class HolderReplayTest {
 
     private Path journalFile() {
         return dir.resolve("journal").resolve("p007.stamps");
-    }
-
-    private static boolean isBlockFileMissing(Object cause) {
-        return cause.getClass().getSimpleName().equals("BlockFileMissing");
     }
 
     // --- MF-1 (C-D9-PORT-1 FI-1): a tier put that completes after its timeout
@@ -166,9 +163,7 @@ class HolderReplayTest {
         succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
         succeeded(tier.delete(block("x")).await());
 
-        var cause = refusal(boot(tier));
-
-        assertThat(isBlockFileMissing(cause)).as("boot reports BlockFileMissing, got " + cause).isTrue();
+        assertThat(refusal(boot(tier))).isInstanceOf(BlockFileMissing.class);
     }
 
     @Test
@@ -180,9 +175,7 @@ class HolderReplayTest {
         succeeded(holder.crash());
         succeeded(tier.delete(block("x")).await());
 
-        var cause = refusal(holder.restart());
-
-        assertThat(isBlockFileMissing(cause)).as("restart reports BlockFileMissing, got " + cause).isTrue();
+        assertThat(refusal(holder.restart())).isInstanceOf(BlockFileMissing.class);
         assertThat(holder.isUp()).isFalse();
         assertRefused(holder.applyStorageMutation(putOf("y", 1, 1)), HOLDER_DOWN);
     }

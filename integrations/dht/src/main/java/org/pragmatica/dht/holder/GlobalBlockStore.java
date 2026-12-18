@@ -11,8 +11,6 @@ import java.util.concurrent.ConcurrentMap;
 
 import org.pragmatica.dht.Partition;
 import org.pragmatica.dht.api.GcStamp;
-import org.pragmatica.dht.holder.StampJournal.Entry;
-import org.pragmatica.dht.holder.StampJournal.Kind;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.lang.Functions.Fn1;
@@ -20,7 +18,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
@@ -39,10 +36,11 @@ import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Result.unitResult;
 
 
-/// The `dht-global` [BlockStore]: a partition's block payloads on a disk tier, their stamps in a forced
-/// [StampJournal] (dht.md section 5). The payload is the tier's block; the stamp, and whether the partition lists the block
-/// at all, are the journal's. The journal is the authority on which blocks are live: a tier file the journal does not list
-/// is an orphan a failed call left behind.
+/// The `dht-global` [BlockStore]: a partition's block payloads on a disk tier, and every change to the partition's holder
+/// state in one forced [StampJournal] (dht.md section 5; D9b-1, ruling G1). The payload is the tier's block; the stamp,
+/// and whether the partition lists the block at all, are the journal's. The journal is the authority on which blocks are
+/// live: a tier file the journal does not list is an orphan a failed call left behind, and nothing reads it (C-D9-LAYOUT-1;
+/// G12 accepts the leak).
 ///
 /// **Per-call atomicity (C-D9-PORT-1, NIT-2 of v4165b), the assumption [GlobalHolder] relies on.** Every call settles at
 /// one await point, [#awaited], bounded by the timeout the store was built with, and ends in exactly one of: success;
@@ -52,12 +50,17 @@ import static org.pragmatica.lang.Result.unitResult;
 ///
 /// - `put`: all-or-nothing only when the tier refuses for capacity ([StorageError.TierFull], before any byte is written);
 ///   any other failure may follow the rename that published the block (a directory-force failure), so it is unknown.
-/// - `delete`: one unlink, all-or-nothing on an explicit failure.
-/// - `get`: no effect, so any failure is a plain one.
+/// - `delete`: best-effort, after the record (below); its outcome never fails a call.
+/// - `get`, `exists`: no effect, so any failure is a plain one.
 /// - journal append: a record whose force failed may still be on the disk, so a failed append is unknown.
 ///
-/// So `put` (tier write, then journal PUT record) and `drop` (tier delete, then journal DROP record) end unknown when the
-/// second step fails, and `bump` (one journal record) ends unknown on any failure.
+/// So `put` (tier write, then journal PUT record) ends unknown when the second step fails, and every journal-only call
+/// (`bump`, `drop`, [#journal]) ends unknown on any failure.
+///
+/// **Journal-first drop (C-D9B-G3, #4188).** A DROP or DELETE record is appended and forced BEFORE the block file is
+/// unlinked, and the unlink is best-effort: a failed or late unlink leaves an orphan file with no entry, never a failed
+/// call. The reverse order would leave, after a crash between the two steps, an entry whose file is gone, which boot
+/// replay must report as damage ([HolderError.BlockFileMissing]).
 ///
 /// **Deadlock guard (C-D9-PORT-1 am.1).** The await blocks the calling thread, so it must not run on a thread whose
 /// blocking stops the awaited result or its timeout from completing: the promise timeout scheduler's threads, which fire
@@ -69,15 +72,15 @@ import static org.pragmatica.lang.Result.unitResult;
 /// **Block file layout (C-D9-LAYOUT-1; supersedes dht.md:196's `p<NNN>/<blockId>` directories).** A block file lives where
 /// `LocalDiskTier.blockPath` puts it, hex-sharded from the block id alone (`hex[0:2]/hex[2:4]/hex`; Q5-frozen). The
 /// partition appears only in the journal file name (`p<NNN>.stamps`), so the journal is the one partition authority: no
-/// code derives a partition from a block path, and the boot scan of D9b reads the journals, never directories.
+/// code derives a partition from a block path, and replay reaches blocks only through journal entries, never directories.
 ///
 /// **Tier list.** Only [MemoryTier], [LocalDiskTier] and [RemoteTier] are accepted, with exactly one [LocalDiskTier]; a
 /// `DhtStorageTier` is never underneath a DHT holder (dht.md:195). This store reads and writes the [LocalDiskTier] only.
 public final class GlobalBlockStore implements BlockStore {
     private static final String PUT = "put";
-    private static final String BUMP = "bump";
-    private static final String DROP = "drop";
     private static final String READ = "read";
+    private static final String EXISTS = "exists";
+    private static final String UNLINK = "unlink";
 
     private final StorageTier disk;
     private final StampJournal journal;
@@ -117,10 +120,32 @@ public final class GlobalBlockStore implements BlockStore {
                                                      StampJournal.Forcer forcer) {
         return StampJournal.open(journalDirectory.resolve(journalName(partition)),
                                  forcer)
-                           .map(journal -> new GlobalBlockStore(disk,
-                                                                journal,
-                                                                new ConcurrentHashMap<>(journal.replayed()),
-                                                                callTimeout));
+                           .map(journal -> overJournal(disk, journal, callTimeout));
+    }
+
+    private static GlobalBlockStore overJournal(StorageTier disk, StampJournal journal, TimeSpan callTimeout) {
+        return new GlobalBlockStore(disk, journal, listed(journal.replayed()), callTimeout);
+    }
+
+    /// The listing the records leave, folded in order: the store's own view of which blocks are live, at which stamp.
+    private static ConcurrentMap<BlockId, GcStamp> listed(List<StateRecord> records) {
+        var stamps = new ConcurrentHashMap<BlockId, GcStamp>();
+
+        records.forEach(record -> listedAfter(stamps, record));
+
+        return stamps;
+    }
+
+    private static Unit listedAfter(ConcurrentMap<BlockId, GcStamp> stamps, StateRecord record) {
+        switch (record) {
+            case StateRecord.Put put -> stamps.put(put.blockId(), put.stamp());
+            case StateRecord.Bump bump -> stamps.put(bump.blockId(), bump.stamp());
+            case StateRecord.Drop drop -> stamps.remove(drop.blockId());
+            case StateRecord.Delete delete -> option(stamps.get(delete.blockId())).filter(delete::covers).onPresent(_ -> stamps.remove(delete.blockId()));
+            case StateRecord.IncarnationClose _, StateRecord.Collect _, StateRecord.View _, StateRecord.Peer _ -> {}
+        }
+
+        return Unit.unit();
     }
 
     /// A durable name: `Locale.ROOT` keeps a restart under another default locale (non-ASCII digits) on the same file.
@@ -155,26 +180,74 @@ public final class GlobalBlockStore implements BlockStore {
 
     @Override
     public Result<Unit> put(BlockId blockId, byte[] payload, GcStamp stamp) {
-        return awaited(PUT, blockId, () -> disk.put(blockId, payload), GlobalBlockStore::refusedForCapacity).flatMap(_ -> journaled(PUT,
-                                                                                                                                    Entry.entry(Kind.PUT,
-                                                                                                                                                blockId,
-                                                                                                                                                stamp)));
+        return awaited(PUT, blockId.toString(), () -> disk.put(blockId, payload), GlobalBlockStore::refusedForCapacity).flatMap(_ -> journaled(StateRecord.Put.put(blockId,
+                                                                                                                                                                   stamp),
+                                                                                                                                               true));
     }
 
     @Override
     public Result<Unit> bump(BlockId blockId, GcStamp stamp) {
         return stampOf(blockId).fold(() -> blockMissing(blockId).<Unit> result(),
-                                     _ -> journaled(BUMP, Entry.entry(Kind.BUMP, blockId, stamp)));
+                                     _ -> journaled(StateRecord.Bump.bump(blockId, stamp), true));
+    }
+
+    /// Journal-first (#4188): a listed block's DROP is forced, then its file is unlinked best-effort. An unlisted block has
+    /// no entry to drop; its file, if any, is unlinked best-effort.
+    @Override
+    public Result<Unit> drop(BlockId blockId) {
+        return stampOf(blockId).fold(() -> unitResult(),
+                                     _ -> journaled(StateRecord.Drop.drop(blockId),
+                                                    true))
+                      .map(_ -> unlinked(blockId));
+    }
+
+    /// A DELETE that covers the listed block drops it: the record is forced first, then the file is unlinked
+    /// best-effort (#4188). A PEER record is appended unforced (G4 (b)); every other record is forced.
+    @Override
+    public Result<Unit> journal(StateRecord.Direct record) {
+        return switch (record) {
+            case StateRecord.Delete delete -> deleted(delete);
+            case StateRecord.Peer peer -> journaled(peer, false);
+            case StateRecord.IncarnationClose _, StateRecord.Collect _, StateRecord.View _ -> journaled(record, true);
+        };
+    }
+
+    private Result<Unit> deleted(StateRecord.Delete delete) {
+        var covered = stampOf(delete.blockId()).filter(delete::covers).isPresent();
+
+        return journaled(delete, true).map(_ -> unlinkedWhen(covered, delete.blockId()));
+    }
+
+    private Unit unlinkedWhen(boolean covered, BlockId blockId) {
+        return covered
+               ? unlinked(blockId)
+               : Unit.unit();
+    }
+
+    /// The unlink after a forced DROP or DELETE. Its failure is absorbed (design-out, C-D9B-G3): the record already says
+    /// the block is gone, so a file left behind is an orphan with no entry, which no replay reads (C-D9-LAYOUT-1) and G12
+    /// accepts as a leak. A late unlink is absorbed the same way. Pinned by `HolderReplayTest` (MF-4).
+    private Unit unlinked(BlockId blockId) {
+        return awaited(UNLINK, blockId.toString(), () -> disk.delete(blockId), _ -> true).fold(_ -> Unit.unit(),
+                                                                                               _ -> Unit.unit());
     }
 
     @Override
-    public Result<Unit> drop(BlockId blockId) {
-        return awaited(DROP, blockId, () -> disk.delete(blockId), GlobalBlockStore::failedExplicitly).flatMap(_ -> dropListed(blockId));
+    public List<StateRecord> replayed() {
+        return journal.replayed();
     }
 
-    private Result<Unit> dropListed(BlockId blockId) {
-        return stampOf(blockId).fold(() -> unitResult(),
-                                     stamp -> journaled(DROP, Entry.entry(Kind.DROP, blockId, stamp)));
+    @Override
+    public Result<Boolean> exists(BlockId blockId) {
+        return awaited(EXISTS, blockId.toString(), () -> disk.exists(blockId), _ -> true);
+    }
+
+    /// This store's journal closed and reopened over the same file; the new store's listing is folded from what the file
+    /// holds, never copied from this one's (G11).
+    @Override
+    public Result<BlockStore> reopened() {
+        return journal.reopened()
+                      .map(reopenedJournal -> overJournal(disk, reopenedJournal, callTimeout));
     }
 
     @Override
@@ -183,25 +256,22 @@ public final class GlobalBlockStore implements BlockStore {
     }
 
     private Result<byte[]> readListed(BlockId blockId) {
-        return awaited(READ, blockId, () -> disk.get(blockId), _ -> true).flatMap(content -> content.toResult(blockMissing(blockId)));
+        return awaited(READ, blockId.toString(), () -> disk.get(blockId), _ -> true).flatMap(content -> content.toResult(blockMissing(blockId)));
     }
 
-    /// The journal step of a call: the record is appended and forced, then the in-memory stamps follow it. A failed append
-    /// is unknown, never plain: its record may be on the disk.
-    private Result<Unit> journaled(String operation, Entry entry) {
-        return awaited(operation,
-                       entry.blockId(),
-                       () -> Promise.promise(() -> journal.append(entry)),
-                       _ -> false).map(_ -> recorded(entry));
+    /// The journal step of a call: the record is appended (and forced when `forced`), then the in-memory listing follows
+    /// it. A failed append is unknown, never plain: its record may be on the disk.
+    private Result<Unit> journaled(StateRecord record, boolean forced) {
+        return awaited(kindOf(record),
+                       record.toString(),
+                       () -> Promise.promise(() -> journal.append(record, forced)),
+                       _ -> false).map(_ -> listedAfter(stamps, record));
     }
 
-    private Unit recorded(Entry entry) {
-        switch (entry.kind()) {
-            case PUT, BUMP -> stamps.put(entry.blockId(), entry.stamp());
-            case DROP -> stamps.remove(entry.blockId());
-        }
-
-        return Unit.unit();
+    private static String kindOf(StateRecord record) {
+        return record.getClass()
+                     .getSimpleName()
+                     .toLowerCase(Locale.ROOT);
     }
 
     /// A capacity refusal is raised before the tier writes anything; every other put failure may follow the rename.
@@ -209,22 +279,17 @@ public final class GlobalBlockStore implements BlockStore {
         return cause instanceof StorageError.TierFull;
     }
 
-    /// An explicit tier failure, as opposed to a wait that ended without the tier settling.
-    private static boolean failedExplicitly(Cause cause) {
-        return ! (cause instanceof CoreError.Timeout || cause instanceof CoreError.Interrupted);
-    }
-
     /// THE await point of the store. `committedNothing` says, for a failure of this call, whether the operation is
     /// all-or-nothing (the failure is [HolderError.StoreFailed]) or not (it is [HolderError.OutcomeUnknown]); the timeout
     /// the store was built with is the only bound, and a timeout is judged by `committedNothing` like any other failure
     /// cause, which makes every effectful call's timeout unknown.
     private <T> Result<T> awaited(String operation,
-                                  BlockId blockId,
+                                  String subject,
                                   Fn0<Promise<T>> call,
                                   Fn1<Boolean, Cause> committedNothing) {
         return refuseOnTierExecutor(operation).flatMap(_ -> call.apply()
                                                                 .await(callTimeout))
-                                   .fold(cause -> classified(operation, blockId, cause, committedNothing),
+                                   .fold(cause -> classified(operation, subject, cause, committedNothing),
                                          Result::success);
     }
 
@@ -235,13 +300,13 @@ public final class GlobalBlockStore implements BlockStore {
     }
 
     private static <T> Result<T> classified(String operation,
-                                            BlockId blockId,
+                                            String subject,
                                             Cause cause,
                                             Fn1<Boolean, Cause> committedNothing) {
         return cause instanceof HolderError.StoreCalledOnTierExecutor
                ? cause.<T> result()
                : committedNothing.apply(cause)
-                 ? storeFailed(operation, blockId, cause.message()).<T> result()
-                 : outcomeUnknown(operation, blockId, cause.message()).<T> result();
+                 ? storeFailed(operation, subject, cause.message()).<T> result()
+                 : outcomeUnknown(operation, subject, cause.message()).<T> result();
     }
 }

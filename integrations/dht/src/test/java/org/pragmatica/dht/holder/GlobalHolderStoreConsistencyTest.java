@@ -4,6 +4,7 @@
 package org.pragmatica.dht.holder;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.pragmatica.dht.api.GcStamp;
@@ -34,16 +35,17 @@ import static org.pragmatica.dht.holder.HolderFixtures.view;
 class GlobalHolderStoreConsistencyTest {
     private static final Set<org.pragmatica.consensus.NodeId> ABC = Set.of(A, B, C);
 
-    /// A store that fails the named calls without effect and otherwise writes through to `inner`.
+    /// A store that fails the named calls without effect and otherwise writes through to `inner`: puts and bumps of the
+    /// named blocks, and the DELETE records of the named blocks.
     record FailingStore(InMemoryBlockStore inner,
                         Set<BlockId> failPut,
                         Set<BlockId> failBump,
-                        Set<BlockId> failDrop) implements BlockStore {
+                        Set<BlockId> failDelete) implements BlockStore {
         static FailingStore failingStore(InMemoryBlockStore inner,
                                          Set<BlockId> failPut,
                                          Set<BlockId> failBump,
-                                         Set<BlockId> failDrop) {
-            return new FailingStore(inner, failPut, failBump, failDrop);
+                                         Set<BlockId> failDelete) {
+            return new FailingStore(inner, failPut, failBump, failDelete);
         }
 
         @Override
@@ -62,14 +64,34 @@ class GlobalHolderStoreConsistencyTest {
 
         @Override
         public Result<Unit> drop(BlockId blockId) {
-            return failDrop.contains(blockId)
-                   ? HolderError.BlockMissing.blockMissing(blockId).result()
-                   : inner.drop(blockId);
+            return inner.drop(blockId);
         }
 
         @Override
         public Result<byte[]> read(BlockId blockId) {
             return inner.read(blockId);
+        }
+
+        @Override
+        public Result<Unit> journal(StateRecord.Direct record) {
+            return record instanceof StateRecord.Delete delete && failDelete.contains(delete.blockId())
+                   ? HolderError.BlockMissing.blockMissing(delete.blockId()).result()
+                   : inner.journal(record);
+        }
+
+        @Override
+        public List<StateRecord> replayed() {
+            return inner.replayed();
+        }
+
+        @Override
+        public Result<Boolean> exists(BlockId blockId) {
+            return inner.exists(blockId);
+        }
+
+        @Override
+        public Result<BlockStore> reopened() {
+            return inner.reopened();
         }
     }
 
@@ -77,8 +99,8 @@ class GlobalHolderStoreConsistencyTest {
         return GlobalHolder.globalHolder(A, view(1, 1, ABC), store).unwrap();
     }
 
-    private static FailingStore failing(InMemoryBlockStore inner, Set<BlockId> put, Set<BlockId> bump, Set<BlockId> drop) {
-        return FailingStore.failingStore(inner, put, bump, drop);
+    private static FailingStore failing(InMemoryBlockStore inner, Set<BlockId> put, Set<BlockId> bump, Set<BlockId> delete) {
+        return FailingStore.failingStore(inner, put, bump, delete);
     }
 
     /// Item 1, `storeAdopted` (a later put fails): the payloads the earlier puts stored must not outlive the failed region.
@@ -151,9 +173,10 @@ class GlobalHolderStoreConsistencyTest {
         assertThat(inner.stored(block("x")).unwrap().stamp()).isEqualTo(gs(1));
     }
 
-    /// Item 1, `dropCovered` (the drop fails): the block stays stored and live, the delete is not recorded.
+    /// Item 1, `recordDelete` (the DELETE record, which drops the covered block, fails): the block stays stored and live,
+    /// the delete is not recorded.
     @Test
-    void applyDelete_keepsBlockLiveAndStoredAndRecordsNothing_whenTheDropFails() {
+    void applyDelete_keepsBlockLiveAndStoredAndRecordsNothing_whenTheDeleteRecordFails() {
         var inner = BlockStore.inMemoryBlockStore();
         var holder = holderOver(failing(inner, Set.of(), Set.of(), Set.of(block("x"))));
 

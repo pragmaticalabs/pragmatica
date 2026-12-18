@@ -3,29 +3,49 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht.holder;
 
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
-import java.util.Map;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.pragmatica.dht.holder.StampJournal.Entry;
-import org.pragmatica.dht.holder.StampJournal.Kind;
+import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.RingId;
+import org.pragmatica.dht.api.RingView;
 import org.pragmatica.dht.holder.HolderError.JournalDamaged;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.dht.api.DelSeq.delSeq;
+import static org.pragmatica.dht.holder.HolderFixtures.A;
+import static org.pragmatica.dht.holder.HolderFixtures.B;
+import static org.pragmatica.dht.holder.HolderFixtures.C;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
+import static org.pragmatica.dht.holder.HolderFixtures.ds;
 import static org.pragmatica.dht.holder.HolderFixtures.gs;
+import static org.pragmatica.dht.holder.HolderFixtures.node;
 import static org.pragmatica.dht.holder.HolderFixtures.refusal;
 import static org.pragmatica.dht.holder.HolderFixtures.succeeded;
+import static org.pragmatica.dht.holder.HolderFixtures.view;
 
-/// [StampJournal] on reopen: a tear (at most the one frame that was being appended) is cut; damage before the last frame
-/// is refused and the file is left as it was, so no acknowledged record is dropped.
+/// [StampJournal] and its frames ([JournalCodec], C-D9B-MECH): every record kind survives a reopen in order; a torn tail
+/// (an invalid frame ending at the end of the file within the largest frame) is cut; any other invalid frame is damage,
+/// refused with the file left as it was, so no acknowledged record is dropped. A failed append ends the journal.
 class StampJournalTest {
-    private static final int FRAME = 53;
+    /// A PUT or BUMP frame: length 4, kind 1, hash 32, stamp 16, CRC 4.
+    private static final int FRAME = 57;
     private static final BlockId X = block("x");
 
     @TempDir
@@ -42,24 +62,94 @@ class StampJournalTest {
     private byte[] twoRecords() throws Exception {
         var first = journal();
 
-        succeeded(first.append(Entry.entry(Kind.PUT, X, gs(1))));
-        succeeded(first.append(Entry.entry(Kind.BUMP, X, gs(2))));
+        succeeded(first.append(StateRecord.Put.put(X, gs(1)), true));
+        succeeded(first.append(StateRecord.Bump.bump(X, gs(2)), true));
 
         return Files.readAllBytes(journalFile());
     }
 
+    private static List<StateRecord> putThenBump() {
+        return List.of(StateRecord.Put.put(X, gs(1)), StateRecord.Bump.bump(X, gs(2)));
+    }
+
     @Test
-    void tornTail_halfRecord_isCutAndTheJournalStaysUsable() throws Exception {
+    void everyRecordKind_survivesReopen_inOrder() {
+        var community = RingView.ringView(RingId.Community.community(CommunityId.communityId("c-1")), 2, 3, 4, 3, 2,
+                                          Set.of(A, B), Set.of(A, B, C));
+        var records = List.<StateRecord> of(StateRecord.View.view(view(1, 3, Set.of(A, B, C))),
+                                            StateRecord.Put.put(X, gs(1)),
+                                            StateRecord.Bump.bump(X, gs(2)),
+                                            StateRecord.Drop.drop(X),
+                                            StateRecord.Delete.delete(X, ds(1), gs(2)),
+                                            StateRecord.IncarnationClose.incarnationClose(2),
+                                            StateRecord.Collect.collect(delSeq(2, 0)),
+                                            StateRecord.View.view(community),
+                                            StateRecord.Peer.peer(B, ds(1)));
+        var first = journal();
+
+        records.forEach(record -> succeeded(first.append(record, true)));
+
+        assertThat(journal().replayed()).isEqualTo(records);
+    }
+
+    @Test
+    void peerRecord_isAppendedWithoutAForce() {
+        var forces = new AtomicInteger();
+        var journal = StampJournal.open(journalFile(), channel -> counted(forces, channel)).unwrap();
+
+        succeeded(journal.append(StateRecord.Peer.peer(B, ds(1)), false));
+        assertThat(forces.get()).isZero();
+        succeeded(journal.append(StateRecord.Put.put(X, gs(1)), true));
+
+        assertThat(forces.get()).isEqualTo(1);
+        assertThat(journal().replayed()).hasSize(2);
+    }
+
+    private static Result<Unit> counted(AtomicInteger forces, FileChannel channel) {
+        forces.incrementAndGet();
+
+        return StampJournal.forcing().apply(channel);
+    }
+
+    @Test
+    void failedForce_endsTheJournal_andAReopenSeesTheLandedRecord() {
+        var fail = new AtomicBoolean(true);
+        var journal = StampJournal.open(journalFile(),
+                                        channel -> fail.getAndSet(false)
+                                                   ? Causes.cause("force failed").result()
+                                                   : StampJournal.forcing().apply(channel))
+                                  .unwrap();
+
+        assertThat(journal.append(StateRecord.Put.put(X, gs(1)), true).isFailure()).isTrue();
+        assertThat(journal.append(StateRecord.Bump.bump(X, gs(2)), true).isFailure())
+            .as("an ended journal refuses every later append").isTrue();
+
+        var reopened = succeeded(journal.reopened());
+
+        assertThat(reopened.replayed()).containsExactly(StateRecord.Put.put(X, gs(1)));
+        succeeded(reopened.append(StateRecord.Bump.bump(X, gs(2)), true));
+        assertThat(journal().replayed()).isEqualTo(putThenBump());
+    }
+
+    @Test
+    void recordLargerThanTheLargestFrame_isRefused() {
+        var nodes = IntStream.range(0, 20_000).mapToObj(i -> node("node-" + i)).collect(Collectors.toSet());
+
+        assertThat(journal().append(StateRecord.View.view(view(1, 1, nodes)), true).isFailure()).isTrue();
+    }
+
+    @Test
+    void tornTail_halfFrame_isCutAndTheJournalStaysUsable() throws Exception {
         var clean = twoRecords();
 
         Files.write(journalFile(), Arrays.copyOf(clean, 26), StandardOpenOption.APPEND);
 
         var second = journal();
 
-        assertThat(second.replayed()).isEqualTo(Map.of(X, gs(2)));
+        assertThat(second.replayed()).isEqualTo(putThenBump());
         assertThat(Files.size(journalFile())).isEqualTo(clean.length);
-        succeeded(second.append(Entry.entry(Kind.BUMP, X, gs(3))));
-        assertThat(journal().replayed()).isEqualTo(Map.of(X, gs(3)));
+        succeeded(second.append(StateRecord.Bump.bump(X, gs(3)), true));
+        assertThat(journal().replayed()).hasSize(3);
         assertThat(Files.size(journalFile())).isEqualTo(clean.length + (long) FRAME);
     }
 
@@ -71,47 +161,63 @@ class StampJournalTest {
         frame[FRAME - 1] ^= 0x5a;
         Files.write(journalFile(), frame, StandardOpenOption.APPEND);
 
-        assertThat(journal().replayed()).isEqualTo(Map.of(X, gs(2)));
+        assertThat(journal().replayed()).isEqualTo(putThenBump());
         assertThat(Files.size(journalFile())).isEqualTo(clean.length);
     }
 
+    /// F-2: a long frame cut short at the end of the file (a VIEW frame is longer than any D9a frame).
     @Test
-    void tail_ofExactlyOneFrameOfGarbage_isCut() throws Exception {
+    void tornTail_longFrameCutShortAtEof_isCut() throws Exception {
         var clean = twoRecords();
 
-        appendGarbage(FRAME);
+        Files.write(journalFile(), ByteBuffer.allocate(100).putInt(200).array(), StandardOpenOption.APPEND);
 
-        assertThat(journal().replayed()).isEqualTo(Map.of(X, gs(2)));
+        assertThat(journal().replayed()).isEqualTo(putThenBump());
         assertThat(Files.size(journalFile())).isEqualTo(clean.length);
     }
 
     @Test
-    void tail_ofOneFramePlusOneByte_isRefusedAsDamaged_andTheFileIsNotTouched() throws Exception {
-        twoRecords();
-        appendGarbage(FRAME + 1);
+    void tail_ofZeros_isCut() throws Exception {
+        var clean = twoRecords();
 
-        var before = Files.readAllBytes(journalFile());
-        var refused = StampJournal.open(journalFile(), StampJournal.forcing());
+        Files.write(journalFile(), new byte[300], StandardOpenOption.APPEND);
 
-        assertThat(refusal(refused)).as("more than one frame of unreadable tail is damage, not a tear")
-                                    .isInstanceOf(JournalDamaged.class);
-        assertThat(Files.readAllBytes(journalFile())).isEqualTo(before);
+        assertThat(journal().replayed()).isEqualTo(putThenBump());
+        assertThat(Files.size(journalFile())).isEqualTo(clean.length);
     }
 
-    private void appendGarbage(int length) throws Exception {
-        var garbage = new byte[length];
+    @Test
+    void tail_ofZerosLongerThanTheLargestFrame_isRefusedAsDamaged() throws Exception {
+        twoRecords();
+        Files.write(journalFile(), new byte[JournalCodec.MAX_FRAME + 1], StandardOpenOption.APPEND);
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing()))).isInstanceOf(JournalDamaged.class);
+    }
+
+    @Test
+    void tail_ofGarbageWithAnImpossibleLength_isRefusedAsDamaged_andTheFileIsNotTouched() throws Exception {
+        twoRecords();
+        var garbage = new byte[FRAME];
 
         Arrays.fill(garbage, (byte) 0x7f);
         Files.write(journalFile(), garbage, StandardOpenOption.APPEND);
+
+        var before = Files.readAllBytes(journalFile());
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing())))
+            .as("an impossible length that is not a zero tail cannot be shown to end at the end of the file")
+            .isInstanceOf(JournalDamaged.class);
+        assertThat(Files.readAllBytes(journalFile())).isEqualTo(before);
     }
 
+    /// F-1: a corrupt frame followed by a valid one is damage, never a tear.
     @Test
-    void midFileBadRecord_isRefusedAsDamaged_andTheFileIsNotTruncated() throws Exception {
+    void midFileBadFrame_isRefusedAsDamaged_andTheFileIsNotTruncated() throws Exception {
         var first = journal();
 
-        succeeded(first.append(Entry.entry(Kind.PUT, X, gs(1))));
-        succeeded(first.append(Entry.entry(Kind.BUMP, X, gs(2))));
-        succeeded(first.append(Entry.entry(Kind.BUMP, X, gs(3))));
+        succeeded(first.append(StateRecord.Put.put(X, gs(1)), true));
+        succeeded(first.append(StateRecord.Bump.bump(X, gs(2)), true));
+        succeeded(first.append(StateRecord.Bump.bump(X, gs(3)), true));
         var content = Files.readAllBytes(journalFile());
 
         content[FRAME + FRAME - 1] ^= 0x5a;
