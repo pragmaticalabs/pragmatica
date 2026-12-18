@@ -123,7 +123,7 @@ class DockerTlsRefusalTest {
     /// No container is created: the refusal happens in the VALIDATE phase, so the Docker provider is never even resolved.
     @Test
     void validatePhase_dockerWithDefaultTls_failsBeforeAnyProviderIsResolved() {
-        var result = BootstrapPhaseValidate.execute(parse(DOCKER));
+        var result = BootstrapPhaseValidate.execute(parse(DOCKER), false, "");
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause).isInstanceOf(BootstrapError.DockerSourceDeclaresTls.class));
@@ -197,7 +197,7 @@ class DockerTlsRefusalTest {
     /// A docker source holding ONLY workers beside ssh cores used to pass validation and its workers booted with an empty core list.
     @Test
     void validate_dockerWorkersOnlyBesideSshCores_isRefused_withTheSameTypedError() {
-        var result = BootstrapPhaseValidate.execute(parse(DOCKER_WORKERS_ONLY, SSH_THREE_CORES, TLS_FALSE));
+        var result = BootstrapPhaseValidate.execute(parse(DOCKER_WORKERS_ONLY, SSH_THREE_CORES, TLS_FALSE), false, "");
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> {
@@ -208,7 +208,7 @@ class DockerTlsRefusalTest {
 
     @Test
     void validatePhase_dockerCoresBesideSshCores_failsBeforeAnyProviderIsResolved() {
-        var result = BootstrapPhaseValidate.execute(parse(DOCKER, SSH_TWO_CORES, TLS_FALSE));
+        var result = BootstrapPhaseValidate.execute(parse(DOCKER, SSH_TWO_CORES, TLS_FALSE), false, "");
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause).isInstanceOf(BootstrapError.DockerCoresMixedWithOtherCores.class));

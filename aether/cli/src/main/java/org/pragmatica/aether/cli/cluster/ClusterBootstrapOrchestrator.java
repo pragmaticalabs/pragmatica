@@ -65,29 +65,8 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         RESUMED_PHASE_CHAIN.set(chain);
     }
 
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config) {
-        return bootstrap(config, false, false, List.of(), false, "");
-    }
-
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config, boolean resume, boolean fullCheck) {
-        return bootstrap(config, resume, fullCheck, List.of(), false, "");
-    }
-
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
-                                             boolean resume,
-                                             boolean fullCheck,
-                                             List<SshPublicKey> sshPublicKeys) {
-        return bootstrap(config, resume, fullCheck, sshPublicKeys, false, "");
-    }
-
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
-                                             boolean resume,
-                                             boolean fullCheck,
-                                             List<SshPublicKey> sshPublicKeys,
-                                             boolean keepOnFailure) {
-        return bootstrap(config, resume, fullCheck, sshPublicKeys, keepOnFailure, "");
-    }
-
+    /// `rawTomlContent` is the committed config text: the bootstrap ledger's identity is its [ConfigDigest] (R-BOOT), on the
+    /// fresh path and on the resume path, so it is required on every entry.
     static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
                                              boolean resume,
                                              boolean fullCheck,
@@ -132,9 +111,8 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                           List<SshPublicKey> sshPublicKeys,
                                                           boolean keepOnFailure,
                                                           String rawTomlContent) {
-        return BootstrapPhaseValidate.execute(config, fullCheck)
+        return BootstrapPhaseValidate.execute(config, fullCheck, rawTomlContent)
                                      .map(ctx -> ctx.withSshPublicKeys(sshPublicKeys))
-                                     .map(ctx -> ctx.withRawTomlContent(rawTomlContent))
                                      .flatMap(ClusterBootstrapOrchestrator::runPhaseChain)
                                      .fold(cause -> Result.<BootstrapResult> failure(decorateAfterCleanup(config.cluster()
                                                                                                                 .name(),
@@ -148,7 +126,7 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                            List<SshPublicKey> sshPublicKeys,
                                                            boolean keepOnFailure,
                                                            String rawTomlContent) {
-        return refuseUnresumable(config).flatMap(state -> runResumedPhases(config,
+        return refuseUnresumable(config, rawTomlContent).flatMap(state -> runResumedPhases(config,
                                                                            state,
                                                                            sshPublicKeys,
                                                                            keepOnFailure,
@@ -162,7 +140,7 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
     /// refusal leaves behind records the cluster that is still running, and the cleanup would reap it.
     ///
     /// C-4074-2 — every refusal names a next step that succeeds from the state it leaves behind.
-    private static Result<BootstrapState> refuseUnresumable(ClusterBootstrapConfig config) {
+    private static Result<BootstrapState> refuseUnresumable(ClusterBootstrapConfig config, String rawTomlContent) {
         var clusterName = config.cluster().name();
 
         return BootstrapStatePersistence.read(clusterName)
@@ -171,7 +149,7 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                                                                             "No bootstrap state found for resume; nothing was touched."
                                                                                                            + " Nothing is recorded for this cluster on this machine:"
                                                                                                            + " run bootstrap without --resume.")))
-                                        .flatMap(state -> validateResumeState(state, config));
+                                        .flatMap(state -> validateResumeState(state, rawTomlContent));
     }
 
     /// R1 — every CLI path refuses while an unreadable ledger exists (the existing-cluster guard, and destroy, which
@@ -203,10 +181,11 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                                                                                            keepOnFailure));
     }
 
+    /// R-BOOT: the ledger records the [ConfigDigest] of the raw TOML text, so a byte-different file is refused.
     /// The refusal keeps the ledger, so a plain fresh bootstrap over it is refused by the existing-cluster guard:
     /// the way forward is to restore the config, or to destroy the cluster and then bootstrap it.
-    private static Result<BootstrapState> validateResumeState(BootstrapState state, ClusterBootstrapConfig config) {
-        var currentHash = computeConfigHash(config);
+    private static Result<BootstrapState> validateResumeState(BootstrapState state, String rawTomlContent) {
+        var currentHash = ConfigDigest.configDigest(rawTomlContent);
         var clusterName = state.clusterName().value();
 
         if (!currentHash.equals(state.configHash())) {

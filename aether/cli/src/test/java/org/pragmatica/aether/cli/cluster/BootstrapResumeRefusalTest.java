@@ -7,7 +7,6 @@ package org.pragmatica.aether.cli.cluster;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.ExitCode;
@@ -123,7 +122,7 @@ class BootstrapResumeRefusalTest {
     @Test
     @SuppressWarnings("JBCT-EX-01")
     void bootstrap_resumeWithStoredHashOneByteOff_refusesWithoutReapingTheLedger() throws IOException {
-        var current = ClusterBootstrapOrchestrator.computeConfigHash(forgeConfig(name));
+        var current = ConfigDigest.configDigest(storedToml());
         var oneByteOff = current.substring(0, current.length() - 1) + " ";
 
         assertThat(oneByteOff).hasSameSizeAs(current).isNotEqualTo(current);
@@ -131,8 +130,6 @@ class BootstrapResumeRefusalTest {
     }
 
     // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-BOOT and R-TAG
-
-    private static final String TS_PR0_LANE_B = "TS PR0 lane B: enable the @Disabled twin";
 
     private static final String PHASE_CHAIN_REACHED = "TS PR0: the resumed phase chain was reached";
 
@@ -160,24 +157,8 @@ class BootstrapResumeRefusalTest {
                                            .fold(c -> c, _ -> Assertions.<Cause> fail("expected the resume to stop"));
     }
 
-    /// Tripwire: today the bootstrap identity is the parsed config, so a byte-different but parse-equal file passes the
-    /// compare and the resume reaches the phase chain.
-    @Test
-    void bootstrap_resumeWithParseEqualButByteDifferentFile_isAcceptedToday_tripwire() {
-        var stored = ClusterBootstrapOrchestrator.computeConfigHash(ClusterBootstrapConfigParser.parse(storedToml()).unwrap());
-
-        ClusterBootstrapOrchestrator.setResumedPhaseChain(_ -> Causes.cause(PHASE_CHAIN_REACHED).result());
-
-        for (var edited : parseEqualEdits()) {
-            assertThat(BootstrapStatePersistence.save(recordedWithHash(stored)).isSuccess()).isTrue();
-            assertThat(edited).isNotEqualTo(storedToml());
-            assertThat(resumeWithText(edited).message()).as(TS_PR0_LANE_B).contains(PHASE_CHAIN_REACHED);
-        }
-    }
-
     /// R-BOOT: the ledger records the identity of the raw TOML text, so a resume with a byte-different file is refused
     /// pre-flight: no cleanup call, ledger bytes unchanged.
-    @Disabled("TS PR0 lane B")
     @Test
     @SuppressWarnings("JBCT-EX-01")
     void bootstrap_resumeWithParseEqualButByteDifferentFile_refusesWithoutReapingTheLedger() throws IOException {
@@ -211,7 +192,7 @@ class BootstrapResumeRefusalTest {
     @Test
     void runResumedPhases_phaseFailureAfterSideEffects_stillCleansUpTheLedger() {
         var config = forgeConfig(name);
-        var recorded = recordedWithHash(ClusterBootstrapOrchestrator.computeConfigHash(config));
+        var recorded = recordedWithHash(ConfigDigest.configDigest(storedToml()));
 
         assertThat(BootstrapStatePersistence.save(recorded).isSuccess()).isTrue();
         var cause = ClusterBootstrapOrchestrator.runResumedPhases(config,
@@ -235,12 +216,12 @@ class BootstrapResumeRefusalTest {
     void bootstrap_resumePhaseFailureAfterSideEffects_reachesTheCleanup() {
         var config = forgeConfig(name);
 
-        assertThat(BootstrapStatePersistence.save(recordedWithHash(ClusterBootstrapOrchestrator.computeConfigHash(config)))
+        assertThat(BootstrapStatePersistence.save(recordedWithHash(ConfigDigest.configDigest(storedToml())))
                                             .isSuccess()).isTrue();
         ClusterBootstrapOrchestrator.setResumedPhaseChain(_ -> Causes.cause("provision failed after the VM was created")
                                                                      .result());
 
-        var cause = ClusterBootstrapOrchestrator.bootstrap(config, true, false)
+        var cause = ClusterBootstrapOrchestrator.bootstrap(config, true, false, List.of(), false, storedToml())
                                                 .fold(c -> c, _ -> Assertions.<Cause> fail("expected the phase failure"));
 
         assertThat(cause.message()).contains("provision failed after the VM was created");
@@ -499,7 +480,7 @@ class BootstrapResumeRefusalTest {
     }
 
     private Cause resumeRefusal() {
-        return ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), true, false)
+        return ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), true, false, List.of(), false, storedToml())
                                            .fold(c -> c, _ -> Assertions.<Cause>fail("expected the resume to be refused"));
     }
 
