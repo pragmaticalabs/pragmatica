@@ -51,6 +51,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///   leader, a later view write that lacks it (`NodeAdded` / `NodeGone`) does not drop it: the hold reads the same
 ///   applied roster as the admission, so the leader stays and no `LeaderChange(none)` is announced. The stored view
 ///   holds the leader at admission, so the base admits it too and only the drop on the later write can fail.
+/// - ROW 4 and ROW 5 (green before and after the fix; they pin the hold's roster read): an admitted leader that leaves
+///   the applied roster is dropped by the next view write (the `holdLeaderToView` site) and by a `PassiveDirectory`
+///   entry (the `dropLeaderOutOfViewOnEntry` site), whichever the stored view holds.
 class LeaderAdmissionAppliedRosterTest {
     private static final NodeId REPLACEMENT = new NodeId("node-0");
     private static final NodeId OLD_LEADER = new NodeId("node-1");
@@ -83,13 +86,7 @@ class LeaderAdmissionAppliedRosterTest {
 
     @Test
     void admittedLeader_survivesViewWritesLackingItWhileInAppliedRoster() {
-        removedOldLeaderInPassive();
-        OnDrainer.dispatch(harness,
-                           new ClusterFsmEvent.NodeAdded(REPLACEMENT, List.of(REPLACEMENT, PEER_2, PEER_3), seq()));
-        commitLeaderOnDrainer(harness, REPLACEMENT, N + 1);
-        assertThat(harness.state().ctx().currentLeader()).as("instrument: Passive admitted the replacement")
-                  .isEqualTo(some(REPLACEMENT));
-        changes.clear();
+        replacementAdmittedInPassive();
         OnDrainer.dispatch(harness,
                            new ClusterFsmEvent.NodeAdded(PEER_2, List.of(PEER_2, PEER_3), seq()));
         assertThat(harness.state().ctx().currentTopology()).as("instrument: the write lacks the replacement")
@@ -103,6 +100,31 @@ class LeaderAdmissionAppliedRosterTest {
     }
 
     @Test
+    void admittedLeader_droppedByViewWriteOnceOutOfAppliedRoster() {
+        replacementAdmittedInPassive();
+        var ctx = harness.state().ctx();
+
+        OnDrainer.run(ctx,
+                      () -> ctx.installVoters(List.of(PEER_2, PEER_3)));
+        OnDrainer.dispatch(harness,
+                           new ClusterFsmEvent.NodeAdded(REPLACEMENT, List.of(REPLACEMENT, PEER_2, PEER_3), seq()));
+        assertThat(ctx.storedLeader()).as("C-RV-LE-1 amendment 1: the hold drops a leader that left the applied roster, "
+                                         + "whatever the stored view holds")
+                  .isEqualTo(none());
+        assertThat(changes).as("the drop is announced").last().isEqualTo(none());
+    }
+
+    @Test
+    void admittedLeader_droppedOnEntryWhenNewRosterLacksIt() {
+        replacementAdmittedInPassive();
+        OnDrainer.dispatch(harness, new PassiveDirectory(List.of(PEER_2, PEER_3)));
+        assertThat(harness.state().ctx().storedLeader()).as("C-RV-LE-1 amendment 1: the entry hold drops the leader the "
+                                                           + "installed roster lacks, and the pull refuses it")
+                  .isEqualTo(none());
+        assertThat(changes).as("the drop is announced").last().isEqualTo(none());
+    }
+
+    @Test
     void removedLeader_skipsCommittedLeaderAbsentFromAppliedRoster() {
         removedOldLeaderInPassive();
         OnDrainer.dispatch(harness, LeaderCommitted.leaderCommitted(OUTSIDER, N + 1));
@@ -111,6 +133,18 @@ class LeaderAdmissionAppliedRosterTest {
                                                            + "stored transport view holds it")
                   .isEqualTo(none());
         assertThat(changes).as("nothing names the outsider").doesNotContain(some(OUTSIDER));
+    }
+
+    /// The replacement is in the stored view and the applied roster when the old leader, now `Passive`, admits it, so the
+    /// base admits it too: a row built on it fails only on what happens after the admission.
+    private void replacementAdmittedInPassive() {
+        removedOldLeaderInPassive();
+        OnDrainer.dispatch(harness,
+                           new ClusterFsmEvent.NodeAdded(REPLACEMENT, List.of(REPLACEMENT, PEER_2, PEER_3), seq()));
+        commitLeaderOnDrainer(harness, REPLACEMENT, N + 1);
+        assertThat(harness.state().ctx().currentLeader()).as("instrument: Passive admitted the replacement")
+                  .isEqualTo(some(REPLACEMENT));
+        changes.clear();
     }
 
     /// The t5 diag order at the state-machine level: `Led(OLD_LEADER)` at N over a stored transport view that holds the
