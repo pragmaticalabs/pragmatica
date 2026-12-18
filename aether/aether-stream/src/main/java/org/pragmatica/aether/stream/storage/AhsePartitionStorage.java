@@ -167,7 +167,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private Result<ReadSlice> readTail(Limits limits) {
         return log.readRange(limits.fromOffset(),
                              limits.maxRecords(),
-                             0L)
+                             AppendLog.NO_HELD_BOUND)
                   .flatMap(page -> storedRecords(page.records()))
                   .flatMap(records -> sliceOf(limits, records));
     }
