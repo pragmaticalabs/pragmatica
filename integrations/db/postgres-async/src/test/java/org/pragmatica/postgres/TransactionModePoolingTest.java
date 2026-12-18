@@ -1,16 +1,28 @@
 package org.pragmatica.postgres;
 
+import org.pragmatica.postgres.net.Connectible;
+import org.pragmatica.postgres.net.Connection;
+import org.pragmatica.postgres.net.QueryExecutor;
 import org.pragmatica.postgres.net.ResultSet;
+import org.pragmatica.postgres.net.SqlException;
 import org.pragmatica.postgres.net.Transaction;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,13 +33,23 @@ import java.util.stream.IntStream;
 import static org.pragmatica.postgres.DatabaseExtension.block;
 import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("Slow")
 public class TransactionModePoolingTest {
 
+    private static final String TRIPWIRE = "D1 lane B: enable the @Disabled twin";
+    private static final int CAPACITY = 3;
+    private static final TimeSpan GUARD = TimeSpan.fromDuration(Duration.ofSeconds(10));
+    private static final long SETTLE_NANOS = Duration.ofSeconds(3).toNanos();
+    private static final long POLL_NANOS = Duration.ofMillis(5).toNanos();
+
     @RegisterExtension
     static final DatabaseExtension dbr = DatabaseExtension.transactionMode(5);
+
+    private static final List<Connectible> FRESH_POOLS = Collections.synchronizedList(new ArrayList<>());
 
     @BeforeAll
     public static void create() {
@@ -41,6 +63,12 @@ public class TransactionModePoolingTest {
     @AfterAll
     public static void drop() {
         dbr.script("DROP TABLE IF EXISTS TXP_TEST; DROP TABLE IF EXISTS TXP_MULTI");
+    }
+
+    @AfterAll
+    public static void closeFreshPools() {
+        // Not awaited: a pool whose tripwire leaks a slot never reports closed; the container stop ends its sessions.
+        FRESH_POOLS.forEach(Connectible::close);
     }
 
     @Test
@@ -130,6 +158,88 @@ public class TransactionModePoolingTest {
 
         assertEquals(1L, block(p1).index(0).getLong(0).longValue());
         assertEquals(2L, block(p2).index(0).getLong(0).longValue());
+    }
+
+    // ---- D1 (au3-d1a): LogicalConnection borrow accounting. Invariant: a logical connection holds at most one
+    // physical; while held every operation runs on it; each borrow is returned exactly once. The pool's counters are
+    // private, so slots are observed through the public API only: freeSlots() (below).
+
+    // T1: connection-level query inside a transaction.
+    @Test
+    public void d1T1_queryInsideTransaction_todayBorrowsSecondPhysicalAndLeaksTxBackend() {
+        var pool = freshPool();
+        var conn = blockWithin(pool.getConnection());
+        var tx = blockWithin(conn.begin());
+
+        assertNotEquals(backendPid(tx), backendPid(conn), TRIPWIRE);
+        assertThrows(NullPointerException.class, tx::commit, TRIPWIRE);
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
+    }
+
+    @Disabled("D1 lane B")
+    @Test
+    public void d1T1_queryInsideTransaction_runsOnTxBackendAndCommitReturnsIt() {
+        var pool = freshPool();
+        var conn = blockWithin(pool.getConnection());
+        var tx = blockWithin(conn.begin());
+
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY - 1));
+        assertEquals(backendPid(tx), backendPid(conn));
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY - 1));
+
+        blockWithin(tx.commit());
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    private static Connectible freshPool() {
+        dbr.pool();
+
+        var pool = dbr.builder.maxConnections(CAPACITY).pool();
+
+        FRESH_POOLS.add(pool);
+
+        return pool;
+    }
+
+    private static <T> T blockWithin(Promise<T> promise) {
+        return promise.await(GUARD)
+                      .fold(cause -> {
+                                throw new SqlException(cause);
+                            },
+                            value -> value);
+    }
+
+    private static long backendPid(QueryExecutor executor) {
+        return blockWithin(executor.completeQuery("SELECT pg_backend_pid()")).index(0).getLong(0).longValue();
+    }
+
+    /// Slots the pool can still hand out, up to `request`: begin a transaction on that many fresh logical connections at
+    /// once, count the distinct backends among those that start within the settle window, then roll them back. A leaked
+    /// slot leaves its begin pending (never counted, and it would take the next slot returned, so ask for more than
+    /// the pool holds only where a slot is known lost); a slot returned twice shows as two begins on one backend.
+    private static int freeSlots(Connectible pool, int request) {
+        var begun = IntStream.range(0, request)
+                             .mapToObj(_ -> blockWithin(pool.getConnection()).begin())
+                             .toList();
+
+        awaitCondition(() -> begun.stream().allMatch(Promise::isResolved));
+
+        var started = begun.stream().filter(Promise::isResolved).map(TransactionModePoolingTest::blockWithin).toList();
+        var backends = started.stream().map(TransactionModePoolingTest::backendPid).distinct().count();
+
+        started.forEach(tx -> blockWithin(tx.rollback()));
+
+        return (int) backends;
+    }
+
+    /// Returns happen on promise callbacks, so a condition is polled until it holds or the settle window ends.
+    private static void awaitCondition(BooleanSupplier condition) {
+        var deadline = System.nanoTime() + SETTLE_NANOS;
+
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(POLL_NANOS);
+        }
     }
 
     private static <T> Promise<T> withinTransaction(Fn1<Promise<T>, Transaction> fn) {
