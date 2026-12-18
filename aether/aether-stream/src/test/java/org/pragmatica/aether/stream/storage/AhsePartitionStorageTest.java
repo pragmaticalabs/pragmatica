@@ -207,16 +207,21 @@ class AhsePartitionStorageTest {
     }
 
     @Test
-    void restart_afterEverySealedBlockWasReclaimed_keepsTheLowOffset() {
-        var last = appendDurable(storage, 10);
-        storage.seal(last).await().unwrap();
-        storage.reclaimBefore(10).await().unwrap();
+    void reclaim_pastEverySealedBlock_keepsTheLastOne_soARestartKeepsTheLowOffsetAndTheNextOffset() {
+        sealTwoBlocks();
+        fixture.events.clear();
+
+        assertThat(storage.reclaimBefore(100).await().unwrap()).isEqualTo(5L);
+        assertThat(fixture.events).containsExactly("putAnchor", refOf(0, 4));
+
+        var bounds = storage.bounds();
 
         storage.close();
         storage = StreamsFixture.over(root).open();
 
-        assertThat(storage.bounds().lowOffset()).isEqualTo(10L);
+        assertThat(storage.bounds()).usingRecursiveComparison().ignoringFields("cutGeneration").isEqualTo(bounds);
         assertThat(failureOf(storage.read(3, ALL, BYTES).await())).isInstanceOf(CursorExpired.class);
+        assertThat(storage.read(5, ALL, BYTES).await().unwrap().records()).hasSize(5);
         assertThat(storage.append(epoch(1, 1), 1L, new byte[]{1}).unwrap().offset()).isEqualTo(10L);
     }
 
