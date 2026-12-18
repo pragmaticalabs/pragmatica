@@ -356,7 +356,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
                 var step = writeNext(key, record.timestampMs(), record.payload());
 
                 if (step.isFailure()) {
-                    return step.map(List::of);
+                    return step.map(failed -> List.of(failed));
                 }
 
                 step.onSuccess(written::add);
