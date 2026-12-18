@@ -107,7 +107,11 @@ final class RepoWalkExceptions {
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/FsmWarningCatalogueTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
-        "aether/pg-tools/pg-parser/src/test/java/org/pragmatica/aether/pg/parser/SqlCorpus.java"
+        "aether/pg-tools/pg-parser/src/test/java/org/pragmatica/aether/pg/parser/SqlCorpus.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java"
     );
 
     /// The root is a class directory (the code source of a class the test loaded): complete before the forked JVM that runs the

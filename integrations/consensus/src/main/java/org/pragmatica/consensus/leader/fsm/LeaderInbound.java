@@ -50,7 +50,7 @@ public final class LeaderInbound {
     /// serial order through it; that code reaches only the public surface (INV-S).
     @Contract
     public void serially(Runnable task) {
-        admitted("serially", () -> ctx.serial.execute(task));
+        admitted("serially", () -> ctx.executeInOrder(task));
     }
 
     /// #3587: deliver `event` to the FSM in the node's one total order. Inside a task (a handler following up, a
@@ -88,7 +88,7 @@ public final class LeaderInbound {
     /// still see election steps from the events queued ahead of `Shutdown`.
     @Contract
     public void stop() {
-        admitted("stop", () -> ctx.serial.execute(ctx::shutdownInOrder));
+        admitted("stop", ctx::stopInOrder);
     }
 
     /// The voter set of the cluster changed: install it as the electorate. Only inside a [#serially] task. Replaces
@@ -139,7 +139,7 @@ public final class LeaderInbound {
     }
 
     private void inTask(String operation, Runnable action) {
-        if (granted && ctx.serial.isConfined()) {
+        if (granted && ctx.isOnDrainer()) {
             action.run();
         } else {
             ctx.refuseInbound(operation);
@@ -147,7 +147,7 @@ public final class LeaderInbound {
     }
 
     private boolean inTaskAnswer(String operation, BooleanSupplier action) {
-        if (granted && ctx.serial.isConfined()) {
+        if (granted && ctx.isOnDrainer()) {
             return action.getAsBoolean();
         }
 
