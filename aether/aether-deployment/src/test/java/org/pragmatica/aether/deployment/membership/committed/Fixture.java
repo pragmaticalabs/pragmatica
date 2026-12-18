@@ -43,7 +43,16 @@ sealed interface Fixture {
 
         records.putIfAbsent(L1, record(NodePhase.ACTIVE, 2, BOOT));
 
-        return MembershipState.membershipState(records, Set.of(), Option.some(L1), TERM, Map.of(), Map.of(), Map.of(), 0);
+        return MembershipState.membershipState(records,
+                                               Set.of(),
+                                               Option.some(L1),
+                                               TERM,
+                                               Map.of(),
+                                               Map.of(),
+                                               Map.of(),
+                                               0,
+                                               Map.of(),
+                                               Set.of());
     }
 
     static MembershipState ledBy(NodeId node, NodeRecord record) {
