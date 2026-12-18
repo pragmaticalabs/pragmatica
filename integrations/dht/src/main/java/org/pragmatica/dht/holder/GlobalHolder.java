@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht.holder;
 
+import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -19,6 +20,7 @@ import org.pragmatica.dht.holder.StorageMutation.Delete;
 import org.pragmatica.dht.holder.StorageMutation.IncarnationClose;
 import org.pragmatica.dht.holder.StorageMutation.Put;
 import org.pragmatica.dht.holder.StorageMutation.Repair;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -57,9 +59,12 @@ import static org.pragmatica.lang.Unit.unit;
 /// after the action. Stored data changes only through [#applyStorageMutation]; the ring view through [#applyRingView];
 /// [#sendDigest], [#crash] and [#restart] are the remaining actions.
 ///
-/// A region runs its guards, then its block store effects, then replaces the [HolderState] whole: a refused or failed
-/// region leaves state and store as they were (a repair whose store write fails part-way may leave payloads in the
-/// store that the state does not list as live; the next repair rewrites them, since a put replaces).
+/// A region runs its guards, then its block store effects, then replaces the [HolderState] whole. Invariant, after every
+/// region returns (success, refusal or failure): the block store holds a payload for block b iff the committed state
+/// lists b live, at the same stamp. A refused or failed region leaves state and store as they were. Each [BlockStore]
+/// call is taken as atomic per block (a failed call leaves its block as before), so a region with one store call needs
+/// no repair of the store; the one region with several, a repair, undoes its earlier writes when a later one fails
+/// ([#storeAdopted]).
 ///
 /// A crash keeps the state: the model's crash keeps the durable volume (DP:497-505), and D9 makes this state durable.
 public final class GlobalHolder {
@@ -408,6 +413,9 @@ public final class GlobalHolder {
                                                 plan.adopted().keySet()));
     }
 
+    /// Every adopted block is stored, or none is: the state lists none of them live before the region, so a failed put
+    /// is undone by dropping them all (BER, by the inverse of the writes; a drop of an absent block succeeds, so the
+    /// compensation does not depend on which puts ran). A compensation that itself fails is reported with the put's cause.
     private Result<Unit> storeAdopted(RepairPlan plan) {
         return Result.allOf(plan.adopted()
                                 .entrySet()
@@ -415,7 +423,18 @@ public final class GlobalHolder {
                                 .map(entry -> store.put(entry.getKey(),
                                                         entry.getValue().payload(),
                                                         entry.getValue().stamp()))
-                                .toList()).mapToUnit();
+                                .toList())
+                     .mapToUnit()
+                     .fold(cause -> undoAdopted(plan, cause),
+                           _ -> unitResult());
+    }
+
+    private Result<Unit> undoAdopted(RepairPlan plan, Cause cause) {
+        return Result.allOf(List.of(cause.<Unit> result(), dropAdopted(plan))).mapToUnit();
+    }
+
+    private Result<Unit> dropAdopted(RepairPlan plan) {
+        return Result.allOf(plan.adopted().keySet().stream().map(store::drop).toList()).mapToUnit();
     }
 
     /// One repair's effect, computed before any of it is applied.
