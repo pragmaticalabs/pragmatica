@@ -4,12 +4,16 @@
 package org.pragmatica.dht.holder;
 
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.dht.Partition;
+import org.pragmatica.dht.holder.Digest.LiveBlock;
 import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.dht.holder.HolderError.StoreFailed;
 import org.pragmatica.lang.Promise;
@@ -17,6 +21,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.StorageError;
 import org.pragmatica.storage.TierLevel;
 
@@ -30,6 +35,8 @@ import static org.pragmatica.dht.holder.HolderFixtures.C;
 import static org.pragmatica.dht.holder.HolderFixtures.assertRefused;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.bytes;
+import static org.pragmatica.dht.holder.HolderFixtures.digestFrom;
+import static org.pragmatica.dht.holder.HolderFixtures.liveOf;
 import static org.pragmatica.dht.holder.HolderFixtures.onVirtualThread;
 import static org.pragmatica.dht.holder.HolderFixtures.putOf;
 import static org.pragmatica.dht.holder.HolderFixtures.refusal;
@@ -146,5 +153,63 @@ class GlobalHolderUnknownOutcomeTest {
         assertThat(holder.state().live()).isEmpty();
         succeeded(holder.applyStorageMutation(putOf("y", 1, 1)));
         assertThat(holder.state().live().keySet()).isEqualTo(Set.of(block("y")));
+    }
+
+    // --- the invariant: an unknown outcome of ANY store call, in ANY region, takes the holder down
+
+    @Test
+    void repair_withAnUnknownPut_takesTheHolderDown() {
+        var puts = new AtomicInteger();
+        var tier = fakeTier().whenPut((_, _) -> {
+            puts.incrementAndGet();
+            return Causes.cause("directory force failed after the rename").promise();
+        });
+        var holder = holderOver(tier);
+
+        var cause = refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOf("x", 1))));
+
+        assertThat(puts.get()).as("the repair reached the store put").isEqualTo(1);
+        assertThat(holder.isUp()).as("repair put of unknown outcome left the holder UP; cause: " + cause.message()).isFalse();
+        assertRefused(holder.restart(), HOLDER_AWAITS_REPLAY);
+    }
+
+    @Test
+    void repair_withAnAtomicPutFailure_leavesTheHolderUp() {
+        var tier = fakeTier().whenPut((_, _) -> new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise());
+        var holder = holderOver(tier);
+
+        refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOf("x", 1))));
+
+        assertThat(holder.isUp()).isTrue();
+        assertThat(holder.state().live()).isEmpty();
+    }
+
+    @Test
+    void repair_withAnUnknownDropWhileUndoing_takesTheHolderDown() {
+        var drops = new AtomicInteger();
+        var tier = fakeTier();
+
+        tier.whenPut((id, content) -> id.equals(block("y"))
+                                      ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
+                                      : tier.applyPut(id, content));
+        tier.whenDelete(_ -> {
+            drops.incrementAndGet();
+            return Promise.<Unit> promise();
+        });
+        var holder = holderOver(tier);
+
+        var cause = refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY())));
+
+        assertThat(drops.get()).as("the undo reached the store drop").isGreaterThan(0);
+        assertThat(holder.isUp()).as("undo drop of unknown outcome left the holder UP; cause: " + cause.message()).isFalse();
+        assertRefused(holder.restart(), HOLDER_AWAITS_REPLAY);
+    }
+
+    private static Map<BlockId, LiveBlock> liveOfXY() {
+        var live = new HashMap<>(liveOf("x", 1));
+
+        live.putAll(liveOf("y", 1));
+
+        return live;
     }
 }
