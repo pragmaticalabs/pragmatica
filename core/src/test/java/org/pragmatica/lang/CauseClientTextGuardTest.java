@@ -33,7 +33,6 @@ class CauseClientTextGuardTest {
     private static final String FROZEN_RABIA = "FROZEN: Rabia persistence type; its message() embeds a cause, and the consensus code is frozen until its redesign converges";
     private static final String CLI = "OPERATOR-LOCAL: aether CLI failure; the command that read the local file prints the text on the operator's own terminal, no server returns it";
     private static final String CODEGEN = "OPERATOR-LOCAL: pg-codegen build-time tool; the text reaches the build log of the developer who ran it, no server returns it";
-    private static final String EMBER = "OPERATOR-LOCAL: ember embedded development cluster; the failure is reported to the developer who started it, no client request reaches it";
     private static final String JBCT = "OPERATOR-LOCAL: jbct build tooling (CLI, Maven plugin); the text reaches the developer's console or build log, no server returns it";
 
     /// Qualified type name to the reason it may embed a cause's text without a client text of its own.
@@ -82,8 +81,6 @@ class CauseClientTextGuardTest {
                 "SshKeyResolver.ReadFailed").forEach(name -> allowed.put(name, CLI));
         List.of("CodegenError.IoError", "JooqXmlExportError.IoError", "JooqXmlExportError.MarshalFailed")
             .forEach(name -> allowed.put(name, CODEGEN));
-        List.of("EmberH2Server.H2Error.InitScriptFailed", "EmberH2Server.H2Error.StartFailed", "EmberH2Server.H2Error.StopFailed")
-            .forEach(name -> allowed.put(name, EMBER));
         List.of("FormattingError.IoFailed", "PackageSlicesMojo.SliceJarUnreadable", "SecurityError.UrlRejected")
             .forEach(name -> allowed.put(name, JBCT));
 
