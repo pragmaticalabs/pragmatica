@@ -10,6 +10,7 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -100,6 +101,7 @@ class AhsePartitionStorageTest {
     }
 
     @Test
+    @Timeout(30)
     void aFailedAnchorWrite_isNeverReused_asTheNextVersion() {
         for (var round = 0; round < 30; round++) {
             var last = appendDurable(storage, 1);

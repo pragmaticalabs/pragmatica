@@ -123,6 +123,10 @@ public final class AhsePartitionStorage implements PartitionStorage {
                      .flatMap(this::cut);
     }
 
+    long anchorVersion() {
+        return extent.get().anchorVersion();
+    }
+
     @Override
     public LogBounds bounds() {
         var generation = log.cutGeneration();
@@ -332,7 +336,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     // ---- anchor
     /// Writes `index` as the next anchor version, durably on every durable tier, and only then publishes it as the in-memory
-    /// mirror. A failure burns the version (see the type) and publishes nothing. Publishing and burning are dependent
+    /// mirror. A failed `putAnchor` burns the version (see the type) and publishes nothing; an `encode` failure skips a version
+    /// harmlessly, since no tier ever held it. Publishing and burning are dependent
     /// transforms of the chain, never `onSuccess`/`onFailure`: those are independent actions that run asynchronously, so
     /// the caller could see the write's outcome before the mirror reflects it.
     private Promise<SealedExtent> writeAnchor(SealedExtent current, AnchorBlockIndex index, long lowFloor) {
