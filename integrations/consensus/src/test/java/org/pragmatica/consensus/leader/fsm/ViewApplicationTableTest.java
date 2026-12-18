@@ -61,8 +61,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// - I3: a leaderless electing state progresses on its own tick in local mode (it elects the first node of the
 ///   view); in cluster mode a tick submits a proposal and the leader comes from the consensus commit.
 /// States that hold no leader and do not adopt one (`Dormant`, `QuorumLost`, `Stopped`) only store the view, in both
-/// modes; `Passive` stores it, drops an observed leader the view lacks (I2, F-a4), and re-runs the pull of the committed
-/// record after the write, so it holds the committed leader iff the view holds it (#3581: `REJOIN` re-admits N1).
+/// modes; `Passive` stores it, drops an observed leader its membership lacks (I2, F-a4), and re-runs the pull of the
+/// committed record after the write, so it holds the committed leader iff its membership holds it (#3581). The membership
+/// of a `Passive` node is the applied voter roster in cluster mode (C-RV-LE-1, amendments 1 and 2: the roster `ALL` here
+/// holds N1, so a cluster view write that lacks N1 keeps it; only the view-free removal that names N1 failed drops it)
+/// and the stored view in local mode (no roster). A cluster `Led` is the exception: its leader leaving the view is a
+/// failure-detector signal, so it loses a leader the view lacks (amendment 2).
 /// (`Stopped` and `Passive` used to ignore views in cluster mode, so a readmitted worker read a replaced view.)
 @Timeout(30)
 class ViewApplicationTableTest {
@@ -79,7 +83,8 @@ class ViewApplicationTableTest {
     /// evicted, view [N2] (#3426, Led :600); EMPTY = N1 evicted, view [] (#3092); REJOIN = EMPTY, then N1 rejoins
     /// with view [N1 N2] at sequence 3 (#3092, v3436a P1a); TICK = an election tick; REMOVED_LEADER = SWIM marks N1
     /// faulty, the view-free removal (`PeerRemovedFromView`), view [N2] (#3436 F-a2). `Passive` starts observing the
-    /// committed N1 (the KV-Store holds its record) and drops it when a view lacks it (I2 binds every state, F-a4).
+    /// committed N1 (the KV-Store holds its record) and, in local mode, drops it when a view lacks it (I2 binds every
+    /// state, F-a4); in cluster mode only the roster or a removal naming it drops it.
     private static final String TABLE = """
         DORMANT          NODE_ADDED           LOCAL   Dormant         -
         DORMANT          NODE_ADDED_NO_LEADER LOCAL   Dormant         -
@@ -234,11 +239,11 @@ class ViewApplicationTableTest {
         PASSIVE          REJOIN               LOCAL   Passive         N1
         PASSIVE          TICK                 LOCAL   Passive         N1
         PASSIVE          NODE_ADDED           CLUSTER Passive         N1
-        PASSIVE          NODE_ADDED_NO_LEADER CLUSTER Passive         -
-        PASSIVE          GONE_LEADER          CLUSTER Passive         -
+        PASSIVE          NODE_ADDED_NO_LEADER CLUSTER Passive         N1
+        PASSIVE          GONE_LEADER          CLUSTER Passive         N1
         PASSIVE          GONE_OTHER           CLUSTER Passive         N1
-        PASSIVE          GONE_OTHER_NO_LEADER CLUSTER Passive         -
-        PASSIVE          EMPTY                CLUSTER Passive         -
+        PASSIVE          GONE_OTHER_NO_LEADER CLUSTER Passive         N1
+        PASSIVE          EMPTY                CLUSTER Passive         N1
         PASSIVE          REJOIN               CLUSTER Passive         N1
         PASSIVE          TICK                 CLUSTER Passive         N1
         PASSIVE          REMOVED_LEADER       LOCAL   Passive         -
