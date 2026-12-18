@@ -1525,11 +1525,36 @@ class CstLinterTest {
         }
 
         @Test
+        void suggestsImportsFromLangParsePackage() {
+            assertImportPath("Integer.parseInt(s)", "org.pragmatica.lang.parse.Number");
+            assertImportPath("Enum.valueOf(Thread.State.class, s)", "org.pragmatica.lang.parse.Text");
+            assertImportPath("java.time.LocalDate.parse(s)", "org.pragmatica.lang.parse.DateTime");
+            assertImportPath("java.util.UUID.fromString(s)", "org.pragmatica.lang.parse.Network");
+            assertImportPath("java.util.Locale.forLanguageTag(s)", "org.pragmatica.lang.parse.I18n");
+        }
+
+        private void assertImportPath(String expression, String expectedImport) {
+            var diagnostics = lint("""
+                package com.example.usecase.test;
+                public class Test {
+                    public Object parse(String s) {
+                        return %s;
+                    }
+                }
+                """.formatted(expression));
+            assertTrue(diagnostics.stream()
+                                  .filter(d -> d.ruleId().equals("JBCT-UTIL-01"))
+                                  .anyMatch(d -> d.details().contains("Import from " + expectedImport + ".")),
+                       () -> "Expected import path " + expectedImport + " for " + expression + " but found: "
+                             + diagnostics);
+        }
+
+        @Test
         void allowsPragmaticaParsingUtilities() {
             var diagnostics = lint("""
                 package com.example.usecase.test;
                 import org.pragmatica.lang.Result;
-                import static org.pragmatica.lang.utils.Parsers.parseInt;
+                import static org.pragmatica.lang.parse.Number.parseInt;
                 public class Test {
                     public Result<Integer> parse(String s) {
                         return parseInt(s);

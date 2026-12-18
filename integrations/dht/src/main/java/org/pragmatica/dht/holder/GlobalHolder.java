@@ -14,6 +14,7 @@ import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.dht.api.RingView;
 import org.pragmatica.dht.api.RingViewStore;
 import org.pragmatica.dht.holder.Digest.LiveBlock;
+import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.dht.holder.HolderError.PutStaleGcEpoch;
 import org.pragmatica.dht.holder.StorageMutation.Collect;
 import org.pragmatica.dht.holder.StorageMutation.Delete;
@@ -33,6 +34,7 @@ import static org.pragmatica.dht.holder.HolderError.CollectNotEnabled.collectNot
 import static org.pragmatica.dht.holder.HolderError.ContentHashMismatch.contentHashMismatch;
 import static org.pragmatica.dht.holder.HolderError.DeleteOutOfOrder.deleteOutOfOrder;
 import static org.pragmatica.dht.holder.HolderError.DigestRefused.digestRefused;
+import static org.pragmatica.dht.holder.HolderError.General.HOLDER_AWAITS_REPLAY;
 import static org.pragmatica.dht.holder.HolderError.General.HOLDER_DOWN;
 import static org.pragmatica.dht.holder.HolderError.General.HOLDER_UP;
 import static org.pragmatica.dht.holder.HolderError.IncarnationNotClosable.incarnationNotClosable;
@@ -61,10 +63,19 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// A region runs its guards, then its block store effects, then replaces the [HolderState] whole. Invariant, after every
 /// region returns (success, refusal or failure): the block store holds a payload for block b iff the committed state
-/// lists b live, at the same stamp. A refused or failed region leaves state and store as they were. Each [BlockStore]
+/// lists b live, at the same stamp. A refused or failed region leaves state and store as they were, except after an unknown outcome (below). Each [BlockStore]
 /// call is taken as atomic per block (a failed call leaves its block as before), so a region with one store call needs
 /// no repair of the store; the one region with several, a repair, undoes its earlier writes when a later one fails
 /// ([#storeAdopted]).
+///
+/// That per-call atomicity is D9's to provide, in [GlobalBlockStore], not an assumption about any [BlockStore]: a call
+/// that may or may not have taken effect (a timeout, or a failure of an operation the tier does not document as
+/// all-or-nothing) fails with [HolderError.OutcomeUnknown] (C-D9-PORT-1). Invariant: if any [BlockStore] call in a
+/// region returns [HolderError.OutcomeUnknown], the holder is AWAITING_REPLAY before that region returns, whatever the
+/// shape of the failure the region returns. One seam enforces it: the holder holds its store only as [WatchedStore], which
+/// sets AWAITING_REPLAY at the moment a call returns that outcome, so no region inspects a cause and no store call can
+/// bypass it. Every action is then refused, and [#restart] is refused too: the holder leaves that DOWN only through D9b's
+/// boot replay, which re-derives the state from the disk, never by resuming the in-memory state.
 ///
 /// A crash keeps the state: the model's crash keeps the durable volume (DP:497-505), and D9 makes this state durable.
 public final class GlobalHolder {
@@ -78,16 +89,24 @@ public final class GlobalHolder {
     private static final String CRASH = "HolderCrash";
     private static final String RESTART = "HolderRestart";
 
+    /// Whether the holder takes actions. DOWN is the model's crash (DP:497-505), left by [#restart]; AWAITING_REPLAY is
+    /// the down after a block store call of unknown outcome, left only by D9b's boot replay.
+    private enum Liveness {
+        UP,
+        DOWN,
+        AWAITING_REPLAY
+    }
+
     private final NodeId self;
     private final BlockStore store;
     private final RingViewStore views;
     private HolderState state;
-    private boolean up = true;
+    private Liveness liveness = Liveness.UP;
     private volatile Option<TraceSink> trace = none();
 
     private GlobalHolder(NodeId self, BlockStore store, RingViewStore views, HolderState state) {
         this.self = self;
-        this.store = store;
+        this.store = new WatchedStore(store);
         this.views = views;
         this.state = state;
     }
@@ -124,7 +143,7 @@ public final class GlobalHolder {
     }
 
     public synchronized boolean isUp() {
-        return up;
+        return liveness == Liveness.UP;
     }
 
     /// The one entry point for changes to stored data: a put, a delete, an incarnation close, a repair from a peer's
@@ -500,18 +519,20 @@ public final class GlobalHolder {
 
     // --- HolderCrash (DP:497-505), HolderRestart (DP:508-515)
     private Result<Unit> crashStep() {
-        return ensureUp().map(_ -> setUp(false));
+        return ensureUp().map(_ -> setLiveness(Liveness.DOWN));
     }
 
     private Result<Unit> restartStep() {
-        return up
-               ? HOLDER_UP.result()
-               : success(setUp(true));
+        return switch (liveness) {
+            case UP -> HOLDER_UP.result();
+            case DOWN -> success(setLiveness(Liveness.UP));
+            case AWAITING_REPLAY -> HOLDER_AWAITS_REPLAY.result();
+        };
     }
 
     // --- shared guards and the region
     private Result<Unit> ensureUp() {
-        return up
+        return liveness == Liveness.UP
                ? unitResult()
                : HOLDER_DOWN.result();
     }
@@ -529,14 +550,60 @@ public final class GlobalHolder {
         return unit();
     }
 
-    private Unit setUp(boolean value) {
-        up = value;
+    private Unit setLiveness(Liveness next) {
+        liveness = next;
 
         return unit();
     }
 
+    /// The one seam for every block store call (C-D9-PORT-1): each call's result passes through [#watched] as the call
+    /// returns, so a call of unknown outcome has taken the holder down before any region code sees the failure. The state
+    /// and the store may differ then, so only boot replay (D9b) brings the holder up: [#restart] is refused. Calls run
+    /// inside a region, under the holder's monitor, which is what guards the liveness write.
+    private final class WatchedStore implements BlockStore {
+        private final BlockStore delegate;
+
+        private WatchedStore(BlockStore delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Result<Unit> put(BlockId blockId, byte[] payload, GcStamp stamp) {
+            return watched(delegate.put(blockId, payload, stamp));
+        }
+
+        @Override
+        public Result<Unit> bump(BlockId blockId, GcStamp stamp) {
+            return watched(delegate.bump(blockId, stamp));
+        }
+
+        @Override
+        public Result<Unit> drop(BlockId blockId) {
+            return watched(delegate.drop(blockId));
+        }
+
+        @Override
+        public Result<byte[]> read(BlockId blockId) {
+            return watched(delegate.read(blockId));
+        }
+    }
+
+    private <T> Result<T> watched(Result<T> result) {
+        return result.onFailure(this::awaitReplayWhenUnknown);
+    }
+
+    private Unit awaitReplayWhenUnknown(Cause cause) {
+        return cause instanceof OutcomeUnknown
+               ? setLiveness(Liveness.AWAITING_REPLAY)
+               : unit();
+    }
+
     /// One atomic region under this holder's monitor; recorded as `action` when `fired` says the model takes it as a step.
     private synchronized <R> Result<R> region(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
+        return inRegion(action, body, fired);
+    }
+
+    private <R> Result<R> inRegion(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
         return trace.fold(body::apply, sink -> recorded(sink, action, body, fired));
     }
 
