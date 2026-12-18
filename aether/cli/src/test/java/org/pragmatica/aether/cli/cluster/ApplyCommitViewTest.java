@@ -82,17 +82,20 @@ class ApplyCommitViewTest {
         return ClusterApplyCommand.parseResolved(toml).unwrap();
     }
 
-    /// An apply started the normal way (its ledger carries the resolved config's hash), moved to COMMITTING, with the cluster
-    /// holding `stored` at a later version (the commit landed), then resumed with the real `clusterView()`.
-    private Result<ApplyResult> committingThenResume(String stored, ClusterBootstrapConfig started) {
-        ApplyOrchestrator.executeAndPersist(EMPTY, started, started, (plan, from, to, recorder) -> Causes.cause("halt").result());
+    /// An apply started the normal way from the text `startedText` (its ledger carries that text's digest, R-APPLY), moved to
+    /// COMMITTING, with the cluster holding `stored` at a later version, then resumed with the real `clusterView()`. The parsed
+    /// config is the reference-free one: identity never reads it.
+    private Result<ApplyResult> committingThenResume(String stored, String startedText) {
+        var started = resolved(PLAIN);
+
+        ApplyOrchestrator.executeAndPersist(EMPTY, started, started, startedText, (plan, from, to, recorder) -> Causes.cause("halt").result());
 
         var state = ApplyState.read(CLUSTER).unwrap().unwrap();
 
         ApplyState.save(state.withPhase(ApplyPhase.COMMITTING)).unwrap();
         storedToml = stored;
 
-        return ApplyOrchestrator.resume(started, started, _ -> Causes.cause("no provider").result(),
+        return ApplyOrchestrator.resume(started, startedText, started, _ -> Causes.cause("no provider").result(),
                                         (plan, from, to, recorder) -> Result.success(ApplyResult.applyResult(plan, 0, 0, 0)),
                                         ApplyOrchestrator::clusterView);
     }
@@ -100,7 +103,7 @@ class ApplyCommitViewTest {
     /// v-2447's P5: red before the fix (the cluster's raw TOML hashed differently from the ledger's resolved config).
     @Test
     void aLandedCommitWhoseConfigHoldsAReference_isRecognisedAsLanded() {
-        var result = committingThenResume(REF, resolved(REF));
+        var result = committingThenResume(REF, REF);
 
         assertThat(result.isSuccess()).as("a landed commit with ${env:} must be recognised as committed; got " + result).isTrue();
         assertThat(ApplyState.read(CLUSTER).unwrap().isPresent()).as("finalised: the ledger is closed, not ABORTED").isFalse();
@@ -109,25 +112,26 @@ class ApplyCommitViewTest {
     /// v-2447's P6 control: the same flow with no reference.
     @Test
     void control_aLandedCommitWithoutAReference_isRecognisedAsLanded() {
-        assertThat(committingThenResume(PLAIN, resolved(PLAIN)).isSuccess()).isTrue();
+        assertThat(committingThenResume(PLAIN, PLAIN).isSuccess()).isTrue();
     }
 
+    /// R-APPLY: the stored text is digested, never resolved, so a reference this host cannot resolve no longer blocks the
+    /// comparison: the cluster holding this apply's own text is a landed commit.
     @Test
-    void aStoredReferenceThatDoesNotResolve_refusesTyped_andIsNotReadAsNotLanded() {
-        var result = committingThenResume(UNSET, resolved(REF));
+    void aStoredReferenceThatDoesNotResolve_isComparedAsText_andALandedCommitIsRecognised() {
+        var result = committingThenResume(UNSET, UNSET);
 
-        result.onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("cannot compare: must refuse"))
-              .onFailure(cause -> assertThat(cause.message()).contains("AETHER_TEST_NO_SUCH_VARIABLE_7f3a").contains("cannot determine the commit state").contains("Nothing was changed"));
-        assertThat(ApplyState.read(CLUSTER).unwrap().unwrap().phase()).as("not moved to ABORTED").isEqualTo(ApplyPhase.COMMITTING);
+        assertThat(result.isSuccess()).as("identity is the text, not its resolution; got " + result).isTrue();
+        assertThat(ApplyState.read(CLUSTER).unwrap().isPresent()).as("finalised: the ledger is closed").isFalse();
     }
 
     @Test
     void aClusterThatCannotBeReached_stillMeansRetry_notAnError() {
-        ApplyOrchestrator.executeAndPersist(EMPTY, resolved(REF), resolved(REF), (plan, from, to, recorder) -> Causes.cause("halt").result());
+        ApplyOrchestrator.executeAndPersist(EMPTY, resolved(REF), resolved(REF), REF, (plan, from, to, recorder) -> Causes.cause("halt").result());
         ApplyState.save(ApplyState.read(CLUSTER).unwrap().unwrap().withPhase(ApplyPhase.COMMITTING)).unwrap();
         cluster.stop(0);
 
-        ApplyOrchestrator.resume(resolved(REF), resolved(REF), _ -> Causes.cause("no provider").result(),
+        ApplyOrchestrator.resume(resolved(REF), REF, resolved(REF), _ -> Causes.cause("no provider").result(),
                                  (plan, from, to, recorder) -> Result.success(ApplyResult.applyResult(plan, 0, 0, 0)), ApplyOrchestrator::clusterView)
                          .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("cannot decide"))
                          .onFailure(cause -> assertThat(cause.message()).contains("could not be read").contains("retry"));

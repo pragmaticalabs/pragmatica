@@ -12,36 +12,32 @@ import java.util.function.Supplier;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
-import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
 
 
-/// Bounds the stop of a node that a permanent consensus fence keeps in `JOINING` (#1468, #1516). Two fences are
-/// bounded, each with its own cause type and exit: the node's OWN persisted history cannot be restored
-/// ([Fence.OwnRestoreUnreadable]) and the re-persist of a restored or adopted state failed
-/// ([Fence.StatePersistFailed]); [#fence] combines the two sources. The rest of this comment describes the
-/// first; the second is the same wait and halt.
+/// Bounds the stop of a node that a permanent consensus fence keeps in `JOINING` (#1516), retained by ruling C-RHa-2
+/// (a) on #4115 and deleted with the re-persist fence in RHc. One failure is bounded: the persist of a restored or
+/// adopted state failed (`restoredStateSaveFailure`). Rabia is in memory, so this is `KVStore.makeSnapshot` failing
+/// (an encode error or an out-of-memory while encoding a large store on a resyncing node), not a disk fault.
 ///
-/// Such a node never activates (fail-closed, decided on #1468): it stays `JOINING` and
-/// `start()` does not resolve. This watchdog ends that wedge. When the failure has been continuously
-/// present for [#BOUND] the process exits with [AetherNode#EXIT_CONSENSUS_RESTORE_FAILED]; the cause is
-/// logged at FATAL first. It still never starts with partial state, so the exit changes only how long the
-/// stop lasts, not what the node is allowed to serve.
+/// Such a node never activates (fail-closed): it stays `JOINING` and `start()` does not resolve, so without a bound
+/// the outage is silent and unbounded. This watchdog ends that wedge. When the failure has been continuously present
+/// for [#BOUND] the process exits with [AetherNode#EXIT_CONSENSUS_STATE_PERSIST_FAILED]; the cause is logged at FATAL
+/// first. It still never starts on state it did not persist, so the exit changes only how long the stop lasts, not
+/// what the node is allowed to serve.
 ///
-/// **Why 120 seconds (CHOSEN, not measured).** The engine's fence is permanent within the process: nothing
-/// clears the failure and later sync rounds cannot restore a snapshot that is unreadable, so waiting
-/// longer never lets the node recover by itself. The bound therefore exists only for the operator and
-/// the supervisor. It covers more than three periodic `still SYNCING` WARN lines (about 30s apart at the
-/// default 5s sync interval), each naming the cause, so a log reader sees the diagnosis several times
-/// before the process disappears; and it stays short enough that a supervisor honouring the distinct exit
-/// code is not left with a silent unready member for minutes. Do not read it as a recovery window.
+/// **Why 120 seconds (CHOSEN, not measured).** The engine's failure is permanent within the process: nothing clears it,
+/// so waiting longer never lets the node recover by itself. The bound therefore exists only for the operator and the
+/// supervisor. It covers more than three periodic `still SYNCING` WARN lines (about 30s apart at the default 5s sync
+/// interval), each naming the cause, so a log reader sees the diagnosis several times before the process disappears;
+/// and it stays short enough that a supervisor honouring the distinct exit code is not left with a silent unready
+/// member for minutes. Do not read it as a recovery window.
 ///
-/// The clock restarts if the failure clears and returns later. The engine never clears it in-process today (the
-/// own-restore arm runs only after genesis resolved), so that is tolerance of a clearing source, not an observed
-/// path. The exit is taken once. In-JVM hosts (Forge, Ember) do not arm it: they own their nodes' lifecycle.
+/// The clock restarts if the failure clears and returns later; the engine never clears it in-process today, so that is
+/// tolerance of a clearing source, not an observed path. The exit is taken once. In-JVM hosts (Forge, Ember) do not arm
+/// it: they own their nodes' lifecycle.
 public record OwnRestoreWatchdog(Supplier<Option<Cause>> failure,
                                  LongSupplier nowMillis,
                                  long boundMillis,
@@ -53,41 +49,6 @@ public record OwnRestoreWatchdog(Supplier<Option<Cause>> failure,
     /// How often the failure is sampled; the bound is therefore exact to within one interval.
     public static final TimeSpan CHECK_INTERVAL = TimeSpan.timeSpan(1).seconds();
     private static final long NOT_SEEN = -1L;
-
-    /// Which permanent fence the watchdog is bounding; the exit picks its FATAL text and code from the type.
-    public sealed interface Fence extends Cause {
-        /// The node's own persisted consensus history could not be restored (#1468).
-        record OwnRestoreUnreadable(String detail, String message) implements Fence {
-            public static final Fn1<OwnRestoreUnreadable, String> FACTORY = Causes.forOneValue("%s",
-                                                                                               OwnRestoreUnreadable::new);
-
-            @Override
-            public String clientMessage() {
-                return "The node's own persisted consensus history could not be restored";
-            }
-        }
-
-        /// The re-persist of a restored or adopted state failed (#1516).
-        record StatePersistFailed(String detail, String message) implements Fence {
-            public static final Fn1<StatePersistFailed, String> FACTORY = Causes.forOneValue("%s",
-                                                                                             StatePersistFailed::new);
-
-            @Override
-            public String clientMessage() {
-                return "Persisting the restored state failed";
-            }
-        }
-    }
-
-    /// The failure source the watchdog samples: the own-restore failure when present, otherwise the failed
-    /// re-persist, each tagged with its [Fence] type (the cause text is kept).
-    public static Supplier<Option<Cause>> fence(Supplier<Option<Cause>> ownRestore,
-                                                Supplier<Option<Cause>> statePersist) {
-        return () -> ownRestore.get()
-                               .<Cause> map(cause -> Fence.OwnRestoreUnreadable.FACTORY.apply(cause.message()))
-                               .orElse(() -> statePersist.get()
-                                                         .<Cause> map(cause -> Fence.StatePersistFailed.FACTORY.apply(cause.message())));
-    }
 
     public static OwnRestoreWatchdog ownRestoreWatchdog(Supplier<Option<Cause>> failure,
                                                         LongSupplier nowMillis,

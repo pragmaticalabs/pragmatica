@@ -26,6 +26,7 @@
 91..101 pre-ledger 2026-11-07 allocated before the ledger: stream replication and forwarding
 102..109 pre-ledger 2026-11-07 allocated before the ledger: value objects nested in the above
 110..127 pre-ledger 2026-11-07 allocated before the ledger: durable topic envelopes, Rabia section-4 retired pins; the last one-byte slots
+190..191 cdc4140 2026-12-18 #4140 FrameworkCodecs value types: java.time.Instant 190, java.math.BigDecimal 191 (constants in SliceCodec, not pinned in SystemTags, like the 0..20 primitives)
 192..196 pre-ledger 2026-11-07 allocated before the ledger: artifact coordinates
 256..293 pre-ledger 2026-11-07 allocated before the ledger: cluster events
 512..522 pre-ledger 2026-11-07 allocated before the ledger: HTTP handling and forwarding

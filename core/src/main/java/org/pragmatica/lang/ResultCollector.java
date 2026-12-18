@@ -14,12 +14,10 @@
  *  limitations under the License.
  *
  */
-package org.pragmatica.lang.utils;
+package org.pragmatica.lang;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-
-import org.pragmatica.lang.Contract;
 
 
 /// Helper class used to track the number of events along with results and trigger action once the threshold is reached. The action is triggered only once
@@ -27,14 +25,14 @@ import org.pragmatica.lang.Contract;
 ///
 /// Note that this is fairly low-level class and for performance reasons it omits most checks.
 @SuppressWarnings("unused")
-public record ResultCollector(Object[] results, AtomicInteger counter, Consumer<Object[]> action) {
+record ResultCollector(Object[] results, AtomicInteger counter, Consumer<Object[]> action) {
     /// Create an instance configured for threshold and action.
     ///
     /// @param count  Number of events to register
     /// @param action Action to perform
     ///
     /// @return Created instance
-    public static ResultCollector resultCollector(int count, Consumer<Object[]> action) {
+    static ResultCollector resultCollector(int count, Consumer<Object[]> action) {
         assert count >= 0;
 
         return new ResultCollector(new Object[count], new AtomicInteger(count), action);
