@@ -42,6 +42,7 @@
     </developers>
 
     <modules>
+        <module>jbct-platform</module>
         <module>jbct-parser</module>
         <module>jbct-core</module>
         <module>jbct-format</module>
@@ -81,6 +82,11 @@
     <dependencyManagement>
         <dependencies>
             <!-- Internal modules -->
+            <dependency>
+                <groupId>org.pragmatica-lite</groupId>
+                <artifactId>jbct-platform</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
                 <artifactId>jbct-parser</artifactId>

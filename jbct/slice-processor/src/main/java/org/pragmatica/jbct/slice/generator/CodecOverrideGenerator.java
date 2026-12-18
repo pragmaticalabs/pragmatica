@@ -5,6 +5,7 @@ package org.pragmatica.jbct.slice.generator;
 
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
@@ -36,21 +37,6 @@ import static org.pragmatica.jbct.slice.generator.FactoryClassGenerator.wireRequ
 /// responses, publisher and stream payloads, dependency proxy payloads, resource type arguments) and registers a
 /// codec entry for each.
 final class CodecOverrideGenerator {
-    private static final List<String> FRAMEWORK_OR_JDK_PREFIXES = List.of("java.lang.",
-                                                                          "java.util.",
-                                                                          "org.pragmatica.lang.");
-
-    private static final List<String> FRAMEWORK_OR_JDK_NAMES = List.of("void",
-                                                                       "int",
-                                                                       "long",
-                                                                       "boolean",
-                                                                       "double",
-                                                                       "float",
-                                                                       "byte",
-                                                                       "short",
-                                                                       "char",
-                                                                       "byte[]");
-
     private final ProcessingEnvironment processingEnv;
     private final Elements elements;
     private final Types types;
@@ -300,20 +286,20 @@ final class CodecOverrideGenerator {
     /// Collect TypeCodec entries for all serializable types in this slice.
     /// Includes method parameter types, response types, multi-param request records, publisher message
     /// types, and the type arguments of resource-qualified factory parameters.
-    /// Filters out JDK and Pragmatica framework types.
+    /// Skips what the runtime already registers (see [#isProvidedByRuntime]).
     private CodecPlan collectCodecPlan(SliceModel model, Map<String, List<ProxyMethodInfo>> proxyMethodsCache) {
         var seen = new LinkedHashSet<TypeRef>();
         var entries = new ArrayList<CodecTypeEntry>();
         var requiredTypes = new ArrayList<TypeRef>();
 
         for (var method : model.methods()) {
-            collectParameterCodecEntries(method, model, seen, entries);
-            collectResponseCodecEntry(method, seen, entries);
+            collectParameterCodecEntries(method, model, seen, entries, requiredTypes);
+            collectResponseCodecEntry(method, seen, entries, requiredTypes);
         }
 
-        collectPublisherMessageCodecEntries(model, seen, entries);
-        collectStreamEventCodecEntries(model, seen, entries);
-        collectDependencyProxyCodecEntries(model, proxyMethodsCache, seen, entries);
+        collectPublisherMessageCodecEntries(model, seen, entries, requiredTypes);
+        collectStreamEventCodecEntries(model, seen, entries, requiredTypes);
+        collectDependencyProxyCodecEntries(model, proxyMethodsCache, seen, entries, requiredTypes);
         // Last: a type already reachable from a method signature keeps the entry that walk produced.
         collectResourceTypeArgumentCodecEntries(model, seen, entries, requiredTypes);
 
@@ -366,9 +352,8 @@ final class CodecOverrideGenerator {
         }
 
         var qualifiedName = qualifiedTypeOf(typeArgument);
-        // FrameworkCodecs already registers String, the boxed primitives, List/Set/Map and the
-        // org.pragmatica.lang carriers, so those need neither generation nor a checklist entry.
-        if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
+        // What the runtime already registers needs neither generation nor a checklist entry.
+        if (isProvidedByRuntime(qualifiedName) || !seen.add(qualifiedName)) {
             return;
         }
         // A SEALED interface names no codec of its own, but its permitted subclasses do. Without this
@@ -397,7 +382,8 @@ final class CodecOverrideGenerator {
     private void collectParameterCodecEntries(MethodModel method,
                                               SliceModel model,
                                               Set<TypeRef> seen,
-                                              List<CodecTypeEntry> entries) {
+                                              List<CodecTypeEntry> entries,
+                                              List<TypeRef> requiredTypes) {
         if (method.hasNoParams()) {
             return;
         }
@@ -405,7 +391,8 @@ final class CodecOverrideGenerator {
         if (method.hasSingleParam()) {
             addCodecEntry(method.parameters().getFirst().type(),
                           seen,
-                          entries);
+                          entries,
+                          requiredTypes);
         } else {
             // Multi-param: the generated request record — we know its components from the method parameters
             var requestRecordName = capitalize(method.name()) + "Request";
@@ -422,7 +409,7 @@ final class CodecOverrideGenerator {
             }
             // Also include individual user-defined parameter types
             for (var param : method.parameters()) {
-                addCodecEntry(param.type(), seen, entries);
+                addCodecEntry(param.type(), seen, entries, requiredTypes);
             }
         }
 
@@ -442,25 +429,40 @@ final class CodecOverrideGenerator {
         }
     }
 
-    private void collectResponseCodecEntry(MethodModel method, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
-        addCodecEntry(method.responseType(), seen, entries);
+    private void collectResponseCodecEntry(MethodModel method,
+                                           Set<TypeRef> seen,
+                                           List<CodecTypeEntry> entries,
+                                           List<TypeRef> requiredTypes) {
+        addCodecEntry(method.responseType(), seen, entries, requiredTypes);
     }
 
     private void collectPublisherMessageCodecEntries(SliceModel model,
                                                      Set<TypeRef> seen,
-                                                     List<CodecTypeEntry> entries) {
+                                                     List<CodecTypeEntry> entries,
+                                                     List<TypeRef> requiredTypes) {
         for (var dep : model.dependencies()) {
             if (dep.isPublisher()) {
-                dep.publisherMessageType().onPresent(msgType -> addCodecEntryByName(TypeRef.of(msgType), seen, entries));
+                dep.publisherMessageType()
+                   .onPresent(msgType -> addCodecEntryByName(TypeRef.of(msgType),
+                                                             seen,
+                                                             entries,
+                                                             requiredTypes));
             }
         }
     }
 
-    private void collectStreamEventCodecEntries(SliceModel model, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
+    private void collectStreamEventCodecEntries(SliceModel model,
+                                                Set<TypeRef> seen,
+                                                List<CodecTypeEntry> entries,
+                                                List<TypeRef> requiredTypes) {
         // From StreamPublisher<T> and StreamAccess<T> dependencies
         for (var dep : model.dependencies()) {
             if (dep.isStreamResource()) {
-                dep.streamEventType().onPresent(eventType -> addCodecEntryByName(TypeRef.of(eventType), seen, entries));
+                dep.streamEventType()
+                   .onPresent(eventType -> addCodecEntryByName(TypeRef.of(eventType),
+                                                               seen,
+                                                               entries,
+                                                               requiredTypes));
             }
         }
         // From stream subscription methods
@@ -468,19 +470,21 @@ final class CodecOverrideGenerator {
             method.streamConsumerEventType()
                   .onPresent(eventType -> addCodecEntryByName(TypeRef.of(eventType),
                                                               seen,
-                                                              entries));
+                                                              entries,
+                                                              requiredTypes));
         }
     }
 
     private void collectDependencyProxyCodecEntries(SliceModel model,
                                                     Map<String, List<ProxyMethodInfo>> proxyMethodsCache,
                                                     Set<TypeRef> seen,
-                                                    List<CodecTypeEntry> entries) {
+                                                    List<CodecTypeEntry> entries,
+                                                    List<TypeRef> requiredTypes) {
         for (var methodList : proxyMethodsCache.values()) {
             for (var method : methodList) {
-                addCodecEntryByName(method.responseType(), seen, entries);
+                addCodecEntryByName(method.responseType(), seen, entries, requiredTypes);
                 for (var param : method.params()) {
-                    addCodecEntryByName(param.type(), seen, entries);
+                    addCodecEntryByName(param.type(), seen, entries, requiredTypes);
                 }
 
                 addProxyPayloadRecordCodecEntry(model, method, seen, entries);
@@ -512,36 +516,68 @@ final class CodecOverrideGenerator {
                                                            TypeRef.of(method.receiverRecordName())));
     }
 
-    /// Add a codec entry from a TypeMirror — can inspect the actual TypeElement for record/enum info.
-    private void addCodecEntry(TypeMirror type, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
-        var qualifiedName = qualifiedTypeOf(type);
+    /// Add a codec entry from a TypeMirror — can inspect the actual TypeElement for record/enum info. The name is erased
+    /// (an array of a parameterized type keeps its arguments in the mirror's rendering): the sweep names a class.
+    private void addCodecEntry(TypeMirror type,
+                               Set<TypeRef> seen,
+                               List<CodecTypeEntry> entries,
+                               List<TypeRef> requiredTypes) {
+        var qualifiedName = qualifiedTypeOf(type).erasure();
 
-        if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
+        if (isProvidedByRuntime(qualifiedName) || !seen.add(qualifiedName)) {
             return;
         }
 
-        if (type instanceof DeclaredType dt) {
-            var element = dt.asElement();
+        if (type instanceof DeclaredType dt && dt.asElement() instanceof TypeElement te) {
+            addSweptType(te, qualifiedName, entries, requiredTypes);
 
-            if (element instanceof TypeElement te) {
-                entries.add(buildCodecEntryFromElement(te, qualifiedName));
-
-                return;
-            }
+            return;
         }
-
-        entries.add(CodecTypeEntry.opaque(qualifiedName));
+        // An array, or any other type with no class element: concrete, with nothing to generate (C-4029-6).
+        requiredTypes.add(qualifiedName);
     }
 
-    /// Add a codec entry from a qualified name string — looks up the TypeElement via elements utility.
-    private void addCodecEntryByName(TypeRef qualifiedName, Set<TypeRef> seen, List<CodecTypeEntry> entries) {
-        if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
+    /// Add a codec entry from a type name — looks up the TypeElement via elements utility. The name is erased first: a
+    /// dependency proxy's types arrive as javac's type text, which spells the type arguments
+    /// (`java.util.List<java.lang.String>`), while the sweep names a class, and a class literal takes no arguments.
+    private void addCodecEntryByName(TypeRef typeName,
+                                     Set<TypeRef> seen,
+                                     List<CodecTypeEntry> entries,
+                                     List<TypeRef> requiredTypes) {
+        var qualifiedName = typeName.erasure();
+
+        if (isProvidedByRuntime(qualifiedName) || !seen.add(qualifiedName)) {
+            return;
+        }
+        // No element: an array name, or any other name javac cannot resolve to a class. Concrete, with nothing to
+        // generate (C-4029-6).
+        qualifiedName.declaration(elements)
+                     .onPresent(te -> addSweptType(te, qualifiedName, entries, requiredTypes))
+                     .onEmpty(() -> requiredTypes.add(qualifiedName));
+    }
+
+    /// C-4029-6: where a type the runtime registers no codec for goes. A record or an enum gets a generated codec; an
+    /// interface or an abstract class gets an OPAQUE entry, which dispatches on the value's runtime class. Any other
+    /// class is concrete with nothing to generate: an OPAQUE entry for it would dispatch back to itself and overflow
+    /// the stack at the first write, so it goes on the startup checklist instead, where the load check resolves it
+    /// through a registered supertype codec (`ArrayList` through `List`) or refuses the load, naming it (`UUID`).
+    private void addSweptType(TypeElement te,
+                              TypeRef qualifiedName,
+                              List<CodecTypeEntry> entries,
+                              List<TypeRef> requiredTypes) {
+        if (te.getKind() == ElementKind.RECORD || te.getKind() == ElementKind.ENUM || isAbstract(te)) {
+            entries.add(buildCodecEntryFromElement(te, qualifiedName));
+
             return;
         }
 
-        entries.add(qualifiedName.declaration(elements)
-                                 .fold(() -> CodecTypeEntry.opaque(qualifiedName),
-                                       te -> buildCodecEntryFromElement(te, qualifiedName)));
+        requiredTypes.add(qualifiedName);
+    }
+
+    private static boolean isAbstract(TypeElement te) {
+        return te.getKind()
+                 .isInterface() || te.getModifiers()
+                                     .contains(Modifier.ABSTRACT);
     }
 
     /// Whether an application enum can represent a value this node does not know (#964).
@@ -607,7 +643,28 @@ final class CodecOverrideGenerator {
         return TypeRef.of(type);
     }
 
-    private boolean isFrameworkOrJdkType(TypeRef type) {
-        return FRAMEWORK_OR_JDK_PREFIXES.stream().anyMatch(type::startsWith) || FRAMEWORK_OR_JDK_NAMES.stream().anyMatch(type::isSameAs);
+    /// A type the runtime already serializes, so the sweep neither generates a codec for it nor lists it (C-4029-5b):
+    /// one `FrameworkCodecs` registers (read through [RuntimeCodecs], no list here); `void` or a primitive (javac's
+    /// `TypeKind`, see [ProvidedTypes]), whose value crosses the wire as its registered box; or a sealed type whose
+    /// every permitted subclass is provided. `FrameworkCodecs` registers the variants, never the sealed parent, so the
+    /// last rule is what covers `Option` (through `Some` and `None`) and `Result` (through `Success` and `Failure`).
+    /// A platform type the registry does not hold is swept like any other: `DayOfWeek` gets a generated ENUM codec.
+    /// The name is the erasure: the registry holds classes.
+    private boolean isProvidedByRuntime(TypeRef type) {
+        return RuntimeCodecs.isRegistered(type) || ProvidedTypes.isPrimitiveOrVoid(type) || hasOnlyProvidedVariants(type);
+    }
+
+    // An array is never sealed, and its name is no element name to look up.
+    private boolean hasOnlyProvidedVariants(TypeRef type) {
+        return ! type.isArray() && type.declaration(elements)
+                                       .map(TypeElement::getPermittedSubclasses)
+                                       .filter(permitted -> !permitted.isEmpty())
+                                       .map(this::allProvidedByRuntime)
+                                       .or(false);
+    }
+
+    private boolean allProvidedByRuntime(List<? extends TypeMirror> variants) {
+        return variants.stream()
+                       .allMatch(variant -> isProvidedByRuntime(qualifiedTypeOf(variant)));
     }
 }

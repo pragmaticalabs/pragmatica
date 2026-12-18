@@ -24,7 +24,7 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderSilent;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.TransportObservation.ObservationSource;
-import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
+import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -148,8 +148,8 @@ class ReadmittedVoterAdoptedSequenceTest {
     @Test
     void electingAfterReadmission_staleThenNewestCommit_newestLeaderWins() {
         passiveCoreThatPulledTheNewerLeader();
-        manager.peerDisconnected(new PeerDisconnected(NEW_LEADER, List.of(SELF, OLD_LEADER), ObservationSource.QUIC, 2));
-        assertThat(manager.leader()).as("instrument: the passive core dropped the leader that left its view")
+        newLeaderNamedFaulty();
+        assertThat(manager.leader()).as("instrument: the passive core dropped the leader named faulty")
                   .isEqualTo(Option.none());
         kvLeader.set(Option.none());
         consensusReady.set(true);
@@ -333,8 +333,8 @@ class ReadmittedVoterAdoptedSequenceTest {
     /// adopted sequence stays at `NEW_SEQUENCE` (it never moves down).
     private void passiveCoreThatDroppedTheNewerLeader() {
         passiveCoreThatPulledTheNewerLeader();
-        manager.peerDisconnected(new PeerDisconnected(NEW_LEADER, List.of(SELF, OLD_LEADER), ObservationSource.QUIC, 2));
-        assertThat(manager.leader()).as("instrument: the passive core dropped the leader that left its view")
+        newLeaderNamedFaulty();
+        assertThat(manager.leader()).as("instrument: the passive core dropped the leader named faulty")
                   .isEqualTo(Option.none());
     }
 
@@ -355,6 +355,13 @@ class ReadmittedVoterAdoptedSequenceTest {
                   .isEqualTo(NEW_SEQUENCE);
         assertThat(ctx().committedViewSequence()).as("instrument: no push has observed a committed sequence yet")
                   .isZero();
+    }
+
+    /// What drops a `Passive` core's leader (C-RV-LE-1): a view that merely lacks it does not (the applied roster holds
+    /// it), so the instrument is the production SWIM FAULTY signal, which names the leader failed whatever the roster
+    /// holds.
+    private void newLeaderNamedFaulty() {
+        manager.peerObservedFaulty(new PeerObservedFaulty(NEW_LEADER, List.of(SELF, OLD_LEADER), ObservationSource.SWIM));
     }
 
     private void readmitAsVoter() {

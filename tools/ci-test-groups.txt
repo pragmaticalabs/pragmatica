@@ -81,6 +81,7 @@ g3 jbct/jbct-cli  # 5.3 s at run 41351583462
 g3 jbct/jbct-format  # 2.3 s at run 41351583462
 g3 jbct/jbct-maven-plugin  # 3.1 s at run 41351583462
 g3 jbct/jbct-parser  # 1.1 s at run 41351583462
+g3 jbct/jbct-platform  # new (#4120): 24 tests, unmeasured, est. about 1 s; beside the other jbct libraries
 g4 aether/aether-setup  # 0.6 s at run 41351583462
 g4 aether/aether-storage  # 3.7 s at run 41351583462
 g4 aether/aether-stream  # 517.5 s at run 41351583462
