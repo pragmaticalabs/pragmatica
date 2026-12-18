@@ -401,7 +401,7 @@ public class LogicalConnection implements Connection {
     }
 
     private Runnable returnIfUnheld() {
-        if (!openLevels.isEmpty() || !liveSubscriptions.isEmpty()) {
+        if (!openLevels.isEmpty()) {
             return NO_OP;
         }
 
