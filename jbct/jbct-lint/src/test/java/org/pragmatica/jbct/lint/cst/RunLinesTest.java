@@ -895,7 +895,7 @@ class RunLinesTest {
     }
 
     private static FileResult file(Path root, String name, LintOutcome lint, FormatOutcome format) {
-        return FileResult.fileResult(Path.of(name), root, lint, format, 10, "p");
+        return FileResult.fileResult(Path.of(name), root, lint, format, 10, "p", Option.none());
     }
 
     /// A file whose outcomes are `whenLint` / `whenFormat` for the activities the invocation asks, `NotAsked` otherwise.

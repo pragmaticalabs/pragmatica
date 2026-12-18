@@ -1,7 +1,7 @@
 # Shrink-only allow-list for FlakeScanTest: the census of test lines carrying a flake pattern when the scan landed.
 # Entry: <file>|<PATTERN>|<first 12 hex of SHA-1 of the whitespace-normalised stripped line, or of the whole statement when the match spans lines>. One entry per hit; identical hits repeat.
-# Delete an entry when its line is fixed (the test fails on a stale entry) and lower COMMITTED_ENTRIES in FlakeScanTest to match.
-# Never add one: fix the line (wait with org.pragmatica.testing.PollUntil, take a free port, assert structurally, wait at least 5 s).
+# Delete an entry when its line is fixed (the test fails on a stale entry). There is no count to maintain.
+# Never add one (CI compares this file with the merge base and refuses an added entry): fix the line (wait with org.pragmatica.testing.PollUntil, take a free port, assert structurally, wait at least 5 s).
 aether/aether-control/src/test/java/org/pragmatica/aether/controller/RollbackManagerEngineStopGateTest.java|SLEEP|dbd5138dd5e1
 aether/aether-control/src/test/java/org/pragmatica/aether/controller/RollbackManagerGuardedRecordTest.java|SLEEP|67579e27adcd
 aether/aether-control/src/test/java/org/pragmatica/aether/controller/RollbackManagerRecordReconcileTest.java|SLEEP|1d26733fc094

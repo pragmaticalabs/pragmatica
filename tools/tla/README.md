@@ -253,7 +253,7 @@ The seeded rows are about twice the time measured by hand at rc6 `b039c74482` (#
 21600 s / 8g, `code_nolate_persist` 36000 s / 8g, `SharedPools/live` 28800 s / 20g.
 
 Those times are **build-host times** (cloudbb, 16 cores, TLC with 3-4 workers). A hosted runner is slower: one sample, SharedPools
-small 257 s on a hosted runner against 150 s on cloudbb-6 at `TLC_WORKERS=4`, about 1.7x [unverified: one sample]. At that factor
+small 257 s on a hosted runner against 150 s on cloudbb-6 at `TLC_WORKERS=4`, about 1.7x [unverified: one sample]. Measured later on CommittedMembership (6 rc6 runs, #4141): the factor is 2.8-4.7x, median 4.0x, and a row varies up to 2x between runners (`code_replace` 415-774 s), so a small row needs median x2 <= 1200 s. At that factor
 the margin of `code_goals`, the row a runner takes, shrinks from about 2.2-2.4x to about 1.3-1.4x (the rows `RabiaAdopt/rjT_resync_savefail` and `RabiaSlot/live` were retired in Rabia Wave 1 RA). The `SharedPools/live` cap assumes `TLC_WORKERS=6`;
 `run-host.sh` and `check.sh` default to 4 workers, which is about 1.5x slower (about 20000 s, margin about 1.4x), so set
 `TLC_WORKERS=6` for that row.
