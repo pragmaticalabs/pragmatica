@@ -3,12 +3,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -509,19 +506,6 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                .name())
                     .findFirst()
                     .orElse("UNKNOWN");
-    }
-
-    @SuppressWarnings("JBCT-EX-01")
-    static String computeConfigHash(ClusterBootstrapConfig config) {
-        return Result.lift(() -> sha256(config.toString())).or(Integer.toHexString(config.hashCode()));
-    }
-
-    @SuppressWarnings("JBCT-EX-01")
-    private static String sha256(String input) throws Exception {
-        var digest = MessageDigest.getInstance("SHA-256");
-        var hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-
-        return HexFormat.of().formatHex(hash);
     }
 
     static String generateApiKey() {
