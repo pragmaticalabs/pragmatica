@@ -285,4 +285,66 @@ class CtmTenureInterleavingTest {
                                   + "Control: an undisturbed sourceless reap of the same shape confirmed and retired")
                                .isZero();
     }
+
+    @Test
+    void chainG1_tenureReplacedWhilePlacementCommitPending_noPlacementRememberedInTheNewTenure() {
+        world.workerPlacementIsRecorded(PEER_E);
+        var remembered = world.placementsRememberedAfterReplacementDuringCommit(PEER_D);
+
+        assertThat(remembered).as("the placement commit was issued under e and answered under e+1; the continuation after it must re-check the tenure and not "
+                                 + "remember the placement (recordedPlacements) under e+1, which would make the new tenure skip the commit it never made. "
+                                 + "Control: an undisturbed worker pass of the same shape recorded the placement")
+                              .isZero();
+    }
+
+    @Test
+    void chainG2_tenureReplacedWhilePlacementProvisionWritePending_noRecordInTheNewTenure() {
+        world.placementProvisionIsRecorded(PEER_E);
+        var effects = world.provisionEffectsAfterReplacementDuringWrite(PEER_D);
+
+        assertThat(effects).as("the placement write was issued under e and answered under e+1; the continuation after it must re-check the tenure and not log the "
+                              + "billable instance or remember the role intent under e+1. "
+                              + "Control: an undisturbed placement provision of the same shape logged the instance and remembered the intent")
+                           .isZero();
+    }
+
+    @Test
+    void chainG3_tenureReplacedWhileDroppedReplacementLookupPending_noReapInTheNewTenure() {
+        world.droppedReplacementIsLookedUp(PEER_E);
+        var effects = world.lookupEffectsAfterReplacementDuringLookup(PEER_D);
+
+        assertThat(effects).as("the lookup of the dropped replacement was issued under e and answered under e+1; its handler must re-check the tenure and neither "
+                              + "start the reap nor warn under e+1. Control: an undisturbed lookup of the same shape warned and started the reap")
+                           .isZero();
+    }
+
+    @Test
+    void chainG4_tenureReplacedWhileClearLabelReadPending_noInstanceReadInTheNewTenure() {
+        world.operatorClearCompletes(PEER_E);
+        var reads = world.statusReadsAfterReplacementDuringLabelRead(PEER_D);
+
+        assertThat(reads).as("the labels read of the operator's clear was issued under e and answered under e+1; the read by id after it must re-check the tenure "
+                            + "and not ask the provider anything under e+1. Control: an undisturbed clear of the same shape read the instance by id")
+                         .isZero();
+    }
+
+    @Test
+    void chainG5_tenureReplacedWhileClearStatusReadPending_noMarkDeleteInTheNewTenure() {
+        world.operatorClearCompletes(PEER_E);
+        var deletes = world.markDeletesAfterReplacementDuringStatusRead(PEER_D);
+
+        assertThat(deletes).as("the by-id read of the operator's clear was issued under e and answered under e+1; the judgement and the mark delete after it must "
+                              + "re-check the tenure and not commit under e+1. Control: an undisturbed clear of the same shape deleted the mark")
+                           .isZero();
+    }
+
+    @Test
+    void chainG6_tenureReplacedWhileClearMarkDeletePending_noClearedEventInTheNewTenure() {
+        world.operatorClearCompletes(PEER_E);
+        var events = world.clearedEventsAfterReplacementDuringMarkDelete(PEER_D);
+
+        assertThat(events).as("the mark delete of the operator's clear was issued under e and committed under e+1; what follows it (the CLEARED event, the capacity "
+                             + "return) must re-check the tenure and not act under e+1. Control: an undisturbed clear of the same shape was audited")
+                          .isZero();
+    }
 }
