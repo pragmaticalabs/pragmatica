@@ -158,6 +158,17 @@ public sealed interface HolderError extends Cause {
         }
     }
 
+    /// A stamp journal with unreadable bytes before its last frame: not a crash's torn tail (at most one frame), so
+    /// opening it is refused and the file is left as it is, with every record after the damage.
+    record JournalDamaged(String journal, long validEnd, long size, String message) implements HolderError {
+        public static final Fn3<JournalDamaged, String, Long, Long> FACTORY = Causes.forThreeValues("Stamp journal %s is damaged: its records are valid up to byte %s, but the file has %s bytes",
+                                                                                                    JournalDamaged::new);
+
+        public static JournalDamaged journalDamaged(String journal, long validEnd, long size) {
+            return FACTORY.apply(journal, validEnd, size);
+        }
+    }
+
     /// A block store call that failed on an all-or-nothing operation: it committed nothing, and the holder stays up.
     record StoreFailed(String operation, BlockId blockId, String reason, String message) implements HolderError {
         public static final Fn3<StoreFailed, String, BlockId, String> FACTORY = Causes.forThreeValues("Store %s of block %s failed and changed nothing: %s",

@@ -48,7 +48,10 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// refuses every tier but three; the seam taking any one tier is package-private and exists for these tests.
 class GlobalBlockStoreTest {
     private static final Partition P7 = Partition.partition(7).unwrap();
+    /// Only where the tier is a fake that never resolves: the timeout is the point, and it must be short.
     private static final TimeSpan CALL_TIMEOUT = timeSpan(300).millis();
+    /// Over a real disk with `force(true)`: a slow fsync on a loaded host must not turn into an unknown outcome.
+    private static final TimeSpan DISK_TIMEOUT = timeSpan(10).seconds();
     private static final BlockId X = block("x");
 
     @TempDir
@@ -64,6 +67,14 @@ class GlobalBlockStoreTest {
         return storeOver(tier, StampJournal.forcing());
     }
 
+    private GlobalBlockStore onDisk(StorageTier tier) {
+        return onDisk(tier, StampJournal.forcing());
+    }
+
+    private GlobalBlockStore onDisk(StorageTier tier, StampJournal.Forcer forcer) {
+        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tier, DISK_TIMEOUT, forcer).unwrap();
+    }
+
     private GlobalBlockStore storeOver(StorageTier tier, StampJournal.Forcer forcer) {
         return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tier, CALL_TIMEOUT, forcer).unwrap();
     }
@@ -76,12 +87,12 @@ class GlobalBlockStoreTest {
 
     @Test
     void bump_survivesReopen_whenAcknowledged() {
-        var store = storeOver(disk());
+        var store = onDisk(disk());
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         succeeded(store.bump(X, gs(2)));
 
-        var reopened = storeOver(disk());
+        var reopened = onDisk(disk());
 
         assertThat(reopened.stampOf(X)).isEqualTo(some(gs(2)));
         assertThat(succeeded(reopened.read(X))).isEqualTo(bytes("x"));
@@ -90,7 +101,7 @@ class GlobalBlockStoreTest {
     @Test
     void bump_forcesTheJournal_beforeItReturns() {
         var forces = new AtomicInteger();
-        var store = storeOver(disk(), countingForcer(forces));
+        var store = onDisk(disk(), countingForcer(forces));
 
         succeeded(store.put(X, bytes("x"), gs(1)));
 
@@ -103,7 +114,7 @@ class GlobalBlockStoreTest {
 
     @Test
     void bump_isRefusedAsBlockMissing_whenTheBlockIsNotStored() {
-        var store = storeOver(disk());
+        var store = onDisk(disk());
 
         assertThat(refusal(store.bump(X, gs(2)))).isInstanceOf(BlockMissing.class);
     }
@@ -142,7 +153,7 @@ class GlobalBlockStoreTest {
     @Test
     void putsAndBumps_writeNoAnchors() {
         var anchors = new AtomicInteger();
-        var store = storeOver(new AnchorCountingTier(disk(), anchors));
+        var store = onDisk(new AnchorCountingTier(disk(), anchors));
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         succeeded(store.bump(X, gs(2)));
@@ -304,7 +315,7 @@ class GlobalBlockStoreTest {
 
     @Test
     void read_isBlockMissing_whenTheBlockWasNeverStored() {
-        assertThat(refusal(storeOver(disk()).read(X))).isInstanceOf(BlockMissing.class);
+        assertThat(refusal(onDisk(disk()).read(X))).isInstanceOf(BlockMissing.class);
     }
 
     // --- C-D9-PORT-1 am.1 deadlock guard: the await is refused only on a thread whose blocking stops the result or its timeout

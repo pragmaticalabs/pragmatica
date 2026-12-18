@@ -23,6 +23,7 @@ import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 
+import static org.pragmatica.dht.holder.HolderError.JournalDamaged.journalDamaged;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Unit.unit;
@@ -34,7 +35,10 @@ import static org.pragmatica.lang.Unit.unit;
 /// crash. A record whose force failed may still be on the disk: the caller treats such an append as of unknown outcome.
 ///
 /// A tail the crash cut short (a short or CRC-failing record) ends the replay and is cut off when the journal is opened,
-/// so the next record never follows garbage. Compaction into the checkpoint anchor is D9b's.
+/// so the next record never follows garbage. A crash cuts at most the one frame being appended (each append is forced
+/// before the next, and a failed append is overwritten in place), so more than one frame after the last valid record is
+/// damage, not a tear: opening is refused ([HolderError.JournalDamaged]) and the file is left as it is, so no later
+/// acknowledged record is cut. Compaction into the checkpoint anchor is D9b's.
 final class StampJournal {
     private static final int HASH_LENGTH = 32;
     private static final int BODY_LENGTH = 1 + HASH_LENGTH + 8 + 8;
@@ -79,6 +83,10 @@ final class StampJournal {
         boolean hasTornTail() {
             return validEnd < size;
         }
+
+        boolean isDamaged() {
+            return size - validEnd > FRAME_LENGTH;
+        }
     }
 
     private final FileChannel channel;
@@ -98,11 +106,11 @@ final class StampJournal {
         return channel -> Result.lift(Causes::fromThrowable, () -> channel.force(true));
     }
 
-    /// The journal at `file`: created durably when missing, replayed otherwise, a torn tail cut off.
+    /// The journal at `file`: created durably when missing, replayed otherwise, a torn tail cut off, damage refused.
     static Result<StampJournal> open(Path file, Forcer forcer) {
         return FileOps.createDirectoriesDurable(file.toAbsolutePath().getParent())
                       .flatMap(_ -> openChannel(file))
-                      .flatMap(channel -> replayed(channel, forcer))
+                      .flatMap(channel -> replayed(file, channel, forcer))
                       .flatMap(journal -> FileOps.forceDirectory(file.toAbsolutePath().getParent()).map(_ -> journal));
     }
 
@@ -114,15 +122,31 @@ final class StampJournal {
                                                   StandardOpenOption.WRITE));
     }
 
-    private static Result<StampJournal> replayed(FileChannel channel, Forcer forcer) {
+    private static Result<StampJournal> replayed(Path file, FileChannel channel, Forcer forcer) {
         return Result.lift(Causes::fromThrowable,
                            () -> Channels.newInputStream(channel).readAllBytes())
                      .map(content -> replayFrames(content, content.length))
+                     .flatMap(replay -> intact(file, channel, replay))
                      .flatMap(replay -> cutTail(channel, forcer, replay).map(_ -> replay))
                      .map(replay -> new StampJournal(channel,
                                                      forcer,
                                                      replay.stamps(),
                                                      replay.validEnd()));
+    }
+
+    /// Damage is refused before anything is written. The channel is then abandoned; a failed close is absorbed (design-out:
+    /// nothing reads the channel again, and the refusal is the outcome whatever the close does).
+    private static Result<Replay> intact(Path file, FileChannel channel, Replay replay) {
+        return replay.isDamaged()
+               ? journalDamaged(file.toString(),
+                                replay.validEnd(),
+                                replay.size()).<Replay> result()
+                               .onFailure(_ -> abandoned(channel))
+               : Result.success(replay);
+    }
+
+    private static Unit abandoned(FileChannel channel) {
+        return Result.lift(Causes::fromThrowable, channel::close).fold(_ -> unit(), _ -> unit());
     }
 
     /// Only a journal with a torn tail is written at open: a clean one is left byte-identical.

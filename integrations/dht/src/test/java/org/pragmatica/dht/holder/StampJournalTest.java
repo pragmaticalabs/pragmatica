@@ -13,11 +13,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.dht.holder.StampJournal.Entry;
 import org.pragmatica.dht.holder.StampJournal.Kind;
+import org.pragmatica.dht.holder.HolderError.JournalDamaged;
 import org.pragmatica.storage.BlockId;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.gs;
+import static org.pragmatica.dht.holder.HolderFixtures.refusal;
 import static org.pragmatica.dht.holder.HolderFixtures.succeeded;
 
 /// [StampJournal] on reopen: a tear (at most the one frame that was being appended) is cut; damage before the last frame
@@ -87,7 +89,7 @@ class StampJournalTest {
 
         var refused = StampJournal.open(journalFile(), StampJournal.forcing());
 
-        assertThat(refused.isFailure()).as("a journal damaged before its last frame must be refused").isTrue();
+        assertThat(refusal(refused)).as("a journal damaged before its last frame must be refused").isInstanceOf(JournalDamaged.class);
         assertThat(Files.readAllBytes(journalFile())).as("the damaged file is left untouched").isEqualTo(content);
     }
 }

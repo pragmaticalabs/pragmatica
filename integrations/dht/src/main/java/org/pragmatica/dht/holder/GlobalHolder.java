@@ -70,9 +70,12 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// That per-call atomicity is D9's to provide, in [GlobalBlockStore], not an assumption about any [BlockStore]: a call
 /// that may or may not have taken effect (a timeout, or a failure of an operation the tier does not document as
-/// all-or-nothing) fails with [HolderError.OutcomeUnknown], and the region that sees it takes the holder DOWN before it
-/// returns the failure (C-D9-PORT-1). Every action is then refused, and [#restart] is refused too: the holder leaves that
-/// DOWN only through D9b's boot replay, which re-derives the state from the disk, never by resuming the in-memory state.
+/// all-or-nothing) fails with [HolderError.OutcomeUnknown] (C-D9-PORT-1). Invariant: if any [BlockStore] call in a
+/// region returns [HolderError.OutcomeUnknown], the holder is AWAITING_REPLAY before that region returns, whatever the
+/// shape of the failure the region returns. One seam enforces it: the holder holds its store only as [WatchedStore], which
+/// sets AWAITING_REPLAY at the moment a call returns that outcome, so no region inspects a cause and no store call can
+/// bypass it. Every action is then refused, and [#restart] is refused too: the holder leaves that DOWN only through D9b's
+/// boot replay, which re-derives the state from the disk, never by resuming the in-memory state.
 ///
 /// A crash keeps the state: the model's crash keeps the durable volume (DP:497-505), and D9 makes this state durable.
 public final class GlobalHolder {
@@ -103,7 +106,7 @@ public final class GlobalHolder {
 
     private GlobalHolder(NodeId self, BlockStore store, RingViewStore views, HolderState state) {
         this.self = self;
-        this.store = store;
+        this.store = new WatchedStore(store);
         this.views = views;
         this.state = state;
     }
@@ -553,21 +556,51 @@ public final class GlobalHolder {
         return unit();
     }
 
-    /// C-D9-PORT-1: a block store call of unknown outcome takes the holder down, before its failure is returned. The
-    /// state and the store may differ now, so only boot replay (D9b) brings the holder up: [#restart] is refused.
+    /// The one seam for every block store call (C-D9-PORT-1): each call's result passes through [#watched] as the call
+    /// returns, so a call of unknown outcome has taken the holder down before any region code sees the failure. The state
+    /// and the store may differ then, so only boot replay (D9b) brings the holder up: [#restart] is refused. Calls run
+    /// inside a region, under the holder's monitor, which is what guards the liveness write.
+    private final class WatchedStore implements BlockStore {
+        private final BlockStore delegate;
+
+        private WatchedStore(BlockStore delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Result<Unit> put(BlockId blockId, byte[] payload, GcStamp stamp) {
+            return watched(delegate.put(blockId, payload, stamp));
+        }
+
+        @Override
+        public Result<Unit> bump(BlockId blockId, GcStamp stamp) {
+            return watched(delegate.bump(blockId, stamp));
+        }
+
+        @Override
+        public Result<Unit> drop(BlockId blockId) {
+            return watched(delegate.drop(blockId));
+        }
+
+        @Override
+        public Result<byte[]> read(BlockId blockId) {
+            return watched(delegate.read(blockId));
+        }
+    }
+
+    private <T> Result<T> watched(Result<T> result) {
+        return result.onFailure(this::awaitReplayWhenUnknown);
+    }
+
     private Unit awaitReplayWhenUnknown(Cause cause) {
-        return cause.stream()
-                    .anyMatch(member -> member instanceof OutcomeUnknown)
+        return cause instanceof OutcomeUnknown
                ? setLiveness(Liveness.AWAITING_REPLAY)
                : unit();
     }
 
     /// One atomic region under this holder's monitor; recorded as `action` when `fired` says the model takes it as a step.
     private synchronized <R> Result<R> region(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
-        return inRegion(action,
-                        () -> body.apply()
-                                  .onFailure(this::awaitReplayWhenUnknown),
-                        fired);
+        return inRegion(action, body, fired);
     }
 
     private <R> Result<R> inRegion(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
