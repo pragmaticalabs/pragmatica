@@ -2743,7 +2743,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                    : lifecycleManager.releaseExternal(node)
                                      .flatMap(_ -> whileCurrent(e,
                                                                 node,
-                                                                generation,
                                                                 () -> confirmedByIncarnation(node)));
         }
 
@@ -2756,7 +2755,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return lifecycleManager.instancesForNode(node, source)
                                .flatMap(listed -> whileCurrent(e,
                                                                node,
-                                                               generation,
                                                                () -> reapListed(e,
                                                                                 node,
                                                                                 generation,
@@ -2765,19 +2763,22 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                 seen)))
                                .flatMap(_ -> whileCurrent(e,
                                                           node,
-                                                          generation,
-                                                          () -> confirmedByIncarnation(node)))
+                                                          () -> confirmedIfSameIncarnation(node, generation)))
                                .mapError(cause -> Causes.cause("instance of " + node.id() + ": " + cause.message()));
     }
 
-    /// The first listing of [#reapRetiredIn] answered under the tenure and incarnation the chain began under: what it showed is remembered, and an
-    /// instance still to delete is terminated.
+    /// The first listing of [#reapRetiredIn] answered under the tenure the chain began under: a node that joined again meanwhile is left alone;
+    /// otherwise what the listing showed is remembered, and an instance still to delete is terminated.
     private Promise<Unit> reapListed(long e,
                                      NodeId node,
                                      long generation,
                                      SourceName source,
                                      List<InstanceInfo> listed,
                                      boolean seen) {
+        if (!sameIncarnation(node, generation)) {
+            return Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was listing").promise();
+        }
+
         if (!listed.isEmpty()) {
             seenInstances.add(node);
             knownInstanceIds.put(node, instanceIds(listed));
@@ -2787,25 +2788,32 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         return allTerminated(listed)
                ? confirmedAbsent(node, listed, seen)
-               : terminateThenConfirm(e, node, generation, source);
+               : terminateThenConfirm(e, node, source);
     }
 
-    /// #4138: the one fence of a continuation that follows an async step of a node's reap. The tenure `epoch` and the incarnation `generation`
-    /// the chain began under are asked AFTER the step answered and BEFORE the continuation does anything: a provider call (reads included), a
-    /// KV write, a memory write or an event. A manager deactivated and activated again since is a different tenure whose own replay owns the node;
-    /// a node that joined again is a different incarnation (the tenure alone misses a join that came before the activation, the incarnation
-    /// alone a replacement of the tenure, see [#incarnation]). A stale chain ends as a failure no one acts on: it is dropped, never answered.
+    private Promise<Unit> confirmedIfSameIncarnation(NodeId node, long generation) {
+        return sameIncarnation(node, generation)
+               ? confirmedByIncarnation(node)
+               : Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was terminating").promise();
+    }
+
+    /// #4138: the one fence of a continuation that follows an async step of a node's reap. The tenure `epoch` the chain began under is asked AFTER
+    /// the step answered and BEFORE the continuation does anything: a provider call (reads included), a KV write, a memory write or an event. A
+    /// manager deactivated and activated again since is a different tenure whose own replay owns the node, and the incarnation cannot stand in for
+    /// it (see [#incarnation]: a join that came before the activation leaves both tenures on generation 0). A stale chain ends as a failure no one
+    /// acts on: it is dropped, never answered. The incarnation is asked separately, where a join between the step and its answer changes what the
+    /// answer means ([#reapListed], [#reapRetiredIn]'s confirmation, [#reapUnconfirmed], [#operatorWarned]); the release of an EXTERNAL node is
+    /// not one of them: its committed release is confirmed whatever joined meanwhile, the join's own compare-and-set decides what it keeps.
     /// The result is a [Promise] only because the fence is a step of a chain; an effect-only continuation answers [Promise#unitPromise].
-    private <T> Promise<T> whileCurrent(long epoch, NodeId node, long generation, Supplier<Promise<T>> continuation) {
-        if (tenure.holds(epoch) && sameIncarnation(node, generation)) {
+    private <T> Promise<T> whileCurrent(long epoch, NodeId node, Supplier<Promise<T>> continuation) {
+        if (tenure.holds(epoch)) {
             return continuation.get();
         }
 
-        log.debug("CTM: continuation of the reap of {} dropped — the tenure was replaced or the node joined again while a step was in flight",
+        log.debug("CTM: continuation of the reap of {} dropped — the tenure was replaced while a step was in flight",
                   node);
 
-        return Causes.cause("reap of " + node.id()
-                           + " abandoned: the tenure was replaced or the node joined again while a step was in flight").promise();
+        return Causes.cause("reap of " + node.id() + " abandoned: the tenure was replaced while a step was in flight").promise();
     }
 
     private Promise<Unit> confirmedByIncarnation(NodeId node) {
@@ -3065,11 +3073,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// is terminated and the listing taken again. The terminate having been accepted, an empty or terminated listing is now gone; an
     /// instance still listed (a provider whose listing lags its delete) is a failure the caller retries, and the memory kept in
     /// [#seenInstances] lets the retry call an empty listing gone.
-    private Promise<Unit> terminateThenConfirm(long e, NodeId node, long generation, SourceName source) {
+    private Promise<Unit> terminateThenConfirm(long e, NodeId node, SourceName source) {
         return lifecycleManager.terminateNode(node, source)
                                .flatMap(_ -> whileCurrent(e,
                                                           node,
-                                                          generation,
                                                           () -> lifecycleManager.instancesForNode(node, source)))
                                .flatMap(after -> allTerminated(after)
                                                  ? Promise.unitPromise()
@@ -3521,7 +3528,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                              cause),
                                                     _ -> whileCurrent(epoch,
                                                                       nodeId,
-                                                                      generation,
                                                                       () -> reapAnswered(nodeId))));
     }
 
@@ -4266,13 +4272,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                  NodeId nodeId,
                                                  Option<AetherValue.UnconfirmedTerminationValue> persisted,
                                                  long generation) {
-        return whileCurrent(epoch, nodeId, generation, () -> operatorWarned(nodeId, persisted));
+        return whileCurrent(epoch, nodeId, () -> operatorWarned(nodeId, persisted, generation));
     }
 
-    private Promise<Unit> operatorWarned(NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
+    private Promise<Unit> operatorWarned(NodeId nodeId,
+                                         Option<AetherValue.UnconfirmedTerminationValue> persisted,
+                                         long generation) {
         var wasAbsent = persisted.map(AetherValue.UnconfirmedTerminationValue::absent).or(false);
 
-        if (!unconfirmedReaps.contains(nodeId) || wasAbsent || seenInstances.contains(nodeId) || !listedAbsent.contains(nodeId)) {
+        if (!unconfirmedReaps.contains(nodeId) || !sameIncarnation(nodeId, generation) || wasAbsent || seenInstances.contains(nodeId) || !listedAbsent.contains(nodeId)) {
             return Promise.unitPromise();
         }
 
@@ -4521,17 +4529,23 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                cause.message()));
     }
 
-    /// A failed attempt of a reap chain, answered under the tenure and incarnation the chain began under ([#whileCurrent], #4138): the stale last
-    /// attempt neither marks, nor overwrites the entry of the chain that replaced it in [#failedReaps], nor re-arms.
+    /// A failed attempt of a reap chain, answered under the incarnation (a node that joined again is left alone) and the tenure ([#whileCurrent],
+    /// #4138) the chain began under: the stale last attempt neither marks, nor overwrites the entry of the chain that replaced it in
+    /// [#failedReaps], nor re-arms.
     private Promise<Unit> reapUnconfirmed(NodeId nodeId,
                                           long epoch,
                                           long generation,
                                           int retriesLeft,
                                           org.pragmatica.lang.Cause cause) {
-        return whileCurrent(epoch,
-                            nodeId,
-                            generation,
-                            () -> attemptFailed(nodeId, epoch, generation, retriesLeft, cause));
+        return sameIncarnation(nodeId, generation)
+               ? whileCurrent(epoch, nodeId, () -> attemptFailed(nodeId, epoch, generation, retriesLeft, cause))
+               : joinedAgain(nodeId);
+    }
+
+    private static Promise<Unit> joinedAgain(NodeId nodeId) {
+        log.debug("CTM: failed reap of {} ignored — the node joined again while the attempt was in flight", nodeId);
+
+        return Promise.unitPromise();
     }
 
     private Promise<Unit> attemptFailed(NodeId nodeId,
