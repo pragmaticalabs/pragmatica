@@ -2832,7 +2832,7 @@ public class FactoryClassGenerator {
         var qualifiedName = getQualifiedTypeName(typeArgument);
         // FrameworkCodecs already registers String, the boxed primitives, List/Set/Map and the
         // org.pragmatica.lang carriers, so those need neither generation nor a checklist entry.
-        if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
+        if (isProvidedByRuntime(qualifiedName) || !seen.add(qualifiedName)) {
             return;
         }
         // A SEALED interface names no codec of its own, but its permitted subclasses do. Without this
@@ -2998,7 +2998,7 @@ public class FactoryClassGenerator {
                                List<CodecTypeEntry> entries) {
         var qualifiedName = getQualifiedTypeName(type);
 
-        if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
+        if (isProvidedByRuntime(qualifiedName) || !seen.add(qualifiedName)) {
             return;
         }
 
@@ -3022,7 +3022,7 @@ public class FactoryClassGenerator {
                                      ImportTracker importTracker,
                                      Set<String> seen,
                                      List<CodecTypeEntry> entries) {
-        if (isFrameworkOrJdkType(qualifiedName) || !seen.add(qualifiedName)) {
+        if (isProvidedByRuntime(qualifiedName) || !seen.add(qualifiedName)) {
             return;
         }
 
@@ -3104,8 +3104,16 @@ public class FactoryClassGenerator {
         return type.toString();
     }
 
-    private boolean isFrameworkOrJdkType(String typeName) {
-        return typeName.startsWith("java.lang.") || typeName.startsWith("java.util.") || typeName.startsWith("org.pragmatica.lang.") || typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float") || typeName.equals("byte") || typeName.equals("short") || typeName.equals("char") || typeName.equals("byte[]");
+    /// A type the runtime already serializes, so the sweep neither generates a codec for it nor lists it: a primitive,
+    /// `void` or a JDK platform class (the one predicate shared with the manifest and the closure gate, see
+    /// [ProvidedTypes]), or a framework type of `org.pragmatica.lang` (`Option`, `Result`, `Unit`, ...), which
+    /// `FrameworkCodecs` registers and the platform predicate does not know.
+    private boolean isProvidedByRuntime(String typeName) {
+        return isFrameworkType(typeName) || ProvidedTypes.isProvided(typeName);
+    }
+
+    private static boolean isFrameworkType(String typeName) {
+        return typeName.startsWith("org.pragmatica.lang.");
     }
 
     /// Generate the notifyConfigUpdate static method for config runtime notification.
