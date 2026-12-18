@@ -188,8 +188,9 @@ class ClusterApplyCommand implements Callable<Integer> {
         return buildApplyJson(tomlContent,
                               dryRun
                               ? 0
-                              : expectedVersion).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY, jsonBody))
-                                                .map(this::printResult);
+                              : expectedVersion).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY,
+                                                                                            jsonBody))
+                             .map(this::printResult);
     }
 
     private int printResult(String json) {

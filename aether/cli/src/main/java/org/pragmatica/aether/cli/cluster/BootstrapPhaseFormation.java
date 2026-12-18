@@ -277,11 +277,12 @@ sealed interface BootstrapPhaseFormation {
                                                                         .toList());
         var managementKey = resolveManagementKey(ctx);
 
-        return buildConfigJson(persistedToml).flatMap(configJson -> retryFormationPost(endpoint + "/api/v1/cluster/config",
+        return buildConfigJson(persistedToml).flatMap(configJson -> retryFormationPost(endpoint
+                                                                                      + "/api/v1/cluster/config",
                                                                                        configJson,
                                                                                        "cluster config",
                                                                                        managementKey))
-                                             .onSuccess(_ -> System.out.println("  Cluster config stored in KV-Store"));
+                              .onSuccess(_ -> System.out.println("  Cluster config stored in KV-Store"));
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -416,7 +417,6 @@ sealed interface BootstrapPhaseFormation {
     /// R-WIRE (TS PR0): the body is serialised by `JsonMapper`, so the `tomlContent` the cluster stores decodes to exactly the
     /// text given here, which is the text whose digest identifies the committed config.
     static Result<String> buildConfigJson(String rawTomlContent) {
-        return JsonMapper.defaultJsonMapper()
-                         .writeAsString(Map.of("tomlContent", rawTomlContent, "expectedVersion", 0L));
+        return JsonMapper.defaultJsonMapper().writeAsString(Map.of("tomlContent", rawTomlContent, "expectedVersion", 0L));
     }
 }
