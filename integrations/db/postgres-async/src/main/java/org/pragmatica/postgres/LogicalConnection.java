@@ -532,7 +532,7 @@ public class LogicalConnection implements Connection {
         private Unit popThrough(Result<Unit> ending) {
             openLevels.removeIf(this::isThisOrInside);
 
-            return discardIfFailed(ending);
+            return unit();
         }
 
         private boolean isThisOrInside(LogicalTransaction level) {
