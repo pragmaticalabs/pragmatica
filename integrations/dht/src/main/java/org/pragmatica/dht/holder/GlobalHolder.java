@@ -4,23 +4,41 @@
 package org.pragmatica.dht.holder;
 
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.DelSeq;
 import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.dht.api.RingView;
+import org.pragmatica.dht.api.RingViewStore;
 import org.pragmatica.dht.holder.Digest.LiveBlock;
+import org.pragmatica.dht.holder.HolderError.PutStaleGcEpoch;
 import org.pragmatica.dht.holder.StorageMutation.Collect;
 import org.pragmatica.dht.holder.StorageMutation.Delete;
 import org.pragmatica.dht.holder.StorageMutation.IncarnationClose;
 import org.pragmatica.dht.holder.StorageMutation.Put;
 import org.pragmatica.dht.holder.StorageMutation.Repair;
+import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.storage.BlockId;
 
+import static org.pragmatica.dht.api.DelSeq.delSeq;
 import static org.pragmatica.dht.holder.Digest.LiveBlock.liveBlock;
+import static org.pragmatica.dht.holder.HolderError.CollectNotEnabled.collectNotEnabled;
+import static org.pragmatica.dht.holder.HolderError.ContentHashMismatch.contentHashMismatch;
+import static org.pragmatica.dht.holder.HolderError.DeleteOutOfOrder.deleteOutOfOrder;
+import static org.pragmatica.dht.holder.HolderError.DigestRefused.digestRefused;
+import static org.pragmatica.dht.holder.HolderError.General.HOLDER_DOWN;
+import static org.pragmatica.dht.holder.HolderError.General.HOLDER_UP;
+import static org.pragmatica.dht.holder.HolderError.IncarnationNotClosable.incarnationNotClosable;
+import static org.pragmatica.dht.holder.HolderError.NotInWriteView.notInWriteView;
+import static org.pragmatica.dht.holder.HolderError.PutStaleGcEpoch.putStaleGcEpoch;
+import static org.pragmatica.dht.holder.HolderError.RepairChangedNothing.repairChangedNothing;
+import static org.pragmatica.dht.holder.HolderError.WrongEpoch.wrongEpoch;
+import static org.pragmatica.dht.holder.HolderError.WrongRing.wrongRing;
 import static org.pragmatica.dht.holder.StorageOutcome.Collected.collected;
 import static org.pragmatica.dht.holder.StorageOutcome.DeleteApplied.deleteApplied;
 import static org.pragmatica.dht.holder.StorageOutcome.IncarnationCrossed.incarnationCrossed;
@@ -29,30 +47,63 @@ import static org.pragmatica.dht.holder.StorageOutcome.Repaired.repaired;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Result.success;
+import static org.pragmatica.lang.Result.unitResult;
 import static org.pragmatica.lang.Unit.unit;
 
 
-/// RED-FIRST STUB of the holder (lane d4hold1a): the public surface of the real holder, every mutation accepted and
-/// applied with no guard at all (no payload hash check, no eligibility, no order, stale or gcFloor check, no up check, no
-/// view fence). It exists so each guard test is red for the right reason; lane B replaces it with the real holder.
+/// The holder of one partition of the global ring: the DHT data plane of the redesign (DHT spec D-I8 content integrity,
+/// D-I2b no resurrection and stamp monotonicity, D-I4 responsibility for puts). Its spec is `DhtDataPlane.tla`: each of
+/// the model's nine `Holder*` actions is one private method here, one atomic region under this holder's monitor, named
+/// after the action. Stored data changes only through [#applyStorageMutation]; the ring view through [#applyRingView];
+/// [#sendDigest], [#crash] and [#restart] are the remaining actions.
+///
+/// A region runs its guards, then its block store effects, then replaces the [HolderState] whole: a refused or failed
+/// region leaves state and store as they were (a repair whose store write fails part-way may leave payloads in the
+/// store that the state does not list as live; the next repair rewrites them, since a put replaces).
+///
+/// A crash keeps the state: the model's crash keeps the durable volume (DP:497-505), and D9 makes this state durable.
 public final class GlobalHolder {
+    private static final String APPLY_RING_VIEW = "HolderApplyRingView";
+    private static final String APPLY_INCARNATION_CLOSE = "HolderApplyIncarnationClose";
+    private static final String RECEIVE_PUT = "HolderReceivePut";
+    private static final String APPLY_DELETE = "HolderApplyDelete";
+    private static final String SEND_DIGEST = "HolderSendDigest";
+    private static final String APPLY_REPAIR = "HolderApplyRepair";
+    private static final String COLLECT_TOMBSTONES = "HolderCollectTombstones";
+    private static final String CRASH = "HolderCrash";
+    private static final String RESTART = "HolderRestart";
+
     private final NodeId self;
     private final BlockStore store;
+    private final RingViewStore views;
     private HolderState state;
     private boolean up = true;
     private volatile Option<TraceSink> trace = none();
 
-    private GlobalHolder(NodeId self, BlockStore store, HolderState state) {
+    private GlobalHolder(NodeId self, BlockStore store, RingViewStore views, HolderState state) {
         this.self = self;
         this.store = store;
+        this.views = views;
         this.state = state;
     }
 
+    /// The holder `self` at the ring's genesis view, writing through `store`. Refused when the view itself is refused
+    /// (D-I9, [RingViewStore#applyView]).
     public static Result<GlobalHolder> globalHolder(NodeId self, RingView genesis, BlockStore store) {
-        return success(new GlobalHolder(self, store, HolderState.genesis(genesis)));
+        var views = RingViewStore.ringViewStore();
+
+        return views.applyView(genesis)
+                    .map(view -> new GlobalHolder(self,
+                                                  store,
+                                                  views,
+                                                  HolderState.genesis(view)));
     }
 
-    /// Test-only trace hook; the stub records `(actionName, self)` for every call that returns a success.
+    /// Test-only trace hook for TLA+ trace validation (`tools/tla/trace.py`, spec `DhtDataPlane`): absent in production,
+    /// where no event is built and the sink's monitor is never taken. When set, each region that the model would take as
+    /// a step records the event `(actionName, self)` under the sink's monitor, taken inside this holder's monitor (holder,
+    /// then sink: the only order), so holders sharing one sink record a linearization of their regions. A refused region
+    /// records nothing.
     public interface TraceSink {
         Unit event(Object... event);
     }
@@ -71,132 +122,220 @@ public final class GlobalHolder {
         return up;
     }
 
-    public synchronized Result<StorageOutcome> applyStorageMutation(StorageMutation mutation) {
+    /// The one entry point for changes to stored data: a put, a delete, an incarnation close, a repair from a peer's
+    /// digest, or a tombstone collection, each applied as one atomic region, or refused with a [HolderError].
+    public Result<StorageOutcome> applyStorageMutation(StorageMutation mutation) {
         return switch (mutation) {
-            case Put put -> traced("HolderReceivePut", receivePut(put));
-            case Delete delete -> traced("HolderApplyDelete", applyDelete(delete));
-            case IncarnationClose close -> traced("HolderApplyIncarnationClose", applyIncarnationClose(close));
-            case Repair repair -> traced("HolderApplyRepair", applyRepair(repair));
-            case Collect collect -> traced("HolderCollectTombstones", collectTombstones(collect));
+            case Put put -> receivePut(put);
+            case Delete delete -> applyDelete(delete);
+            case IncarnationClose close -> applyIncarnationClose(close);
+            case Repair repair -> applyRepair(repair);
+            case Collect collect -> collectTombstones(collect);
         };
     }
 
-    public synchronized Result<RingView> applyRingView(RingView view) {
-        state = state.withView(view);
-
-        return traced("HolderApplyRingView", success(view));
+    /// Adopt `view` as this holder's ring view (DP:336-351): only a view of this holder's ring, accepted by the D-I9
+    /// view fence in `(authInc, ringEpoch, gcEpoch)` order ([RingViewStore#applyView], the model's guard DP:340).
+    public Result<RingView> applyRingView(RingView view) {
+        return region(APPLY_RING_VIEW, () -> ringViewStep(view), Result::isSuccess);
     }
 
-    public synchronized Result<Digest> sendDigest() {
-        return traced("HolderSendDigest",
-                      Result.allOf(state.live()
-                                        .entrySet()
-                                        .stream()
-                                        .map(entry -> readLive(entry.getKey(),
-                                                               entry.getValue()))
-                                        .toList())
-                            .map(entries -> entries.stream()
-                                                   .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)))
-                            .map(live -> Digest.digest(self,
-                                                       state.ringVersion(),
-                                                       state.appliedDelPrefix(),
-                                                       live)));
+    /// This holder's digest for its write-view peers (DP:425-437).
+    public Result<Digest> sendDigest() {
+        return region(SEND_DIGEST, this::sendDigestStep, Result::isSuccess);
     }
 
-    public synchronized Result<Unit> crash() {
-        up = false;
-
-        return traced("HolderCrash", Result.unitResult());
+    /// The holder goes down (DP:497-505): every action is refused until [#restart]; the state is kept.
+    public Result<Unit> crash() {
+        return region(CRASH, this::crashStep, Result::isSuccess);
     }
 
-    public synchronized Result<Unit> restart() {
-        up = true;
-
-        return traced("HolderRestart", Result.unitResult());
+    /// The holder comes back up with the state it had (DP:508-515).
+    public Result<Unit> restart() {
+        return region(RESTART, this::restartStep, Result::isSuccess);
     }
 
-    /// Stub: accepts every payload.
+    /// D-I8 content hash integrity, the one enforcer: `payload` is block `blockId` only when it hashes to it. Called for
+    /// every put and for every block a repair adopts.
     public static Result<Unit> verifyBlockPayload(BlockId blockId, byte[] payload) {
-        return Result.unitResult();
+        return BlockId.blockId(payload)
+                      .filter(contentHashMismatch(blockId),
+                              computed -> computed.equals(blockId))
+                      .mapToUnit();
     }
 
+    // --- HolderReceivePut (DP:368-400)
     private Result<StorageOutcome> receivePut(Put put) {
-        var effStamp = put.gcStamp().compareTo(state.currGcStamp()) >= 0
-                       ? put.gcStamp()
-                       : state.currGcStamp();
-
-        return state.liveStamp(put.blockId())
-                    .isPresent()
-               ? success(putAck(put.blockId(), put.gcStamp(), effStamp))
-               : storeNew(put, effStamp);
+        return region(RECEIVE_PUT, () -> receivePutStep(put), GlobalHolder::putFired);
     }
 
-    /// Stub: a put of a block already live is acknowledged as it is, without raising the stored stamp (no D2-N1 bump).
+    private Result<StorageOutcome> receivePutStep(Put put) {
+        return ensureUp().flatMap(_ -> checkEligibility(put))
+                       .flatMap(GlobalHolder::verifyPut)
+                       .flatMap(this::storePut);
+    }
+
+    /// D-I4 responsibility for puts, the one enforcer: a holder stores a put only at its own ring version and only while
+    /// it is in its own write view (DP:373-374); otherwise it answers its view.
+    private Result<Put> checkEligibility(Put put) {
+        return put.ringVersion()
+                  .equals(state.ringVersion()) && state.writeView()
+                                                       .contains(self)
+               ? success(put)
+               : wrongEpoch(state.view()).result();
+    }
+
+    private static Result<Put> verifyPut(Put put) {
+        return verifyBlockPayload(put.blockId(), put.payload()).map(_ -> put);
+    }
+
+    /// D-I2b, DP:376-399: a stale put is answered with the holder's view; a present block's stamp is raised to the
+    /// effective stamp before the ack; a new block is stored at the effective stamp.
+    private Result<StorageOutcome> storePut(Put put) {
+        var effStamp = max(put.gcStamp(), state.currGcStamp());
+
+        return isStale(put.blockId(), effStamp)
+               ? putStaleGcEpoch(put.blockId(), put.gcStamp(), state.view()).result()
+               : state.liveStamp(put.blockId())
+                      .fold(() -> storeNew(put, effStamp),
+                            stored -> alreadyPresent(put, stored, effStamp));
+    }
+
+    /// DP:377-378: at or below the collected stamp, or at or below the block's tombstone.
+    private boolean isStale(BlockId blockId, GcStamp effStamp) {
+        return atOrBelow(effStamp, state.collectedGcStamp()) || atOrBelow(effStamp,
+                                                                          state.tombstone(blockId)
+                                                                               .map(Tombstone::gcStamp));
+    }
+
     private Result<StorageOutcome> storeNew(Put put, GcStamp effStamp) {
         return store.put(put.blockId(),
                          put.payload(),
                          effStamp)
-                    .map(_ -> {
-                             state = state.withLive(put.blockId(),
-                                                    effStamp);
-
-                             return putAck(put.blockId(),
-                                           put.gcStamp(),
-                                           effStamp);
-                         });
+                    .map(_ -> commit(state.withLive(put.blockId(),
+                                                    effStamp)))
+                    .map(_ -> putAck(put.blockId(),
+                                     put.gcStamp(),
+                                     effStamp));
     }
 
+    /// D2-N1 (DP:386-394): an already present block keeps the higher of its stamp and the effective stamp, durably,
+    /// before the ack.
+    private Result<StorageOutcome> alreadyPresent(Put put, GcStamp stored, GcStamp effStamp) {
+        return effStamp.compareTo(stored) > 0
+               ? bumpThenAck(put, effStamp)
+               : success(putAck(put.blockId(), put.gcStamp(), effStamp));
+    }
+
+    private Result<StorageOutcome> bumpThenAck(Put put, GcStamp effStamp) {
+        return store.bump(put.blockId(),
+                          effStamp)
+                    .map(_ -> commit(state.withLive(put.blockId(),
+                                                    effStamp)))
+                    .map(_ -> putAck(put.blockId(),
+                                     put.gcStamp(),
+                                     effStamp));
+    }
+
+    /// The model takes a put as a step when it stores, acknowledges or answers stale; a put refused by a guard is no step.
+    private static boolean putFired(Result<StorageOutcome> result) {
+        return result.fold(cause -> cause instanceof PutStaleGcEpoch, _ -> true);
+    }
+
+    // --- HolderApplyDelete (DP:403-421)
     private Result<StorageOutcome> applyDelete(Delete delete) {
-        var covered = state.coveredBy(delete);
-
-        state = state.withDelete(self, delete);
-
-        return (covered
-                ? store.drop(delete.blockId())
-                : Result.unitResult()).map(_ -> deleteApplied(delete.delSeq()));
+        return region(APPLY_DELETE, () -> applyDeleteStep(delete), Result::isSuccess);
     }
 
+    private Result<StorageOutcome> applyDeleteStep(Delete delete) {
+        return ensureUp().flatMap(_ -> nextInOrder(delete))
+                       .flatMap(this::recordDelete);
+    }
+
+    /// D-I2b, DP:409-410: deletes apply strictly in the gap-free `(authInc, idx)` order of the applied incarnation.
+    private Result<Delete> nextInOrder(Delete delete) {
+        var applied = state.appliedDelPrefix();
+
+        return delete.delSeq()
+                     .equals(delSeq(applied.authInc(),
+                                    applied.delIdx() + 1))
+               ? success(delete)
+               : deleteOutOfOrder(applied, delete.delSeq()).result();
+    }
+
+    private Result<StorageOutcome> recordDelete(Delete delete) {
+        return dropCovered(delete).map(_ -> commit(state.withDelete(self, delete)))
+                          .map(_ -> deleteApplied(delete.delSeq()));
+    }
+
+    private Result<Unit> dropCovered(Delete delete) {
+        return state.coveredBy(delete)
+               ? store.drop(delete.blockId())
+               : unitResult();
+    }
+
+    // --- HolderApplyIncarnationClose (DP:353-366)
     private Result<StorageOutcome> applyIncarnationClose(IncarnationClose close) {
-        state = state.withIncarnation(self, close.nextInc());
-
-        return success(incarnationCrossed(close.nextInc()));
+        return region(APPLY_INCARNATION_CLOSE, () -> incarnationCloseStep(close), Result::isSuccess);
     }
 
-    private Result<StorageOutcome> applyRepair(Repair repair) {
-        var digest = repair.digest();
-        var adopted = digest.live()
-                            .entrySet()
-                            .stream()
-                            .filter(entry -> state.liveStamp(entry.getKey())
-                                                  .isEmpty())
-                            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-
-        return Result.allOf(adopted.entrySet()
-                                   .stream()
-                                   .map(entry -> store.put(entry.getKey(),
-                                                           entry.getValue().payload(),
-                                                           entry.getValue().stamp()))
-                                   .toList()).map(_ -> {
-            state = state.withPeerPrefix(digest.from(),
-                                         digest.delSeq())
-                         .withLive(adopted.entrySet()
-                                          .stream()
-                                          .collect(Collectors.toMap(Map.Entry::getKey,
-                                                                    entry -> entry.getValue()
-                                                                                  .stamp())));
-
-            return repaired(digest.from(), digest.delSeq(), adopted.keySet());
-        });
+    private Result<StorageOutcome> incarnationCloseStep(IncarnationClose close) {
+        return ensureUp().flatMap(_ -> closable(close))
+                       .map(_ -> commit(state.withIncarnation(self,
+                                                              close.nextInc())))
+                       .map(_ -> incarnationCrossed(close.nextInc()));
     }
 
-    private Result<StorageOutcome> collectTombstones(Collect collect) {
-        try {
-            state = state.withCollected(collect.target());
-        } catch (IndexOutOfBoundsException unappliedTarget) {
-        // stub only: a target beyond the delete log is accepted without effect (the real holder refuses it)
-        }
+    /// D-I2b, DP:358-359 (D4-N1): cross only from the applied incarnation and only once every retained delete of it is
+    /// applied, `appliedIdx >= lastIdx`, never `==` alone.
+    private Result<IncarnationClose> closable(IncarnationClose close) {
+        var applied = state.appliedDelPrefix();
 
-        return success(collected(collect.target()));
+        return close.prevInc() == applied.authInc() && applied.delIdx() >= close.lastIdx()
+               ? success(close)
+               : incarnationNotClosable(applied, close).result();
+    }
+
+    // --- HolderApplyRingView (DP:336-351)
+    private Result<RingView> ringViewStep(RingView view) {
+        return ensureUp().flatMap(_ -> sameRing(view))
+                       .flatMap(views::applyView)
+                       .map(this::adoptView);
+    }
+
+    private Result<RingView> sameRing(RingView view) {
+        return view.ringId()
+                   .equals(state.view().ringId())
+               ? success(view)
+               : wrongRing(state.view().ringId(),
+                           view.ringId()).result();
+    }
+
+    private RingView adoptView(RingView view) {
+        commit(state.withView(view));
+
+        return view;
+    }
+
+    // --- HolderSendDigest (DP:425-437)
+    private Result<Digest> sendDigestStep() {
+        return ensureUp().flatMap(_ -> ensureInWriteView())
+                       .flatMap(_ -> liveBlocks())
+                       .map(live -> Digest.digest(self,
+                                                  state.ringVersion(),
+                                                  state.appliedDelPrefix(),
+                                                  live));
+    }
+
+    private Result<Map<BlockId, LiveBlock>> liveBlocks() {
+        return Result.allOf(state.live()
+                                 .entrySet()
+                                 .stream()
+                                 .map(entry -> readLive(entry.getKey(),
+                                                        entry.getValue()))
+                                 .toList()).map(entries -> entries.stream()
+                                                                  .collect(Collectors.toMap(Map.Entry::getKey,
+                                                                                            Map.Entry::getValue)));
     }
 
     private Result<Map.Entry<BlockId, LiveBlock>> readLive(BlockId blockId, GcStamp stamp) {
@@ -205,9 +344,213 @@ public final class GlobalHolder {
                                               liveBlock(stamp, payload)));
     }
 
-    private <R> Result<R> traced(String action, Result<R> result) {
-        result.onSuccess(_ -> trace.onPresent(sink -> sink.event(action, self)));
+    // --- HolderApplyRepair (DP:440-468)
+    private Result<StorageOutcome> applyRepair(Repair repair) {
+        return region(APPLY_REPAIR, () -> repairStep(repair.digest()), Result::isSuccess);
+    }
+
+    private Result<StorageOutcome> repairStep(Digest digest) {
+        return ensureUp().flatMap(_ -> ensureInWriteView())
+                       .flatMap(_ -> acceptDigest(digest))
+                       .map(this::repairPlan)
+                       .flatMap(this::applyRepairPlan);
+    }
+
+    /// DP:446-448: a digest of a write-view peer other than this holder, at this holder's ring version.
+    private Result<Digest> acceptDigest(Digest digest) {
+        return ! digest.from()
+                       .equals(self) && state.writeView()
+                                             .contains(digest.from()) && digest.ringVersion()
+                                                                               .equals(state.ringVersion())
+               ? success(digest)
+               : digestRefused(digest.from(), digest.ringVersion(), state.view()).result();
+    }
+
+    /// What a digest changes (DP:449-462): the sender's recorded prefix rises to the digest's, and only when the digest's
+    /// prefix is at or above this holder's GC floor (D-I2b) are its blocks adopted.
+    private RepairPlan repairPlan(Digest digest) {
+        var peerPrefix = max(digest.delSeq(),
+                             state.peerPrefix(digest.from()));
+
+        return RepairPlan.repairPlan(digest.from(),
+                                     peerPrefix,
+                                     digest.delSeq().compareTo(state.gcFloor()) >= 0
+                                     ? adoptable(digest)
+                                     : Map.of());
+    }
+
+    /// DP:452-458: a block not live here, live in the digest, with no tombstone at or above the digest's stamp, and
+    /// whose payload hashes to it (D-I8).
+    private Map<BlockId, LiveBlock> adoptable(Digest digest) {
+        return digest.live()
+                     .entrySet()
+                     .stream()
+                     .filter(entry -> state.liveStamp(entry.getKey())
+                                           .isEmpty())
+                     .filter(entry -> !atOrBelow(entry.getValue().stamp(),
+                                                 state.tombstone(entry.getKey()).map(Tombstone::gcStamp)))
+                     .filter(entry -> verifyBlockPayload(entry.getKey(),
+                                                         entry.getValue().payload()).isSuccess())
+                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /// DP:463-466: a digest that changes nothing is no step.
+    private Result<StorageOutcome> applyRepairPlan(RepairPlan plan) {
+        return plan.peerPrefix()
+                   .equals(state.peerPrefix(plan.from())) && plan.adopted()
+                                                                 .isEmpty()
+               ? repairChangedNothing(plan.from()).result()
+               : storeAdopted(plan).map(_ -> commit(state.withPeerPrefix(plan.from(),
+                                                                         plan.peerPrefix())
+                                                         .withLive(plan.stamps())))
+                             .map(_ -> repaired(plan.from(),
+                                                plan.peerPrefix(),
+                                                plan.adopted().keySet()));
+    }
+
+    private Result<Unit> storeAdopted(RepairPlan plan) {
+        return Result.allOf(plan.adopted()
+                                .entrySet()
+                                .stream()
+                                .map(entry -> store.put(entry.getKey(),
+                                                        entry.getValue().payload(),
+                                                        entry.getValue().stamp()))
+                                .toList()).mapToUnit();
+    }
+
+    /// One repair's effect, computed before any of it is applied.
+    record RepairPlan(NodeId from, DelSeq peerPrefix, Map<BlockId, LiveBlock> adopted) {
+        static RepairPlan repairPlan(NodeId from, DelSeq peerPrefix, Map<BlockId, LiveBlock> adopted) {
+            return new RepairPlan(from, peerPrefix, adopted);
+        }
+
+        Map<BlockId, GcStamp> stamps() {
+            return adopted.entrySet()
+                          .stream()
+                          .collect(Collectors.toMap(Map.Entry::getKey,
+                                                    entry -> entry.getValue()
+                                                                  .stamp()));
+        }
+    }
+
+    // --- HolderCollectTombstones (DP:471-495)
+    private Result<StorageOutcome> collectTombstones(Collect collect) {
+        return region(COLLECT_TOMBSTONES, () -> collectStep(collect.target()), Result::isSuccess);
+    }
+
+    private Result<StorageOutcome> collectStep(DelSeq target) {
+        return ensureUp().flatMap(_ -> ensureInWriteView())
+                       .flatMap(_ -> collectable(target))
+                       .map(_ -> commit(state.withCollected(target)))
+                       .map(_ -> collected(target));
+    }
+
+    /// D-L2, DP:476-481: `target` is a delete of the applied incarnation above the floor and applied here, every
+    /// write-view member reported a prefix at or above it, and every delete up to it is of a sweep before the current one.
+    private Result<DelSeq> collectable(DelSeq target) {
+        return isCollectable(target)
+               ? success(target)
+               : collectNotEnabled(target, state.gcFloor(), state.appliedDelPrefix()).result();
+    }
+
+    private boolean isCollectable(DelSeq target) {
+        var applied = state.appliedDelPrefix();
+
+        return target.authInc() == applied.authInc()
+               && target.delIdx() >= 1
+               && target.compareTo(state.gcFloor()) > 0
+               && applied.delIdx() >= target.delIdx()
+               && reportedByWriteView(target)
+               && sweptBeforeCurrent(target);
+    }
+
+    private boolean reportedByWriteView(DelSeq target) {
+        return state.writeView()
+                    .stream()
+                    .allMatch(node -> state.peerPrefix(node)
+                                           .compareTo(target) >= 0);
+    }
+
+    private boolean sweptBeforeCurrent(DelSeq target) {
+        return state.delLogStamps()
+                    .subList(0,
+                             (int) target.delIdx())
+                    .stream()
+                    .allMatch(stamp -> stamp.compareTo(state.currGcStamp()) < 0);
+    }
+
+    // --- HolderCrash (DP:497-505), HolderRestart (DP:508-515)
+    private Result<Unit> crashStep() {
+        return ensureUp().map(_ -> setUp(false));
+    }
+
+    private Result<Unit> restartStep() {
+        return up
+               ? HOLDER_UP.result()
+               : success(setUp(true));
+    }
+
+    // --- shared guards and the region
+    private Result<Unit> ensureUp() {
+        return up
+               ? unitResult()
+               : HOLDER_DOWN.result();
+    }
+
+    private Result<Unit> ensureInWriteView() {
+        return state.writeView()
+                    .contains(self)
+               ? unitResult()
+               : notInWriteView(self, state.view()).result();
+    }
+
+    private Unit commit(HolderState next) {
+        state = next;
+
+        return unit();
+    }
+
+    private Unit setUp(boolean value) {
+        up = value;
+
+        return unit();
+    }
+
+    /// One atomic region under this holder's monitor; recorded as `action` when `fired` says the model takes it as a step.
+    private synchronized <R> Result<R> region(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
+        return trace.fold(body::apply, sink -> recorded(sink, action, body, fired));
+    }
+
+    private <R> Result<R> recorded(TraceSink sink, String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
+        synchronized (sink) {
+            var result = body.apply();
+
+            return fired.test(result)
+                   ? emitted(sink, action, result)
+                   : result;
+        }
+    }
+
+    private <R> Result<R> emitted(TraceSink sink, String action, Result<R> result) {
+        sink.event(action, self);
 
         return result;
+    }
+
+    private static boolean atOrBelow(GcStamp stamp, Option<GcStamp> bound) {
+        return bound.filter(limit -> stamp.compareTo(limit) <= 0)
+                    .isPresent();
+    }
+
+    private static GcStamp max(GcStamp left, GcStamp right) {
+        return left.compareTo(right) >= 0
+               ? left
+               : right;
+    }
+
+    private static DelSeq max(DelSeq left, DelSeq right) {
+        return left.compareTo(right) >= 0
+               ? left
+               : right;
     }
 }
