@@ -127,11 +127,11 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                            boolean keepOnFailure,
                                                            String rawTomlContent) {
         return refuseUnresumable(config, rawTomlContent).flatMap(state -> runResumedPhases(config,
-                                                                           state,
-                                                                           sshPublicKeys,
-                                                                           keepOnFailure,
-                                                                           rawTomlContent,
-                                                                           resumedPhaseChain()));
+                                                                                           state,
+                                                                                           sshPublicKeys,
+                                                                                           keepOnFailure,
+                                                                                           rawTomlContent,
+                                                                                           resumedPhaseChain()));
     }
 
     /// #4074 — every refusal of a resume is PRE-FLIGHT, so it runs OUTSIDE the cleanup fold of [#runResumedPhases]
@@ -184,9 +184,19 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
     /// R-BOOT: the ledger records the [ConfigDigest] of the raw TOML text, so a byte-different file is refused.
     /// The refusal keeps the ledger, so a plain fresh bootstrap over it is refused by the existing-cluster guard:
     /// the way forward is to restore the config, or to destroy the cluster and then bootstrap it.
+    /// R-TAG: a ledger under another identity format is refused before the compare, pre-flight like a mismatch.
     private static Result<BootstrapState> validateResumeState(BootstrapState state, String rawTomlContent) {
-        var currentHash = ConfigDigest.configDigest(rawTomlContent);
         var clusterName = state.clusterName().value();
+
+        return ConfigDigest.foreignLedgerRefusal(state.configHash())
+                           .map(refusal -> new BootstrapError.ProvisionFailed(clusterName, refusal).<BootstrapState> result())
+                           .or(() -> validateSameDigest(state, rawTomlContent, clusterName));
+    }
+
+    private static Result<BootstrapState> validateSameDigest(BootstrapState state,
+                                                             String rawTomlContent,
+                                                             String clusterName) {
+        var currentHash = ConfigDigest.configDigest(rawTomlContent);
 
         if (!currentHash.equals(state.configHash())) {
             return new BootstrapError.ProvisionFailed(clusterName,

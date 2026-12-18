@@ -200,9 +200,8 @@ public final class ApplyOrchestrator {
         return JsonMapper.defaultJsonMapper()
                          .readTree(body)
                          .map(node -> new ApplyCommitRecovery.ClusterConfigView(ConfigDigest.configDigest(node.path("tomlContent")
-                                                                                                             .asText("")),
-                                                                                node.path("configVersion")
-                                                                                    .asLong(0)))
+                                                                                                              .asText("")),
+                                                                                node.path("configVersion").asLong(0)))
                          .map(Option::some)
                          .mapError(cause -> new ApplyAborted("Refused: cannot determine the commit state, the cluster's stored config cannot be compared with this apply's: " + cause.message()
                                                             + ". Nothing was changed."));
@@ -371,7 +370,14 @@ public final class ApplyOrchestrator {
         ApplyState.delete(clusterName).onFailure(cause -> System.err.println("Warning: the apply succeeded but its state file could not be removed: " + cause.message()));
     }
 
+    /// R-TAG: a ledger under another identity format is refused before the compare.
     private static Result<ApplyState> validateResumeState(ApplyState state, String desiredText) {
+        return ConfigDigest.foreignLedgerRefusal(state.configHash())
+                           .map(refusal -> new ApplyAborted(refusal).<ApplyState> result())
+                           .or(() -> validateSameDigest(state, desiredText));
+    }
+
+    private static Result<ApplyState> validateSameDigest(ApplyState state, String desiredText) {
         var currentHash = ConfigDigest.configDigest(desiredText);
 
         if (!currentHash.equals(state.configHash())) {

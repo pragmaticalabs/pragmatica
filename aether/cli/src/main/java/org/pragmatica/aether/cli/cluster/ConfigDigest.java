@@ -8,6 +8,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
+import org.pragmatica.lang.Option;
+
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
+
 
 /// TimeSpan PR0 (#4059) — the one identity function for a committed cluster config (R-ONE). Recovery judges "the
 /// cluster holds exactly the config this ledger committed" from a value that is equal exactly when the committed configs
@@ -24,6 +29,26 @@ sealed interface ConfigDigest {
     /// `"b1:" + hex(SHA-256(UTF-8(committedText)))`.
     static String configDigest(String committedText) {
         return TAG + HexFormat.of().formatHex(sha256(committedText.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /// R-TAG (C-TS-1): the refusal for a stored identity that is not under [#TAG], or empty when it is. Such a ledger was
+    /// written by another CLI version (today's untagged `sha256(toString)`, the `hashCode` fallback, any future tag) and is
+    /// incomparable: every comparison site refuses it through this one check, and it never selects a verb.
+    static Option<String> foreignLedgerRefusal(String storedHash) {
+        return storedHash.startsWith(TAG)
+               ? none()
+               : some("ledger written by another CLI version (identity format " + tagOf(storedHash)
+                     + ", this CLI writes " + TAG
+                     + "); nothing was changed; destroy the cluster, then bootstrap");
+    }
+
+    /// The part of a stored identity before its first `:`, or `untagged` when there is none.
+    private static String tagOf(String storedHash) {
+        var colon = storedHash.indexOf(':');
+
+        return colon > 0
+               ? storedHash.substring(0, colon)
+               : "untagged";
     }
 
     /// Design-out: every Java platform implementation is required to support SHA-256 (`MessageDigest` contract), so the

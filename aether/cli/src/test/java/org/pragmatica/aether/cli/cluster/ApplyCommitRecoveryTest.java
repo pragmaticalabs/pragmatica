@@ -13,7 +13,6 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.cluster.ApplyCommitRecovery.ClusterConfigView;
@@ -29,7 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ApplyCommitRecoveryTest {
     private static final ClusterName CLUSTER = ClusterName.clusterName("recovery-test").unwrap();
     private static final long STORED = 5;
-    private static final String HASH = "hash-desired";
+    /// A `b1:` ledger identity, so R-TAG leaves the comparison to the phase and version rules under test.
+    private static final String HASH = "b1:" + "cd".repeat(32);
 
     private static ApplyState ledgerIn(ApplyPhase phase) {
         return ledgerIn(phase, HASH);
@@ -136,8 +136,6 @@ class ApplyCommitRecoveryTest {
 
     // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-TAG: a foreign ledger hash
 
-    private static final String TS_PR0_LANE_B = "TS PR0 lane B: enable the @Disabled twin";
-
     /// The ledger hash shapes R-TAG calls incomparable: another tag, today's untagged SHA-256 hex, and the `hashCode` fallback.
     private static final List<String> FOREIGN_LEDGER_HASHES = List.of("c9:abc",
                                                                       "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
@@ -150,24 +148,8 @@ class ApplyCommitRecoveryTest {
         return List.of(new ClusterConfigView(B1_VIEW_HASH, STORED + 1), new ClusterConfigView(B1_VIEW_HASH, STORED));
     }
 
-    /// Tripwire: today a foreign tag is compared as if it were an identity, so a moved version rolls back and an unmoved one
-    /// resumes.
-    @Test
-    void decide_committing_foreignTag_isComparedToday_tripwire() {
-        for (var ledgerHash : FOREIGN_LEDGER_HASHES) {
-            var moved = ApplyCommitRecovery.decide(ledgerIn(ApplyPhase.COMMITTING, ledgerHash),
-                                                   Option.some(new ClusterConfigView(B1_VIEW_HASH, STORED + 1)));
-            var unmoved = ApplyCommitRecovery.decide(ledgerIn(ApplyPhase.COMMITTING, ledgerHash),
-                                                     Option.some(new ClusterConfigView(B1_VIEW_HASH, STORED)));
-
-            assertThat(moved.usable()).as(TS_PR0_LANE_B + " (moved, " + ledgerHash + ")").containsExactly(Verb.ROLLBACK);
-            assertThat(unmoved.usable()).as(TS_PR0_LANE_B + " (unmoved, " + ledgerHash + ")").containsExactly(Verb.RESUME);
-        }
-    }
-
     /// R-TAG: a ledger hash that is not a `b1:` digest is incomparable. In `decideCommitting` it is a zero-verb cause checked
     /// before the `!moved` branch: no ROLLBACK, no RESUME, the ledger phase unchanged, and the reason names the tag.
-    @Disabled("TS PR0 lane B")
     @Test
     void decide_committing_foreignTag_neverRollback() {
         for (var ledgerHash : FOREIGN_LEDGER_HASHES) {

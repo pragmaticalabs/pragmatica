@@ -327,7 +327,7 @@ class BootstrapExistingClusterGuardTest {
 
         @Test
         void bootstrap_resumeOverExistingState_isNotRefusedAsAnExistingCluster() {
-            var state = BootstrapState.initialState(name, "some-other-config-hash", "2026-10-16T00:00:00Z")
+            var state = BootstrapState.initialState(name, ConfigDigest.configDigest("another config"), "2026-10-16T00:00:00Z")
                                       .withClusterSecret("live-cluster-secret");
             assertThat(BootstrapStatePersistence.save(state).isSuccess()).isTrue();
 

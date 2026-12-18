@@ -266,6 +266,25 @@ class ApplyResumeTest {
         }
     }
 
+    /// R-TAG: a ledger identity under another format (another tag, today's untagged hex, the `hashCode` fallback) is
+    /// incomparable, so resume refuses it before the compare with "destroy, then bootstrap": nothing executes and the ledger
+    /// is unchanged.
+    @Test
+    void resume_overAForeignTagLedger_isRefused_andTheLedgerIsKept() {
+        for (var foreign : List.of("c9:abc", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "7f3a9c01")) {
+            var scenario = scenarioWithHash(foreign);
+            var before = scenario.onDisk();
+
+            resumeWithText(scenario, DOCKER).onSuccess(_ -> fail("a foreign-tag ledger must be refused"))
+                                            .onFailure(cause -> assertThat(cause.message()).as(foreign)
+                                                                                           .contains("ledger written by another CLI version")
+                                                                                           .contains("this CLI writes b1:")
+                                                                                           .contains("destroy the cluster, then bootstrap"));
+            assertThat(executions.get()).as("nothing executes").isZero();
+            assertThat(scenario.onDisk()).as("the ledger is unchanged").isEqualTo(before);
+        }
+    }
+
     // ---------------------------------------------------------------- the real executor over a real ledger
 
     private ClusterBootstrapConfig installDocker(HookedProvider provider) {
