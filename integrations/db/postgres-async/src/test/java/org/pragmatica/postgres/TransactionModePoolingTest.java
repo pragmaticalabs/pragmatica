@@ -347,6 +347,46 @@ public class TransactionModePoolingTest {
         assertEquals(1L, blockWithin(dbr.pool().completeQuery(T4_WAITING)).index(0).getLong(0).longValue());
     }
 
+    // T5: one logical connection over a mixed sequence (query, listen/unlisten with a script, prepared, transaction
+    // with a connection-level query, close): every borrow must be back in the pool at the end.
+    @Test
+    public void d1T5_mixedSequence_todayLeaksTwoBorrows() {
+        var pool = freshPool();
+
+        runMixedSequence(pool);
+
+        assertEquals(CAPACITY - 2, freeSlots(pool, CAPACITY), TRIPWIRE);
+    }
+
+    @Disabled("D1 lane B")
+    @Test
+    public void d1T5_mixedSequence_returnsEveryBorrowOnce() {
+        var pool = freshPool();
+
+        runMixedSequence(pool);
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    private static void runMixedSequence(Connectible pool) {
+        var conn = blockWithin(pool.getConnection());
+
+        blockWithin(conn.completeQuery("SELECT 1"));
+
+        var listening = blockWithin(conn.subscribe("d1_t5", _ -> {}));
+
+        blockWithin(conn.completeScript("SELECT 1"));
+        blockWithin(listening.unlisten());
+
+        var statement = blockWithin(conn.prepareStatement("SELECT 1"));
+
+        blockWithin(statement.query());
+        blockWithin(statement.close());
+        blockWithin(conn.begin());
+        blockWithin(conn.completeQuery("SELECT 1"));
+        blockWithin(conn.close());
+    }
+
     private static Connectible freshPool() {
         dbr.pool();
 
