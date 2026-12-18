@@ -276,8 +276,9 @@ public sealed interface FrameworkCodecs {
         var length = readCompact(buf);
 
         if (length < 1 || length > buf.readableBytes()) {
-            throw new IllegalArgumentException("BigDecimal unscaled length " + length + " is not in [1, "
-                                               + buf.readableBytes() + "] bytes left in the frame");
+            throw new IllegalArgumentException("BigDecimal unscaled length " + length
+                                              + " is not in [1, " + buf.readableBytes()
+                                              + "] bytes left in the frame");
         }
 
         var unscaled = new byte[length];
