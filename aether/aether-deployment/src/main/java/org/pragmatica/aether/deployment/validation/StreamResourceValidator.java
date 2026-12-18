@@ -749,7 +749,9 @@ public sealed interface StreamResourceValidator {
     private static void guardStreamConfig(String alias, StreamConfig config, List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + "]";
 
-        InertKeyRules.inertStreamKeys(config).forEach(inert -> failures.add(inertFailure(field, RULE_INERT_STREAM_CONFIG, inert)));
+        InertKeyRules.inertStreamKeys(config).forEach(inert -> failures.add(inertFailure(field,
+                                                                                         RULE_INERT_STREAM_CONFIG,
+                                                                                         inert)));
     }
 
     /// #3334: the keys of an inert storage-declaration sub-section ([InertKeyRules#inertDeclarationKeys]), read from the
@@ -757,7 +759,9 @@ public sealed interface StreamResourceValidator {
     private static void guardDeclarationTables(String alias, String toml, List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + "]";
 
-        inertDeclarationKeys(alias, toml).forEach(inert -> failures.add(inertFailure(field, RULE_INERT_STREAM_CONFIG, inert)));
+        inertDeclarationKeys(alias, toml).forEach(inert -> failures.add(inertFailure(field,
+                                                                                     RULE_INERT_STREAM_CONFIG,
+                                                                                     inert)));
     }
 
     /// Design-out, not a dropped failure: the alias exists only because this text parsed, so the parse cannot fail here and
@@ -791,7 +795,9 @@ public sealed interface StreamResourceValidator {
                                             List<StreamValidationFailure> failures) {
         var field = "[streams." + alias + ".consumers." + group + "]";
 
-        InertKeyRules.inertConsumerKeys(config).forEach(inert -> failures.add(inertFailure(field, RULE_INERT_CONSUMER_CONFIG, inert)));
+        InertKeyRules.inertConsumerKeys(config).forEach(inert -> failures.add(inertFailure(field,
+                                                                                           RULE_INERT_CONSUMER_CONFIG,
+                                                                                           inert)));
     }
 
     /// An inert key's message is the table's own wording (the key names and the rule), a schema-only text no throwable supplies:
