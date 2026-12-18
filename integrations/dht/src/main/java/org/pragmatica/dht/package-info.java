@@ -463,6 +463,15 @@
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
+/// ```tlacfg DHTDepartureDrain:nocodrain_n4
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "self"
+///           Fixed = {"drainset", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself"}
+/// INVARIANT NoLastCopyLoss
+/// ```
+///
 /// ```tlacfg DHTDepartureDrain:emptyset
 /// CONSTANTS Waves = FALSE
 ///           Deadline = FALSE
@@ -521,6 +530,15 @@
 /// ```
 ///
 /// ```tlacfg DHTDepartureDrain:waves
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "self"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself"}
+/// INVARIANT NoLastCopyLoss
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:waves_n4
 /// CONSTANTS Waves = TRUE
 ///           Deadline = FALSE
 ///           HaltFair = TRUE

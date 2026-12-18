@@ -5787,7 +5787,8 @@ class LeaderReconcilerTest {
             }
 
             var config = new org.pragmatica.consensus.topology.TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), nodes);
-            var observer = TopologyObserver.topologyObserver(config, org.pragmatica.messaging.MessageRouter.mutable(), snapshotSource).unwrap();
+            var router = org.pragmatica.messaging.MessageRouter.mutable();
+            var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
             var autoHeal = org.pragmatica.aether.environment.AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(60).millis()).unwrap();
             var liveness = org.pragmatica.aether.deployment.cluster.MembershipLiveness.membershipLiveness(Set::of,
                                                                                                            Set::of,

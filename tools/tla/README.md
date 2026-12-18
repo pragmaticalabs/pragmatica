@@ -229,6 +229,15 @@ the verdicts, so a skipped row is never folded into a pass count. The `heavy` pr
 `full` pinned counts apply to it); the schedule and a manual dispatch (`profile=heavy`) run it. A known-red row is recorded as
 it is: a known-red row stays RED in the rows until its defect is fixed (`RabiaAdopt/ballotlossD5`, #3592, was one until the RabiaAdopt model was retired in Rabia Wave 1 RA).
 
+### Full tier (`full` in the `small` column, `full-tier.tsv`; ruling C-TLA-1)
+
+A model whose small job would not fit 30 min (Fsm2Leader, RabiaEpoch, RabiaAdopt) keeps in `small` every fail row plus the cheapest
+pass rows within 25 min of measured row time; every other pass row has `full` in its `small` column. `run.sh small` does not run it
+(it prints `SKIPPED-FULLTIER`, records a `SKIPPED-HEAVY` row, never a pass); `run.sh full` runs it as written. `full-tier.tsv`
+(module, variant, constants, why) lists each such row, and a `full` row listed with constants is a twin run by `full` at those constants (`DHTDepartureDrain/nocodrain_n4`, `waves_n4`: the isolation of `nocodrain` and `waves` was proven at N=4, cut to N=3 in small; the original rows still run as written in `full`). A fail row may leave small only as such a twin. The `heavy` profile does not run it (the
+nightly heavy job is capped at 350 min). Every model keeps at least one pass row in small (C-TLA-1 amended); `small-times.tsv` holds the measured seconds of the cut models' small rows and their shard label, and `plan-matrix.py` refuses a job (model, shard) whose summed time is over 1500 s: the rows of a model split across matrix jobs (`RabiaEpoch` a and b), each job running its `variants` regex. `plan-matrix.py` refuses a models.tsv row that is in no profile: a `full` row without its
+`full-tier.tsv` row, or a small cell that is not constants, `-`, `heavy`, `full` or `dropped:<reason>` (which runs nowhere).
+
 ### Per-row budgets (`budgets.tsv`; full and heavy profiles)
 
 Every row of the `full` and `heavy` profiles runs under its own time cap and heap. `budgets.tsv` (module, variant, `timeout_s`,

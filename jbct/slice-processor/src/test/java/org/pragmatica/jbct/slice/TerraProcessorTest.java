@@ -27,7 +27,7 @@ class TerraProcessorTest {
         var options = new java.util.ArrayList<>(java.util.List.of("--release", "25",
             "-Aslice.target=terra", "-Aslice.groupId=test", "-Aslice.artifactId=app", "-Aslice.version=1"));
         options.addAll(java.util.List.of(additionalOptions));
-        return javac().withProcessors(new SliceProcessor()).withOptions(options)
+        return javac().withProcessors(new CapturingSliceProcessor()).withOptions(options)
                       .compile(JavaFileObjects.forSourceString(name, source));
     }
 
@@ -183,7 +183,7 @@ class TerraProcessorTest {
             fileManager.setLocationFromPaths(javax.tools.StandardLocation.SOURCE_OUTPUT, java.util.List.of(classes));
             var task = compiler.getTask(null, fileManager, collector, options, null, java.util.List.of(source));
 
-            task.setProcessors(java.util.List.of(new SliceProcessor()));
+            task.setProcessors(java.util.List.of(new CapturingSliceProcessor()));
             task.call();
         }
 

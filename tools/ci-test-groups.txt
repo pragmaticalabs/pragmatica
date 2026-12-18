@@ -29,6 +29,7 @@ g2 integrations/config/toml  # 1.7 s at run 41351583462
 g2 integrations/db/jooq  # 0.5 s at run 41351583462
 g2 integrations/db/postgres-r2dbc-adapter  # 11.4 s at run 41351583462
 g2 integrations/dht  # 282.2 s at run 41351583462
+g2 integrations/dht-api  # new (DHT W1 D1, #4127): 21 tests, unmeasured, est. a few s; g2 per tool placement
 g2 integrations/http-routing  # 4.5 s at run 41351583462
 g2 integrations/kafka-client  # unmeasured (new module, est. 25 s): LPT tie g2/g4 at 1152.5 s, g2 first
 g2 integrations/json/jackson  # 2.5 s at run 41351583462
