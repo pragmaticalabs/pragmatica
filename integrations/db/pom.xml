@@ -21,11 +21,6 @@
         <module>postgres-async</module>
     </modules>
 
-    <properties>
-        <jakarta.persistence.version>3.2.0</jakarta.persistence.version>
-        <r2dbc.version>1.0.0.RELEASE</r2dbc.version>
-    </properties>
-
     <dependencyManagement>
         <dependencies>
             <dependency>
