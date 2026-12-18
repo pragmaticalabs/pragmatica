@@ -2,7 +2,6 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-
 package org.pragmatica.aether.stream.segment;
 
 import java.nio.ByteBuffer;
@@ -21,12 +20,13 @@ import org.pragmatica.storage.StorageInstance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.aether.stream.segment.SealedSegment.sealedSegment;
 import static org.pragmatica.aether.stream.segment.StorageSegmentSink.storageSegmentSink;
 import static org.pragmatica.aether.stream.segment.TieredStreamReader.tieredStreamReader;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.fail;
+
 
 /// #4107 round 2 (v4133a): the tier read decides again from a fresh snapshot when the segment read comes back empty, and that
 /// re-decide must run a bounded number of times for EVERY input. Two inputs used to make it unbounded: `maxEvents <= 0`
@@ -99,7 +99,8 @@ class TieredReaderRedecideBoundTest {
 
     @BeforeEach
     void setUp() {
-        var storage = StorageInstance.storageInstance("test", List.of(MemoryTier.memoryTier(ONE_GB)));
+        var storage = StorageInstance.storageInstance("test",
+                                                      List.of(MemoryTier.memoryTier(ONE_GB)));
 
         index = new CountingIndex();
         sink = storageSegmentSink(storage, index);
@@ -129,7 +130,6 @@ class TieredReaderRedecideBoundTest {
     @Test
     void read_segmentKeepsFlapping_redecidesAtMostOnce() {
         index.flap();
-
         var outcome = read(2, 5);
 
         assertBounded();
@@ -153,11 +153,21 @@ class TieredReaderRedecideBoundTest {
 
     private void seal(long startOffset, long endOffset) {
         var events = LongStream.rangeClosed(startOffset, endOffset)
-                               .mapToObj(offset -> RawEvent.rawEvent(offset, ("evt-" + offset).getBytes(), 100L + offset))
+                               .mapToObj(offset -> RawEvent.rawEvent(offset,
+                                                                     ("evt-" + offset).getBytes(),
+                                                                     100L + offset))
                                .toList();
-        var count = (int) (endOffset - startOffset + 1);
+        var count = (int)(endOffset - startOffset + 1);
 
-        sink.seal(sealedSegment(STREAM, PARTITION, startOffset, endOffset, count, 100L, 1000L, serialize(events))).await();
+        sink.seal(sealedSegment(STREAM,
+                                PARTITION,
+                                startOffset,
+                                endOffset,
+                                count,
+                                100L,
+                                1000L,
+                                serialize(events)))
+            .await();
     }
 
     private static byte[] serialize(List<RawEvent> events) {
