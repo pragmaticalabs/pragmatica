@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -30,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.IntFunction;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.pragmatica.postgres.DatabaseExtension.block;
@@ -470,6 +472,28 @@ public class TransactionModePoolingTest {
         assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
     }
 
+    // F4 (au3-d1d): the rule that covers F2 covers a failed outer commit too: a failed transaction-ending command
+    // leaves the session state unknown, so the physical is discarded, not pooled, and the pending borrower gets a live
+    // one. The mark ends with that hand-back: the next physical this logical connection borrows is pooled again, seen
+    // as its backend still among the pool's backends once every slot is taken.
+    @Test
+    public void d1F4_failedCommit_physicalDiscardedNotPooled() {
+        var pool = freshPool();
+        var held = holdEverySlot(pool);
+        var victim = held.getFirst();
+        var victimPid = backendPid(victim);
+        var pending = blockWithin(pool.getConnection()).begin();
+
+        terminate(victimPid);
+
+        assertTrue(victim.commit().await(GUARD).isFailure());
+        assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
+
+        var nextPid = backendPid(victim.getConnection());
+
+        assertTrue(slotBackends(pool, CAPACITY).contains(nextPid));
+    }
+
     // F3: close while the only step's borrow is pending, and that borrow then fails: nothing is held when the cleanup's
     // turn comes, so the close succeeds without borrowing again (which here would fail a second time).
     @Test
@@ -558,6 +582,11 @@ public class TransactionModePoolingTest {
     /// slot leaves its begin pending (never counted, and it would take the next slot returned, so ask for more than
     /// the pool holds only where a slot is known lost); a slot returned twice shows as two begins on one backend.
     private static int freeSlots(Connectible pool, int request) {
+        return slotBackends(pool, request).size();
+    }
+
+    /// The distinct backends behind the slots [#freeSlots] counts.
+    private static Set<Long> slotBackends(Connectible pool, int request) {
         var begun = IntStream.range(0, request)
                              .mapToObj(_ -> blockWithin(pool.getConnection()).begin())
                              .toList();
@@ -565,11 +594,11 @@ public class TransactionModePoolingTest {
         awaitCondition(() -> begun.stream().allMatch(Promise::isResolved));
 
         var started = begun.stream().filter(Promise::isResolved).map(TransactionModePoolingTest::blockWithin).toList();
-        var backends = started.stream().map(TransactionModePoolingTest::backendPid).distinct().count();
+        var backends = started.stream().map(TransactionModePoolingTest::backendPid).collect(Collectors.toSet());
 
         started.forEach(tx -> blockWithin(tx.rollback()));
 
-        return (int) backends;
+        return backends;
     }
 
     /// Returns happen on promise callbacks, so a condition is polled until it holds or the settle window ends.

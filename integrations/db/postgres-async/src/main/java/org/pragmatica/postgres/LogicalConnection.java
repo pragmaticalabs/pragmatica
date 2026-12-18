@@ -332,7 +332,15 @@ public class LogicalConnection implements Connection {
     private Unit forgetHolders(Result<Unit> cleanup) {
         openLevels.clear();
         liveSubscriptions.clear();
-        discardOnReturn = discardOnReturn || cleanup.isFailure();
+
+        return discardIfFailed(cleanup);
+    }
+
+    /// One rule for the session state a failed command leaves unknown: a failed transaction-ending command (an outer
+    /// `COMMIT`/`ROLLBACK`, or the close's cleanup) has the physical discarded, not pooled, when it is given up. The
+    /// mark is cleared at that hand-back, so a physical borrowed later is pooled as usual.
+    private Unit discardIfFailed(Result<Unit> ending) {
+        discardOnReturn = discardOnReturn || ending.isFailure();
 
         return unit();
     }
@@ -408,7 +416,11 @@ public class LogicalConnection implements Connection {
     }
 
     private Runnable handBack(PgConnection connection) {
-        return discardOnReturn
+        var discard = discardOnReturn;
+
+        discardOnReturn = false;
+
+        return discard
                ? () -> pool.discardConnection(connection)
                : () -> pool.returnConnection(connection);
     }
@@ -509,18 +521,21 @@ public class LogicalConnection implements Connection {
                                     this::closeLevel));
         }
 
-        /// The outer level is over whatever `COMMIT`/`ROLLBACK` reports (PostgreSQL ends the transaction either way);
-        /// a savepoint level ends only when its release or rollback succeeded, so a failed one can still be rolled back.
+        /// The outer level is over whatever `COMMIT`/`ROLLBACK` reports (PostgreSQL ends the transaction either way),
+        /// and when it failed the session's transaction state is unknown, so the physical is discarded when given up
+        /// ([#discardIfFailed]); a savepoint level ends only when its release or rollback succeeded, so a failed one
+        /// can still be rolled back.
         private Unit closeLevel(Result<Unit> result) {
             return depth == 1 || result.isSuccess()
-                   ? popThrough()
+                   ? popThrough(result)
                    : unit();
         }
 
-        private Unit popThrough() {
+        /// Reached with a failed `ending` only for the outer level (see [#closeLevel]).
+        private Unit popThrough(Result<Unit> ending) {
             openLevels.removeIf(this::isThisOrInside);
 
-            return unit();
+            return discardIfFailed(ending);
         }
 
         private boolean isThisOrInside(LogicalTransaction level) {
