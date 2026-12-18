@@ -42,102 +42,70 @@ public class DataConverter {
     }
 
     public String toString(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : StringConversions.asString(oid, new String(value, encoding));
+        return toString(oid, value, false);
     }
 
     public Character toChar(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : StringConversions.toChar(oid, new String(value, encoding));
+        return toChar(oid, value, false);
     }
 
     public Long toLong(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : NumericConversions.toLong(oid, new String(value, encoding));
+        return toLong(oid, value, false);
     }
 
     public Integer toInteger(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : NumericConversions.toInteger(oid, new String(value, encoding));
+        return toInteger(oid, value, false);
     }
 
     public Short toShort(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : NumericConversions.toShort(oid, new String(value, encoding));
+        return toShort(oid, value, false);
     }
 
     public Byte toByte(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : NumericConversions.toByte(oid, new String(value, encoding));
+        return toByte(oid, value, false);
     }
 
     public BigInteger toBigInteger(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : NumericConversions.toBigInteger(oid, new String(value, encoding));
+        return toBigInteger(oid, value, false);
     }
 
     public BigDecimal toBigDecimal(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : NumericConversions.toBigDecimal(oid, new String(value, encoding));
+        return toBigDecimal(oid, value, false);
     }
 
     public Double toDouble(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : NumericConversions.toDouble(oid, new String(value, encoding));
+        return toDouble(oid, value, false);
     }
 
     public LocalDate toLocalDate(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : TemporalConversions.toLocalDate(oid, new String(value, encoding));
+        return toLocalDate(oid, value, false);
     }
 
     public LocalDateTime toLocalDateTime(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : TemporalConversions.toLocalDateTime(oid, new String(value, encoding));
+        return toLocalDateTime(oid, value, false);
     }
 
     public LocalTime toLocalTime(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : TemporalConversions.toLocalTime(oid, new String(value, encoding));
+        return toLocalTime(oid, value, false);
     }
 
     public Instant toInstant(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : TemporalConversions.toInstant(oid, new String(value, encoding));
+        return toInstant(oid, value, false);
     }
 
     public byte[] toBytes(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : BlobConversions.toBytes(oid, new String(value, 2, value.length - 2, encoding));
+        return toBytes(oid, value, false);
     }
 
     public Boolean toBoolean(Oid oid, byte[] value) {
-        return value == null
-               ? null
-               : BooleanConversions.toBoolean(oid, new String(value, encoding));
+        return toBoolean(oid, value, false);
     }
 
     // Binary-aware overloads
     public String toString(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) return binaryText(oid, value);
-
-        return StringConversions.asString(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toString(oid, value, 0, value.length, binary);
     }
 
     /// A `String` read of a BINARY column decodes the value by the column's type first, then formats it: the raw wire bytes
@@ -161,240 +129,87 @@ public class DataConverter {
     }
 
     public Character toChar(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) return (char) value[0];
-
-        return StringConversions.toChar(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toChar(oid, value, 0, value.length, binary);
     }
 
     public Long toLong(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case INT2 -> (long) ByteBuffer.wrap(value).getShort();
-                case INT4 -> (long) ByteBuffer.wrap(value).getInt();
-                case INT8 -> ByteBuffer.wrap(value).getLong();
-                case FLOAT4 -> (long) ByteBuffer.wrap(value).getFloat();
-                case FLOAT8 -> (long) ByteBuffer.wrap(value).getDouble();
-                default -> NumericConversions.toLong(oid, new String(value, encoding));
-            };
-        }
-
-        return NumericConversions.toLong(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toLong(oid, value, 0, value.length, binary);
     }
 
     public Integer toInteger(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case INT2 -> (int) ByteBuffer.wrap(value).getShort();
-                case INT4 -> ByteBuffer.wrap(value).getInt();
-                case INT8 -> (int) ByteBuffer.wrap(value).getLong();
-                case FLOAT4 -> (int) ByteBuffer.wrap(value).getFloat();
-                case FLOAT8 -> (int) ByteBuffer.wrap(value).getDouble();
-                default -> NumericConversions.toInteger(oid, new String(value, encoding));
-            };
-        }
-
-        return NumericConversions.toInteger(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toInteger(oid, value, 0, value.length, binary);
     }
 
     public Short toShort(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case INT2 -> ByteBuffer.wrap(value).getShort();
-                case INT4 -> (short) ByteBuffer.wrap(value).getInt();
-                case INT8 -> (short) ByteBuffer.wrap(value).getLong();
-                case FLOAT4 -> (short) ByteBuffer.wrap(value).getFloat();
-                case FLOAT8 -> (short) ByteBuffer.wrap(value).getDouble();
-                default -> NumericConversions.toShort(oid, new String(value, encoding));
-            };
-        }
-
-        return NumericConversions.toShort(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toShort(oid, value, 0, value.length, binary);
     }
 
     public Byte toByte(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case BOOL -> value[0];
-                case INT2 -> (byte) ByteBuffer.wrap(value).getShort();
-                case INT4 -> (byte) ByteBuffer.wrap(value).getInt();
-                case INT8 -> (byte) ByteBuffer.wrap(value).getLong();
-                case FLOAT4 -> (byte) ByteBuffer.wrap(value).getFloat();
-                case FLOAT8 -> (byte) ByteBuffer.wrap(value).getDouble();
-                default -> value[0];
-            };
-        }
-
-        return NumericConversions.toByte(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toByte(oid, value, 0, value.length, binary);
     }
 
     public BigInteger toBigInteger(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case INT2 -> BigInteger.valueOf(ByteBuffer.wrap(value).getShort());
-                case INT4 -> BigInteger.valueOf(ByteBuffer.wrap(value).getInt());
-                case INT8 -> BigInteger.valueOf(ByteBuffer.wrap(value).getLong());
-                case FLOAT4 -> BigDecimal.valueOf(ByteBuffer.wrap(value).getFloat()).toBigInteger();
-                case FLOAT8 -> BigDecimal.valueOf(ByteBuffer.wrap(value).getDouble()).toBigInteger();
-                default -> NumericConversions.toBigInteger(oid, new String(value, encoding));
-            };
-        }
-
-        return NumericConversions.toBigInteger(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toBigInteger(oid, value, 0, value.length, binary);
     }
 
     public BigDecimal toBigDecimal(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case INT2 -> BigDecimal.valueOf(ByteBuffer.wrap(value).getShort());
-                case INT4 -> BigDecimal.valueOf(ByteBuffer.wrap(value).getInt());
-                case INT8 -> BigDecimal.valueOf(ByteBuffer.wrap(value).getLong());
-                case FLOAT4 -> BigDecimal.valueOf(ByteBuffer.wrap(value).getFloat());
-                case FLOAT8 -> BigDecimal.valueOf(ByteBuffer.wrap(value).getDouble());
-                default -> new BigDecimal(new String(value, encoding));
-            };
-        }
-
-        return NumericConversions.toBigDecimal(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toBigDecimal(oid, value, 0, value.length, binary);
     }
 
     public Double toDouble(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case INT2 -> (double) ByteBuffer.wrap(value).getShort();
-                case INT4 -> (double) ByteBuffer.wrap(value).getInt();
-                case INT8 -> (double) ByteBuffer.wrap(value).getLong();
-                case FLOAT4 -> (double) ByteBuffer.wrap(value).getFloat();
-                case FLOAT8 -> ByteBuffer.wrap(value).getDouble();
-                default -> NumericConversions.toDouble(oid, new String(value, encoding));
-            };
-        }
-
-        return NumericConversions.toDouble(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toDouble(oid, value, 0, value.length, binary);
     }
 
     public LocalDate toLocalDate(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case DATE -> {
-                    int days = ByteBuffer.wrap(value).getInt();
-
-                    yield PgTemporal.date(days);
-                }
-                case TIMESTAMP, TIMESTAMPTZ -> {
-                    long pgMicros = ByteBuffer.wrap(value).getLong();
-
-                    yield LocalDateTime.ofInstant(PgTemporal.timestamp(pgMicros), ZoneOffset.UTC).toLocalDate();
-                }
-                default -> TemporalConversions.toLocalDate(oid, new String(value, encoding));
-            };
-        }
-
-        return TemporalConversions.toLocalDate(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toLocalDate(oid, value, 0, value.length, binary);
     }
 
     public LocalDateTime toLocalDateTime(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case TIMESTAMP, TIMESTAMPTZ -> {
-                    long pgMicros = ByteBuffer.wrap(value).getLong();
-
-                    yield LocalDateTime.ofInstant(PgTemporal.timestamp(pgMicros), ZoneOffset.UTC);
-                }
-                case DATE -> {
-                    int days = ByteBuffer.wrap(value).getInt();
-
-                    yield PgTemporal.date(days).atStartOfDay();
-                }
-                default -> TemporalConversions.toLocalDateTime(oid, new String(value, encoding));
-            };
-        }
-
-        return TemporalConversions.toLocalDateTime(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toLocalDateTime(oid, value, 0, value.length, binary);
     }
 
     public LocalTime toLocalTime(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case TIME -> {
-                    long micros = ByteBuffer.wrap(value).getLong();
-
-                    yield LocalTime.ofNanoOfDay(micros * 1000);
-                }
-                case TIMETZ -> {
-                    long micros = ByteBuffer.wrap(value).getLong();
-
-                    yield LocalTime.ofNanoOfDay(micros * 1000);
-                }
-                case TIMESTAMP, TIMESTAMPTZ -> {
-                    long pgMicros = ByteBuffer.wrap(value).getLong();
-
-                    yield LocalDateTime.ofInstant(PgTemporal.timestamp(pgMicros), ZoneOffset.UTC).toLocalTime();
-                }
-                default -> TemporalConversions.toLocalTime(oid, new String(value, encoding));
-            };
-        }
-
-        return TemporalConversions.toLocalTime(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toLocalTime(oid, value, 0, value.length, binary);
     }
 
     public Instant toInstant(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) {
-            return switch (oid) {
-                case TIMESTAMP, TIMESTAMPTZ -> {
-                    long pgMicros = ByteBuffer.wrap(value).getLong();
-
-                    yield PgTemporal.timestamp(pgMicros);
-                }
-                case DATE -> {
-                    int days = ByteBuffer.wrap(value).getInt();
-
-                    yield PgTemporal.date(days).atStartOfDay().toInstant(ZoneOffset.UTC);
-                }
-                default -> TemporalConversions.toInstant(oid, new String(value, encoding));
-            };
-        }
-
-        return TemporalConversions.toInstant(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toInstant(oid, value, 0, value.length, binary);
     }
 
     public byte[] toBytes(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) return value;
-
-        return BlobConversions.toBytes(oid, new String(value, 2, value.length - 2, encoding));
+        return value == null
+               ? null
+               : toBytes(oid, value, 0, value.length, binary);
     }
 
     public Boolean toBoolean(Oid oid, byte[] value, boolean binary) {
-        if (value == null) return null;
-
-        if (binary) return value[0] != 0;
-
-        return BooleanConversions.toBoolean(oid, new String(value, encoding));
+        return value == null
+               ? null
+               : toBoolean(oid, value, 0, value.length, binary);
     }
 
     // Binary-aware overloads with offset/length (zero-copy from DataRow buffer)

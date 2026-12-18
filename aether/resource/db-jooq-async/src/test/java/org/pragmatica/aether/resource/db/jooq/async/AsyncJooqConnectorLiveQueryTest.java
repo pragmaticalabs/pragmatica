@@ -19,7 +19,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.postgres.net.Connectible;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
-import org.pragmatica.postgres.r2dbc.PgAsyncConnectionFactory;
+import org.pragmatica.aether.resource.db.jooq.async.internal.postgres.PgAsyncConnectionFactory;
 
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;

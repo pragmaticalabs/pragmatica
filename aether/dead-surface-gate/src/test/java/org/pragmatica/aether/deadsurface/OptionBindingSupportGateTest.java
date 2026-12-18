@@ -83,6 +83,8 @@ class OptionBindingSupportGateTest {
                                                                "org.pragmatica.aether.resource.interceptor.RetryConfig",
                                                                // #2378: no Option component in any of the three; bound by JsonSectionBinder, not the record binder
                                                                "org.pragmatica.aether.resource.json.JsonSectionConfig",
+                                                               // #3800: empty config of the @Jwt JwtSigner resource factory (the signing authority is the runtime's); no Option component
+                                                               "org.pragmatica.aether.resource.jwt.JwtSignerConfig",
                                                                "org.pragmatica.aether.resource.notification.NotificationConfig",
                                                                "org.pragmatica.aether.resource.notification.RetryConfig",
                                                                "org.pragmatica.aether.slice.HotWindowDeclaration",
@@ -112,7 +114,6 @@ class OptionBindingSupportGateTest {
                                                                          "DatabaseConnectorConfig.password : org.pragmatica.lang.Option<java.lang.String>",
                                                                          "DatabaseConnectorConfig.poolScope : org.pragmatica.lang.Option<org.pragmatica.aether.resource.db.PoolScope>",
                                                                          "DatabaseConnectorConfig.port : org.pragmatica.lang.Option<java.lang.Integer>",
-                                                                         "DatabaseConnectorConfig.r2dbcUrl : org.pragmatica.lang.Option<java.lang.String>",
                                                                          "DatabaseConnectorConfig.type : org.pragmatica.lang.Option<org.pragmatica.aether.resource.db.DatabaseType>",
                                                                          "DatabaseConnectorConfig.username : org.pragmatica.lang.Option<java.lang.String>",
                                                                          "DurableEntityConfig.confirmationFactor : org.pragmatica.lang.Option<java.lang.Integer>",

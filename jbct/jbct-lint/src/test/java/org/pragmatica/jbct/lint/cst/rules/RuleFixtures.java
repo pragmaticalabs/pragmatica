@@ -710,6 +710,25 @@ final class RuleFixtures {
                 }
                 """),
 
+        // JBCT-ANC-05: a use-case shape with no @UseCase / @Slice (the harness tree is rooted at com.example).
+        fixture("JBCT-ANC-05", 2,
+                """
+                package com.example.register;
+                interface Register {
+                    record Request(String name) {}
+                    String execute(Request request);
+                }
+                """,
+                """
+                package com.example.register;
+                import org.pragmatica.lang.UseCase;
+                @UseCase
+                interface Register {
+                    record Request(String name) {}
+                    String execute(Request request);
+                }
+                """),
+
         // JBCT-STATIC-01: prefer static import for Pragmatica factory calls.
         fixture("JBCT-STATIC-01", 3,
                 """

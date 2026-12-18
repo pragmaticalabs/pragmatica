@@ -37,13 +37,11 @@ import static org.assertj.core.api.Assertions.tuple;
 /// shrink-only allow-list.
 ///
 /// The allow-list (`flake-scan-allowlist.txt`, beside this test's resources) is the census of what existed when the scan
-/// landed. It may only shrink: an entry that no longer matches fails the build (delete it), and a list whose size differs
-/// from [#COMMITTED_ENTRIES] fails it (growth is refused; a shrink must lower the constant in the same change).
+/// landed. It may only shrink: an entry that no longer matches fails the build (delete it). Growth is not decided here: CI
+/// refuses a change that adds an entry relative to its merge base (`tools/ci/check-flake-allowlist-growth.sh`), so there
+/// is no count to maintain.
 /// The wait to use instead is [PollUntil].
 class FlakeScanTest {
-    /// The allow-list size as last committed. Lower it when entries are deleted; raising it is the change a reviewer must refuse.
-    static final int COMMITTED_ENTRIES = 1277;
-
     private static final String ALLOW_LIST = "testing/src/test/resources/flake-scan-allowlist.txt";
     private static final int MINIMUM_EXAMINED_FILES = 1_000;
 
@@ -64,9 +62,8 @@ class FlakeScanTest {
                                .anyMatch(hit -> hit.kind() == FlakeScan.Kind.REPO_WALK);
         assertThat(FlakeScan.problems(scan.hits(),
                                       FlakeScan.entries(Files.readString(root.resolve(ALLOW_LIST))),
-                                      COMMITTED_ENTRIES,
                                       RepoWalkExceptions.declaredWalks()))
-            .as("flake patterns outside the allow-list, walks outside the declared exceptions, stale or grown allow-list entries")
+            .as("flake patterns outside the allow-list, walks outside the declared exceptions, stale allow-list entries")
             .isEmpty();
     }
 
@@ -74,7 +71,7 @@ class FlakeScanTest {
     void problems_aHitWithoutAnEntry_isReportedWithFileLinePatternAndFix() throws IOException {
         var hit = FlakeScan.scan(plant("A.java", sleepLine())).hits().getFirst();
 
-        var problems = FlakeScan.problems(List.of(hit), List.of(), 0);
+        var problems = FlakeScan.problems(List.of(hit), List.of());
 
         assertThat(problems).hasSize(1);
         assertThat(problems.getFirst()).contains("SLEEP", "m/src/test/java/A.java:1", "PollUntil.pollUntil");
@@ -85,36 +82,18 @@ class FlakeScanTest {
         var hit = FlakeScan.scan(plant("A.java", sleepLine())).hits().getFirst();
         var gone = "m/src/test/java/Gone.java|SLEEP|000000000000";
 
-        var problems = FlakeScan.problems(List.of(hit), List.of(hit.key(), gone), 2);
+        var problems = FlakeScan.problems(List.of(hit), List.of(hit.key(), gone));
 
         assertThat(problems).hasSize(1);
         assertThat(problems.getFirst()).contains("stale allow-list entry", gone);
     }
 
     @Test
-    void problems_anExtraEntryOverTheCommittedCount_isReportedAsGrowth() throws IOException {
-        var hit = FlakeScan.scan(plant("A.java", sleepLine())).hits().getFirst();
-
-        var problems = FlakeScan.problems(List.of(hit), List.of(hit.key()), 0);
-
-        assertThat(problems).hasSize(1);
-        assertThat(problems.getFirst()).contains("may only shrink", "1 entries against a committed 0");
-    }
-
-    @Test
-    void problems_aShrinkWithoutLoweringTheCount_isReported() throws IOException {
-        var problems = FlakeScan.problems(List.of(), List.of(), 3);
-
-        assertThat(problems).hasSize(1);
-        assertThat(problems.getFirst()).contains("lower COMMITTED_ENTRIES from 3 to 0");
-    }
-
-    @Test
     void problems_twoIdenticalLinesInOneFile_needTwoEntries() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", sleepLine() + "\n" + sleepLine())).hits();
 
-        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key()), 1)).hasSize(1);
-        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key(), hits.getLast().key()), 2)).isEmpty();
+        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key()))).hasSize(1);
+        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key(), hits.getLast().key()))).isEmpty();
     }
 
     @Test
@@ -123,14 +102,14 @@ class FlakeScanTest {
         var after = FlakeScan.scan(plant("A.java", "int unrelated = 1;\n" + sleepLine())).hits();
 
         assertThat(after.getFirst().line()).isEqualTo(2);
-        assertThat(FlakeScan.problems(after, List.of(before.getFirst().key()), 1)).isEmpty();
+        assertThat(FlakeScan.problems(after, List.of(before.getFirst().key()))).isEmpty();
     }
 
     @Test
     void problems_aWalkWithoutADeclaration_isReportedWithFileLineAndTheSourceWalkFix() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", walkLine())).hits();
 
-        var problems = FlakeScan.problems(hits, List.of(), 0, Map.of());
+        var problems = FlakeScan.problems(hits, List.of(), Map.of());
 
         assertThat(problems).hasSize(1);
         assertThat(problems.getFirst()).contains("REPO_WALK", "m/src/test/java/A.java:1", "SourceWalk.files(root)", "RepoWalkExceptions");
@@ -141,14 +120,14 @@ class FlakeScanTest {
         var hits = FlakeScan.scan(plant("A.java", methodBody("LockSupport.park" + "Nanos(1_000_000L);"))).hits();
 
         assertThat(hits).extracting(FlakeScan.Hit::kind).containsExactly(FlakeScan.Kind.PARK_SLEEP);
-        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key()), 1, Map.of())).anyMatch(problem -> problem.contains("PARK_SLEEP at"));
+        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key()), Map.of())).anyMatch(problem -> problem.contains("PARK_SLEEP at"));
     }
 
     @Test
     void problems_aParkSleepHit_namesPollUntilAndPauseAsTheFix() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", methodBody("LockSupport.park" + "Nanos(1_000_000L);"))).hits();
 
-        var problems = FlakeScan.problems(hits, List.of(), 0, Map.of());
+        var problems = FlakeScan.problems(hits, List.of(), Map.of());
 
         assertThat(problems).hasSize(1);
         assertThat(problems.getFirst()).contains("flake pattern PARK_SLEEP at m/src/test/java/A.java:",
@@ -168,7 +147,7 @@ class FlakeScanTest {
     void problems_aWalkThatIsNeverAnAllowListEntry_isStillReportedWhenTheListNamesIt() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", walkLine())).hits();
 
-        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key()), 1, Map.of())).hasSize(2)
+        assertThat(FlakeScan.problems(hits, List.of(hits.getFirst().key()), Map.of())).hasSize(2)
                                                                                          .anyMatch(problem -> problem.contains("REPO_WALK at"))
                                                                                          .anyMatch(problem -> problem.contains("stale allow-list entry"));
     }
@@ -177,14 +156,14 @@ class FlakeScanTest {
     void problems_aDeclaredWalk_isNotReported() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", walkLine())).hits();
 
-        assertThat(FlakeScan.problems(hits, List.of(), 0, Map.of("m/src/test/java/A.java", 1))).isEmpty();
+        assertThat(FlakeScan.problems(hits, List.of(), Map.of("m/src/test/java/A.java", 1))).isEmpty();
     }
 
     @Test
     void problems_aWalkBeyondTheDeclaredCount_isReported() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", walkLine() + "\n" + walkLine())).hits();
 
-        var problems = FlakeScan.problems(hits, List.of(), 0, Map.of("m/src/test/java/A.java", 1));
+        var problems = FlakeScan.problems(hits, List.of(), Map.of("m/src/test/java/A.java", 1));
 
         assertThat(problems).hasSize(1);
         assertThat(problems.getFirst()).contains("REPO_WALK", "m/src/test/java/A.java:2");
@@ -194,7 +173,7 @@ class FlakeScanTest {
     void problems_aDeclarationForAnotherFile_doesNotExcuseThisOne() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", walkLine())).hits();
 
-        var problems = FlakeScan.problems(hits, List.of(), 0, Map.of("m/src/test/java/B.java", 1));
+        var problems = FlakeScan.problems(hits, List.of(), Map.of("m/src/test/java/B.java", 1));
 
         assertThat(problems).hasSize(2)
                             .anyMatch(problem -> problem.contains("REPO_WALK at m/src/test/java/A.java:1"))
@@ -205,7 +184,7 @@ class FlakeScanTest {
     void problems_aDeclarationWhoseWalkIsGone_isReportedStale() throws IOException {
         var hits = FlakeScan.scan(plant("A.java", "int unrelated = 1;")).hits();
 
-        var problems = FlakeScan.problems(hits, List.of(), 0, Map.of("m/src/test/java/A.java", 2));
+        var problems = FlakeScan.problems(hits, List.of(), Map.of("m/src/test/java/A.java", 2));
 
         assertThat(problems).hasSize(1);
         assertThat(problems.getFirst()).contains("stale REPO_WALK declaration", "x2", "m/src/test/java/A.java", "delete it from RepoWalkExceptions");

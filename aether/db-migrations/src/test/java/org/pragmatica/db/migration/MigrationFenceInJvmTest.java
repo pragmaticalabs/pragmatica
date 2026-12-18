@@ -325,7 +325,7 @@ class MigrationFenceInJvmTest {
         assertThat(causeOf(failed)).isInstanceOf(DatabaseConnectorError.TimedOut.class);
     }
 
-    /// H12: a bare SQLSTATE of class 23 on a plain query failure (the R2DBC mapping keeps it unclassified) is a collision.
+    /// H12: a bare SQLSTATE of class 23 on a plain query failure (a connector that keeps the state unclassified) is a collision.
     @Test
     void t8b_historyInsertFailingWithSqlStateClass23_isHistoryRowCollision() {
         var cause = DatabaseConnectorError.queryFailed("INSERT", "boom", Option.none(), Option.some("23505"));
