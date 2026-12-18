@@ -30,6 +30,7 @@ import static org.pragmatica.aether.stream.storage.StreamsFixture.refOf;
 class AhsePartitionStorageTest {
     private static final int ALL = 1000;
     private static final int BYTES = 1 << 20;
+    private static final long NOTHING_TRUNCATED = -1L;
 
     @TempDir
     Path root;
@@ -57,6 +58,7 @@ class AhsePartitionStorageTest {
 
         assertThat(storage.seal(last).await().isFailure()).isTrue();
         assertThat(fixture.events).containsExactly("seal", "putAnchor");
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
         assertThat(storage.bounds().sealedOffset()).isZero();
     }
@@ -69,6 +71,7 @@ class AhsePartitionStorageTest {
 
         assertThat(storage.seal(last).await().isFailure()).isTrue();
         assertThat(fixture.events).containsExactly("seal");
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(NOTHING_TRUNCATED);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).hasSize(10);
     }
 
@@ -80,6 +83,7 @@ class AhsePartitionStorageTest {
         storage.seal(last).await().unwrap();
 
         assertThat(fixture.events).containsExactly("seal", "putAnchor");
+        assertThat(fixture.log().stats().truncatedUpto()).isEqualTo(last);
         assertThat(storage.bounds().sealedOffset()).isEqualTo(10);
         assertThat(storage.read(0, ALL, BYTES).await().unwrap().records()).usingRecursiveComparison().isEqualTo(before);
     }
@@ -96,7 +100,7 @@ class AhsePartitionStorageTest {
     }
 
     @Test
-    void aFailedAnchorWrite_burnsItsVersion_beforeTheNextWriteStarts() {
+    void aFailedAnchorWrite_isNeverReused_asTheNextVersion() {
         for (var round = 0; round < 30; round++) {
             var last = appendDurable(storage, 1);
 

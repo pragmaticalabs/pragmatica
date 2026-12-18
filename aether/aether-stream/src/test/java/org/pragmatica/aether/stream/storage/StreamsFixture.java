@@ -40,6 +40,7 @@ final class StreamsFixture {
     final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
     volatile Supplier<Promise<BlockId>> sealOverride;
+    private volatile AppendLog openedLog;
 
     private final StorageInstance instance;
 
@@ -94,12 +95,26 @@ final class StreamsFixture {
                                                         (_, method, args) -> handle(real, method, args));
     }
 
+    /// The log the storage under test opened last: its `stats().truncatedUpto()` is the one observable of a truncate, because the
+    /// log truncates lazily (a read still sees a truncated record until a compaction rewrite).
+    AppendLog log() {
+        return openedLog;
+    }
+
     private Object handle(StorageInstance real, Method method, Object[] args) throws Throwable {
         var overridden = record(method, args);
+        var result = overridden != null
+                     ? overridden
+                     : delegate(real, method, args);
 
-        return overridden != null
-               ? overridden
-               : delegate(real, method, args);
+        return method.getName().equals("openLog")
+               ? remembered(result)
+               : result;
+    }
+
+    private Object remembered(Object opened) {
+        ((Result<?>) opened).onSuccess(log -> openedLog = (AppendLog) log);
+        return opened;
     }
 
     private Object record(Method method, Object[] args) {
