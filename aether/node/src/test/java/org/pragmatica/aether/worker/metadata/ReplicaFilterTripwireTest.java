@@ -259,6 +259,28 @@ class ReplicaFilterTripwireTest {
         assertThat(filter.foreignKeyExclusions()).as("and counted").isEqualTo(before + 1);
     }
 
+    /// DHT Wave 1 D3: the sweep stamp, the delete log, the encryption marker and the artifact pointer are INCLUDED. GLOBAL_STORAGE workers read the
+    /// delete log and the sweep stamp from their replica, and the pointer and marker are cluster-wide facts a worker's storage reads. None enters a
+    /// projection scope, as `NodeRecordKey` does not.
+    @Test
+    void dhtCoreKeys_areIncluded_andEnterNoWorkerScope() {
+        var index = WorkerMetadataIndex.workerMetadataIndex();
+        var control = new AetherKey.LogLevelKey("org.example");
+
+        index.put(control, OPAQUE);
+        var before = index.revision();
+        var keys = List.<AetherKey>of(AetherKey.GlobalGcSweepKey.globalGcSweepKey(),
+                                      AetherKey.GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
+                                      AetherKey.EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
+                                      AetherKey.ArtifactPointerKey.artifactPointerKey(ARTIFACT_BASE, "1.0.0", "slice.jar"));
+
+        keys.forEach(key -> index.put(key, OPAQUE));
+
+        assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
+        assertThat(index.revision()).as("none of the four moves a scope revision").isEqualTo(before);
+        assertThat(keys).as("each is replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
+    }
+
     /// Every concrete `AetherKey` class, found by walking the sealed hierarchy from `AetherKey.getPermittedSubclasses()`.
     private static List<Class<?>> everyAetherKeyClass() {
         var classes = new java.util.ArrayList<Class<?>>();
