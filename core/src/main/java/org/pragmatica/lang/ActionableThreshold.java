@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 
-
 /// Helper class used to track the number of events and trigger action once the threshold is reached. The action is triggered only once when the number of events
 /// exactly matches the configured threshold. It is a non-blocking version of [CountDownLatch] which executes the provided action
 /// when the counter reaches zero instead of waiting.

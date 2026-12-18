@@ -103,7 +103,9 @@ public class DataConverter {
 
     // Binary-aware overloads
     public String toString(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toString(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toString(oid, value, 0, value.length, binary);
     }
 
     /// A `String` read of a BINARY column decodes the value by the column's type first, then formats it: the raw wire bytes
@@ -127,59 +129,87 @@ public class DataConverter {
     }
 
     public Character toChar(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toChar(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toChar(oid, value, 0, value.length, binary);
     }
 
     public Long toLong(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toLong(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toLong(oid, value, 0, value.length, binary);
     }
 
     public Integer toInteger(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toInteger(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toInteger(oid, value, 0, value.length, binary);
     }
 
     public Short toShort(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toShort(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toShort(oid, value, 0, value.length, binary);
     }
 
     public Byte toByte(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toByte(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toByte(oid, value, 0, value.length, binary);
     }
 
     public BigInteger toBigInteger(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toBigInteger(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toBigInteger(oid, value, 0, value.length, binary);
     }
 
     public BigDecimal toBigDecimal(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toBigDecimal(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toBigDecimal(oid, value, 0, value.length, binary);
     }
 
     public Double toDouble(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toDouble(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toDouble(oid, value, 0, value.length, binary);
     }
 
     public LocalDate toLocalDate(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toLocalDate(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toLocalDate(oid, value, 0, value.length, binary);
     }
 
     public LocalDateTime toLocalDateTime(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toLocalDateTime(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toLocalDateTime(oid, value, 0, value.length, binary);
     }
 
     public LocalTime toLocalTime(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toLocalTime(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toLocalTime(oid, value, 0, value.length, binary);
     }
 
     public Instant toInstant(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toInstant(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toInstant(oid, value, 0, value.length, binary);
     }
 
     public byte[] toBytes(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toBytes(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toBytes(oid, value, 0, value.length, binary);
     }
 
     public Boolean toBoolean(Oid oid, byte[] value, boolean binary) {
-        return value == null ? null : toBoolean(oid, value, 0, value.length, binary);
+        return value == null
+               ? null
+               : toBoolean(oid, value, 0, value.length, binary);
     }
 
     // Binary-aware overloads with offset/length (zero-copy from DataRow buffer)

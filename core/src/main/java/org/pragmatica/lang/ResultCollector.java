@@ -20,7 +20,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 
-
 /// Helper class used to track the number of events along with results and trigger action once the threshold is reached. The action is triggered only once
 /// when number of events exactly matches configured threshold. All collected results are passed to action.
 ///
