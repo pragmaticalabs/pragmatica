@@ -5,7 +5,6 @@
 package org.pragmatica.aether.stream.storage;
 
 import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -57,6 +56,7 @@ public final class AnchorBlockIndexCodec {
     private static final int CRC_BYTES = FrameIntegrity.CRC_BYTES;
     private static final int MINIMUM_BYTES = HEADER_BYTES + CRC_BYTES;
     private static final long MAX_INDEX_BYTES = Integer.MAX_VALUE - 8L;
+
     private static final Cause NOT_THE_ENCODERS_IMAGE = Causes.cause("The frame is not the image the encoder writes for the index it holds");
 
     private AnchorBlockIndexCodec() {}
@@ -146,7 +146,7 @@ public final class AnchorBlockIndexCodec {
                            reader);
     }
 
-    private static List<RawEntry> readRawEntries(ByteBuffer buffer) throws CharacterCodingException {
+    private static List<RawEntry> readRawEntries(ByteBuffer buffer) {
         var count = buffer.getInt();
         var raws = new ArrayList<RawEntry>();
 
@@ -157,7 +157,7 @@ public final class AnchorBlockIndexCodec {
         return raws;
     }
 
-    private static RawEntry readEntry(ByteBuffer buffer) throws CharacterCodingException {
+    private static RawEntry readEntry(ByteBuffer buffer) {
         return RawEntry.rawEntry(buffer.getLong(),
                                  buffer.getLong(),
                                  buffer.getLong(),
@@ -166,14 +166,8 @@ public final class AnchorBlockIndexCodec {
                                  buffer.getInt());
     }
 
-    /// Strict UTF-8: `new String(bytes, UTF_8)` would substitute U+FFFD for a malformed name, so the decoder reports it
-    /// and the `unreadable` boundary refuses the frame.
-    private static String readName(ByteBuffer buffer) throws CharacterCodingException {
-        return StandardCharsets.UTF_8.newDecoder()
-                                     .onMalformedInput(CodingErrorAction.REPORT)
-                                     .onUnmappableCharacter(CodingErrorAction.REPORT)
-                                     .decode(ByteBuffer.wrap(readBytes(buffer, buffer.getInt())))
-                                     .toString();
+    private static byte[] readName(ByteBuffer buffer) {
+        return readBytes(buffer, buffer.getInt());
     }
 
     /// `slice` refuses a negative length or one past the frame before anything is allocated.
@@ -193,24 +187,34 @@ public final class AnchorBlockIndexCodec {
                             long endOffset,
                             long maxTimestampMs,
                             byte[] hash,
-                            String refName,
+                            byte[] refName,
                             int blockBytes) {
         static RawEntry rawEntry(long baseOffset,
                                  long endOffset,
                                  long maxTimestampMs,
                                  byte[] hash,
-                                 String refName,
+                                 byte[] refName,
                                  int blockBytes) {
             return new RawEntry(baseOffset, endOffset, maxTimestampMs, hash, refName, blockBytes);
         }
 
         Result<BlockIndexEntry> entry() {
-            return BlockIndexEntry.blockIndexEntry(baseOffset,
-                                                   endOffset,
-                                                   maxTimestampMs,
-                                                   new BlockId(hash),
-                                                   refName,
-                                                   blockBytes);
+            return strictName().flatMap(name -> BlockIndexEntry.blockIndexEntry(baseOffset,
+                                                                                endOffset,
+                                                                                maxTimestampMs,
+                                                                                new BlockId(hash),
+                                                                                name,
+                                                                                blockBytes));
+        }
+
+        /// Strict UTF-8: `new String(bytes, UTF_8)` would substitute U+FFFD for a malformed name, so the decoder reports
+        /// it and the `unreadable` boundary refuses the frame.
+        private Result<String> strictName() {
+            return unreadable(() -> StandardCharsets.UTF_8.newDecoder()
+                                                          .onMalformedInput(CodingErrorAction.REPORT)
+                                                          .onUnmappableCharacter(CodingErrorAction.REPORT)
+                                                          .decode(ByteBuffer.wrap(refName))
+                                                          .toString());
         }
     }
 }
