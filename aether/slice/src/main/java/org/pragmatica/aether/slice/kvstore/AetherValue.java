@@ -27,7 +27,9 @@ import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamRegistryEntry;
+import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.generation.CursorScope;
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -5479,4 +5481,31 @@ public sealed interface AetherValue {
     /// never deleted (I-O1). [LeaderAuthorized]: every write is a `LeaderTransaction` mutation expecting the WHOLE value the leader read, so a
     /// change to one facet cannot overwrite a concurrent change to the other (I-O4).
     record NodeLifecycleValue(Option<IdentityFacet> identity, Option<CapacityFacet> capacity) implements AetherValue, LeaderAuthorized {}
+
+    /// The stream control-plane values of the streams redesign (spec 3.2; ruling C-STR-1 Q5): one namespace so the stream value types cannot be
+    /// confused with the legacy ones of the same name above (`ConsumerGroupValue`) or with slice-api's `RetentionPolicy`. A plain interface, not
+    /// a permitted subtype: the values below implement [AetherValue] themselves.
+    interface Streams {
+        /// Resolves a human address to the active stream uid (spec 3.2, `StreamNameIndexKey`). [LeaderAuthorized]: a bare `Put` is dropped, so
+        /// only a leader transaction writes it.
+        record StreamNameIndexValue(StreamUid uid) implements AetherValue, LeaderAuthorized {
+            public static StreamNameIndexValue streamNameIndexValue(StreamUid uid) {
+                return new StreamNameIndexValue(uid);
+            }
+        }
+
+        /// The lifecycle of a stream; a tombstoned stream never becomes active again (#1883).
+        enum StreamLifecycleState {
+            ACTIVE,
+            TOMBSTONED,
+            UNKNOWN
+        }
+
+        /// The first offset a partition's owner epoch served: the lineage entry committed by CommitEpochStart.
+        record PartitionEpochStart(OwnerEpoch epoch, long startOffset) {
+            public static PartitionEpochStart partitionEpochStart(OwnerEpoch epoch, long startOffset) {
+                return new PartitionEpochStart(epoch, startOffset);
+            }
+        }
+    }
 }
