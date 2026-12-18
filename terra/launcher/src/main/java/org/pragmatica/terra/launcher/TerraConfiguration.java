@@ -16,6 +16,7 @@ import java.util.jar.JarFile;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.IntrinsicConfigProvider;
 import org.pragmatica.config.LayeredConfigProvider;
+import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.config.source.MapConfigSource;
 import org.pragmatica.config.source.TomlConfigSource;
 import org.pragmatica.lang.Option;
@@ -74,12 +75,15 @@ final class TerraConfiguration {
         return MapConfigSource.mapConfigSource("Terra environment", normalized, 100);
     }
 
+    /// The one place a slice's provider is composed. The deployment's dynamic layer (`TERRA_*`, `-Dterra.*`) also carries the
+    /// secrets the runtime itself reads, so it enters the slice-visible provider through [RuntimeSecretKeys#TERRA] (#3800,
+    /// ruling C-3800-2); the app's own layers (slice override, resources.toml, intrinsic) are not touched.
     static Result<ConfigurationProvider> slice(Path directory, TerraFactory<?> factory, Deployment deployment) {
         var encoded = URLEncoder.encode(factory.artifact(), StandardCharsets.UTF_8);
 
         return Result.all(file(directory.resolve("slices").resolve(encoded + ".toml")),
                           intrinsic(factory))
-                     .map((override, intrinsic) -> LayeredConfigProvider.layered(List.of(deployment.dynamic(),
+                     .map((override, intrinsic) -> LayeredConfigProvider.layered(List.of(RuntimeSecretKeys.TERRA.hiddenFrom(deployment.dynamic()),
                                                                                          override,
                                                                                          deployment.resources(),
                                                                                          intrinsic)))

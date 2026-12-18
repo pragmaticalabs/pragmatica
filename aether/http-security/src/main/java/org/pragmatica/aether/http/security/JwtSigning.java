@@ -14,6 +14,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.config.JwtConfig;
 import org.pragmatica.aether.config.JwtKeyMode;
 import org.pragmatica.aether.config.JwtSecret;
+import org.pragmatica.aether.resource.token.JwtClaims;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;

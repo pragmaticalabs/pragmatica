@@ -260,6 +260,11 @@
             </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite.aether</groupId>
+                <artifactId>resource-jwt</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.pragmatica-lite.aether</groupId>
                 <artifactId>resource-interceptors</artifactId>
                 <version>${project.version}</version>
             </dependency>

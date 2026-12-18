@@ -108,6 +108,7 @@ The limits are cumulative per month, so a second release in the same month needs
 | `aether/resource/http` | `org.pragmatica-lite.aether:resource-http` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/interceptors` | `org.pragmatica-lite.aether:resource-interceptors` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/json` | `org.pragmatica-lite.aether:resource-json` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
+| `aether/resource/jwt` | `org.pragmatica-lite.aether:resource-jwt` | jar | skip | runtime resource provider shipped inside the node; slices compile against `resource-api` (`@Jwt`, `JwtSigner`, `JwtClaims`), never this module |
 | `aether/resource/notification` | `org.pragmatica-lite.aether:resource-notification` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/scheduler-pg` | `org.pragmatica-lite.aether:resource-scheduler-pg` | jar | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
 | `aether/resource/services` | `org.pragmatica-lite.aether:resource-services` | pom | skip | runtime resource provider shipped inside the node; slices use `resource-api` only |
@@ -172,7 +173,7 @@ The limits are cumulative per month, so a second release in the same month needs
 | `integrations/net` | `org.pragmatica-lite:net` | pom | publish | parent pom of a published module; a consumer resolves it to read the child (parent of http-client) |
 | `integrations/net/http-client` | `org.pragmatica-lite:http-client` | jar | publish | compile/runtime dependency of jbct-core |
 | `integrations/net/http-server` | `org.pragmatica-lite:http-server` | jar | publish | seed: a library that applications built on Pragmatica consume directly (published rc1-rc3, dropped in rc4 by mistake) |
-| `integrations/net/http-types` | `org.pragmatica-lite:http-types` | jar | publish | compile/runtime dependency of http-routing |
+| `integrations/net/http-types` | `org.pragmatica-lite:http-types` | jar | publish | compile/runtime dependency of http-routing and resource-api |
 | `integrations/net/redis` | `org.pragmatica-lite:redis` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/net/smtp` | `org.pragmatica-lite:smtp` | jar | skip | library of the runtime or an optional integration (micrometer, ...) that no template references |
 | `integrations/net/tcp` | `org.pragmatica-lite:tcp` | jar | publish | closure: compile dependency of `http-server` |
