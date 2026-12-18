@@ -124,7 +124,7 @@ class StateMachineTest {
     // ========== State Query Tests ==========
 
     @Test
-    void getState_returnsCurrentState() {
+    void state_returnsCurrentState() {
         machine.create("order-1", "user-123")
                .flatMap(info -> machine.send("order-1", OrderEvent.PAY))
                .flatMap(info -> machine.state("order-1"))
@@ -137,7 +137,7 @@ class StateMachineTest {
     }
 
     @Test
-    void getState_returnsEmpty_whenNotExists() {
+    void state_returnsEmpty_whenNotExists() {
         machine.state("nonexistent")
                .await()
                .onFailureRun(Assertions::fail)
