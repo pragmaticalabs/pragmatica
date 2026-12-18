@@ -488,7 +488,7 @@
 ///           MaxSeq = 3
 ///           MaxCommits = 2
 ///           EnvSteps = 3
-///           Env = {"view", "commit"}
+///           Env = {"view", "commit", "roster"}
 ///           Mutant = {"nohold"}
 /// CONSTANT Fixed <- AllFixes
 /// INVARIANT PassiveInView
