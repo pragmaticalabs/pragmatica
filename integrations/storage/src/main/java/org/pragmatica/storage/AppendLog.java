@@ -372,12 +372,6 @@ public final class AppendLog implements AutoCloseable {
                : Result.success(RangePage.EMPTY);
     }
 
-    /// [#readRange(Path, long, int, long, long)] of a reader that has acknowledged no durable offset: boot semantics, only the
-    /// tail-index hint bounds the torn end ([#NO_HELD_BOUND]).
-    public static Result<RangePage> readRange(Path file, long fromOffset, int maxRecords, long startPosition) {
-        return readRange(file, fromOffset, maxRecords, startPosition, NO_HELD_BOUND);
-    }
-
     /// The `heldBound` of a reader that has acknowledged no durable offset (offsets are never negative).
     public static final long NO_HELD_BOUND = -1L;
     static final int INSPECT_BUFFER_BYTES = 64 * 1024;
@@ -584,16 +578,16 @@ public final class AppendLog implements AutoCloseable {
         return cutGeneration.get();
     }
 
-    /// [#readRange(Path, long, int, long)] of this log, fenced against a concurrent suffix cut (streams I-7): a read whose
+    /// [#readRange(Path, long, int, long, long)] of this log, fenced against a concurrent suffix cut (streams I-7): a read whose
     /// scan overlaps any part of a [#truncateSuffix] -- from its first state change to its last -- answers
     /// [WalError.CutRaced], never a record the cut removed and never a mix of bytes from before and after it. The caller retries.
     /// A read that overlaps no cut answers exactly what the static read answers for the same arguments.
-    public Result<RangePage> readRange(long fromOffset, int maxRecords, long startPosition) {
+    public Result<RangePage> readRange(long fromOffset, int maxRecords, long startPosition, long heldBound) {
         var before = cutGeneration.get();
 
         return cutInProgress(before)
                ? new WalError.CutRaced(before, before).result()
-               : fenced(before, readRange(file, fromOffset, maxRecords, startPosition));
+               : fenced(before, readRange(file, fromOffset, maxRecords, startPosition, heldBound));
     }
 
     private Result<RangePage> fenced(long before, Result<RangePage> scanned) {
@@ -2365,7 +2359,7 @@ public final class AppendLog implements AutoCloseable {
             }
         }
 
-        /// An instance range read ([AppendLog#readRange(long, int, long)]) overlapped a suffix cut: the cut generation was `before`
+        /// An instance range read ([AppendLog#readRange(long, int, long, long)]) overlapped a suffix cut: the cut generation was `before`
         /// when the read began and `after` when its scan ended (odd: a cut was in progress). Nothing was returned; retry.
         record CutRaced(long before, long after) implements WalError {
             @Override

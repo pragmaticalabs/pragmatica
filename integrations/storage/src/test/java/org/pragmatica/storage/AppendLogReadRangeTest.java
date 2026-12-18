@@ -49,9 +49,9 @@ class AppendLogReadRangeTest {
 
     @Test
     void readRange_pagesTheLogInOffsetOrder_eachPageContinuingFromTheLastOnesEndPosition() throws Exception {
-        var first = AppendLog.readRange(file, 0, 2, 0).unwrap();
-        var second = AppendLog.readRange(file, 2, 2, first.endPosition()).unwrap();
-        var third = AppendLog.readRange(file, 4, 2, second.endPosition()).unwrap();
+        var first = AppendLog.readRange(file, 0, 2, 0, AppendLog.NO_HELD_BOUND).unwrap();
+        var second = AppendLog.readRange(file, 2, 2, first.endPosition(), AppendLog.NO_HELD_BOUND).unwrap();
+        var third = AppendLog.readRange(file, 4, 2, second.endPosition(), AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(first)).containsExactly(0L, 1L);
         assertThat(first.endPosition()).isEqualTo(ends[1]);
@@ -65,8 +65,8 @@ class AppendLogReadRangeTest {
 
     @Test
     void readRange_fromAnOffset_skipsTheRecordsBelowIt() {
-        assertThat(offsets(AppendLog.readRange(file, 3, 10, 0).unwrap())).containsExactly(3L, 4L);
-        assertThat(offsets(AppendLog.readRange(file, 9, 10, 0).unwrap())).isEmpty();
+        assertThat(offsets(AppendLog.readRange(file, 3, 10, 0, AppendLog.NO_HELD_BOUND).unwrap())).containsExactly(3L, 4L);
+        assertThat(offsets(AppendLog.readRange(file, 9, 10, 0, AppendLog.NO_HELD_BOUND).unwrap())).isEmpty();
     }
 
     @Test
@@ -74,10 +74,10 @@ class AppendLogReadRangeTest {
         flipByteAt(ends[1] + HEADER + 1);
         hintAtFrame(3);
 
-        var damaged = AppendLog.readRange(file, 0, 10, 0);
+        var damaged = AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND);
 
         assertDamagedAt(damaged, ends[1]);
-        assertThat(offsets(AppendLog.readRange(file, 0, 2, 0).unwrap())).as("a page filled before the damage is served")
+        assertThat(offsets(AppendLog.readRange(file, 0, 2, 0, AppendLog.NO_HELD_BOUND).unwrap())).as("a page filled before the damage is served")
                                                                      .containsExactly(0L, 1L);
     }
 
@@ -86,7 +86,7 @@ class AppendLogReadRangeTest {
         flipByteAt(ends[2] + 5);
         hintAtFrame(4);
 
-        assertDamagedAt(AppendLog.readRange(file, 0, 10, 0), ends[2]);
+        assertDamagedAt(AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND), ends[2]);
     }
 
     /// A2 (CTO): a torn FINAL frame ends the log; the intact prefix is the page.
@@ -94,7 +94,7 @@ class AppendLogReadRangeTest {
     void readRange_aTornHeaderAtTheTail_endsTheLog_theIntactPrefixIsServed() throws Exception {
         Files.write(file, new byte[]{0, 0, 0, 40, 1, 2, 3}, StandardOpenOption.APPEND);
 
-        var page = AppendLog.readRange(file, 3, 10, 0).unwrap();
+        var page = AppendLog.readRange(file, 3, 10, 0, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(page)).containsExactly(3L, 4L);
         assertThat(page.endPosition()).as("where the torn frame starts").isEqualTo(ends[4]);
@@ -108,7 +108,7 @@ class AppendLogReadRangeTest {
         Files.write(file, header, StandardOpenOption.APPEND);
         Files.write(file, new byte[]{1, 2, 3}, StandardOpenOption.APPEND);
 
-        var page = AppendLog.readRange(file, 0, 10, 0).unwrap();
+        var page = AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(page)).containsExactly(0L, 1L, 2L, 3L, 4L);
         assertThat(page.endPosition()).isEqualTo(ends[4]);
@@ -120,7 +120,7 @@ class AppendLogReadRangeTest {
 
         Files.write(file, Arrays.copyOf(bytes, (int) ends[4] - 2));
 
-        var page = AppendLog.readRange(file, 0, 10, 0).unwrap();
+        var page = AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(page)).containsExactly(0L, 1L, 2L, 3L);
         assertThat(page.endPosition()).isEqualTo(ends[3]);
@@ -134,7 +134,7 @@ class AppendLogReadRangeTest {
         log.append(RECORDS, new byte[0], 2_000L).await().onFailure(c -> fail(c.message()));
         log.close();
 
-        var page = AppendLog.readRange(file, 4, 10, 0).unwrap();
+        var page = AppendLog.readRange(file, 4, 10, 0, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(page)).containsExactly(4L, 5L);
         assertThat(page.records().getLast().payload()).isEmpty();
@@ -150,7 +150,7 @@ class AppendLogReadRangeTest {
         log.close();
         Files.write(file, Arrays.copyOf(Files.readAllBytes(file), (int) ends[RECORDS - 1] + HEADER - 1));
 
-        var page = AppendLog.readRange(file, 4, 10, 0).unwrap();
+        var page = AppendLog.readRange(file, 4, 10, 0, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(page)).containsExactly(4L);
         assertThat(page.endPosition()).isEqualTo(ends[RECORDS - 1]);
@@ -162,7 +162,7 @@ class AppendLogReadRangeTest {
         flipByteAt(ends[4] - 1);
         hintAtFrame(3);
 
-        var page = AppendLog.readRange(file, 0, 10, 0).unwrap();
+        var page = AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(page)).containsExactly(0L, 1L, 2L, 3L);
         assertThat(page.endPosition()).isEqualTo(ends[3]);
@@ -173,7 +173,7 @@ class AppendLogReadRangeTest {
     void readRange_aCrcMismatchInALogWithNoHint_endsTheLog_theIntactPrefixIsServed() throws Exception {
         flipByteAt(ends[1] + HEADER + 1);
 
-        var page = AppendLog.readRange(file, 0, 10, 0).unwrap();
+        var page = AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(offsets(page)).containsExactly(0L, 1L);
         assertThat(page.endPosition()).isEqualTo(ends[1]);
@@ -186,7 +186,7 @@ class AppendLogReadRangeTest {
         flipByteAt(ends[1] + HEADER + 1);
         writeIdx(entry(99, ends[2]));
 
-        assertThat(offsets(AppendLog.readRange(file, 0, 10, 0).unwrap())).containsExactly(0L, 1L);
+        assertThat(offsets(AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap())).containsExactly(0L, 1L);
     }
 
     /// The length is not covered by the frame CRC: a negative one on an empty-payload frame passes the CRC and must be
@@ -204,7 +204,7 @@ class AppendLogReadRangeTest {
         Files.write(file, bytes);
         writeIdx(entry(RECORDS + 1, ends[RECORDS - 1] + HEADER));
 
-        assertDamagedAt(AppendLog.readRange(file, RECORDS, 10, ends[RECORDS - 1]), ends[RECORDS - 1]);
+        assertDamagedAt(AppendLog.readRange(file, RECORDS, 10, ends[RECORDS - 1], AppendLog.NO_HELD_BOUND), ends[RECORDS - 1]);
     }
 
     @Test
@@ -223,7 +223,7 @@ class AppendLogReadRangeTest {
     void readRange_aLogThatWasNeverCreated_isAnEmptyPage_andStaysUncreated() {
         var missing = dir.resolve("never.wal");
 
-        assertThat(AppendLog.readRange(missing, 0, 10, 0).unwrap()).isEqualTo(AppendLog.RangePage.EMPTY);
+        assertThat(AppendLog.readRange(missing, 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap()).isEqualTo(AppendLog.RangePage.EMPTY);
         assertThat(Files.exists(missing)).isFalse();
     }
 
@@ -234,8 +234,8 @@ class AppendLogReadRangeTest {
         var modified = Files.getLastModifiedTime(file);
         var listing = listing();
 
-        AppendLog.readRange(file, 0, 2, 0).onFailure(c -> fail(c.message()));
-        assertThat(offsets(AppendLog.readRange(file, 0, 10, 0).unwrap())).containsExactly(0L, 1L, 2L, 3L, 4L);
+        AppendLog.readRange(file, 0, 2, 0, AppendLog.NO_HELD_BOUND).onFailure(c -> fail(c.message()));
+        assertThat(offsets(AppendLog.readRange(file, 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap())).containsExactly(0L, 1L, 2L, 3L, 4L);
 
         assertThat(Files.readAllBytes(file)).isEqualTo(before);
         assertThat(Files.getLastModifiedTime(file)).isEqualTo(modified);

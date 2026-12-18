@@ -106,7 +106,7 @@ class ReplicaWalTierPrefixCatchupTest {
         awaitCondition(() -> index.lastSealedOffset("held", 0) == SEALED_THROUGH);
         previous.truncateWalsToSealed();
         previous.close();
-        assertThat(AppendLog.readRange(walFile(), 0, 1, 0).unwrap().records()).as("the WAL starts above the sealed prefix")
+        assertThat(AppendLog.readRange(walFile(), 0, 1, 0, AppendLog.NO_HELD_BOUND).unwrap().records()).as("the WAL starts above the sealed prefix")
                             .extracting(AppendLog.WalRecord::offset)
                             .containsExactly(SEALED_THROUGH + 1);
         recordEpochStart();

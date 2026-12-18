@@ -124,7 +124,7 @@ class AppendLogDamageBelowHintTest {
         var log = AppendLog.open(file()).unwrap();
 
         log.close();
-        var page = AppendLog.readRange(file(), 0, 100, 0);
+        var page = AppendLog.readRange(file(), 0, 100, 0, AppendLog.NO_HELD_BOUND);
 
         assertThat(page.isFailure()).as("page=%s", page.map(p -> p.records().stream().map(AppendLog.WalRecord::offset).toList())).isTrue();
     }

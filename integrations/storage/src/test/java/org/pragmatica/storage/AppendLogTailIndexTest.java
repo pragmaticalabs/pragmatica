@@ -210,11 +210,11 @@ class AppendLogTailIndexTest {
         assertThat(recovered.lastOffset()).as("open recovered from the hint, so the head is frame 9").isEqualTo(9L);
         assertThat(recovered.torn()).as("nothing was cut").isEmpty();
         assertThat(sizeOf(file())).isEqualTo(size);
-        Cause failure = AppendLog.readRange(file(), 0, 100, 0).fold(cause -> cause, page -> null);
+        Cause failure = AppendLog.readRange(file(), 0, 100, 0, AppendLog.NO_HELD_BOUND).fold(cause -> cause, page -> null);
 
         assertThat(failure).isEqualTo(new AppendLog.WalError.LogDamaged(file(), positions.get(2), size));
 
-        var above = AppendLog.readRange(file(), 5, 100, positions.get(5)).unwrap();
+        var above = AppendLog.readRange(file(), 5, 100, positions.get(5), AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(above.records()).extracting(AppendLog.WalRecord::offset).containsExactly(5L, 6L, 7L, 8L, 9L);
     }
@@ -231,7 +231,7 @@ class AppendLogTailIndexTest {
         var recovered = recoverAll(file());
 
         assertThat(recovered.lastOffset()).isEqualTo(11L);
-        assertThat(AppendLog.readRange(file(), 0, 100, 0).isFailure()).isTrue();
+        assertThat(AppendLog.readRange(file(), 0, 100, 0, AppendLog.NO_HELD_BOUND).isFailure()).isTrue();
     }
 
     /// (f) C-A2-1 (2): the hint frame itself is corrupted: the full scan runs, with the same record set and the same torn-tail
