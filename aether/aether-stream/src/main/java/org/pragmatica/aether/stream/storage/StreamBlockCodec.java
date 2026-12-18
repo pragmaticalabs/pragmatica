@@ -73,10 +73,11 @@ public final class StreamBlockCodec {
                      .map(size -> write(block, size.intValue()));
     }
 
-    /// RED STUB of the first commit: decode enforces nothing (no format, checksum or content check), so the tests of
-    /// invariants 2-3 fail here. The next commit replaces it.
+    /// The block `bytes` hold, or the reason they do not.
     public static Result<StreamBlock> decode(byte[] bytes) {
-        return truncated(ARTIFACT, bytes.length).result();
+        return longEnough(bytes).flatMap(StreamBlockCodec::knownFormat)
+                         .flatMap(StreamBlockCodec::intact)
+                         .flatMap(StreamBlockCodec::parse);
     }
 
     /// The mini-index entries of `block`: one per `miniIndexStride` records from the first, at the byte position the
