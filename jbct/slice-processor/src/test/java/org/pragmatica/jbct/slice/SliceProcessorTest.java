@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -1213,6 +1214,74 @@ class SliceProcessorTest {
 
         assertThat(manifest.getProperty("request.classes")).isEmpty();
         assertThat(manifest.getProperty("response.classes")).isEmpty();
+    }
+
+    /// #4120 / C-4029-5: the codec sweep skips what the runtime provides with the same predicate as the manifest, not a
+    /// second list. One row per formerly listed prefix (`java.lang`, `java.util`, `org.pragmatica.lang`, the primitives,
+    /// `byte[]`), then the rows whose classification the predicate changes: a `java.time`, `java.math` or other platform
+    /// class never had a runtime codec of its own, and its generated entry was an opaque one that dispatched back to
+    /// itself, so it is no codec to keep. An application record beside them still gets its entry.
+    @Test
+    void should_not_generate_codec_entries_for_what_the_runtime_provides() throws Exception {
+        var slice = JavaFileObjects.forSourceString("test.TestService",
+                                                    """
+            package test;
+
+            import java.math.BigDecimal;
+            import java.time.Instant;
+            import java.util.List;
+            import java.util.UUID;
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Option;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface TestService {
+                Promise<String> sweep(String name,
+                                      long count,
+                                      boolean flag,
+                                      byte[] raw,
+                                      List<String> tags,
+                                      Option<String> note,
+                                      UUID id,
+                                      Instant since,
+                                      BigDecimal limit,
+                                      Instant[] marks,
+                                      Money money);
+
+                record Money(long cents) {}
+
+                static TestService testService() {
+                    return null;
+                }
+            }
+            """);
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .compile(sources);
+
+        assertCompilation(compilation).succeeded();
+
+        var factory = compilation.generatedSourceFile("test.TestServiceFactory")
+                                 .get()
+                                 .getCharContent(false)
+                                 .toString();
+        var entries = Pattern.compile("new SliceCodec\\.TypeCodec<([^>(]+)>\\(")
+                                .matcher(factory)
+                                .results()
+                                .map(match -> match.group(1))
+                                .toList();
+
+        // The positive control: the sweep ran and the application record is registered.
+        assertThat(entries).contains("test.TestService.Money");
+        // java.lang, java.util, org.pragmatica.lang, primitives and byte[]: unchanged.
+        assertThat(entries).containsNoneIn(List.of("java.lang.String", "java.util.List", "java.util.UUID",
+                                                   "org.pragmatica.lang.Option", "long", "boolean", "byte[]"));
+        // Changed by the fold (named in the changelog): platform classes outside java.lang and java.util.
+        assertThat(entries).containsNoneIn(List.of("java.time.Instant", "java.math.BigDecimal", "java.time.Instant[]"));
     }
 
     /// A cross-slice dependency coordinate must be keyed on the MODULE, never on package adjacency.
