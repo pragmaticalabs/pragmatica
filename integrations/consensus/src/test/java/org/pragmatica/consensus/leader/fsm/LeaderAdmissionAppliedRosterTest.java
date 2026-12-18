@@ -45,7 +45,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// - ROW 1 (red at base, green after the fix): the old leader follows the committed successor in its applied roster.
 /// - ROW 2 (green before and after the fix): a committed leader absent from the applied roster is skipped, even when
-///   the stored transport view holds it. ENFORCER after the fix: `admittedToView` reading the applied roster.
+///   the stored transport view holds it. ENFORCER today: the eligibility gate of `observeCommittedLeader` (the applied
+///   roster); after the fix `admittedToView` reads the same roster, so the row pins that no rewrite admits by the view.
 class LeaderAdmissionAppliedRosterTest {
     private static final NodeId REPLACEMENT = new NodeId("node-0");
     private static final NodeId OLD_LEADER = new NodeId("node-1");
