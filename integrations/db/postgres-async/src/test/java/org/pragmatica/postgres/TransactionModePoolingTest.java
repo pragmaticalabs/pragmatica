@@ -259,6 +259,32 @@ public class TransactionModePoolingTest {
         blockWithin(listening.unlisten());
     }
 
+    // T3: the statement registry is dead, so every execution of a logical prepared statement re-parses. Observed on
+    // the server: pg_prepared_statements of the bound backend, counted from inside the executions themselves.
+    private static final String T3_SQL = "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%d1_t3_marker%'";
+
+    @Test
+    public void d1T3_preparedStatementExecutedTwice_todayParsesOnEveryExecution() {
+        assertEquals(List.of(2L, 3L), namedStatementCountsDuringTwoExecutions(freshPool()), TRIPWIRE);
+    }
+
+    @Disabled("D1 lane B")
+    @Test
+    public void d1T3_preparedStatementExecutedTwice_parsesOnce() {
+        assertEquals(List.of(1L, 1L), namedStatementCountsDuringTwoExecutions(freshPool()));
+    }
+
+    private static List<Long> namedStatementCountsDuringTwoExecutions(Connectible pool) {
+        var conn = blockWithin(pool.getConnection());
+        var statement = blockWithin(conn.prepareStatement(T3_SQL));
+        var first = blockWithin(statement.query()).index(0).getLong(0);
+        var second = blockWithin(statement.query()).index(0).getLong(0);
+
+        blockWithin(statement.close());
+
+        return List.of(first, second);
+    }
+
     private static Connectible freshPool() {
         dbr.pool();
 
