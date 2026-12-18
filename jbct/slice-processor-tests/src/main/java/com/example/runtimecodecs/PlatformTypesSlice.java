@@ -17,11 +17,8 @@ import org.pragmatica.lang.Promise;
 @Slice
 public interface PlatformTypesSlice {
     Promise<String> weekday(DayOfWeek day);
-
     Promise<String> unit(ChronoUnit unit);
-
     Promise<String> rounding(RoundingMode mode);
-
     Promise<String> count(ArrayList<String> items);
 
     static PlatformTypesSlice platformTypesSlice() {
