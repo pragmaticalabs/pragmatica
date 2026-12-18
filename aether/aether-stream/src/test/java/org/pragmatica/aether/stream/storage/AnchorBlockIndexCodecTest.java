@@ -82,6 +82,21 @@ class AnchorBlockIndexCodecTest {
             assertThat(AnchorBlockIndexCodec.decode(encoded(original)).unwrap()).isEqualTo(original);
         }
 
+        /// The decoder accepts exactly the encoder's image: encode, decode, encode again gives the same bytes.
+        @Test
+        void encode_isStable_overDecode_unequalBlockSizesAndMultiByteRefNames() {
+            var multiByte = BlockIndexEntry.blockIndexEntry(0, 9, 1L, blockIdOf(0), "stream/\u00e9\u4e2d/p0/b0-9", 5).unwrap();
+            var larger = BlockIndexEntry.blockIndexEntry(10, 19, 2L, blockIdOf(10), "\u20ac/p0/b10-19", 1_000).unwrap();
+            var plain = entry(20, 29, 70);
+
+            for (var original : List.of(indexOf(multiByte, larger, plain), unequal())) {
+                var first = encoded(original);
+                var second = encoded(AnchorBlockIndexCodec.decode(first).unwrap());
+
+                assertThat(second).isEqualTo(first);
+            }
+        }
+
         @Test
         void decode_returnsTheIndex_extremeOffsetsAndTimestamps() {
             var wide = BlockIndexEntry.blockIndexEntry(0,
@@ -178,12 +193,30 @@ class AnchorBlockIndexCodecTest {
             assertThat(failureOf(AnchorBlockIndexCodec.decode(resealed(forged)))).isInstanceOf(IndexUnreadable.class);
         }
 
+        /// The frame carries no entry after the count, so the trailing-bytes check cannot be what refuses it: the count is.
         @Test
         void decode_refusesANegativeCount() {
-            var forged = encoded(indexOf(entry(0, 9, 10)));
+            var forged = encoded(AnchorBlockIndex.empty());
 
             ByteBuffer.wrap(forged).putInt(1, -1);
-            assertThat(AnchorBlockIndexCodec.decode(resealed(forged)).isFailure()).isTrue();
+            assertThat(failureOf(AnchorBlockIndexCodec.decode(resealed(forged)))).isInstanceOf(IndexUnreadable.class);
+        }
+
+        @Test
+        void decode_refusesAMinValueCount() {
+            var forged = encoded(AnchorBlockIndex.empty());
+
+            ByteBuffer.wrap(forged).putInt(1, Integer.MIN_VALUE);
+            assertThat(failureOf(AnchorBlockIndexCodec.decode(resealed(forged)))).isInstanceOf(IndexUnreadable.class);
+        }
+
+        /// `new String(bytes, UTF_8)` would substitute U+FFFD and decode a name the writer never stored.
+        @Test
+        void decode_refusesARefNameThatIsNotUtf8() {
+            var forged = encoded(indexOf(entry(0, 9, 10)));
+
+            forged[65] = (byte) 0xFF;
+            assertThat(failureOf(AnchorBlockIndexCodec.decode(resealed(forged)))).isInstanceOf(IndexUnreadable.class);
         }
 
         @Test
