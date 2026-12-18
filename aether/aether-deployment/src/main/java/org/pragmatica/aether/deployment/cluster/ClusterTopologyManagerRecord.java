@@ -1982,14 +1982,17 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return writer.put(key,
                           writer.read().apply(key),
                           observed)
-                     .map(_ -> rememberPlacementProvision(instance, node, source));
+                     .flatMap(_ -> whileCurrent(epoch,
+                                                PLACEMENT_PROVISION_CHAIN,
+                                                node,
+                                                () -> rememberPlacementProvision(instance, node, source)));
     }
 
-    private Unit rememberPlacementProvision(InstanceInfo instance, NodeId node, SourceName source) {
+    private Promise<Unit> rememberPlacementProvision(InstanceInfo instance, NodeId node, SourceName source) {
         recordProvisionedReplacement(instance, node, NodeRole.WORKER, source);
         provisionedRoleIntents.put(node, NodeRole.WORKER);
 
-        return unit();
+        return Promise.unitPromise();
     }
 
     private Promise<Unit> runWorkerReconcilePass(long epoch) {
@@ -2034,7 +2037,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         return lifecycleManager.listInstances(filter)
                                .flatMap(actual -> tenure.holds(epoch)
-                                                  ? recordWorkerPlacement(entry, actual).flatMap(_ -> applyWorkerDelta(entry,
+                                                  ? recordWorkerPlacement(entry, actual, epoch).flatMap(_ -> applyWorkerDelta(entry,
                                                                                                                        actual,
                                                                                                                        epoch))
                                                   : Promise.unitPromise())
@@ -2045,7 +2048,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                .fold(_ -> Promise.unitPromise());
     }
 
-    private Promise<Unit> recordWorkerPlacement(AetherValue.TopologyEntry entry, List<InstanceInfo> actual) {
+    private Promise<Unit> recordWorkerPlacement(AetherValue.TopologyEntry entry, List<InstanceInfo> actual, long epoch) {
         var observations = new java.util.HashMap<NodeId, AetherValue.NodePlacementValue>();
 
         for (var instance : actual) {
@@ -2075,13 +2078,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         return writer.commit(mutations,
                              List.of())
-                     .map(_ -> rememberPlacements(observations));
+                     .flatMap(_ -> whileCurrent(epoch,
+                                                PLACEMENT_RECORD_CHAIN,
+                                                entry.sourceName() + "/" + entry.role(),
+                                                () -> rememberPlacements(observations)));
     }
 
-    private Unit rememberPlacements(Map<NodeId, AetherValue.NodePlacementValue> observations) {
+    private Promise<Unit> rememberPlacements(Map<NodeId, AetherValue.NodePlacementValue> observations) {
         recordedPlacements.putAll(observations);
 
-        return unit();
+        return Promise.unitPromise();
     }
 
     @Override
@@ -2742,6 +2748,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                    ? Causes.cause("external node " + node.id() + " has not left the membership yet").promise()
                    : lifecycleManager.releaseExternal(node)
                                      .flatMap(_ -> whileCurrent(e,
+                                                                REAP_CHAIN,
                                                                 node,
                                                                 () -> confirmedByIncarnation(node)));
         }
@@ -2754,6 +2761,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         return lifecycleManager.instancesForNode(node, source)
                                .flatMap(listed -> whileCurrent(e,
+                                                               REAP_CHAIN,
                                                                node,
                                                                () -> reapListed(e,
                                                                                 node,
@@ -2762,6 +2770,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                 listed,
                                                                                 seen)))
                                .flatMap(_ -> whileCurrent(e,
+                                                          REAP_CHAIN,
                                                           node,
                                                           () -> confirmedIfSameIncarnation(node, generation)))
                                .mapError(cause -> Causes.cause("instance of " + node.id() + ": " + cause.message()));
@@ -2797,7 +2806,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                : Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was terminating").promise();
     }
 
-    /// #4138: the one fence of a continuation that follows an async step of a node's reap. The tenure `epoch` the chain began under is asked AFTER
+    /// The chains [#whileCurrent] fences, named in its drop line ("continuation of the <chain> <subject> dropped") and in the failure it answers.
+    private static final String REAP_CHAIN = "reap of";
+    private static final String PLACEMENT_RECORD_CHAIN = "worker placement record of";
+    private static final String PLACEMENT_PROVISION_CHAIN = "placement provision of";
+    private static final String CLEAR_CHAIN = "operator clear of";
+
+    /// #4138: the one fence of a continuation that follows an async step (a provider call, a KV write or commit, a timer) of the chain `chain` of
+    /// `subject` (a node, or for the worker placement record the source and role of its entry). The tenure `epoch` the chain began under is asked AFTER
     /// the step answered and BEFORE the continuation does anything: a provider call (reads included), a KV write, a memory write or an event. A
     /// manager deactivated and activated again since is a different tenure whose own replay owns the node, and the incarnation cannot stand in for
     /// it (see [#incarnation]: a join that came before the activation leaves both tenures on generation 0). A stale chain ends as a failure no one
@@ -2805,15 +2821,22 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// answer means ([#reapListed], [#reapRetiredIn]'s confirmation, [#reapUnconfirmed], [#operatorWarned]); the release of an EXTERNAL node is
     /// not one of them: its committed release is confirmed whatever joined meanwhile, the join's own compare-and-set decides what it keeps.
     /// The result is a [Promise] only because the fence is a step of a chain; an effect-only continuation answers [Promise#unitPromise].
-    private <T> Promise<T> whileCurrent(long epoch, NodeId node, Supplier<Promise<T>> continuation) {
+    private <T> Promise<T> whileCurrent(long epoch, String chain, Object subject, Supplier<Promise<T>> continuation) {
         if (tenure.holds(epoch)) {
             return continuation.get();
         }
 
-        log.debug("CTM: continuation of the reap of {} dropped — the tenure was replaced while a step was in flight",
-                  node);
+        log.debug("CTM: continuation of the {} {} dropped — the tenure was replaced while a step was in flight",
+                  chain,
+                  subject);
 
-        return Causes.cause("reap of " + node.id() + " abandoned: the tenure was replaced while a step was in flight").promise();
+        return Causes.cause(chain + " " + subjectName(subject) + " abandoned: the tenure was replaced while a step was in flight").promise();
+    }
+
+    private static String subjectName(Object subject) {
+        return subject instanceof NodeId node
+               ? node.id()
+               : String.valueOf(subject);
     }
 
     private Promise<Unit> confirmedByIncarnation(NodeId node) {
@@ -2894,27 +2917,55 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                int failedLookups,
                                Runnable start) {
         lifecycleManager.instancesForNode(node, source)
-                        .onResult(result -> result.fold(cause -> lookupFailed(node,
-                                                                              source,
-                                                                              reason,
-                                                                              knowledge,
-                                                                              epoch,
-                                                                              generation,
-                                                                              absentListings,
-                                                                              failedLookups,
-                                                                              cause,
-                                                                              start),
-                                                        listed -> lookupAnswered(node,
-                                                                                 source,
-                                                                                 reason,
-                                                                                 knowledge,
-                                                                                 epoch,
-                                                                                 generation,
-                                                                                 absentListings,
-                                                                                 listed,
-                                                                                 start)));
+                        .fold(result -> whileCurrent(epoch,
+                                                     REAP_CHAIN,
+                                                     node,
+                                                     () -> lookedUp(result,
+                                                                    node,
+                                                                    source,
+                                                                    reason,
+                                                                    knowledge,
+                                                                    epoch,
+                                                                    generation,
+                                                                    absentListings,
+                                                                    failedLookups,
+                                                                    start)));
 
         return unit();
+    }
+
+    /// What the lookup of a dropped replacement answered, handled once the answer has passed the fence of [#whileCurrent] ([#lookUpDropped]).
+    private Promise<Unit> lookedUp(Result<List<InstanceInfo>> result,
+                                   NodeId node,
+                                   SourceName source,
+                                   String reason,
+                                   DroppedInstance knowledge,
+                                   long epoch,
+                                   long generation,
+                                   int absentListings,
+                                   int failedLookups,
+                                   Runnable start) {
+        result.fold(cause -> lookupFailed(node,
+                                          source,
+                                          reason,
+                                          knowledge,
+                                          epoch,
+                                          generation,
+                                          absentListings,
+                                          failedLookups,
+                                          cause,
+                                          start),
+                    listed -> lookupAnswered(node,
+                                             source,
+                                             reason,
+                                             knowledge,
+                                             epoch,
+                                             generation,
+                                             absentListings,
+                                             listed,
+                                             start));
+
+        return Promise.unitPromise();
     }
 
     /// A lookup that fails is neither an answer of "absent" nor the end of the check. While the instance may never have existed, the check keeps asking:
@@ -3076,6 +3127,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Promise<Unit> terminateThenConfirm(long e, NodeId node, SourceName source) {
         return lifecycleManager.terminateNode(node, source)
                                .flatMap(_ -> whileCurrent(e,
+                                                          REAP_CHAIN,
                                                           node,
                                                           () -> lifecycleManager.instancesForNode(node, source)))
                                .flatMap(after -> allTerminated(after)
@@ -3527,6 +3579,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                              retriesLeft,
                                                                              cause),
                                                     _ -> whileCurrent(epoch,
+                                                                      REAP_CHAIN,
                                                                       nodeId,
                                                                       () -> reapAnswered(nodeId))));
     }
@@ -3646,7 +3699,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Override
     public Promise<Unit> clearUnconfirmed(NodeId nodeId, String operator, String attestedInstance, boolean force) {
-        if (tenure.current() == 0) {
+        var epoch = tenure.current();
+
+        if (epoch == 0) {
             return new UnconfirmedClearRefusal.NotActive().promise();
         }
 
@@ -3667,17 +3722,20 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                   ids.stream().sorted().toList()))
                           .or("never listed");
 
-        return providerState(nodeId, attestedInstance, force).flatMap(seen -> stillClearable(nodeId, generation).flatMap(_ -> deleteExactMark(nodeId,
-                                                                                                                                              persisted))
-                                                                                            .flatMap(_ -> afterClear(nodeId,
-                                                                                                                     generation,
-                                                                                                                     new Cleared(operator,
-                                                                                                                                 attestedInstance,
-                                                                                                                                 force,
-                                                                                                                                 seen.state(),
-                                                                                                                                 known,
-                                                                                                                                 cause),
-                                                                                                                     seen)));
+        return providerState(nodeId, attestedInstance, force, epoch).flatMap(seen -> stillClearable(nodeId, generation).flatMap(_ -> deleteExactMark(nodeId,
+                                                                                                                                                    persisted))
+                                                                                                                  .flatMap(_ -> whileCurrent(epoch,
+                                                                                                                                             CLEAR_CHAIN,
+                                                                                                                                             nodeId,
+                                                                                                                                             () -> afterClear(nodeId,
+                                                                                                                                                              generation,
+                                                                                                                                                              new Cleared(operator,
+                                                                                                                                                                          attestedInstance,
+                                                                                                                                                                          force,
+                                                                                                                                                                          seen.state(),
+                                                                                                                                                                          known,
+                                                                                                                                                                          cause),
+                                                                                                                                                              seen))));
     }
 
     /// The provider reads took time: a node that rejoined while they ran is a new incarnation (nothing to clear), and one that shows life now is never cleared.
@@ -3704,7 +3762,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// hide a listed instance) and, when the operator names an id, by that ID (an instance the operator names that the provider shows without the node's
     /// labels is refused too). A listed instance that is not terminated, or a read that fails (a not-found for the id is an answer, not a failure), refuses
     /// the clear unless forced; the state seen is returned for the event. An EXTERNAL node has no provider of ours to ask: refused unless forced.
-    private Promise<ProviderSeen> providerState(NodeId nodeId, String attested, boolean force) {
+    private Promise<ProviderSeen> providerState(NodeId nodeId, String attested, boolean force, long epoch) {
         if (lifecycleManager.externalNode(nodeId)) {
             return force
                    ? Promise.success(new ProviderSeen(EXTERNAL_STATE, false, true))
@@ -3714,10 +3772,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var source = lifecycleManager.sourceOf(nodeId).or(SourceName.DEFAULT);
 
         return lifecycleManager.readInstancesForNode(nodeId, source)
-                               .fold(labelled -> readById(attested, source).flatMap(byId -> judge(nodeId,
-                                                                                                  labelled,
-                                                                                                  byId,
-                                                                                                  force)));
+                               .fold(labelled -> whileCurrent(epoch,
+                                                              CLEAR_CHAIN,
+                                                              nodeId,
+                                                              () -> readById(attested, source)).flatMap(byId -> whileCurrent(epoch,
+                                                                                                                              CLEAR_CHAIN,
+                                                                                                                              nodeId,
+                                                                                                                              () -> judge(nodeId,
+                                                                                                                                          labelled,
+                                                                                                                                          byId,
+                                                                                                                                          force))));
     }
 
     /// What the provider reads showed: the state for the event, and whether NO read showed the instance live or failed (only then may the clear return the capacity).
@@ -4272,7 +4336,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                  NodeId nodeId,
                                                  Option<AetherValue.UnconfirmedTerminationValue> persisted,
                                                  long generation) {
-        return whileCurrent(epoch, nodeId, () -> operatorWarned(nodeId, persisted, generation));
+        return whileCurrent(epoch, REAP_CHAIN, nodeId, () -> operatorWarned(nodeId, persisted, generation));
     }
 
     private Promise<Unit> operatorWarned(NodeId nodeId,
@@ -4538,7 +4602,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                           int retriesLeft,
                                           org.pragmatica.lang.Cause cause) {
         return sameIncarnation(nodeId, generation)
-               ? whileCurrent(epoch, nodeId, () -> attemptFailed(nodeId, epoch, generation, retriesLeft, cause))
+               ? whileCurrent(epoch, REAP_CHAIN, nodeId, () -> attemptFailed(nodeId, epoch, generation, retriesLeft, cause))
                : joinedAgain(nodeId);
     }
 
