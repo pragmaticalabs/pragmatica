@@ -12,6 +12,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.RecordCountTooLarge;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -304,26 +305,28 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     // ---- anchor
     /// Writes `index` as the next anchor version, durably on every durable tier, and only then publishes it as the in-memory
-    /// mirror. A failure burns the version (see the type) and publishes nothing.
+    /// mirror. A failure burns the version (see the type) and publishes nothing. Publishing and burning are dependent
+    /// transforms of the chain, never `onSuccess`/`onFailure`: those are independent actions that run asynchronously, so
+    /// the caller could see the write's outcome before the mirror reflects it.
     private Promise<SealedExtent> writeAnchor(SealedExtent current, AnchorBlockIndex index, long lowFloor) {
         var version = current.anchorVersion() + 1;
 
         return AnchorBlockIndexCodec.encode(index)
                                     .async()
                                     .flatMap(bytes -> storage.putAnchor(anchorName, version, bytes))
-                                    .onFailure(_ -> burn(version))
+                                    .mapError(cause -> burned(version, cause))
                                     .map(_ -> SealedExtent.sealedExtent(index, version, lowFloor))
-                                    .onSuccess(this::publish);
+                                    .map(this::published);
     }
 
-    @Contract
-    private void publish(SealedExtent next) {
+    private SealedExtent published(SealedExtent next) {
         extent.set(next);
+        return next;
     }
 
-    @Contract
-    private void burn(long version) {
+    private Cause burned(long version, Cause cause) {
         extent.updateAndGet(current -> current.burned(version));
+        return cause;
     }
 
     /// Runs `operation` after every earlier exclusive operation has finished, whatever its outcome.
