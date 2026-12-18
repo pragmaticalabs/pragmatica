@@ -18,6 +18,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
@@ -50,17 +51,19 @@ import static org.pragmatica.lang.Result.unitResult;
 ///
 /// - `put`: all-or-nothing only when the tier refuses for capacity ([StorageError.TierFull], before any byte is written);
 ///   any other failure may follow the rename that published the block (a directory-force failure), so it is unknown.
-/// - `delete`: best-effort, after the record (below); its outcome never fails a call.
+/// - `delete`: after the record (below); an explicit failure leaves an orphan and fails nothing, a timeout is unknown.
 /// - `get`, `exists`: no effect, so any failure is a plain one.
 /// - journal append: a record whose force failed may still be on the disk, so a failed append is unknown.
 ///
-/// So `put` (tier write, then journal PUT record) ends unknown when the second step fails, and every journal-only call
-/// (`bump`, `drop`, [#journal]) ends unknown on any failure.
+/// So `put` (tier write, then journal PUT record) ends unknown when the second step fails, every journal-only call
+/// (`bump`, `drop`, [#journal]) ends unknown on any failure, and `drop` or a covering DELETE ends unknown when its unlink
+/// times out.
 ///
-/// **Journal-first drop (C-D9B-G3, #4188).** A DROP or DELETE record is appended and forced BEFORE the block file is
-/// unlinked, and the unlink is best-effort: a failed or late unlink leaves an orphan file with no entry, never a failed
-/// call. The reverse order would leave, after a crash between the two steps, an entry whose file is gone, which boot
-/// replay must report as damage ([HolderError.BlockFileMissing]).
+/// **Journal-first drop (C-D9B-G3, #4188; C-D9B-UNLINK).** A DROP or DELETE record is appended and forced BEFORE the
+/// block file is unlinked. An explicit unlink failure leaves an orphan file with no entry, never a failed call. A timed-out
+/// unlink is [HolderError.OutcomeUnknown]: the tier may still unlink later, after a re-put of the same block, so the
+/// holder must await replay before it accepts one. The reverse order would leave, after a crash between the two steps, an
+/// entry whose file is gone, which boot replay must report as damage ([HolderError.BlockFileMissing]).
 ///
 /// **Deadlock guard (C-D9-PORT-1 am.1).** The await blocks the calling thread, so it must not run on a thread whose
 /// blocking stops the awaited result or its timeout from completing: the promise timeout scheduler's threads, which fire
@@ -191,18 +194,18 @@ public final class GlobalBlockStore implements BlockStore {
                                      _ -> journaled(StateRecord.Bump.bump(blockId, stamp), true));
     }
 
-    /// Journal-first (#4188): a listed block's DROP is forced, then its file is unlinked best-effort. An unlisted block has
-    /// no entry to drop; its file, if any, is unlinked best-effort.
+    /// Journal-first (#4188): a listed block's DROP is forced, then its file is unlinked ([#unlinked]). An unlisted block
+    /// has no entry to drop; its file, if any, is unlinked the same way.
     @Override
     public Result<Unit> drop(BlockId blockId) {
         return stampOf(blockId).fold(() -> unitResult(),
                                      _ -> journaled(StateRecord.Drop.drop(blockId),
                                                     true))
-                      .map(_ -> unlinked(blockId));
+                      .flatMap(_ -> unlinked(blockId));
     }
 
     /// A DELETE that covers the listed block drops it: the record is forced first, then the file is unlinked
-    /// best-effort (#4188). A PEER record is appended unforced (G4 (b)); every other record is forced.
+    /// ([#unlinked], #4188). A PEER record is appended unforced (G4 (b)); every other record is forced.
     @Override
     public Result<Unit> journal(StateRecord.Direct record) {
         return switch (record) {
@@ -215,21 +218,35 @@ public final class GlobalBlockStore implements BlockStore {
     private Result<Unit> deleted(StateRecord.Delete delete) {
         var covered = stampOf(delete.blockId()).filter(delete::covers).isPresent();
 
-        return journaled(delete, true).map(_ -> unlinkedWhen(covered, delete.blockId()));
+        return journaled(delete, true).flatMap(_ -> unlinkedWhen(covered, delete.blockId()));
     }
 
-    private Unit unlinkedWhen(boolean covered, BlockId blockId) {
+    private Result<Unit> unlinkedWhen(boolean covered, BlockId blockId) {
         return covered
                ? unlinked(blockId)
-               : Unit.unit();
+               : unitResult();
     }
 
-    /// The unlink after a forced DROP or DELETE. Its failure is absorbed (design-out, C-D9B-G3): the record already says
-    /// the block is gone, so a file left behind is an orphan with no entry, which no replay reads (C-D9-LAYOUT-1) and G12
-    /// accepts as a leak. A late unlink is absorbed the same way. Pinned by `HolderReplayTest` (MF-4).
-    private Unit unlinked(BlockId blockId) {
-        return awaited(UNLINK, blockId.toString(), () -> disk.delete(blockId), _ -> true).fold(_ -> Unit.unit(),
-                                                                                               _ -> Unit.unit());
+    /// The unlink after a forced DROP or DELETE (C-D9B-UNLINK). Only a timeout is unknown: the tier may still unlink the
+    /// file later, after a re-put of the same block, so [HolderError.OutcomeUnknown] takes the holder to replay before the
+    /// region returns. An explicit failure is absorbed (design-out, C-D9B-G3): the tier answered that it did not unlink,
+    /// the record already says the block is gone, so the file left behind is an orphan with no entry, which no replay
+    /// reads (C-D9-LAYOUT-1) and G12 accepts as a leak. Pinned by `HolderReplayTest` (MF-4) and
+    /// `GlobalHolderUnknownOutcomeTest` (the timeout and the explicit-failure control).
+    private Result<Unit> unlinked(BlockId blockId) {
+        return awaited(UNLINK, blockId.toString(), () -> disk.delete(blockId), GlobalBlockStore::answered).fold(GlobalBlockStore::orphanedUnlessUnknown,
+                                                                                                                Result::success);
+    }
+
+    /// Whether the tier answered the unlink: every failure but a timeout is the tier's own explicit answer.
+    private static boolean answered(Cause cause) {
+        return ! (cause instanceof CoreError.Timeout);
+    }
+
+    private static Result<Unit> orphanedUnlessUnknown(Cause cause) {
+        return cause instanceof HolderError.OutcomeUnknown
+               ? cause.result()
+               : unitResult();
     }
 
     @Override

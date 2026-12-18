@@ -30,7 +30,8 @@ public interface BlockStore {
     Result<Unit> put(BlockId blockId, byte[] payload, GcStamp stamp);
     /// Raise the stored stamp of block `blockId` to `stamp` (BUMP); [HolderError.BlockMissing] when it is not stored.
     Result<Unit> bump(BlockId blockId, GcStamp stamp);
-    /// Drop block `blockId` (DROP); dropping an absent block succeeds and records nothing.
+    /// Drop block `blockId` (DROP); dropping an absent block succeeds and records nothing. A store over files forces the
+    /// record before it unlinks the file; a timed-out unlink is [HolderError.OutcomeUnknown] (C-D9B-UNLINK).
     Result<Unit> drop(BlockId blockId);
     /// The payload of block `blockId`; [HolderError.BlockMissing] when it is not stored.
     Result<byte[]> read(BlockId blockId);
