@@ -73,7 +73,7 @@ public final class LeaderInbound {
     ///              /\ IF Admits(r, "push", view)
     ///                 THEN AdoptP(r) /\ suspect' = IF r[2] > adSeq THEN None ELSE suspect
     ///                 ELSE UNCHANGED <<leader, adSeq, lastAd, suspect, taken>>
-    ///              /\ UNCHANGED <<st, view, vseq, kv, base, adm, env, hi, removed, cluster>>
+    ///              /\ UNCHANGED <<roster, st, view, vseq, kv, base, adm, env, hi, removed, cluster>>
     /// ```
     @Contract
     public void submit(ClusterFsmEvent event) {
