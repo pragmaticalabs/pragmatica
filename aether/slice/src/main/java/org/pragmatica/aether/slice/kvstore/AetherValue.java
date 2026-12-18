@@ -5493,12 +5493,16 @@ public sealed interface AetherValue {
     /// ordered lexicographically by `(authInc, delIdx)`.
     ///
     /// D-I2b, enforced by the compact constructor so that no writer and no decoding replica can hold a log that breaks it
-    /// (the generated decoder builds the record through its canonical constructor): within an incarnation each `delIdx` is
-    /// the previous plus 1; an [DeleteLogEntry.IncarnationClose] that follows an entry of `prevInc` carries that entry's
-    /// `delIdx` as `lastRetainedIdx`, has `nextInc > prevInc`, and the next delete after it is `(nextInc, 1)`. A close that
-    /// follows another close names the earlier one's `nextInc` and index 0: an incarnation that logged nothing and was bumped
-    /// again. The FIRST entry is not constrained to index 1, because a compacted log starts mid-sequence. The constructor
-    /// throws on a violation, as [DrainLedger]'s does (a construction invariant of a value type).
+    /// (the generated decoder builds the record through its canonical constructor). Each entry is well formed on its own:
+    /// a [DeleteLogEntry.DeleteEvent] has `delIdx >= 1`; an [DeleteLogEntry.IncarnationClose] has `lastRetainedIdx >= 0` and
+    /// `nextInc == prevInc + 1` (C-D2-INC-1 R2: an incarnation advances by exactly one, a jump would leave an incarnation
+    /// with no close). Between neighbours: within an incarnation each `delIdx` is the previous plus 1 and `authInc` does not
+    /// change (an incarnation changes only through a close); a close names the incarnation and index it ends, so after a
+    /// delete it carries that delete's `authInc` and `delIdx`, and after another close it carries that close's `nextInc` and
+    /// index 0 (C-D2-INC-1 R1: a second restore with no committed deletes in between is the same transition again); the
+    /// next delete after a close is `(nextInc, 1)`. The FIRST entry is not constrained to index 1, because a compacted log
+    /// starts mid-sequence. The constructor throws on a violation, as [DrainLedger]'s does (a construction invariant of a
+    /// value type).
     record GlobalDeleteLogValue(int partition, List<DeleteLogEntry> entries) implements AetherValue {
         public GlobalDeleteLogValue {
             entries = List.copyOf(entries);
@@ -5520,12 +5524,19 @@ public sealed interface AetherValue {
         }
 
         private static boolean continuesAt(List<DeleteLogEntry> entries, int index) {
-            return raisesIncarnation(entries.get(index)) && (index == 0 || follows(entries.get(index - 1),
-                                                                                   entries.get(index)));
+            return isWellFormed(entries.get(index)) && (index == 0 || follows(entries.get(index - 1), entries.get(index)));
         }
 
-        private static boolean raisesIncarnation(DeleteLogEntry entry) {
-            return ! (entry instanceof DeleteLogEntry.IncarnationClose close) || close.nextInc() > close.prevInc();
+        private static boolean isWellFormed(DeleteLogEntry entry) {
+            return switch (entry) {
+                case DeleteLogEntry.DeleteEvent event -> event.delIdx() >= 1;
+                case DeleteLogEntry.IncarnationClose close -> close.lastRetainedIdx() >= 0 && advancesByOne(close);
+            };
+        }
+
+        // `nextInc > prevInc` guards the wrap of `prevInc + 1` at Long.MAX_VALUE.
+        private static boolean advancesByOne(DeleteLogEntry.IncarnationClose close) {
+            return close.nextInc() > close.prevInc() && close.nextInc() == close.prevInc() + 1;
         }
 
         private static boolean follows(DeleteLogEntry previous, DeleteLogEntry next) {
@@ -5538,15 +5549,21 @@ public sealed interface AetherValue {
         private static boolean followsEvent(DeleteLogEntry.DeleteEvent before, DeleteLogEntry next) {
             return switch (next) {
                 case DeleteLogEntry.DeleteEvent event -> event.authInc() == before.authInc() && event.delIdx() == before.delIdx() + 1;
-                case DeleteLogEntry.IncarnationClose close -> close.prevInc() == before.authInc() && close.lastRetainedIdx() == before.delIdx();
+                case DeleteLogEntry.IncarnationClose close -> closes(close, before.authInc(), before.delIdx());
             };
         }
 
         private static boolean followsClose(DeleteLogEntry.IncarnationClose before, DeleteLogEntry next) {
             return switch (next) {
                 case DeleteLogEntry.DeleteEvent event -> event.authInc() == before.nextInc() && event.delIdx() == 1;
-                case DeleteLogEntry.IncarnationClose close -> close.prevInc() == before.nextInc() && close.lastRetainedIdx() == 0;
+                case DeleteLogEntry.IncarnationClose close -> closes(close, before.nextInc(), 0);
             };
+        }
+
+        /// The one transition predicate of both close arms: the close ends incarnation `inc`, whose last retained delete is
+        /// `retainedIdx` (0 when none was committed).
+        private static boolean closes(DeleteLogEntry.IncarnationClose close, long inc, long retainedIdx) {
+            return close.prevInc() == inc && close.lastRetainedIdx() == retainedIdx;
         }
     }
 
