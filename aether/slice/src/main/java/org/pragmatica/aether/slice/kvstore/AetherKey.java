@@ -282,8 +282,16 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return asString();
         }
 
-        public static ArtifactPointerKey artifactPointerKey(ArtifactBase artifactBase, String version, String file) {
-            return new ArtifactPointerKey(artifactBase, version, file);
+        /// A pointer key, or a refusal of a version or file the canonical string could not carry: every constructible key round-trips through
+        /// [#asString()] and the parser, because one key that did not would make `BackupEntryCodec.encode` refuse the whole backup. A version
+        /// holding `/` is cut short by the parser, a blank version or file names nothing. A file may hold `/` and `:`, a version may hold `:`.
+        public static Result<ArtifactPointerKey> artifactPointerKey(ArtifactBase artifactBase, String version, String file) {
+            var cause = ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(PREFIX + artifactBase.asString() + "/" + version + "/" + file);
+
+            return Result.all(Verify.ensure(version, Verify.Is::notBlank, cause),
+                              Verify.ensure(version, Verify.Is::notContains, "/", cause),
+                              Verify.ensure(file, Verify.Is::notBlank, cause))
+                         .map((_, _, _) -> new ArtifactPointerKey(artifactBase, version, file));
         }
 
         public static Result<ArtifactPointerKey> artifactPointerKey(String key) {
@@ -295,7 +303,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
             return parts.length != 3
                    ? ARTIFACT_POINTER_KEY_FORMAT_ERROR.apply(key).result()
-                   : ArtifactBase.artifactBase(parts[0]).map(base -> new ArtifactPointerKey(base, parts[1], parts[2]));
+                   : ArtifactBase.artifactBase(parts[0]).flatMap(base -> artifactPointerKey(base, parts[1], parts[2]));
         }
     }
 

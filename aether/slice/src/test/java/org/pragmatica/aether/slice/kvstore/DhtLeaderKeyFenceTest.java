@@ -151,7 +151,7 @@ class DhtLeaderKeyFenceTest {
     @Test
     void bareEncryptionMarkerAndArtifactPointerPuts_areApplied_theyKeepTodaysWriters() {
         var marker = EncryptionMarkerKey.forNamespace("orders-ns").unwrap();
-        var pointer = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar");
+        var pointer = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap();
 
         apply(new KVCommand.Put<>(marker, EncryptionMarkerValue.encryptionMarkerValue(true)));
         apply(new KVCommand.Put<>(pointer, ArtifactPointerValue.artifactPointerValue(new byte[32], Option.none())));

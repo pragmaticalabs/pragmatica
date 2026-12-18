@@ -272,7 +272,7 @@ class ReplicaFilterTripwireTest {
         var keys = List.<AetherKey>of(AetherKey.GlobalGcSweepKey.globalGcSweepKey(),
                                       AetherKey.GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
                                       AetherKey.EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
-                                      AetherKey.ArtifactPointerKey.artifactPointerKey(ARTIFACT_BASE, "1.0.0", "slice.jar"));
+                                      AetherKey.ArtifactPointerKey.artifactPointerKey(ARTIFACT_BASE, "1.0.0", "slice.jar").unwrap());
 
         keys.forEach(key -> index.put(key, OPAQUE));
 

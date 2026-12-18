@@ -280,7 +280,7 @@ final class BackupFixtures {
                                    AetherValue.EncryptionMarkerValue.encryptionMarkerValue(true)),
                        new Fixture(AetherKey.ArtifactPointerKey.artifactPointerKey(ArtifactBase.artifactBase("org.example:orders-slice").unwrap(),
                                                                                    "1.0.0",
-                                                                                   "slice.jar"),
+                                                                                   "slice.jar").unwrap(),
                                    AetherValue.ArtifactPointerValue.artifactPointerValue(blockId(9), Option.some(1_700_000_000_000L))));
     }
 

@@ -36,7 +36,7 @@ class DhtCoreKeysTest {
         return List.of(GlobalGcSweepKey.globalGcSweepKey(),
                        GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
                        EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
-                       ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar"));
+                       ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap());
     }
 
     @Test
@@ -47,8 +47,8 @@ class DhtCoreKeysTest {
             .isEqualTo(GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap());
         assertThat(EncryptionMarkerKey.encryptionMarkerKey(EncryptionMarkerKey.forNamespace("orders-ns").unwrap().asString()).unwrap())
             .isEqualTo(EncryptionMarkerKey.forNamespace("orders-ns").unwrap());
-        assertThat(ArtifactPointerKey.artifactPointerKey(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").asString()).unwrap())
-            .isEqualTo(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar"));
+        assertThat(ArtifactPointerKey.artifactPointerKey(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap().asString()).unwrap())
+            .isEqualTo(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap());
     }
 
     @Test
@@ -86,8 +86,8 @@ class DhtCoreKeysTest {
 
     @Test
     void artifactPointer_isOnePerBoundFile() {
-        var jar = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar");
-        var pom = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.pom");
+        var jar = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap();
+        var pom = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.pom").unwrap();
 
         assertThat(jar).isNotEqualTo(pom);
         assertThat(jar.asString()).isNotEqualTo(pom.asString());
@@ -109,7 +109,7 @@ class DhtCoreKeysTest {
                                                      AetherValue.GlobalDeleteLogValue.globalDeleteLogValue(7, List.of()),
                                                      EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
                                                      AetherValue.EncryptionMarkerValue.encryptionMarkerValue(true),
-                                                     ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar"),
+                                                     ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap(),
                                                      AetherValue.ArtifactPointerValue.artifactPointerValue(BLOCK, Option.none()));
 
         var restored = CODEC.encode(42L, entries).flatMap(CODEC::decode);
@@ -122,8 +122,8 @@ class DhtCoreKeysTest {
 
     @Test
     void backupCodec_keepsBothFilesOfOneVersion_eachUnderItsOwnPointer() {
-        var jar = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar");
-        var pom = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.pom");
+        var jar = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap();
+        var pom = ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.pom").unwrap();
         var entries = Map.<AetherKey, AetherValue>of(jar,
                                                      AetherValue.ArtifactPointerValue.artifactPointerValue(new byte[32], Option.none()),
                                                      pom,
@@ -140,6 +140,6 @@ class DhtCoreKeysTest {
         assertThat(GlobalGcSweepKey.globalGcSweepKey()).isInstanceOf(LeaderAuthorizedKey.class);
         assertThat(GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap()).isInstanceOf(LeaderAuthorizedKey.class);
         assertThat(EncryptionMarkerKey.forNamespace("orders-ns").unwrap()).as("today's writers").isNotInstanceOf(LeaderAuthorizedKey.class);
-        assertThat(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar")).as("today's writers").isNotInstanceOf(LeaderAuthorizedKey.class);
+        assertThat(ArtifactPointerKey.artifactPointerKey(BASE, "1.0.0", "slice.jar").unwrap()).as("today's writers").isNotInstanceOf(LeaderAuthorizedKey.class);
     }
 }

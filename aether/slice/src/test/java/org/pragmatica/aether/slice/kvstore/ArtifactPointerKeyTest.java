@@ -21,43 +21,31 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// and a blank version or file. Failing inputs: version `1/0` (parses back as version `1`, file `0/slice.jar`, and one such key makes
 /// `BackupEntryCodec.encode` refuse the WHOLE backup as `KeyNotRoundTrippable`), a blank version, a blank file. Accepted: a file holding `/` or `:`,
 /// a version holding `:`.
-///
-/// The factory is reached through `Object` so that these tests read the same whether it answers a key or a `Result`.
 class ArtifactPointerKeyTest {
     private static final BackupEntryCodec CODEC = BackupEntryCodec.backupEntryCodec(BackupFixtures.codec());
     private static final ArtifactBase BASE = ArtifactBase.artifactBase("org.example:orders-slice").unwrap();
     private static final AetherValue POINTER = AetherValue.ArtifactPointerValue.artifactPointerValue(new byte[32], Option.none());
 
-    private static Object built(String version, String file) {
+    private static Result<ArtifactPointerKey> built(String version, String file) {
         return ArtifactPointerKey.artifactPointerKey(BASE, version, file);
-    }
-
-    private static boolean refused(Object built) {
-        return built instanceof Result<?> result && result.isFailure();
-    }
-
-    private static ArtifactPointerKey keyOf(Object built) {
-        return built instanceof Result<?> result
-               ? (ArtifactPointerKey) result.unwrap()
-               : (ArtifactPointerKey) built;
     }
 
     @Test
     void factory_refusesAVersionHoldingASlash() {
-        assertThat(refused(built("1/0", "slice.jar"))).as("version 1/0").isTrue();
-        assertThat(refused(built("/", "slice.jar"))).as("version /").isTrue();
+        assertThat(built("1/0", "slice.jar").isFailure()).as("version 1/0").isTrue();
+        assertThat(built("/", "slice.jar").isFailure()).as("version /").isTrue();
     }
 
     @Test
     void factory_refusesABlankVersion() {
-        assertThat(refused(built("", "slice.jar"))).as("empty version").isTrue();
-        assertThat(refused(built("  ", "slice.jar"))).as("blank version").isTrue();
+        assertThat(built("", "slice.jar").isFailure()).as("empty version").isTrue();
+        assertThat(built("  ", "slice.jar").isFailure()).as("blank version").isTrue();
     }
 
     @Test
     void factory_refusesABlankFile() {
-        assertThat(refused(built("1.0.0", ""))).as("empty file").isTrue();
-        assertThat(refused(built("1.0.0", "  "))).as("blank file").isTrue();
+        assertThat(built("1.0.0", "").isFailure()).as("empty file").isTrue();
+        assertThat(built("1.0.0", "  ").isFailure()).as("blank file").isTrue();
     }
 
     @Test
@@ -65,7 +53,7 @@ class ArtifactPointerKeyTest {
         var shapes = List.of(List.of("1.0.0", "classes/a.jar"), List.of("1.0.0", "a:b.jar"), List.of("1:0", "slice.jar"));
 
         assertThat(shapes).allSatisfy(shape -> {
-            var key = keyOf(built(shape.get(0), shape.get(1)));
+            var key = built(shape.get(0), shape.get(1)).unwrap();
 
             assertThat(ArtifactPointerKey.artifactPointerKey(key.asString()).unwrap()).as(key.asString()).isEqualTo(key);
         });
@@ -76,9 +64,9 @@ class ArtifactPointerKeyTest {
         var versions = List.of("1.0.0", "1/0", "1:0");
 
         assertThat(versions).allSatisfy(version -> {
-            var built = built(version, "slice.jar");
+            var pointer = built(version, "slice.jar");
 
-            assertThat(refused(built) || CODEC.encode(42L, Map.<AetherKey, AetherValue>of(keyOf(built), POINTER)).isSuccess())
+            assertThat(pointer.isFailure() || CODEC.encode(42L, Map.<AetherKey, AetherValue>of(pointer.unwrap(), POINTER)).isSuccess())
                 .as("version '%s': unconstructible, or a backup that encodes", version)
                 .isTrue();
         });
