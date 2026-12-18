@@ -4,7 +4,8 @@
 /// Leader-election state machine ([LeaderElectionState], [LeaderElectionContext], [LeaderElectionFsm]).
 ///
 /// The TLA+ model `LeaderAdmission` (#3585) of how a node admits a committed leader and holds it to its membership: the
-/// applied voter roster in cluster mode (C-RV-LE-1), the stored view in local mode
+/// applied voter roster for admission and `Passive`'s hold in cluster mode, the stored view (failure detection) for
+/// `Led`'s hold and for both in local mode (C-RV-LE-1, amendment 2)
 /// (the I1/I2/I3 header of [LeaderElectionState], #3092, #3414, #3581) lives in doc-comment fragments: this skeleton
 /// carries the constants, the state, the environment (sequenced transport views, fresh or stale; view-free removals;
 /// `LeaderKey` commits and the pushes `LeaderManager` dispatches after them), `Init`, `Next`, fairness, the invariants
@@ -148,6 +149,9 @@
 /// \* roster an entry just installed.
 /// LostIn(R, v, l, nf) == l # None /\ (~InRosterIn(R, v, l) \/ l = nf) /\ ~Mut("nohold")
 /// Lost(v, l, nf) == LostIn(roster, v, l, nf)
+/// \* The Led hold is failure detection (C-RV-LE-1, amendment 2: leaderInTransportView): it reads the stored view, not the
+/// \* roster. Local mode has no roster, so there it is the same predicate as Lost.
+/// LostInView(v, l, nf) == l # None /\ (l \notin v \/ l = nf) /\ ~Mut("nohold")
 ///
 /// \* isOlderThanAdopted, the one staleness rule (Passive's since #3581, every voting adoption's with "adseq", #3588
 /// \* finding A): a commit with a real sequence below the adopted one, or equal to it for a leader other than the one
@@ -255,11 +259,11 @@
 /// \* view-free removal named failed. A waiting state after a readmission keeps the context's leader, which no I2 site
 /// \* holds to the view.
 /// NotNamedFailed == st \in {"passive", "led"} /\ leader # None => leader # named
-/// \* I2, voting: Led's leader is in its membership (the applied roster; the stored view in local mode) unless a cluster
+/// \* I2, voting: Led's leader is in the stored view (failure detection, C-RV-LE-1 amendment 2) unless a cluster
 /// \* commit adopted it and no view checked it since (FIX 1: a consensus decision the node took part in is adopted when
-/// \* absent; the next view write checks it). Pre-vote disabled: with the pre-vote Led keeps an out-of-roster leader
+/// \* absent; the next view write checks it). Pre-vote disabled: with the pre-vote Led keeps an out-of-view leader
 /// \* while the electorate votes (an abstraction, above).
-/// VotingInView == st = "led" /\ ~cluster => InRoster(view, leader)
+/// VotingInView == st = "led" /\ ~cluster => leader \in view
 ///
 /// Safety == I1 /\ PassiveInView /\ NotNamedFailed /\ VotingInView
 ///
