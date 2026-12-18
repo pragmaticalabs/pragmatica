@@ -5,12 +5,16 @@
 package org.pragmatica.aether.stream.storage;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import org.pragmatica.aether.stream.storage.PartitionStorageError.IndexTooLarge;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.IndexUnreadable;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.ThrowingFn0;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
@@ -38,7 +42,9 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.Trailin
 /// never read as format 1; the CRC32C, the ONE integrity check, which a flipped byte anywhere fails; and a length floor.
 /// Past them, each entry is built through [BlockIndexEntry#blockIndexEntry] and the list through
 /// [AnchorBlockIndex#anchorBlockIndex], so invariant 1 (ordered, contiguous, non-overlapping) is the one the append
-/// path enforces, with the same typed causes.
+/// path enforces, with the same typed causes. The decoder accepts exactly the encoder's image (ruling C-STR-P1-3): at
+/// the exit the decoded index is re-encoded and compared with the frame, and a ref name is read as strict UTF-8, so a
+/// malformed name is refused and never decoded as U+FFFD.
 ///
 /// **Inverse pair.** [#encode] and [#decode] carry the same disciplines on each side: `encode` refuses an index that
 /// would not fit a Java array and decode refuses every other malformed frame; `encode` takes an [AnchorBlockIndex],
@@ -51,6 +57,7 @@ public final class AnchorBlockIndexCodec {
     private static final int CRC_BYTES = FrameIntegrity.CRC_BYTES;
     private static final int MINIMUM_BYTES = HEADER_BYTES + CRC_BYTES;
     private static final long MAX_INDEX_BYTES = Integer.MAX_VALUE - 8L;
+    private static final Cause NOT_THE_ENCODERS_IMAGE = Causes.cause("The frame is not the image the encoder writes for the index it holds");
 
     private AnchorBlockIndexCodec() {}
 
@@ -65,7 +72,8 @@ public final class AnchorBlockIndexCodec {
         return FrameIntegrity.longEnough(bytes, MINIMUM_BYTES, ARTIFACT)
                              .flatMap(found -> FrameIntegrity.knownFormat(found, FORMAT, ARTIFACT))
                              .flatMap(found -> FrameIntegrity.intact(found, ARTIFACT))
-                             .flatMap(AnchorBlockIndexCodec::parse);
+                             .flatMap(AnchorBlockIndexCodec::parse)
+                             .flatMap(index -> theEncodersImage(bytes, index));
     }
 
     // ---- encode
@@ -104,6 +112,15 @@ public final class AnchorBlockIndexCodec {
                     .getBytes(StandardCharsets.UTF_8);
     }
 
+    // ---- decode: exit. The decoder accepts exactly the encoder's image (ruling C-STR-P1-3): the index is re-encoded and
+    // compared with the frame, so a frame the encoder would never write (a negative count with no entries, any other
+    // spelling of the same index) is refused here, whatever field produced it. The one check owns the class.
+    private static Result<AnchorBlockIndex> theEncodersImage(byte[] bytes, AnchorBlockIndex index) {
+        return encode(index).flatMap(image -> Verify.ensure(index,
+                                                            found -> Arrays.equals(image, bytes),
+                                                            found -> IndexUnreadable.FACTORY.apply(NOT_THE_ENCODERS_IMAGE)));
+    }
+
     // ---- decode: fields. The reads below throw on a field that runs past the frame; `unreadable` is the boundary that
     // turns every such throw into a typed IndexUnreadable carrying the original failure.
     private static Result<AnchorBlockIndex> parse(byte[] bytes) {
@@ -129,7 +146,7 @@ public final class AnchorBlockIndexCodec {
                            reader);
     }
 
-    private static List<RawEntry> readRawEntries(ByteBuffer buffer) {
+    private static List<RawEntry> readRawEntries(ByteBuffer buffer) throws CharacterCodingException {
         var count = buffer.getInt();
         var raws = new ArrayList<RawEntry>();
 
@@ -140,7 +157,7 @@ public final class AnchorBlockIndexCodec {
         return raws;
     }
 
-    private static RawEntry readEntry(ByteBuffer buffer) {
+    private static RawEntry readEntry(ByteBuffer buffer) throws CharacterCodingException {
         return RawEntry.rawEntry(buffer.getLong(),
                                  buffer.getLong(),
                                  buffer.getLong(),
@@ -149,8 +166,14 @@ public final class AnchorBlockIndexCodec {
                                  buffer.getInt());
     }
 
-    private static String readName(ByteBuffer buffer) {
-        return new String(readBytes(buffer, buffer.getInt()), StandardCharsets.UTF_8);
+    /// Strict UTF-8: `new String(bytes, UTF_8)` would substitute U+FFFD for a malformed name, so the decoder reports it
+    /// and the `unreadable` boundary refuses the frame.
+    private static String readName(ByteBuffer buffer) throws CharacterCodingException {
+        return StandardCharsets.UTF_8.newDecoder()
+                                     .onMalformedInput(CodingErrorAction.REPORT)
+                                     .onUnmappableCharacter(CodingErrorAction.REPORT)
+                                     .decode(ByteBuffer.wrap(readBytes(buffer, buffer.getInt())))
+                                     .toString();
     }
 
     /// `slice` refuses a negative length or one past the frame before anything is allocated.
