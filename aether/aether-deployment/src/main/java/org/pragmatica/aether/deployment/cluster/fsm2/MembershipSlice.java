@@ -72,7 +72,9 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     static final RingId GLOBAL_RING = RingId.ringId(1);
 
     private static final Cause UNKNOWN_PHASE = Causes.cause("A node record in phase UNKNOWN has no membership projection");
+
     private static final Fn1<Cause, org.pragmatica.aether.slice.kvstore.NodePhase> NO_BOOT_TOKEN = Causes.forOneValue("A node record in live phase %s has no boot token");
+
     private static final Fn1<Cause, String> COMMUNITY_RING = Causes.forOneValue("A node record of community %s has no membership projection before DHT D1");
 
     /// The reason an `AT_RISK` outcome is written with when the record it replaces holds no reason. No L5a transition
@@ -134,8 +136,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
         var stepped = m.membership.step(input, ctx.nowMs());
 
         m.membership = stepped.slice();
-        stepped.drafts()
-               .forEach(draft -> Outbox.direct(m, draft));
+        stepped.drafts().forEach(draft -> Outbox.direct(m, draft));
 
         return m;
     }
@@ -145,8 +146,10 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     /// and its put comes back, so the next CAS expects what the KV holds.
     Stepped step(Input input, long nowMs) {
         return subjectOf(input).filter(this::isUnprojectable)
-                               .map(_ -> Stepped.stepped(this, List.of()))
-                               .or(() -> stepped(NodeLifecycle.step(state, input), nowMs));
+                        .map(_ -> Stepped.stepped(this,
+                                                  List.of()))
+                        .or(() -> stepped(NodeLifecycle.step(state, input),
+                                          nowMs));
     }
 
     private Stepped stepped(Transition transition, long nowMs) {
@@ -164,8 +167,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
 
     private static TxDraft draftOver(List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         return TxDraft.draft(SubmitKind.MEMBERSHIP,
-                             mutations.getFirst()
-                                      .key(),
+                             mutations.getFirst().key(),
                              mutations);
     }
 
@@ -260,8 +262,9 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     }
 
     private static Stream<Map.Entry<NodeId, NodeRecord>> projectedEntry(Map.Entry<NodeId, NodeRecordValue> entry) {
-        return toRecord(entry.getValue()).map(record -> Map.entry(entry.getKey(), record))
-                                         .stream();
+        return toRecord(entry.getValue()).map(record -> Map.entry(entry.getKey(),
+                                                                  record))
+                       .stream();
     }
 
     // -- the boundary pair -----------------------------------------------------------------------------------------
@@ -282,8 +285,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     static NodeRecordValue toValue(NodeRecord record, Option<NodeRecordValue> prior, long nowMs) {
         return nodeRecordValue(record.ep(),
                                wirePhase(record.phase()),
-                               prior.map(NodeRecordValue::role)
-                                    .or(NodeRecordRole.CORE),
+                               prior.map(NodeRecordValue::role).or(NodeRecordRole.CORE),
                                prior.flatMap(NodeRecordValue::communityId),
                                prior.flatMap(NodeRecordValue::storageId),
                                prior.flatMap(NodeRecordValue::placement),
@@ -292,8 +294,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                drainOutcomeOf(record, prior),
                                record.replacedBy(),
                                phaseEnteredAt(record, prior, nowMs),
-                               prior.map(NodeRecordValue::reapAttempts)
-                                    .or(0),
+                               prior.map(NodeRecordValue::reapAttempts).or(0),
                                prior.flatMap(NodeRecordValue::freedAtMs));
     }
 
@@ -305,9 +306,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                                      0L,
                                      boot,
                                      ring,
-                                     value.drain()
-                                          .map(DrainSpec::drainSeq)
-                                          .or(0L),
+                                     value.drain().map(DrainSpec::drainSeq).or(0L),
                                      outcome,
                                      value.replacedBy(),
                                      atRiskLives(outcome, boot));
@@ -353,8 +352,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
                     .map(token -> Result.success(token.value()))
                     .or(() -> value.phase()
                                    .holdsLife()
-                              ? NO_BOOT_TOKEN.apply(value.phase())
-                                             .result()
+                              ? NO_BOOT_TOKEN.apply(value.phase()).result()
                               : Result.success(0L));
     }
 
@@ -362,7 +360,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
         return value.communityId()
                     .map(CommunityId::value)
                     .map(COMMUNITY_RING)
-                    .map(Cause::<RingId>result)
+                    .map(Cause::<RingId> result)
                     .or(() -> Result.success(GLOBAL_RING));
     }
 
@@ -399,7 +397,7 @@ public record MembershipSlice(MembershipState state, Map<NodeId, NodeRecordValue
     }
 
     private static Option<org.pragmatica.aether.slice.kvstore.DrainOutcome> drainOutcomeOf(NodeRecord record,
-                                                                                         Option<NodeRecordValue> prior) {
+                                                                                           Option<NodeRecordValue> prior) {
         return prior.filter(value -> outcomeOf(value.drainOutcome()) == record.drainOutcome())
                     .map(NodeRecordValue::drainOutcome)
                     .or(() -> wireOutcome(record.drainOutcome()));
