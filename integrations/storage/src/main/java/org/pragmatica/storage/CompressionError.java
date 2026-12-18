@@ -11,12 +11,22 @@ public sealed interface CompressionError extends Cause {
         public String message() {
             return "Compression failed: " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Compression failed: " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     record DecompressionFailed(Throwable cause) implements CompressionError {
         @Override
         public String message() {
             return "Decompression failed: " + Causes.fromThrowable(cause).message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Decompression failed: " + Causes.fromThrowable(cause).clientMessage();
         }
     }
 }

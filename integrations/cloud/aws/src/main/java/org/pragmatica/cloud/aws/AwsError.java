@@ -48,6 +48,12 @@ public sealed interface AwsError extends Cause {
             return "Failed to parse AWS response: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).message())
                                                                      .or("");
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse AWS response: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).clientMessage())
+                                                                     .or("");
+        }
     }
 
     /// A paginated listing that cannot be completed: a continuation token repeated (a cycle of any length),
@@ -70,6 +76,13 @@ public sealed interface AwsError extends Cause {
         public String message() {
             return "AWS credentials unavailable from " + provider
                  + ": " + detail + cause.map(t -> " - " + Causes.fromThrowable(t).message())
+                                        .or("");
+        }
+
+        @Override
+        public String clientMessage() {
+            return "AWS credentials unavailable from " + provider
+                 + ": " + detail + cause.map(t -> " - " + Causes.fromThrowable(t).clientMessage())
                                         .or("");
         }
     }

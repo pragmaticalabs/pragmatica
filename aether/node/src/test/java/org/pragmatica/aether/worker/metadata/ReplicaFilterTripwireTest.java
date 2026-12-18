@@ -164,6 +164,28 @@ class ReplicaFilterTripwireTest {
         assertThat(filter.excludes(instanceOf(AetherKey.DirectiveReceiptKey.class))).as("cluster FSM only (#3828)").isTrue();
     }
 
+    /// Membership Wave 1, lane L2 (Q13, seams S4): the node record is INCLUDED (one row per core) and gives the projection no scope, as
+    /// `NodeIdentityKey` does; the quorum heartbeat row is EXCLUDED and gives no scope. Mutation: move `QuorumHeartbeatKey` to the INCLUDE arm
+    /// (the default for a new key) and the second assertion goes red.
+    @Test
+    void nodeRecordKey_isIncluded_andQuorumHeartbeatKey_isExcluded_andNeitherEntersAWorkerScope() {
+        var index = WorkerMetadataIndex.workerMetadataIndex();
+        var control = new AetherKey.LogLevelKey("org.example");
+
+        index.put(control, OPAQUE);
+        var before = index.revision();
+        var record = AetherKey.NodeRecordKey.nodeRecordKey(CORE);
+        var heartbeat = AetherKey.QuorumHeartbeatKey.INSTANCE;
+
+        index.put(record, OPAQUE);
+        index.put(heartbeat, OPAQUE);
+
+        assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
+        assertThat(index.revision()).as("neither row moves a scope revision").isEqualTo(before);
+        assertThat(ReplicaFilter.replicaFilter().excludes(record)).as("the node record is replicated to workers").isFalse();
+        assertThat(ReplicaFilter.replicaFilter().excludes(heartbeat)).as("the heartbeat row is core-only").isTrue();
+    }
+
     @Disabled("enable at W3/W4 (worker replica): when the worker holds a full replica minus the exclusion set, re-point workerView at the filtered replica")
     @Test
     void replicaHoldsEveryKeyOutsideTheFilter_andNoneInsideIt() {
@@ -273,7 +295,7 @@ class ReplicaFilterTripwireTest {
     }
 
     /// TW-O15, the full classification: every `AetherKey` class in the sealed hierarchy, not a sample, is classified, and the EXCLUDE set is
-    /// exactly the stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (P3-D, F3; #2834; the directive receipt, #3828) and the drain ledger (#3413). Mutation: move
+    /// exactly the stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (P3-D, F3; #2834; the directive receipt, #3828), the drain ledger (#3413) and the core-only quorum heartbeat row (membership L2). Mutation: move
     /// any other class (say `SliceTargetKey`) to EXCLUDE, and the set has an extra member.
     @Test
     void everyAetherKeyClass_isIncluded_exceptTheCheckpointsTheConfigurationAndTheClusterFsmKeys() {
@@ -287,7 +309,7 @@ class ReplicaFilterTripwireTest {
                            .hasSizeGreaterThan(60)
                            .extracting(Class::getSimpleName)
                            .containsAll(unscopedKeys().keySet());
-        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey");
+        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey");
     }
 
     /// The ring's byte measure sizes a key by `asString()` (R-07). `StructuredKey` gives a default for key families with no canonical text;

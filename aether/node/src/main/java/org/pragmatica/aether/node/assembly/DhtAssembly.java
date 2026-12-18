@@ -356,9 +356,6 @@ public sealed interface DhtAssembly {
                                                             dhtTopologyListener.onNodeDecommissioned(event);
                                                         }
                                                     }));
-        // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-        aetherEntries.add(MessageRouter.Entry.route(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown.class,
-                                                    dhtTopologyListener::onSelfShutdown));
         // PeerDisconnected → DHT-ring prune is intentionally NOT wired. The naive variant
         // (commit `d3e54717e`, reverted here) pruned aggressively on every transient QUIC
         // drop, which triggered a rebalance storm under sustained write pressure (16-chunk

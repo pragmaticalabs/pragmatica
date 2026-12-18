@@ -14,13 +14,11 @@ File name prefixes:
 `JsonTestSuiteTest` runs every file through the reader's generic validation (`skipValue` + `finish`) and, where the
 document is an array holding one scalar, through the matching typed reader as well.
 
-Each `i_` file has an expectation pinned in `JsonTestSuiteTest.INFORMATIVE`. The expectation is Jackson 3.1's
-(`JsonMapper.defaultJsonMapper()`, reading the bytes) except for these deliberate deviations:
+Each `i_` file has an expectation pinned in `JsonTestSuiteTest.INFORMATIVE`. The expectation is Jackson 3.3's
+(`JsonMapper.defaultJsonMapper()`, reading the bytes) except for these deliberate deviations (Jackson 3.1 accepted the two invalid-UTF-8 files above U+10FFFF and overlong; 3.3 rejects them like we do, so they are no longer deviations):
 
 | File | Ours | Jackson | Reason |
 |---|---|---|---|
-| `i_string_not_in_unicode_range.json` | reject | accept | Invalid UTF-8 is rejected: F4 BF.. encodes a code point above U+10FFFF (RFC 3629). |
-| `i_string_overlong_sequence_2_bytes.json` | reject | accept | Invalid UTF-8 is rejected: C0 AF is an overlong form (RFC 3629). |
 | `i_string_UTF-16LE_with_BOM.json` | reject | accept | Input must be UTF-8 (RFC 8259 section 8.1); no encoding detection. |
 | `i_string_utf16BE_no_BOM.json` | reject | accept | Same: UTF-16 is not accepted. |
 | `i_string_utf16LE_no_BOM.json` | reject | accept | Same: UTF-16 is not accepted. |

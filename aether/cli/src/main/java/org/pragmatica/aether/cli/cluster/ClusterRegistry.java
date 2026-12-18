@@ -57,6 +57,11 @@ public record ClusterRegistry(Path registryPath, Option<String> currentContext, 
             public String message() {
                 return "Failed to read registry: " + detail;
             }
+
+            @Override
+            public String clientMessage() {
+                return "Failed to read the cluster registry";
+            }
         }
     }
 

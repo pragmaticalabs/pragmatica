@@ -59,6 +59,7 @@ class KvSnapshotterTest {
                                                                                   "ArtifactJudgmentKey",
                                                                                   "DeploymentApplyKey",
                                                                                   "DeploymentOutcomeKey",
+                                                                                  "NodeRecordKey",
                                                                                   "SchemaVersionKey",
                                                                                   "SchemaMigrationLockKey",
                                                                                   "NodeRoutesKey",

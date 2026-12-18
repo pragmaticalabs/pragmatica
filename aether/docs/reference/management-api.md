@@ -2005,30 +2005,39 @@ Get current controller configuration.
 
 ### POST /api/v1/controller/config
 
-Update controller configuration. All fields are optional; only provided fields will be updated.
+Accepts only fields the control loop reads. The loop reads `warmUpPeriod`, `sliceCooldown` and `scalingConfig`, none of which the request
+carries, so a request that names nothing changes nothing.
+
+The four fields the loop never read are refused with `400`, naming the field and the scaling setting to use instead:
+
+| Field | Use instead |
+|-------|-------------|
+| `cpuScaleUpThreshold` | `scalingConfig.scaleUpThreshold` |
+| `cpuScaleDownThreshold` | `scalingConfig.scaleDownThreshold` |
+| `callRateScaleUpThreshold` | `scalingConfig.weights` |
+| `evaluationIntervalMs` | `scalingConfig.evaluationInterval` |
 
 **Request:**
 ```json
 {
-  "cpuScaleUpThreshold": 0.75,
-  "cpuScaleDownThreshold": 0.15,
-  "callRateScaleUpThreshold": 500.0,
-  "evaluationIntervalMs": 2000
+  "cpuScaleUpThreshold": 0.75
 }
 ```
 
-**Response:**
+**Response (400)**, `application/problem+json` (see [Error Responses](#error-responses)); one refusal per named field in `detail`,
+joined by `; `:
 ```json
 {
-  "status": "updated",
-  "config": {
-    "cpuScaleUpThreshold": 0.75,
-    "cpuScaleDownThreshold": 0.15,
-    "callRateScaleUpThreshold": 500.0,
-    "evaluationIntervalMs": 2000
-  }
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "cpuScaleUpThreshold is not read by the control loop; use scalingConfig.scaleUpThreshold in the scaling configuration",
+  "instance": "/api/v1/controller/config",
+  "requestId": "a1b2c3d4"
 }
 ```
+
+**Response to an empty request `{}`:** `{"status": "unchanged", "config": {...}}` with the live configuration.
 
 ### GET /api/v1/controller/status
 
@@ -2038,7 +2047,7 @@ Get controller status including whether it is enabled and its configuration.
 ```json
 {
   "enabled": true,
-  "evaluationIntervalMs": 1000,
+  "evaluationIntervalMs": 5000,
   "config": {
     "cpuScaleUpThreshold": 0.8,
     "cpuScaleDownThreshold": 0.2,
@@ -6055,7 +6064,7 @@ GET /api/v1/streams/declarative-consumers
 
 **Auth:** ALL_AUTHENTICATED · **Routing:** LOCAL (per-node)
 
-**CLI:** `aether streams consumers`
+**CLI:** none. This route is reachable over HTTP only.
 
 What this node knows about declarative `[streams.X]` consumers — slice methods annotated with a `@ResourceQualifier(type = StreamSubscriber.class)` qualifier, which the runtime invokes for every event on the partitions assigned to them (#488). The declaration itself is cluster-wide committed KV, so **every node answers with the same declarations**; what differs per node is which partitions that node has actually attached.
 
@@ -6293,7 +6302,7 @@ registered but its config is not yet committed and the node has no ring, the rea
 
 **CLI:**
 ```bash
-aether streams read <name> <partition> [--since <offset>] [--limit <count>]
+aether stream read <namespace:stream:version> <partition> [--since <offset>] [--limit <count>]
 ```
 
 **Response:**
@@ -6345,10 +6354,7 @@ not change which events any consumer receives. Declarative `[streams.X]` consume
 }
 ```
 
-**CLI:**
-```bash
-aether streams consumer-group join <group> <stream> --consumer-id <id> [--partitions <N>]
-```
+**CLI:** none. This route is reachable over HTTP only.
 
 **Response:**
 ```json
@@ -6382,10 +6388,7 @@ already-absent consumer is a no-op.
 }
 ```
 
-**CLI:**
-```bash
-aether streams consumer-group leave <group> <stream> --consumer-id <id>
-```
+**CLI:** none. This route is reachable over HTTP only.
 
 **Response:** Same envelope as join — the post-departure `GroupStatusResponse`.
 
@@ -6400,10 +6403,7 @@ GET /api/v1/streams/groups/{id}
 Returns the per-stream members of the given group (`consumerId` and the `nodeId` that registered it). The
 response covers every stream the group is bound to. It does not list partitions: see the note under Join Consumer Group.
 
-**CLI:**
-```bash
-aether streams consumer-group status <group> [<stream>]
-```
+**CLI:** none. This route is reachable over HTTP only.
 
 **Response:**
 ```json
@@ -6449,7 +6449,7 @@ does not hold is `404`) and the same `503` when the owner cannot answer, on whic
 event response's `address` is the engine key. Any engine key the catalog holds is accepted, including a three-part catalog
 address. Read-only: there is no raw-key write route, and a write verb on these paths is `405` with `Allow: GET`.
 
-**CLI:** none. These routes are reachable over HTTP only; the `aether streams` commands address a stream by catalog name.
+**CLI:** none. These routes are reachable over HTTP only; the `aether stream` commands address a stream by its full catalog address.
 
 ---
 

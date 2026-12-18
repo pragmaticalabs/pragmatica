@@ -984,17 +984,6 @@ class ClusterEventAggregatorTest {
         assertThat(h.events().getFirst()).isInstanceOf(ClusterEvent.QuorumEstablished.class);
     }
 
-    /// #2306 — the lag warning closes when the lagging node shuts down.
-    @Test
-    void lagWarning_isClosed_whenTheNodeShutsDown() {
-        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER, () -> false, NOT_LEADER);
-        h.aggregator().bindSelfIsVoter(() -> false);
-        h.aggregator().onQuorumStateChange(ClusterStateNotification.passive());
-        h.aggregator().onSelfShutdown(TransportObservation.selfShutdown(SELF, TransportObservation.ObservationSource.SWIM));
-
-        assertThat(codes(h)).containsExactly("observer-consensus-lagging", "observer-consensus-resumed");
-    }
-
     /// #2306 — the lag warning closes when the lagging node is removed from the cluster; the removal of ANOTHER node does not close it.
     @Test
     void lagWarning_isClosed_whenTheNodeItselfIsRemoved_notWhenAnotherIs() {
@@ -1745,6 +1734,39 @@ class ClusterEventAggregatorTest {
         assertThat(events.getLast().details()).containsEntry("subject", "peer-2");
     }
 
+    /// #2108: the connection-failure event reaches the cluster event stream (and its clients) with the failure's client text, never
+    /// the `message()` that may carry what the cause hides.
+    @Test
+    void onConnectionFailed_summaryAndDetailsCarryTheCausesClientMessageNeverItsMessage() {
+        var h = Harness.create(Harness.defaultRetention(), OWNER);
+
+        h.aggregator().onConnectionFailed(new NetworkServiceMessage.ConnectionFailed(new NodeId("peer-1"), HidingCause.hidingCause()));
+
+        var event = h.events().getFirst();
+
+        assertThat(event).isInstanceOf(ClusterEvent.ConnectionFailed.class);
+        assertThat(event.summary()).contains("inner redacted").doesNotContain(HidingCause.MARKER);
+        assertThat(event.details().get("cause")).isEqualTo("inner redacted");
+    }
+
+    private record HidingCause() implements Cause {
+        static final String MARKER = "SECRET-MARKER";
+
+        static HidingCause hidingCause() {
+            return new HidingCause();
+        }
+
+        @Override
+        public String message() {
+            return "inner " + MARKER;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "inner redacted";
+        }
+    }
+
     private static OperatorWarning diverged(String subject) {
         return OperatorWarning.operatorWarning(OperatorWarningCode.STREAM_CONSUMER_STATE_DIVERGED, subject, "diverged " + subject);
     }
@@ -1831,17 +1853,6 @@ class ClusterEventAggregatorTest {
         h.aggregator().redeliverDue();
 
         assertThat(codes(h)).containsExactly("storage-wal-fail-stopped", "storage-wal-retired");
-    }
-
-    /// A shutdown is not a departure: a whole-cluster restart reopens the log and closes the fail-stop with STORAGE_WAL_WRITABLE.
-    @Test
-    void walFailStop_isNotRetired_onShutdown() {
-        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER, () -> false, NOT_LEADER);
-        h.aggregator().onOperatorWarning(walFailStopped("orders[0]"));
-
-        h.aggregator().onSelfShutdown(TransportObservation.selfShutdown(SELF, TransportObservation.ObservationSource.SWIM));
-
-        assertThat(codes(h)).containsExactly("storage-wal-fail-stopped");
     }
 
     /// A crash: the crashed node publishes nothing, so its fail-stop gets no RETIRED; the NODE_FAILED its peers emit on the confirmed

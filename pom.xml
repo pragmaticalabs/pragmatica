@@ -96,25 +96,31 @@
         <failsafe.excludedGroups>quarantine</failsafe.excludedGroups>
 
         <!-- Dependencies -->
-        <netty.version>4.2.18.Final</netty.version>
-        <slf4j.version>2.0.17</slf4j.version>
+        <netty.version>4.2.22.Final</netty.version>
+        <slf4j.version>2.0.20</slf4j.version>
         <junit.version>5.13.4</junit.version>
         <junit-platform.version>1.13.4</junit-platform.version>
         <assertj-core.version>3.27.7</assertj-core.version>
         <mockito.version>5.21.0</mockito.version>
         <awaitility.version>4.3.0</awaitility.version>
-        <log4j2.version>2.24.3</log4j2.version>
+        <compile-testing.version>0.23.0</compile-testing.version>
+        <log4j2.version>2.26.1</log4j2.version>
         <picocli.version>4.7.7</picocli.version>
-        <asm.version>9.9.1</asm.version>
-        <micrometer.version>1.16.1</micrometer.version>
+        <asm.version>9.11.1</asm.version>
+        <micrometer.version>1.18.0</micrometer.version>
 
         <!-- Integration Dependencies -->
-        <jackson.version>3.1.0</jackson.version>
+        <jackson.version>3.3.1</jackson.version>
+        <!-- jackson-annotations stays on 2.x in Jackson 3; the version jackson-bom 3.3.1 declares -->
+        <jackson.annotations.version>2.23</jackson.annotations.version>
         <jakarta.persistence.version>3.2.0</jakarta.persistence.version>
-        <jooq.version>3.21.1</jooq.version>
+        <jooq.version>3.21.10</jooq.version>
+        <postgresql-jdbc.version>42.7.15</postgresql-jdbc.version>
+        <hikari.version>7.1.0</hikari.version>
 
         <!-- Maven Plugin versions -->
         <maven-compiler-plugin.version>3.15.0</maven-compiler-plugin.version>
+        <maven-enforcer-plugin.version>3.7.0</maven-enforcer-plugin.version>
         <maven-clean-plugin.version>3.2.0</maven-clean-plugin.version>
         <maven-surefire-plugin.version>3.5.4</maven-surefire-plugin.version>
         <maven-failsafe-plugin.version>3.5.4</maven-failsafe-plugin.version>
@@ -133,6 +139,8 @@
              and others do), so a module that does not is outside CI's gate: docs/contributors/jbct-gate-coverage.md lists them
              with the reason for each, generated from the poms; CI fails when a module is skipped with no reason there (#880). -->
         <jbct.skip>true</jbct.skip>
+        <!-- C-4035-4: a slice module (or a parent holding only slices) sets this to false to opt in to the netty scope rule. -->
+        <slice.netty.scope.skip>true</slice.netty.scope.skip>
 
         <!-- Fork JVM baseline: compact object headers (JEP 519, a product flag on JDK 25, no unlock) plus the virtual thread
              carrier pool, min 8 to prevent deadlocks on low-vCPU CI runners. Every surefire/failsafe argLine reads this property.
@@ -280,16 +288,6 @@
             </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
-                <artifactId>jpa</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.pragmatica-lite</groupId>
-                <artifactId>jooq</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.pragmatica-lite</groupId>
                 <artifactId>http-routing</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -326,6 +324,11 @@
             <dependency>
                 <groupId>org.pragmatica-lite</groupId>
                 <artifactId>dht</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.pragmatica-lite</groupId>
+                <artifactId>dht-api</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -594,6 +597,108 @@
             <!-- Netty -->
             <dependency>
                 <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- netty-bom manages every native classifier jar at scope runtime, and Maven applies a managed scope to
+                 that jar's whole subtree: netty-buffer, netty-common and netty-transport fell from provided to runtime
+                 under a slice's provided netty-all, so generated slice factories could not see io.netty.buffer.ByteBuf.
+                 Re-declaring the keys without a scope keeps the version alignment and restores path-derived scope. Limit: a netty upgrade that adds a classifier to the BOM re-breaks this;
+                 the echo-slice compile in CI is the tripwire. -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-codec-native-quic</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-aarch_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-codec-native-quic</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-x86_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-codec-native-quic</artifactId>
+                <version>${netty.version}</version>
+                <classifier>osx-aarch_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-codec-native-quic</artifactId>
+                <version>${netty.version}</version>
+                <classifier>osx-x86_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-codec-native-quic</artifactId>
+                <version>${netty.version}</version>
+                <classifier>windows-x86_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-resolver-dns-native-macos</artifactId>
+                <version>${netty.version}</version>
+                <classifier>osx-aarch_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-resolver-dns-native-macos</artifactId>
+                <version>${netty.version}</version>
+                <classifier>osx-x86_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-epoll</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-aarch_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-epoll</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-riscv64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-epoll</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-x86_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-io_uring</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-aarch_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-io_uring</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-riscv64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-io_uring</artifactId>
+                <version>${netty.version}</version>
+                <classifier>linux-x86_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-kqueue</artifactId>
+                <version>${netty.version}</version>
+                <classifier>osx-aarch_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-transport-native-kqueue</artifactId>
+                <version>${netty.version}</version>
+                <classifier>osx-x86_64</classifier>
+            </dependency>
+            <dependency>
+                <groupId>io.netty</groupId>
                 <artifactId>netty-all</artifactId>
                 <version>${netty.version}</version>
             </dependency>
@@ -644,7 +749,7 @@
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-annotations</artifactId>
-                <version>2.21</version>
+                <version>${jackson.annotations.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.micrometer</groupId>
@@ -660,11 +765,6 @@
                 <groupId>io.micrometer</groupId>
                 <artifactId>micrometer-registry-otlp</artifactId>
                 <version>${micrometer.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>jakarta.persistence</groupId>
-                <artifactId>jakarta.persistence-api</artifactId>
-                <version>${jakarta.persistence.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.jooq</groupId>
@@ -1087,6 +1187,52 @@
         </pluginManagement>
 
         <plugins>
+            <!-- C-4035-2/3: one io.netty version per classpath. A 4.1 native jar loaded under 4.2 classes fails with
+                 UnsatisfiedLinkError, and the 4.1 and 4.2 artifacts do not clash by name, so only a convergence rule sees it. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>${maven-enforcer-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>netty-single-version</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <dependencyConvergence>
+                                    <includes>
+                                        <include>io.netty:*</include>
+                                    </includes>
+                                </dependencyConvergence>
+                            </rules>
+                        </configuration>
+                    </execution>
+                    <!-- C-4035-4: in a slice module no io.netty artifact may resolve at compile or runtime scope; the platform
+                         provides netty, so a bundled copy shadows it. Opt-in per slice module or slice-only parent through
+                         slice.netty.scope.skip=false: aether/node legitimately carries runtime netty. -->
+                    <execution>
+                        <id>slice-netty-scope</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${slice.netty.scope.skip}</skip>
+                            <rules>
+                                <bannedDependencies>
+                                    <searchTransitive>true</searchTransitive>
+                                    <excludes>
+                                        <exclude>io.netty:*:*:*:compile</exclude>
+                                        <exclude>io.netty:*:*:*:runtime</exclude>
+                                    </excludes>
+                                    <message>C-4035-4: an io.netty artifact resolved at compile or runtime scope in a slice module; netty must be provided. Fix: re-declare that artifact (with its classifier) in the root pom dependencyManagement without a scope, as the existing netty-codec-native-quic classifier entries do.</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.sonatype.central</groupId>
                 <artifactId>central-publishing-maven-plugin</artifactId>

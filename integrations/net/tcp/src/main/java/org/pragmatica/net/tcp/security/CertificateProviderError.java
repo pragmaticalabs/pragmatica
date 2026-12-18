@@ -27,6 +27,11 @@ public sealed interface CertificateProviderError extends Cause {
         public String message() {
             return "CA generation failed: " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "CA generation failed: " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     /// Failed to issue a node certificate.
@@ -35,6 +40,11 @@ public sealed interface CertificateProviderError extends Cause {
         public String message() {
             return "Certificate issue failed for node " + nodeId + ": " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Certificate issue failed for node " + nodeId + ": " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     /// Failed to derive encryption key.
@@ -42,6 +52,11 @@ public sealed interface CertificateProviderError extends Cause {
         @Override
         public String message() {
             return "Key derivation failed: " + Causes.fromThrowable(cause).message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Key derivation failed: " + Causes.fromThrowable(cause).clientMessage();
         }
     }
 }

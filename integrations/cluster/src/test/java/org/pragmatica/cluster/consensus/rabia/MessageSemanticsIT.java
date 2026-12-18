@@ -205,8 +205,9 @@ public class MessageSemanticsIT {
     }
 
     /// Test 2.4: Stale-phase messages after a reconnect
-    /// Assertion: a node crashes, misses phases and reconnects; its own proposal and votes of the first phase, held back
-    /// until after the reconnect, then reach a healthy node. Each one is answered by sending the reconnected node the
+    /// Assertion: a node crashes, misses phases and reconnects; its own proposal and votes of the first phase (a phase
+    /// only three of the five nodes take part in, so that it cannot decide without all three ballots), held back until
+    /// after the reconnect, then reach a healthy node. Each one is answered by sending the reconnected node the
     /// decision of THAT phase (its phase and its value; a replay of the latest phase does not count), the later value of
     /// the key is not regressed, and the cluster keeps committing. That a stale ballot is not processed as live is pinned
     /// per ballot type, on the slot's own state, by `RabiaStalePhaseGuardsTest` in the consensus module.
@@ -217,9 +218,14 @@ public class MessageSemanticsIT {
         var clientNode = cluster.getFirst();
         var laggingNode = cluster.ids().get(1);
         var healthyNode = cluster.ids().get(2);
-        var peer = cluster.ids().get(3);
+        var absentNodes = cluster.ids().subList(3, CLUSTER_SIZE);
+        var peer = clientNode;
         var hot = key("hot");
 
+        // Only the client, the lagging and the healthy node are connected for the first phase: three voters are exactly
+        // the quorum of five, so that phase cannot decide without a proposal, a round-1 vote and a round-2 vote from the
+        // lagging node. The gate below waits for ballots the scenario forces, not for ballots node timing happens to emit.
+        absentNodes.forEach(cluster::disconnect);
         cluster.submitAndWait(clientNode, new KVCommand.Put<>(hot, "first"));
         await().atMost(TIMEOUT)
                .pollInterval(100, TimeUnit.MILLISECONDS)
@@ -230,6 +236,7 @@ public class MessageSemanticsIT {
         // The lagging node's own ballots, held back: everything recorded so far belongs to phases decided from here on.
         var stale = ballotsSentBy(laggingNode, healthyNode);
 
+        absentNodes.forEach(cluster::reconnect);
         cluster.disconnect(laggingNode);
 
         // Advance several phases while the node is away, overwriting the key.

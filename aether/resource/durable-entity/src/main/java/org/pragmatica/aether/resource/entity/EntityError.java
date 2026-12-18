@@ -106,6 +106,13 @@ public sealed interface EntityError extends Cause {
         public String message() {
             return "Durable entity timer " + token.value() + " for key '" + key + "' could not fire: " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Durable entity timer " + token.value()
+                 + " for key '" + key
+                 + "' could not fire: " + cause.clientMessage();
+        }
     }
 
     /// A fenced write was rejected because this node's owner epoch is stale — it has been deposed
@@ -132,6 +139,11 @@ public sealed interface EntityError extends Cause {
         public String message() {
             return "Durable entity storage operation failed for key '" + key + "': " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Durable entity storage operation failed for key '" + key + "': " + cause.clientMessage();
+        }
     }
 
     /// A fenced write failed because the durable backing is not READY, not because it is broken: the
@@ -147,6 +159,12 @@ public sealed interface EntityError extends Cause {
         @Override
         public String message() {
             return "Durable entity storage for key '" + key + "' is temporarily unavailable, retry: " + cause.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Durable entity storage for key '" + key
+                 + "' is temporarily unavailable, retry: " + cause.clientMessage();
         }
     }
 

@@ -21,7 +21,6 @@
              DB2 Testcontainers modules + JDBC drivers back the @Tag("heavy-db") differential tests,
              which are excluded from the default build by the surefire excludedGroups below. -->
         <testcontainers.version>1.21.4</testcontainers.version>
-        <postgresql-jdbc.version>42.7.5</postgresql-jdbc.version>
         <mysql-jdbc.version>9.2.0</mysql-jdbc.version>
         <ojdbc.version>23.7.0.25.01</ojdbc.version>
         <mssql-jdbc.version>12.8.1.jre11</mssql-jdbc.version>

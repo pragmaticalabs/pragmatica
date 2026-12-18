@@ -73,13 +73,13 @@ k6_p99_ms() {
 }
 
 # Number of cluster members NOT in state "Member" (Suspect, Departing, Dead, ...), from the node's versioned
-# management API. Set AETHER_API_KEY when the node enforces a key (the default is fail-closed: 401 without one).
+# management API (TLS, self-signed: -k). Set AETHER_API_KEY when the node enforces a key (the default is fail-closed: 401 without one).
 # ABSENT when the API is unreachable, refuses, or returns no member list.
 non_member_count() {
     local raw value
     local auth=()
     [ -n "${AETHER_API_KEY:-}" ] && auth=(-H "X-API-Key: ${AETHER_API_KEY}")
-    raw=$(curl -sf ${auth[@]+"${auth[@]}"} "${MGMT_URL}/api/v1/cluster/membership" 2>/dev/null) || { echo "$ABSENT"; return; }
+    raw=$(curl -sfk ${auth[@]+"${auth[@]}"} "${MGMT_URL}/api/v1/cluster/membership" 2>/dev/null) || { echo "$ABSENT"; return; }
     value=$(echo "$raw" | jq -r 'if (.members | type) == "array"
                                  then [.members[] | select(.state != "Member")] | length else empty end' 2>/dev/null) || value=""
     normalize_number "$value"

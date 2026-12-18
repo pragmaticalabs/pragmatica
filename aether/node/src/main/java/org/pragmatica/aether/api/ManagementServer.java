@@ -1946,6 +1946,7 @@ class ManagementServerImpl implements ManagementServer {
     private void sendForwardError(InstrumentedResponseWriter response, String path, String requestId, Cause cause) {
         log.warn("Management forward failed [{}] {}: {}", requestId, path, cause.message());
         ProblemResponses.writeProblem(response,
+                                      cause,
                                       managementForwardFailureStatus(cause),
                                       "Management forward failed: " + HttpError.clientMessage(cause),
                                       path,
@@ -2379,6 +2380,7 @@ class ManagementServerImpl implements ManagementServer {
         probeJsonMapper.writeAsString(value)
                        .onSuccess(json -> response.respond(httpStatus, json))
                        .onFailure(cause -> ProblemResponses.writeProblem(response,
+                                                                         cause,
                                                                          org.pragmatica.http.HttpStatus.INTERNAL_SERVER_ERROR,
                                                                          HttpError.clientMessage(cause),
                                                                          "/health",
@@ -2646,7 +2648,7 @@ class ManagementServerImpl implements ManagementServer {
             response.header("WWW-Authenticate", authenticateChallenge(cause));
         }
 
-        ProblemResponses.writeProblem(response, toRoutingStatus(status), denialDetail(cause), path, requestId);
+        ProblemResponses.writeProblem(response, cause, toRoutingStatus(status), denialDetail(cause), path, requestId);
     }
 
     /// #2926: `ApiKey realm="Aether"`, plus the RFC 6750 section 3.1 `error` auth-param when a credential was

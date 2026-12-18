@@ -41,7 +41,7 @@ public interface BlueprintParser {
         return option(dsl).filter(s -> !s.isBlank())
                      .toResult(MISSING_ID)
                      .flatMap(content -> TomlParser.parse(content)
-                                                   .mapError(cause -> cause("TOML parse error: " + cause.message()))
+                                                   .mapError(cause -> cause("TOML parse error: " + cause.clientMessage()))
                                                    .flatMap(BlueprintParser::parseDocument));
     }
 

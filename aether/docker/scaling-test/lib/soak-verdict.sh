@@ -10,7 +10,7 @@
 set -euo pipefail
 
 PROM_URL="${PROM_URL:-http://localhost:9090}"
-MGMT_URL="${MGMT_URL:-http://localhost:8080}"
+MGMT_URL="${MGMT_URL:-https://localhost:8080}"
 SOAK_CSV="${SOAK_CSV:-}"
 
 # shellcheck source=soak-common.sh

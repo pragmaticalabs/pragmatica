@@ -93,13 +93,12 @@ Statuses in the table:
 | aether/resource/db-jooq | resource-db-jooq | default | yes | no | GATED |  |
 | aether/resource/db-jooq-api | resource-db-jooq-api | default | yes | - | GATED |  |
 | aether/resource/db-jooq-async | resource-db-jooq-async | default | yes | no | GATED |  |
-| aether/resource/db-jooq-r2dbc | resource-db-jooq-r2dbc | default | yes | no | GATED |  |
-| aether/resource/db-r2dbc | resource-db-r2dbc | default | yes | no | GATED |  |
 | aether/resource/durable-entity | resource-durable-entity | default | yes | no | GATED |  |
 | aether/resource/durable-entity-pg | resource-durable-entity-pg | default | yes | no | GATED |  |
 | aether/resource/http | resource-http | default | yes | no | GATED |  |
 | aether/resource/interceptors | resource-interceptors | default | yes | no | GATED |  |
 | aether/resource/json | resource-json | default | yes | no | GATED |  |
+| aether/resource/jwt | resource-jwt | default | yes | no | GATED |  |
 | aether/resource/notification | resource-notification | default | yes | no | GATED |  |
 | aether/resource/scheduler-pg | resource-scheduler-pg | default | yes | no | GATED |  |
 | aether/resource/services | resource-services | default | - | - | NO-SOURCES |  |
@@ -148,14 +147,9 @@ Statuses in the table:
 | integrations/config/toml | toml | default | yes | no | GATED |  |
 | integrations/consensus | consensus | default | yes | no | GATED |  |
 | integrations/db | db | default | - | - | NO-SOURCES |  |
-| integrations/db/jdbc | jdbc | default | yes | no | GATED |  |
-| integrations/db/jooq | jooq | default | yes | no | GATED |  |
-| integrations/db/jooq-r2dbc | jooq-r2dbc | default | yes | no | GATED |  |
-| integrations/db/jpa | jpa | default | yes | no | GATED |  |
 | integrations/db/postgres-async | postgres-async | default | yes | no | GATED |  |
-| integrations/db/postgres-r2dbc-adapter | postgres-r2dbc-adapter | default | yes | no | GATED |  |
-| integrations/db/r2dbc | r2dbc | default | yes | no | GATED |  |
 | integrations/dht | dht | default | yes | no | GATED |  |
+| integrations/dht-api | dht-api | default | yes | no | GATED |  |
 | integrations/email-http | email-http | default | yes | no | GATED |  |
 | integrations/http-routing | http-routing | default | yes | no | GATED |  |
 | integrations/json | json | default | - | - | NO-SOURCES |  |
@@ -245,6 +239,7 @@ Statuses in the table:
 | aether/tests/blueprints/test-topic-tier-sub | test-topic-tier-sub | standalone | yes | - | GATED |  |
 | examples/url-shortener | url-shortener | standalone | yes | no | GATED |  |
 | examples/url-shortener-v2 | url-shortener | standalone | yes | no | GATED |  |
+| aether/aether-stream-benchmark | aether-stream-benchmark | benchmark | - | - | PROFILE-ONLY | JMH benchmark (5 main files), only the `benchmark` profile adds it, which CI never activates; the aether tree sets `jbct.skip=false`, so the profile run would gate it, and pre-push-check formats and lints it on a build host (5 files, clean at ebaa..51eb8f0959). Outside the default reactor by design: it is built on demand, not by CI. |
 | integrations/serialization/benchmark | serialization-benchmark | benchmark | - | - | PROFILE-ONLY | JMH benchmark (4 main files), only the `benchmark` profile adds it, which CI never activates; the integrations tree sets `jbct.skip=false`, so the profile run would gate it. Outside the default reactor by design: it is built on demand, not by CI. |
 | aether/cloud-tests | cloud-tests | with-cloud-tests | - | - | PROFILE-ONLY | Test-only (7 test files, no main) and only the `with-cloud-tests` profile adds it, which CI never activates: its tests provision Hetzner cloud servers. Even with the profile the gate would examine nothing without `includeTests`. |
 

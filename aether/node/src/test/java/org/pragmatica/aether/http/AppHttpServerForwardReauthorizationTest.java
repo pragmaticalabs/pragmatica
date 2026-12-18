@@ -212,14 +212,21 @@ class AppHttpServerForwardReauthorizationTest {
         var malformedJwt = Map.of("Authorization", "Bearer not-a-jwt");
         var unverifiableJwt = Map.of("Authorization", "Bearer " + jwtWithKid("k1"));
 
-        assertParity("401 invalid_token", apiKeyConfig(), invalidKey, 401, "ApiKey realm=\"Aether\", error=\"invalid_token\"");
-        assertParity("401 missing", apiKeyConfig(), Map.of(), 401, "ApiKey realm=\"Aether\"");
-        assertParity("403 role", apiKeyConfig(), validKey, 403, null);
-        assertParity("401 jwt invalid_token", jwtConfig(), malformedJwt, 401, "Bearer realm=\"Aether\", error=\"invalid_token\"");
-        assertParity("503 jwks", jwtConfig(), unverifiableJwt, 503, null);
+        assertParity("401 invalid_token", apiKeyConfig(), invalidKey, 401, "ApiKey realm=\"Aether\", error=\"invalid_token\"", "security-error.invalid-credentials");
+        assertParity("401 missing", apiKeyConfig(), Map.of(), 401, "ApiKey realm=\"Aether\"", "security-error.missing-credentials");
+        assertParity("403 role", apiKeyConfig(), validKey, 403, null, "security-error.insufficient-role");
+        assertParity("401 jwt invalid_token", jwtConfig(), malformedJwt, 401, "Bearer realm=\"Aether\", error=\"invalid_token\"", "security-error.invalid-credentials");
+        assertParity("503 jwks", jwtConfig(), unverifiableJwt, 503, null, "security-error.jwks-fetch-failed");
     }
 
-    private void assertParity(String label, AppHttpConfig config, Map<String, String> credential, int status, String challenge)
+    private static final String URN_PREFIX = "urn:pragmatica:problem:";
+
+    private void assertParity(String label,
+                              AppHttpConfig config,
+                              Map<String, String> credential,
+                              int status,
+                              String challenge,
+                              String type)
         throws Exception {
         network = new RecordingClusterNetwork();
         serializer = new CapturingSerializer();
@@ -252,7 +259,13 @@ class AppHttpServerForwardReauthorizationTest {
             // #2791: both refusals are problem documents, the forwarded one built by the host that refused it.
             assertThat(direct.headers().firstValue("Content-Type").orElse("")).as(label + " direct content type").startsWith("application/problem+json");
             assertThat(relayed.headers().get("Content-Type")).as(label + " forwarded content type").startsWith("application/problem+json");
-            assertThat(ProblemDetailJson.CODEC.decode(relayed.body()).unwrap().status()).as(label + " forwarded body").isEqualTo(status);
+            var relayedProblem = ProblemDetailJson.CODEC.decode(relayed.body()).unwrap();
+
+            assertThat(relayedProblem.status()).as(label + " forwarded body").isEqualTo(status);
+            // #2791: the type is derived from the refusing cause, identically on both paths.
+            assertThat(relayedProblem.type()).as(label + " forwarded type").isEqualTo(URN_PREFIX + type);
+            assertThat(ProblemDetailJson.CODEC.decode(direct.body().getBytes(java.nio.charset.StandardCharsets.UTF_8)).unwrap().type())
+                .as(label + " direct type").isEqualTo(URN_PREFIX + type);
             assertThat(router.handleCount()).as(label + " never dispatched").isZero();
         } finally {
             host.stop().await();

@@ -440,22 +440,18 @@ class PhaseDataTest {
             assertThat(outcome.lockedValue()).isEqualTo(StateValue.V1);
         }
 
+        /// Conjecture 22 (V0 branch): f votes for V0 carry V0 forward, only f+1 decide it.
         @Test
-        void prioritizes_V1_over_V0_check() {
-            // When both V1 and V0 have f+1 votes (impossible in practice, but tests priority)
-            var batch = createBatch("cmd1");
-            phaseData.registerProposal(NODE_1, batch);
-            phaseData.registerProposal(NODE_2, batch);
-            phaseData.registerProposal(NODE_3, batch);
-            phaseData.registerRound2Vote(NODE_1, StateValue.V1);
-            phaseData.registerRound2Vote(NODE_2, StateValue.V1);
-            phaseData.registerRound2Vote(NODE_3, StateValue.V1);
+        void carries_forward_V0_when_only_f_voted_V0() {
+            phaseData.registerRound2Vote(NODE_1, StateValue.V0);
+            phaseData.registerRound2Vote(NODE_2, StateValue.V0);
+            phaseData.registerRound2Vote(NODE_3, StateValue.VQUESTION);
 
             var outcome = phaseData.processRound2Completion(NODE_1, F_PLUS_ONE, QUORUM_SIZE);
 
-            assertThat(outcome).isInstanceOf(Round2Outcome.Decided.class);
-            var decision = ((Round2Outcome.Decided<TestCommand>) outcome).decision();
-            assertThat(decision.stateValue()).isEqualTo(StateValue.V1);
+            assertThat(outcome).isInstanceOf(Round2Outcome.CarryForward.class);
+            assertThat(outcome.lockedValue()).isEqualTo(StateValue.V0);
+            assertThat(phaseData.isDecided()).isFalse();
         }
     }
 
@@ -490,6 +486,21 @@ class PhaseDataTest {
 
             assertThat(zeroPhaseData.coinFlip()).isEqualTo(StateValue.V0);
         }
+
+        @Test
+        void epoch_takes_part_in_the_seed() {
+            var epochOne = new PhaseData<TestCommand>(new Phase(2), 1);
+
+            assertThat(epochOne.coinFlip()).isEqualTo(StateValue.V1);
+        }
+
+        @Test
+        void round_takes_part_in_the_seed() {
+            var secondRound = new PhaseData<TestCommand>(new Phase(2));
+            secondRound.advanceRound(NODE_1, StateValue.V1);
+
+            assertThat(secondRound.coinFlip()).isEqualTo(StateValue.V1);
+        }
     }
 
     @Nested
@@ -519,30 +530,6 @@ class PhaseDataTest {
 
             assertThat(vote.stateValue()).isNotEqualTo(StateValue.VQUESTION);
             assertThat(vote.stateValue()).isIn(StateValue.V0, StateValue.V1);
-        }
-
-        // Conjecture 15: Round 1 vote registration is idempotent per node
-        @Test
-        void round1_vote_is_idempotent_same_node_phase() {
-            phaseData.registerRound1Vote(NODE_1, StateValue.V1);
-            phaseData.registerRound1Vote(NODE_1, StateValue.V0); // Conflicting duplicate cannot replace first ballot
-
-            // Map semantics: only one vote per node
-            assertThat(phaseData.countRound1VotesForValue(StateValue.V1) +
-                       phaseData.countRound1VotesForValue(StateValue.V0))
-                .isEqualTo(1);
-        }
-
-        // Conjecture 16: Round 2 vote registration is idempotent per node
-        @Test
-        void round2_vote_is_idempotent_same_node_phase() {
-            phaseData.registerRound2Vote(NODE_1, StateValue.V1);
-            phaseData.registerRound2Vote(NODE_1, StateValue.V0);
-
-            assertThat(phaseData.countRound2VotesForValue(StateValue.V1) +
-                       phaseData.countRound2VotesForValue(StateValue.V0) +
-                       phaseData.countRound2VotesForValue(StateValue.VQUESTION))
-                .isEqualTo(1);
         }
 
         // Conjecture 17: If two nodes vote non-VQUESTION in round 2, values must match

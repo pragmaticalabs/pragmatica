@@ -29,7 +29,6 @@ import org.pragmatica.statemachine.FsmState;
 /// - `TransportObservation.PeerReconnected` → `ClusterFsmEvent.NodeAdded` (the eviction removed the peer from the view)
 /// - `TransportObservation.PeerDisconnected` → `ClusterFsmEvent.NodeGone`
 /// - `TransportObservation.PeerObservedFaulty` → `ClusterFsmEvent.NodeGone` (FAULTY treated as departure)
-/// - `TransportObservation.SelfShutdown` → `ClusterFsmEvent.QuorumDisappeared` (topology empty by contract)
 /// - `ClusterStateNotification` stale-sequence dedup via `advanceSequence` — applied here once
 ///   so individual FSMs do not repeat the check.
 public final class ClusterFsmRouter {
@@ -54,8 +53,6 @@ public final class ClusterFsmRouter {
                         notification -> fsm.dispatch(new ClusterFsmEvent.NodeAdded(notification.nodeId(),
                                                                                    notification.topology(),
                                                                                    notification.sequence())));
-        router.addRoute(TransportObservation.SelfShutdown.class,
-                        notification -> fsm.dispatch(new ClusterFsmEvent.QuorumDisappeared()));
         router.addRoute(ClusterStateNotification.class,
                         notification -> dispatchClusterState(fsm, notification, quorumSequence));
         router.addRoute(LeaderNotification.LeaderChange.class,

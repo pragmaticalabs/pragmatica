@@ -48,8 +48,9 @@ public final class LeaderElectionDefaults {
     /// 3s is the smallest value that consistently absorbs all three above on integration test
     /// hardware while still bounding the worst-case "genuinely fresh cluster, all nodes proposing
     /// in parallel" path so it doesn't sit idle waiting for an event that will never arrive.
-    /// Production callers can override via the full-arity factory; the default is intentionally
-    /// conservative so a misconfiguration doesn't introduce a deadlock-shaped bug.
+    /// No factory takes it, so production cannot override it: tests reach it only through the
+    /// [`LeaderElectionContext`] constructors. The value is intentionally conservative so a
+    /// misconfiguration cannot introduce a deadlock-shaped bug.
     public static final TimeSpan DEFAULT_KV_SYNC_GRACE_DELAY = TimeSpan.timeSpan(3).seconds();
     /// Cadence for the independent peer-observation timer scheduled in
     /// [`LeaderElectionState.Electing`] / [`LeaderElectionState.ReElecting`]. Names a real

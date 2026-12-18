@@ -884,8 +884,8 @@ public interface SystemTags {
         pin(table, 3010, "org.pragmatica.aether.slice.StreamStorage");
         pin(table, 3014, "org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue");
         // #3458 M-1b: the named removal cause a refused read carries. Inside the 3010..3017 reservation of wire-tag-ranges.txt (stream-mem);
-        // 3011..3013 and 3016 are assigned to later stream-mem lanes, and 3015 is held (design ledger r12 snapshot, RQ-3/10 (b);
-        // not re-read against r24), so no tag of the block is free after M-1: the next stream-mem wire addition reserves a block first.
+        // RETIRED 2026-12-17 (streams redesign, C-STR-1 Q15): 3011..3013, 3015 and 3016 were held for later stream-mem lanes that
+        // will never come; they are tombstoned and never allocated (no pin). 3010, 3014 and 3017 retire at the Wave 2 deletion.
         pin(table, 3017, "org.pragmatica.aether.slice.stream.RemovalCause");
         // #3303 A3a: the entity seed-offer and arc-waiver keys. Inside the arc-3303 reservation 3018..3037 of wire-tag-ranges.txt (know f3033886ee).
         pin(table, 3018, "org.pragmatica.aether.slice.kvstore.AetherKey.EntitySeedOfferKey");
@@ -916,14 +916,17 @@ public interface SystemTags {
         // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
         pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
         // Membership Wave 1 lane L1 (membership-impl-plan §2.2): the node record value and its parts. Inside the membership-w1
-        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3169 are lane L2's keys and later membership types.
+        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3146 are lane L2's keys, 3147..3169 later membership types.
         pin(table, 3130, "org.pragmatica.aether.slice.kvstore.BootToken");
+        // RETIRED 2026-12-17 (C-SEAM-2): moved to dht-api, re-pinned at 3242 as org.pragmatica.dht.api.CommunityId. The pin STAYS so
+        // the tag is never reused (see the DHTNotification note under [base 640]). Same for 3137 and 3138 below (re-pinned at 3240, 3241).
         pin(table, 3131, "org.pragmatica.aether.slice.kvstore.CommunityId");
         pin(table, 3132, "org.pragmatica.aether.slice.kvstore.StorageId");
         pin(table, 3133, "org.pragmatica.aether.slice.kvstore.NodePlacement");
         pin(table, 3134, "org.pragmatica.aether.slice.kvstore.NodeRecordRole");
         pin(table, 3135, "org.pragmatica.aether.slice.kvstore.NodePhase");
         pin(table, 3136, "org.pragmatica.aether.slice.kvstore.DrainCause");
+        // RETIRED 2026-12-17 (C-SEAM-2): moved to dht-api, re-pinned at 3240 and 3241.
         pin(table, 3137, "org.pragmatica.aether.slice.kvstore.RingId.Global");
         pin(table, 3138, "org.pragmatica.aether.slice.kvstore.RingId.Community");
         pin(table, 3139, "org.pragmatica.aether.slice.kvstore.DrainSpec");
@@ -932,6 +935,34 @@ public interface SystemTags {
         pin(table, 3142, "org.pragmatica.aether.slice.kvstore.DrainOutcome.SafeHalt");
         pin(table, 3143, "org.pragmatica.aether.slice.kvstore.DrainOutcome.AtRisk");
         pin(table, 3144, "org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue");
+        // Membership Wave 1 lane L2: the node record key and the quorum heartbeat key, inside the same reservation.
+        pin(table, 3145, "org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey");
+        pin(table, 3146, "org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey");
+        // DHT Wave 1 D1 (C-DHT-1 Q1, C-SEAM-2): integrations/dht-api's ring types, inside the dht-w1 reservation 3240..3299 of
+        // wire-tag-ranges.txt. RingId and CommunityId moved here from aether.slice.kvstore (their old tags 3131, 3137, 3138 are retired).
+        pin(table, 3240, "org.pragmatica.dht.api.RingId.Global");
+        pin(table, 3241, "org.pragmatica.dht.api.RingId.Community");
+        pin(table, 3242, "org.pragmatica.dht.api.CommunityId");
+        pin(table, 3243, "org.pragmatica.dht.api.GcStamp");
+        pin(table, 3244, "org.pragmatica.dht.api.DelSeq");
+        pin(table, 3245, "org.pragmatica.dht.api.RingVersion");
+        pin(table, 3246, "org.pragmatica.dht.api.RingView");
+        // DHT Wave 1 D2: Core KV values (GC sweep, delete log, encryption marker, artifact pointer), inside the dht-w1 reservation 3240..3299
+        pin(table, 3248, "org.pragmatica.aether.slice.kvstore.AetherValue.GlobalGcSweepValue");
+        pin(table, 3249, "org.pragmatica.aether.slice.kvstore.AetherValue.GlobalDeleteLogValue");
+        pin(table, 3250, "org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue");
+        pin(table, 3251, "org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue");
+        pin(table, 3252, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.DeleteEvent");
+        pin(table, 3253, "org.pragmatica.aether.slice.kvstore.DeleteLogEntry.IncarnationClose");
+        // streams W1 lane T: the identity value types of the streams redesign (spec 3.1). Inside the 3170..3239 streams-w1
+        // reservation of wire-tag-ranges.txt (C-DHT-1 Q10); `ReadOrigin` itself is a sealed interface and carries no tag, its three variants do.
+        pin(table, 3170, "org.pragmatica.aether.slice.stream.StreamUid");
+        pin(table, 3171, "org.pragmatica.aether.slice.stream.OwnerEpoch");
+        pin(table, 3172, "org.pragmatica.aether.slice.stream.ReadOrigin.Earliest");
+        pin(table, 3173, "org.pragmatica.aether.slice.stream.ReadOrigin.Latest");
+        pin(table, 3174, "org.pragmatica.aether.slice.stream.ReadOrigin.At");
+        pin(table, 3175, "org.pragmatica.aether.slice.stream.ConsumerGroupId");
+        pin(table, 3176, "org.pragmatica.aether.slice.stream.CommandId");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

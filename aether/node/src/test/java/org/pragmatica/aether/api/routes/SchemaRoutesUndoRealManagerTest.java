@@ -102,7 +102,6 @@ class SchemaRoutesUndoRealManagerTest {
                                                                                             PoolConfig.DEFAULT,
                                                                                             Map.of(),
                                                                                             Option.none(),
-                                                                                            Option.none(),
                                                                                             Option.none());
 
     /// Mirrors `SchemaHistoryRepository`'s private `QUERY_APPLIED_SQL`/`DELETE_SQL` literals —

@@ -69,8 +69,9 @@ final class RepoWalkExceptions {
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1MeasureTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/StreamTripwireSupport.java",
         "aether/environment/docker/src/test/java/org/pragmatica/aether/environment/docker/SingleFileTarTest.java",
-        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/MultiPartitionCrashDurabilityTest.java",
-        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/StreamCrashDurabilityTest.java",
+        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspection.java",
+        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspectionTest.java",
+        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspectionTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/AppHttpServerIngestGateTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/ForwardByReferenceScenario.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StorageDegradeEventsTest.java",
@@ -106,7 +107,11 @@ final class RepoWalkExceptions {
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/FsmWarningCatalogueTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
-        "aether/pg-tools/pg-parser/src/test/java/org/pragmatica/aether/pg/parser/SqlCorpus.java"
+        "aether/pg-tools/pg-parser/src/test/java/org/pragmatica/aether/pg/parser/SqlCorpus.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java"
     );
 
     /// The root is a class directory (the code source of a class the test loaded): complete before the forked JVM that runs the
@@ -119,9 +124,11 @@ final class RepoWalkExceptions {
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1EchoPreflight.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1MeasureTest.java",
         "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/KnownRedExtensionTest.java",
+        "aether/node/src/test/java/org/pragmatica/aether/api/ProblemTypeGoldenTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/api/routes/ManagementStatusCoverageTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/OldArityCallerTripwireTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/ReplicaSeam.java",
+        "aether/resource/db-jooq-async/src/test/java/org/pragmatica/aether/resource/db/jooq/async/NoR2dbcInPublicSurfaceTest.java",
         "integrations/cluster/src/test/java/org/pragmatica/cluster/state/kvstore/ReplicaSeam.java"
     );
 

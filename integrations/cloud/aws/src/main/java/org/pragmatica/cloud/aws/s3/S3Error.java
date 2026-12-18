@@ -54,6 +54,12 @@ public sealed interface S3Error extends Cause {
             return "S3 network error: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).message())
                                                          .or("");
         }
+
+        @Override
+        public String clientMessage() {
+            return "S3 network error: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).clientMessage())
+                                                         .or("");
+        }
     }
 
     /// Failed to parse S3 XML response.

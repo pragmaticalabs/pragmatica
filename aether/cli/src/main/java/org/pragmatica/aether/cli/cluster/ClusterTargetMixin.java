@@ -172,6 +172,11 @@ public class ClusterTargetMixin {
             public String message() {
                 return "Cannot read cluster registry: " + detail;
             }
+
+            @Override
+            public String clientMessage() {
+                return "Cannot read the cluster registry";
+            }
         }
 
         record ApiKeyMissing(String path) implements ClusterTargetError {

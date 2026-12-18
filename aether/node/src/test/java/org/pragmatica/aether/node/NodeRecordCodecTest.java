@@ -14,16 +14,16 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
-import org.pragmatica.aether.slice.kvstore.CommunityId;
 import org.pragmatica.aether.slice.kvstore.DrainCause;
 import org.pragmatica.aether.slice.kvstore.DrainOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainSpec;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodePlacement;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
-import org.pragmatica.aether.slice.kvstore.RingId;
 import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SystemTags;
@@ -31,18 +31,22 @@ import org.pragmatica.serialization.SystemTags;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Membership Wave 1 lane L1: the node record value and every part of it cross consensus, so each needs its assigned tag
-/// (3130..3144) and a lossless binary round trip through the node codec. Nothing writes a [NodeRecordValue] yet; this pins
+/// (3130..3144; `RingId` and `CommunityId` moved to dht-api and are re-pinned at 3240..3242, C-SEAM-2) and a lossless binary
+/// round trip through the node codec. Nothing writes a [NodeRecordValue] yet; this pins
 /// the wire form before something does.
 class NodeRecordCodecTest {
     private static final String KV = "org.pragmatica.aether.slice.kvstore.";
+    private static final String DHT = "org.pragmatica.dht.api.";
     private static final NodeId NODE = NodeId.nodeId("member-7").unwrap();
     private static final NodeId REPLACEMENT = NodeId.nodeId("member-8").unwrap();
+
+    private static final String STORAGE_UUID = "3f2b8c1e-5a4d-4e7f-9b0a-1c2d3e4f5a6b";
 
     private static final List<Object> EVERY_PART = List.of(BootToken.bootToken(0L),
                                                            BootToken.bootToken(Long.MIN_VALUE),
                                                            BootToken.bootToken(Long.MAX_VALUE),
                                                            CommunityId.communityId("community-1"),
-                                                           StorageId.storageId("vol-0001"),
+                                                           StorageId.storageId(STORAGE_UUID).unwrap(),
                                                            NodePlacement.nodePlacement("hetzner-eu", Option.some("fsn1"), "i-42"),
                                                            NodePlacement.nodePlacement("bootstrap", Option.none(), ""),
                                                            RingId.Global.global(),
@@ -60,14 +64,14 @@ class NodeRecordCodecTest {
     @Test
     void everyType_hasItsAssignedSystemTag() {
         assertThat(SystemTags.tagFor(KV + "BootToken")).isEqualTo(3130);
-        assertThat(SystemTags.tagFor(KV + "CommunityId")).isEqualTo(3131);
+        assertThat(SystemTags.tagFor(DHT + "CommunityId")).isEqualTo(3242);
         assertThat(SystemTags.tagFor(KV + "StorageId")).isEqualTo(3132);
         assertThat(SystemTags.tagFor(KV + "NodePlacement")).isEqualTo(3133);
         assertThat(SystemTags.tagFor(KV + "NodeRecordRole")).isEqualTo(3134);
         assertThat(SystemTags.tagFor(KV + "NodePhase")).isEqualTo(3135);
         assertThat(SystemTags.tagFor(KV + "DrainCause")).isEqualTo(3136);
-        assertThat(SystemTags.tagFor(KV + "RingId.Global")).isEqualTo(3137);
-        assertThat(SystemTags.tagFor(KV + "RingId.Community")).isEqualTo(3138);
+        assertThat(SystemTags.tagFor(DHT + "RingId.Global")).isEqualTo(3240);
+        assertThat(SystemTags.tagFor(DHT + "RingId.Community")).isEqualTo(3241);
         assertThat(SystemTags.tagFor(KV + "DrainSpec")).isEqualTo(3139);
         assertThat(SystemTags.tagFor(KV + "DrainOutcome.NoneNeverJoined")).isEqualTo(3140);
         assertThat(SystemTags.tagFor(KV + "DrainOutcome.NoneUnplannedFailure")).isEqualTo(3141);
@@ -85,14 +89,14 @@ class NodeRecordCodecTest {
                   .forEach((type, codec) -> tagsByName.put(type.getCanonicalName(), codec.tag()));
 
         assertThat(tagsByName).containsEntry(KV + "BootToken", 3130)
-                              .containsEntry(KV + "CommunityId", 3131)
+                              .containsEntry(DHT + "CommunityId", 3242)
                               .containsEntry(KV + "StorageId", 3132)
                               .containsEntry(KV + "NodePlacement", 3133)
                               .containsEntry(KV + "NodeRecordRole", 3134)
                               .containsEntry(KV + "NodePhase", 3135)
                               .containsEntry(KV + "DrainCause", 3136)
-                              .containsEntry(KV + "RingId.Global", 3137)
-                              .containsEntry(KV + "RingId.Community", 3138)
+                              .containsEntry(DHT + "RingId.Global", 3240)
+                              .containsEntry(DHT + "RingId.Community", 3241)
                               .containsEntry(KV + "DrainSpec", 3139)
                               .containsEntry(KV + "DrainOutcome.NoneNeverJoined", 3140)
                               .containsEntry(KV + "DrainOutcome.NoneUnplannedFailure", 3141)
@@ -135,7 +139,7 @@ class NodeRecordCodecTest {
                                                   NodePhase.DRAINING,
                                                   NodeRecordRole.WORKER,
                                                   Option.some(CommunityId.communityId("community-1")),
-                                                  Option.some(StorageId.storageId("vol-0001")),
+                                                  Option.some(StorageId.storageId(STORAGE_UUID).unwrap()),
                                                   Option.some(NodePlacement.nodePlacement("hetzner-eu", Option.some("fsn1"), "i-42")),
                                                   Option.some(BootToken.bootToken(-5L)),
                                                   Option.some(DrainSpec.drainSpec(RingId.Community.community(CommunityId.communityId("community-1")),
