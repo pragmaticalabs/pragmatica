@@ -16,7 +16,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,9 +30,10 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.*;
 /// Interleaving A: all three nodes are eligible at the first reconcile. Interleaving B: one node is eligible at the first reconcile, the blueprint is SUCCEEDED
 /// on its first ACTIVE instance (`Outcomes.isDeployed`, owner Q17: stands), and the other two become eligible afterwards. B + refusal: the late pair's LOAD
 /// GOALS are in flight when the committed leader value moves (still naming this node), so the applier refuses them with a stale witness and the FSM resubmits
-/// them (`Outbox.refused`, `refused_witness_stale`, `Outbox.direct`, then `Outbox.submitOne` counts again).
+/// them (`Outbox.refused`, `refused_witness_stale`, `Outbox.direct`, then `Outbox.submitOne` counts the resubmission under `resubmitted_witness_stale`).
 ///
-/// The enforcer of the budget under B + refusal is [#budgetTripwire_bPlusOneStaleRefusal_exceedsTheBudget] and its `@Disabled` twin; a fix needs a ruling.
+/// Under B + refusal the budget holds by R-5.7.2 / C-4152-1: a stale-witness resubmission is unbudgeted, so 7.1 counts first submissions only
+/// ([#budget_bPlusOneStaleRefusal_holds], [#budget_bPlusBothStaleRefused_holds]).
 class E01BudgetModelTest {
     private static final Set<NodeId> ALL = Set.of(CORE_1, CORE_2, CORE_3);
     private static final String ATTEMPT = "attempt-1";
@@ -195,40 +195,36 @@ class E01BudgetModelTest {
     }
 
     // -- B + a stale-witness refusal ------------------------------------------------------------------------------------------------------------------------
-    /// ENABLED tripwire on the current behaviour (C-4053-1): under B, one stale-witness refusal of the late pair's LOAD GOALS is resubmitted by the FSM
-    /// (`Outbox.refused` -> `Outbox.direct` -> flush -> `Outbox.submitOne`, the counter producer, Outbox.java:301) and the resubmission is counted at submit
-    /// again, so the leader submits 7 GOALS and 11 transactions, one over the budget. When the budget holds, enable
-    /// [#budget_bPlusOneStaleRefusal_holds] and delete this test.
-    @Test
-    void budgetTripwire_bPlusOneStaleRefusal_exceedsTheBudget() {
-        var h = interleavingBWithStaleRefusal(1);
-        var byKind = submittedByKind(h);
-
-        assertThat(byKind).as("current behaviour: one extra GOALS draft, by kind" + ledger(h))
-                          .isEqualTo(Map.of("TARGETS", 1L, "ROUTES", 2L, "GOALS", 7L, "SUCCEEDED", 1L));
-        assertThat(total(byKind)).as("current behaviour: 11, one over the 7.1 budget" + ledger(h)).isEqualTo(BUDGET_TOTAL + 1);
-    }
-
-    /// ENABLED tripwire, both of the late pair's LOAD GOALS refused (a leader value moving stales every transaction in flight): 8 GOALS and 12 transactions.
-    @Test
-    void budgetTripwire_bPlusBothStaleRefused_exceedsTheBudget() {
-        var h = interleavingBWithStaleRefusal(2);
-        var byKind = submittedByKind(h);
-
-        assertThat(byKind).as("current behaviour: two extra GOALS drafts, by kind" + ledger(h))
-                          .isEqualTo(Map.of("TARGETS", 1L, "ROUTES", 2L, "GOALS", 8L, "SUCCEEDED", 1L));
-        assertThat(total(byKind)).as("current behaviour: 12, two over the 7.1 budget" + ledger(h)).isEqualTo(BUDGET_TOTAL + 2);
-    }
-
-    /// The real assertion, `@Disabled` until a ruling fixes the extra draft of a stale-witness resubmission (C-4053-1: the fix needs a ruling). Enable it
-    /// together with the deletion of the two tripwires above.
-    @Disabled("#4053: B + one stale-witness refusal drafts GOALS twice, 11 transactions against 10; enable when a ruling decides the resubmission counts within the budget, and delete budgetTripwire_*")
+    /// R-5.7.2 / C-4152-1: a stale-witness resubmission is unbudgeted. Under B, one stale-witness refusal of the late pair's LOAD GOALS is resubmitted by the FSM
+    /// (`Outbox.routeRefusal` -> `Outbox.direct` -> flush -> `Outbox.submitOne`, the counter producer) and counted under `resubmitted_witness_stale`, never
+    /// under `submitted`: the leader's first submissions stay 6 GOALS and 10 transactions.
+    ///
+    /// Red when: the resubmission is counted as a first submission (`outcome=submitted`, 7 GOALS / 11), or is not counted at all (the resubmitted arm is 0).
     @Test
     void budget_bPlusOneStaleRefusal_holds() {
-        var h = interleavingBWithStaleRefusal(1);
+        assertBudgetHolds(interleavingBWithStaleRefusal(1), 1L);
+    }
+
+    /// R-5.7.2 / C-4152-1, both of the late pair's LOAD GOALS refused (a leader value moving stales every transaction in flight): both resubmissions are
+    /// unbudgeted, the first submissions stay 6 GOALS and 10 transactions.
+    ///
+    /// Red when: either resubmission is counted as a first submission (8 GOALS / 12, or 7 / 11), or the resubmitted arm is not 2.
+    @Test
+    void budget_bPlusBothStaleRefused_holds() {
+        assertBudgetHolds(interleavingBWithStaleRefusal(2), 2L);
+    }
+
+    private static void assertBudgetHolds(FsmHarness h, long refusals) {
         var byKind = submittedByKind(h);
 
         assertThat(byKind).as("by kind" + ledger(h)).isEqualTo(BUDGET);
         assertThat(total(byKind)).as("design 7.1: 10 transactions" + ledger(h)).isEqualTo(BUDGET_TOTAL);
+        assertThat(resubmittedWitnessStale(h)).as("each stale-witness refusal is resubmitted once, under its own outcome" + ledger(h)).isEqualTo(refusals);
+    }
+
+    /// `submissions_total{fsm=cluster,outcome=resubmitted_witness_stale}` of the GOALS kind: the unbudgeted resubmissions of R-5.7.2.
+    private static long resubmittedWitnessStale(FsmHarness h) {
+        return h.metricTotal("aether_deployment_fsm_submissions_total",
+                             tags -> "cluster".equals(tags.get("fsm")) && "resubmitted_witness_stale".equals(tags.get("outcome")) && "GOALS".equals(tags.get("kind")));
     }
 }
