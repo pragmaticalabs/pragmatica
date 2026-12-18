@@ -269,8 +269,8 @@ public class ValueObjectModule extends SimpleModule {
         // A refused construction is Jackson's own shape for a throwing constructor: the failure names the type and
         // carries the factory's cause ("Cannot construct instance of ..., problem: <factory message>").
         return construct(factory, component).fold(cause -> JsonRefusal.refuse(context,
-                                                                               factory.getDeclaringClass(),
-                                                                               cause),
+                                                                              factory.getDeclaringClass(),
+                                                                              cause),
                                                   Functions::id);
     }
 
@@ -443,9 +443,9 @@ public class ValueObjectModule extends SimpleModule {
             return JsonRefusal.refuse(context,
                                       factory.getDeclaringClass(),
                                       Causes.cause("%s member '%s' of value object %s".formatted(problem,
-                                                                                                componentName,
-                                                                                                factory.getDeclaringClass()
-                                                                                                       .getSimpleName())));
+                                                                                                 componentName,
+                                                                                                 factory.getDeclaringClass()
+                                                                                                        .getSimpleName())));
         }
 
         private Object readComponent(JsonParser parser, DeserializationContext context) {

@@ -167,7 +167,8 @@ public sealed interface JsonError extends Cause {
     ///
     /// @return Corresponding Cause (JsonError for known types, generic Cause otherwise)
     static Cause fromException(Throwable throwable) {
-        return refusalOf(throwable).<Cause> map(refusal -> Refused.refused(throwable.getMessage(), refusal))
+        return refusalOf(throwable).<Cause> map(refusal -> Refused.refused(throwable.getMessage(),
+                                                                           refusal))
                         .or(() -> mapped(throwable));
     }
 
