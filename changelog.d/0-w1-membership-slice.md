@@ -1,0 +1,4 @@
+### Added (2026-12-17 — membership Wave 1 L5a: the leader's membership slice and its record CAS path)
+- **The cluster FSM keeps the committed node records** (`NodeRecordKey`) verbatim in a membership slice, rebuilt on `Rebuild` and kept current by the live puts and removes; the membership state is their projection. [verified: `MembershipSliceRebuildTest`, `MembershipSliceRoundTripTest`]
+- **One membership step becomes one `LeaderTransaction`** whose record mutation expects the committed value verbatim, so a record that moved is refused `EXPECTED` and left unchanged. [verified: `MembershipSliceOutboxTest`, through the real `KVStore` applier]
+- **Not armed in production** (ruling C-L5A-1): no handler feeds the step until lane L7 wires the node's `NodeReady` sender, so no node-record transaction is submitted yet. [verified: `MembershipStepUnarmedTripwireTest`]
