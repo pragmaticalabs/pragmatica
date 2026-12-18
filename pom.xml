@@ -139,6 +139,8 @@
              and others do), so a module that does not is outside CI's gate: docs/contributors/jbct-gate-coverage.md lists them
              with the reason for each, generated from the poms; CI fails when a module is skipped with no reason there (#880). -->
         <jbct.skip>true</jbct.skip>
+        <!-- C-4035-4: a slice module (or a parent holding only slices) sets this to false to opt in to the netty scope rule. -->
+        <slice.netty.scope.skip>true</slice.netty.scope.skip>
 
         <!-- Fork JVM baseline: compact object headers (JEP 519, a product flag on JDK 25, no unlock) plus the virtual thread
              carrier pool, min 8 to prevent deadlocks on low-vCPU CI runners. Every surefire/failsafe argLine reads this property.
@@ -1209,6 +1211,28 @@
                                         <include>io.netty:*</include>
                                     </includes>
                                 </dependencyConvergence>
+                            </rules>
+                        </configuration>
+                    </execution>
+                    <!-- C-4035-4: in a slice module no io.netty artifact may resolve at compile or runtime scope; the platform
+                         provides netty, so a bundled copy shadows it. Opt-in per slice module or slice-only parent through
+                         slice.netty.scope.skip=false: aether/node legitimately carries runtime netty. -->
+                    <execution>
+                        <id>slice-netty-scope</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${slice.netty.scope.skip}</skip>
+                            <rules>
+                                <bannedDependencies>
+                                    <searchTransitive>true</searchTransitive>
+                                    <excludes>
+                                        <exclude>io.netty:*:*:*:compile</exclude>
+                                        <exclude>io.netty:*:*:*:runtime</exclude>
+                                    </excludes>
+                                    <message>C-4035-4: an io.netty artifact resolved at compile or runtime scope in a slice module; netty must be provided. Fix: re-declare that artifact (with its classifier) in the root pom dependencyManagement without a scope, as the existing netty-codec-native-quic classifier entries do.</message>
+                                </bannedDependencies>
                             </rules>
                         </configuration>
                     </execution>
