@@ -33,6 +33,7 @@ import static org.pragmatica.dht.holder.HolderFixtures.C;
 import static org.pragmatica.dht.holder.HolderFixtures.assertRefused;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.bytes;
+import static org.pragmatica.dht.holder.HolderFixtures.deleteOf;
 import static org.pragmatica.dht.holder.HolderFixtures.digestFrom;
 import static org.pragmatica.dht.holder.HolderFixtures.liveOf;
 import static org.pragmatica.dht.holder.HolderFixtures.onVirtualThread;
@@ -194,25 +195,88 @@ class GlobalHolderUnknownOutcomeTest {
         assertRefused(holder.applyStorageMutation(putOf("w", 1, 1)), HOLDER_DOWN);
     }
 
-    /// Journal-first drop (#4188): the undo's unlink is best-effort after the forced DROP, so a late unlink is absorbed,
-    /// the holder stays up and the file is an orphan with no entry.
+    // --- C-D9B-UNLINK: a timed-out unlink is an unknown outcome (the tier may unlink a later re-put of the same block), so
+    // the holder awaits replay before the region returns; an explicit unlink failure leaves an orphan and the holder up.
+
+    /// C-D9B-UNLINK (ii): the DELETE is forced, its unlink answers after the timeout; the re-put is refused until replay.
     @Test
-    void repair_withALateUnlinkWhileUndoing_leavesTheHolderUp_andTheFileAnOrphan() {
-        var unlinks = new AtomicInteger();
+    void delete_whoseUnlinkTimesOut_takesTheHolderDown_andARePutIsRefusedUntilReplay() {
+        var late = Promise.<Unit> promise();
+        var tier = fakeTier();
+        var holder = holderOver(tier);
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        tier.whenDelete(_ -> late);
+
+        assertThat(refusal(holder.applyStorageMutation(deleteOf(1, "x", 1)))).isInstanceOf(OutcomeUnknown.class);
+        assertThat(holder.isUp()).as("a timed-out unlink must not leave the holder up").isFalse();
+        assertRefused(holder.applyStorageMutation(putOf("x", 1, 1)), HOLDER_DOWN);
+
+        succeeded(tier.applyDelete(block("x")).await());
+        late.resolve(Result.success(unit()));
+        succeeded(holder.restart());
+
+        assertThat(holder.isUp()).isTrue();
+        assertThat(holder.state().live()).isEmpty();
+        assertThat(holder.state().tombstone(block("x")).isPresent()).as("the forced DELETE replays").isTrue();
+    }
+
+    /// C-D9B-UNLINK (iii): the repair undo's DROP is forced, its unlink answers after the timeout; the holder awaits replay.
+    @Test
+    void repair_withALateUnlinkWhileUndoing_takesTheHolderDown_andARePutIsRefusedUntilReplay() {
+        var late = Promise.<Unit> promise();
         var tier = fakeTier();
 
         tier.whenPut((id, content) -> id.equals(block("y"))
                                       ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
                                       : tier.applyPut(id, content));
-        tier.whenDelete(_ -> {
-            unlinks.incrementAndGet();
-            return Promise.<Unit> promise();
-        });
+        tier.whenDelete(_ -> late);
+        var holder = holderOver(tier);
+
+        refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY())));
+
+        assertThat(holder.isUp()).as("a timed-out undo unlink must not leave the holder up").isFalse();
+        assertRefused(holder.applyStorageMutation(putOf("x", 1, 1)), HOLDER_DOWN);
+
+        succeeded(tier.applyDelete(block("x")).await());
+        late.resolve(Result.success(unit()));
+        succeeded(holder.restart());
+
+        assertThat(holder.isUp()).isTrue();
+        assertThat(holder.state().live()).as("the forced DROP replays").isEmpty();
+    }
+
+    /// C-D9B-UNLINK (iv), control: an explicit unlink failure after the forced DELETE leaves an orphan, not a down holder.
+    @Test
+    void delete_whoseUnlinkFailsExplicitly_leavesTheHolderUp_andTheOrphanNotLive() {
+        var tier = fakeTier();
+        var holder = holderOver(tier);
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
+
+        succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
+
+        assertThat(holder.isUp()).isTrue();
+        assertThat(holder.state().live()).isEmpty();
+        assertThat(tier.holds(block("x")).await().unwrap()).as("x's file is an orphan").isTrue();
+        assertThat(holderOver(tier).state().live()).as("the orphan is not live after a reopen").isEmpty();
+        succeeded(holder.applyStorageMutation(putOf("w", 1, 1)));
+    }
+
+    /// C-D9B-UNLINK (iv), control for the undo: an explicit unlink failure leaves the holder up and the orphan not live.
+    @Test
+    void repair_withAnExplicitUnlinkFailureWhileUndoing_leavesTheHolderUp_andTheOrphanNotLive() {
+        var tier = fakeTier();
+
+        tier.whenPut((id, content) -> id.equals(block("y"))
+                                      ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
+                                      : tier.applyPut(id, content));
+        tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
         var holder = holderOver(tier);
 
         assertThat(refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY()))).message()).contains("tier full");
 
-        assertThat(unlinks.get()).as("the undo reached the unlink").isGreaterThan(0);
         assertThat(holder.isUp()).isTrue();
         assertThat(holder.state().live()).isEmpty();
         assertThat(tier.holds(block("x")).await().unwrap()).as("x's file is an orphan").isTrue();

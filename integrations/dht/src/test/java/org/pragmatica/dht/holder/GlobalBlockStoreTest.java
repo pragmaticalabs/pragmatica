@@ -247,9 +247,11 @@ class GlobalBlockStoreTest {
         assertThat(store.stampOf(X)).as("the journal never listed the block").isEqualTo(Option.none());
     }
 
-    /// Journal-first (#4188): the DROP is forced before the unlink, and a late unlink is absorbed.
+    /// C-D9B-UNLINK (i): the DROP is forced before the unlink (#4188); an unlink that answers after the timeout may still
+    /// remove a later re-put of the block, so the drop is an unknown outcome (the holder awaits replay), with the DROP
+    /// durable.
     @Test
-    void drop_succeedsAndUnlistsTheBlock_whenTheUnlinkAnswersAfterTheTimeout() {
+    void drop_isOutcomeUnknown_whenTheUnlinkAnswersAfterTheTimeout_andTheDropIsInTheJournal() {
         var late = Promise.<Unit> promise();
         var tier = fakeTier();
         var store = storeOver(tier);
@@ -257,8 +259,7 @@ class GlobalBlockStoreTest {
         succeeded(store.put(X, bytes("x"), gs(1)));
         tier.whenDelete(_ -> late);
 
-        succeeded(store.drop(X));
-        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(refusal(store.drop(X))).isInstanceOf(OutcomeUnknown.class);
         assertThat(storeOver(tier).stampOf(X)).as("the DROP is in the journal").isEqualTo(Option.none());
     }
 
