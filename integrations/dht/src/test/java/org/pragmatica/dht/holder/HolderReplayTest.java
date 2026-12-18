@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.Partition;
-import org.pragmatica.dht.api.StaleView;
+import org.pragmatica.dht.api.RingViewError.StaleView;
 import org.pragmatica.dht.holder.HolderError.JournalDamaged;
 import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.lang.Promise;
