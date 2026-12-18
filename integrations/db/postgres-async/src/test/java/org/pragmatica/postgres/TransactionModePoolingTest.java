@@ -285,6 +285,68 @@ public class TransactionModePoolingTest {
         return List.of(first, second);
     }
 
+    // T4: two operations started on one logical connection without awaiting. The first is held on the server by an
+    // advisory lock owned by another session, so the order is fixed by the lock, not by timing. Both report their
+    // backend: one physical per logical connection means the same backend.
+    private static final String T4_LOCKING = "SELECT 1 AS one WHERE pg_advisory_xact_lock(910004)::text IS NOT NULL";
+    private static final String T4_BLOCKED = "SELECT pg_backend_pid() AS pid /* d1_t4_blocked */ "
+                                             + "WHERE pg_advisory_xact_lock(910004)::text IS NOT NULL";
+    private static final String T4_WAITING = "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'advisory' "
+                                             + "AND query LIKE '%d1_t4_blocked%' AND pid <> pg_backend_pid()";
+
+    @Test
+    public void d1T4_twoOperationsWithoutAwaiting_todayBorrowsSecondPhysicalAndLeaksFirst() {
+        var pool = freshPool();
+        var conn = blockWithin(pool.getConnection());
+        var holder = holdAdvisoryLock();
+        var first = conn.completeQuery(T4_BLOCKED);
+
+        awaitFirstBlockedOnServer();
+
+        var second = conn.completeQuery("SELECT pg_backend_pid()");
+        var secondPid = blockWithin(second).index(0).getLong(0);
+
+        blockWithin(holder.commit());
+
+        var firstPid = blockWithin(first).index(0).getLong(0);
+
+        assertNotEquals(firstPid, secondPid, TRIPWIRE);
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
+    }
+
+    @Disabled("D1 lane B")
+    @Test
+    public void d1T4_twoOperationsWithoutAwaiting_keepAtMostOnePhysical() {
+        var pool = freshPool();
+        var conn = blockWithin(pool.getConnection());
+        var holder = holdAdvisoryLock();
+        var first = conn.completeQuery(T4_BLOCKED);
+
+        awaitFirstBlockedOnServer();
+
+        var second = conn.completeQuery("SELECT pg_backend_pid()");
+
+        blockWithin(holder.commit());
+
+        assertEquals(blockWithin(first).index(0).getLong(0), blockWithin(second).index(0).getLong(0));
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    private static Transaction holdAdvisoryLock() {
+        var holderConnection = blockWithin(dbr.pool().getConnection());
+        var holder = blockWithin(holderConnection.begin());
+
+        blockWithin(holder.completeQuery(T4_LOCKING));
+
+        return holder;
+    }
+
+    private static void awaitFirstBlockedOnServer() {
+        awaitCondition(() -> blockWithin(dbr.pool().completeQuery(T4_WAITING)).index(0).getLong(0) == 1L);
+
+        assertEquals(1L, blockWithin(dbr.pool().completeQuery(T4_WAITING)).index(0).getLong(0).longValue());
+    }
+
     private static Connectible freshPool() {
         dbr.pool();
 
