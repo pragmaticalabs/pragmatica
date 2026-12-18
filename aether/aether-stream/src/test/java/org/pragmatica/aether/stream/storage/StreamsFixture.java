@@ -36,6 +36,8 @@ final class StreamsFixture {
 
     /// What `putAnchor`, `seal` and `deleteRef` were called with, in call order: `putAnchor`, `seal`, `deleteRef:<name>`.
     final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    /// The version of every `putAnchor` call, in call order.
+    final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
     volatile Supplier<Promise<BlockId>> sealOverride;
 
@@ -102,15 +104,16 @@ final class StreamsFixture {
 
     private Object record(Method method, Object[] args) {
         return switch (method.getName()) {
-            case "putAnchor" -> recordedAnchor();
+            case "putAnchor" -> recordedAnchor(args);
             case "seal" -> recordedSeal();
             case "deleteRef" -> recordedDelete(args);
             default -> null;
         };
     }
 
-    private Object recordedAnchor() {
+    private Object recordedAnchor(Object[] args) {
         events.add("putAnchor");
+        anchorVersions.add((Long) args[1]);
         return anchorOverride == null ? null : anchorOverride.get();
     }
 

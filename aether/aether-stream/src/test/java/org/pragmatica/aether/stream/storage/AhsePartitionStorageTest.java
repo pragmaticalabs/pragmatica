@@ -85,6 +85,31 @@ class AhsePartitionStorageTest {
     }
 
     @Test
+    void seal_publishesTheMirrorBeforeItsPromiseResolves() {
+        appendDurable(storage, 100);
+
+        for (var offset = 0L; offset < 100; offset++) {
+            storage.seal(offset).await().unwrap();
+
+            assertThat(storage.bounds().sealedOffset()).isEqualTo(offset + 1);
+        }
+    }
+
+    @Test
+    void aFailedAnchorWrite_burnsItsVersion_beforeTheNextWriteStarts() {
+        for (var round = 0; round < 30; round++) {
+            var last = appendDurable(storage, 1);
+
+            fixture.anchorOverride = () -> Causes.cause("anchor tier down").promise();
+            storage.seal(last).await();
+            fixture.anchorOverride = null;
+            storage.seal(last).await().unwrap();
+        }
+
+        assertThat(fixture.anchorVersions).doesNotHaveDuplicates().isSorted();
+    }
+
+    @Test
     void seal_aboveTheDurableTail_isNothingToSeal() {
         appendDurable(storage, 3);
 
