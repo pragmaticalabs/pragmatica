@@ -380,9 +380,34 @@ class ViewApplicationTableTest {
                                                       .isEqualTo(expectedState + " " + expectedLeader);
         assertThat(node.ctx.currentTopology()).as("I1: the applied view after %s", event)
                                               .containsExactlyElementsOf(viewAfter(event));
-        assertThat(node.leader().equals("-") || viewAfter(event).stream().map(NodeId::id).map(FollowerNode::shortName).toList().contains(node.leader()))
-            .as("I2: leader %s is in the applied view or none", node.leader())
+        assertThat(leaderIsHeldLegitimately(node.leader(), node.state(), mode, event))
+            .as("I2: leader %s is in the %s or none", node.leader(), i2Source(node.state(), mode))
             .isTrue();
+    }
+
+    /// I2 by the one rule of C-RV-LE-1: a `Led` use (and local mode) reads the transport view, every other use in cluster
+    /// mode (Passive, admission) reads the applied voter roster, which is `ALL` here.
+    private static boolean leaderIsHeldLegitimately(String leader, String state, Mode mode, ViewEvent event) {
+        return leader.equals("-") || i2Members(state, mode, event).stream()
+                                                                  .map(NodeId::id)
+                                                                  .map(FollowerNode::shortName)
+                                                                  .anyMatch(leader::equals);
+    }
+
+    private static List<NodeId> i2Members(String state, Mode mode, ViewEvent event) {
+        return readsTheView(state, mode)
+               ? viewAfter(event)
+               : ALL;
+    }
+
+    private static String i2Source(String state, Mode mode) {
+        return readsTheView(state, mode)
+               ? "applied view"
+               : "applied voter roster";
+    }
+
+    private static boolean readsTheView(String state, Mode mode) {
+        return mode == Mode.LOCAL || state.equals("Led");
     }
 
     @Test
