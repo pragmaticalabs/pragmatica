@@ -58,10 +58,12 @@ import static org.pragmatica.lang.Result.unitResult;
 /// So `put` (tier write, then journal PUT record) and `drop` (tier delete, then journal DROP record) end unknown when the
 /// second step fails, and `bump` (one journal record) ends unknown on any failure.
 ///
-/// **Deadlock guard.** The await blocks the calling thread, so it must not run on a thread the tier's work needs. Tier
-/// work runs on `Promise`'s virtual-thread executor and its timeouts fire on `promise-timeout-scheduler-*` platform
-/// threads; neither marks its threads beyond that, so a call from any virtual thread or from such a scheduler thread is
-/// refused with [HolderError.StoreCalledOnTierExecutor] before the tier is touched.
+/// **Deadlock guard (C-D9-PORT-1 am.1).** The await blocks the calling thread, so it must not run on a thread whose
+/// blocking stops the awaited result or its timeout from completing: the promise timeout scheduler's threads, which fire
+/// every timeout inline. A call from one is refused with [HolderError.StoreCalledOnTierExecutor] before the tier is touched.
+/// The scheduler's threads are identified by the marker its own thread factory sets ([Promise#onTimeoutScheduler()]), never
+/// by a thread name. Virtual threads are not refused: tier work runs on a virtual-thread-per-task executor and cannot
+/// starve, so an await from one completes, and its timeout still fires as [HolderError.OutcomeUnknown].
 ///
 /// **Block file layout (C-D9-LAYOUT-1; supersedes dht.md:196's `p<NNN>/<blockId>` directories).** A block file lives where
 /// `LocalDiskTier.blockPath` puts it, hex-sharded from the block id alone (`hex[0:2]/hex[2:4]/hex`; Q5-frozen). The
@@ -71,7 +73,6 @@ import static org.pragmatica.lang.Result.unitResult;
 /// **Tier list.** Only [MemoryTier], [LocalDiskTier] and [RemoteTier] are accepted, with exactly one [LocalDiskTier]; a
 /// `DhtStorageTier` is never underneath a DHT holder (dht.md:195). This store reads and writes the [LocalDiskTier] only.
 public final class GlobalBlockStore implements BlockStore {
-    private static final String TIMEOUT_SCHEDULER_PREFIX = "promise-timeout-scheduler-";
     private static final String PUT = "put";
     private static final String BUMP = "bump";
     private static final String DROP = "drop";
@@ -226,16 +227,9 @@ public final class GlobalBlockStore implements BlockStore {
     }
 
     private static Result<Unit> refuseOnTierExecutor(String operation) {
-        return onTierExecutor()
+        return Promise.onTimeoutScheduler()
                ? storeCalledOnTierExecutor(operation).result()
                : unitResult();
-    }
-
-    private static boolean onTierExecutor() {
-        var thread = Thread.currentThread();
-
-        return thread.isVirtual() || thread.getName()
-                                           .startsWith(TIMEOUT_SCHEDULER_PREFIX);
     }
 
     private static <T> Result<T> classified(String operation,

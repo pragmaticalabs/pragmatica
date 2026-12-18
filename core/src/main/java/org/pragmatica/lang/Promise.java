@@ -26,7 +26,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -1523,11 +1525,14 @@ public sealed interface Promise<T> permits PromiseImpl {
     }
 
     /// **[Query]**
-    /// Whether the calling thread is one of the promise timeout scheduler's own threads.
+    /// Whether the calling thread is one of the promise timeout scheduler's own threads. Identified by the scheduler's
+    /// thread factory, never by the thread's name: a thread merely named like one, and every virtual thread, answer
+    /// `false`. A timeout fires its promise inline on such a thread (#749/#750), so a continuation that blocks on that thread
+    /// stalls every other pending timeout; a caller about to block asks this first.
     ///
     /// @return `true` on a timeout scheduler thread, `false` anywhere else
     static boolean onTimeoutScheduler() {
-        return false;
+        return AsyncExecutor.onTimeoutScheduler();
     }
 
     /// **[Factory]**
@@ -3272,15 +3277,28 @@ enum AsyncExecutor {
     // ContextPropagation snapshot) for up to the full timeout duration. #749/#750 follow-up.
     private final ScheduledThreadPoolExecutor timeoutScheduler = createTimeoutScheduler();
     private static ScheduledThreadPoolExecutor createTimeoutScheduler() {
-        var pool = new ScheduledThreadPoolExecutor(TIMEOUT_SCHEDULER_THREADS,
-                                                   Thread.ofPlatform()
-                                                         .name("promise-timeout-scheduler-", 0)
-                                                         .daemon(true)
-                                                         .factory());
+        var pool = new ScheduledThreadPoolExecutor(TIMEOUT_SCHEDULER_THREADS, timeoutSchedulerThreads());
 
         pool.setRemoveOnCancelPolicy(true);
 
         return pool;
+    }
+    // The marker is the thread's class, set by this factory alone: a platform thread that merely carries the
+    // scheduler's name, and every virtual thread, are not TimeoutSchedulerThreads.
+    private static ThreadFactory timeoutSchedulerThreads() {
+        var created = new AtomicInteger();
+
+        return task -> new TimeoutSchedulerThread(task, "promise-timeout-scheduler-" + created.getAndIncrement());
+    }
+    // Whether the calling thread was made by the timeout scheduler's factory.
+    static boolean onTimeoutScheduler() {
+        return Thread.currentThread() instanceof TimeoutSchedulerThread;
+    }
+    private static final class TimeoutSchedulerThread extends Thread {
+        TimeoutSchedulerThread(Runnable task, String name) {
+            super(task, name);
+            setDaemon(true);
+        }
     }
     // The virtual-thread-per-task pool behind runAsync(Runnable), for Promise.continueOn(), which captures and
     // restores the ContextPropagation snapshot itself.
