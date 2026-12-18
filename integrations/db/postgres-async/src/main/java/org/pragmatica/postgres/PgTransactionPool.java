@@ -146,6 +146,13 @@ public class PgTransactionPool extends PgConnectible {
         Promise.async(action);
     }
 
+    /// Ends a physical that must not be pooled (its session state is unknown) and frees its slot.
+    void discardConnection(PgConnection connection) {
+        Runnable action = locked(() -> discard(connection));
+
+        Promise.async(action);
+    }
+
     private Runnable handOn(PgConnection connection) {
         var nextUser = pendingBorrows.poll();
 

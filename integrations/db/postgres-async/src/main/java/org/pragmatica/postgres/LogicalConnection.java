@@ -36,7 +36,8 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// The physical is held iff a step is running (including its pending borrow), a transaction level is open, or a
 /// subscription is live. A step that starts with nothing held borrows (0 -> 1); [#startNext()] is the only place that
-/// returns (1 -> 0), when the running step ends with no step waiting, no open level and no live subscription. Every
+/// returns (1 -> 0), when the running step ends with no step waiting, no open level and no live subscription (after a
+/// failed close cleanup it discards the physical there instead of pooling it). Every
 /// field below changes only under `guard`; promise callbacks reach them only through [#borrowed] and [#finish].
 ///
 /// Steps run one at a time, in admission order: a [PgConnection] takes commands from one caller at a time (its stream
@@ -60,6 +61,7 @@ public class LogicalConnection implements Connection {
     private Option<PgConnection> physical = none();
     private boolean running;
     private boolean closed;
+    private boolean discardOnReturn;
 
     /// One operation on the held physical. `admissible` is checked when the step starts, so a step refused there never
     /// borrows; `effect` applies the step's holder transition under the guard once its outcome is known.
@@ -222,11 +224,11 @@ public class LogicalConnection implements Connection {
     }
 
     /// Refuses every later operation. Steps admitted before the close still run; then an open transaction is rolled
-    /// back and live subscriptions are ended on the held physical, and it is returned. The close reports a failure of
-    /// that cleanup, but the physical is returned regardless: the logical connection cannot hold it any longer.
+    /// back and live subscriptions are ended on the held physical, and it is given up. The close reports a failure of
+    /// that cleanup, and the physical is then discarded instead of pooled: its transaction and LISTEN state is unknown.
     @Override
     public Promise<Unit> close() {
-        var cleanup = Step.step(Result::unitResult, this::cleanUp, _ -> forgetHolders());
+        var cleanup = Step.step(Result::unitResult, this::cleanUp, this::forgetHolders);
 
         locked(() -> admitClose(cleanup)).run();
 
@@ -268,9 +270,10 @@ public class LogicalConnection implements Connection {
                      .async();
     }
 
-    private Unit forgetHolders() {
+    private Unit forgetHolders(Result<Unit> cleanup) {
         openLevels.clear();
         liveSubscriptions.clear();
+        discardOnReturn = discardOnReturn || cleanup.isFailure();
 
         return unit();
     }
@@ -337,7 +340,13 @@ public class LogicalConnection implements Connection {
 
         physical = none();
 
-        return held.fold(() -> NO_OP, connection -> () -> pool.returnConnection(connection));
+        return held.fold(() -> NO_OP, this::handBack);
+    }
+
+    private Runnable handBack(PgConnection connection) {
+        return discardOnReturn
+               ? () -> pool.discardConnection(connection)
+               : () -> pool.returnConnection(connection);
     }
 
     private <T> Promise<PgConnection> borrowFor(Step<T> step) {

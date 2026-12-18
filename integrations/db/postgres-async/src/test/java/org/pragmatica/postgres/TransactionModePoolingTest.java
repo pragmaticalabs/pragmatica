@@ -399,6 +399,22 @@ public class TransactionModePoolingTest {
         assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
     }
 
+    // F2: close right after the backend is terminated: its ROLLBACK fails, possibly while the channel still reads open,
+    // so the physical is discarded on that failure rather than on a disconnect check, and the pending borrower gets a live one.
+    @Test
+    public void d1F2_failedRollbackOnClose_physicalDiscardedNotPooled() {
+        var pool = freshPool();
+        var held = holdEverySlot(pool);
+        var victim = held.getFirst();
+        var victimPid = backendPid(victim);
+        var pending = blockWithin(pool.getConnection()).begin();
+
+        terminate(victimPid);
+
+        assertTrue(victim.getConnection().close().await(GUARD).isFailure());
+        assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
+    }
+
     private static List<Transaction> holdEverySlot(Connectible pool) {
         return IntStream.range(0, CAPACITY)
                         .mapToObj(_ -> blockWithin(blockWithin(pool.getConnection()).begin()))
