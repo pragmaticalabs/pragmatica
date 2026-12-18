@@ -64,15 +64,24 @@ public class LogicalConnection implements Connection {
     private boolean discardOnReturn;
 
     /// One operation on the held physical. `admissible` is checked when the step starts, so a step refused there never
-    /// borrows; `effect` applies the step's holder transition under the guard once its outcome is known.
+    /// borrows; `effect` applies the step's holder transition under the guard once its outcome is known. A step with an
+    /// `unheld` outcome acts only on a physical already held: starting with nothing held, it settles with that outcome
+    /// and borrows nothing.
     private record Step<T>(Supplier<Result<Unit>> admissible,
                            Fn1<Promise<T>, PgConnection> action,
                            Consumer<Result<T>> effect,
+                           Option<Result<T>> unheld,
                            Promise<T> outcome) {
         static <T> Step<T> step(Supplier<Result<Unit>> admissible,
                                 Fn1<Promise<T>, PgConnection> action,
                                 Consumer<Result<T>> effect) {
-            return new Step<>(admissible, action, effect, promise());
+            return new Step<>(admissible, action, effect, none(), promise());
+        }
+
+        static <T> Step<T> heldOnly(Fn1<Promise<T>, PgConnection> action,
+                                    Consumer<Result<T>> effect,
+                                    Result<T> unheld) {
+            return new Step<>(Result::unitResult, action, effect, some(unheld), promise());
         }
 
         static <T> Step<T> step(Fn1<Promise<T>, PgConnection> action) {
@@ -226,9 +235,11 @@ public class LogicalConnection implements Connection {
     /// Refuses every later operation. Steps admitted before the close still run; then an open transaction is rolled
     /// back and live subscriptions are ended on the held physical, and it is given up. The close reports a failure of
     /// that cleanup, and the physical is then discarded instead of pooled: its transaction and LISTEN state is unknown.
+    /// With nothing held when the cleanup's turn comes (no open level or live subscription can exist then), the close
+    /// succeeds without borrowing.
     @Override
     public Promise<Unit> close() {
-        var cleanup = Step.step(Result::unitResult, this::cleanUp, this::forgetHolders);
+        var cleanup = Step.heldOnly(this::cleanUp, this::forgetHolders, Result.unitResult());
 
         locked(() -> admitClose(cleanup)).run();
 
@@ -236,14 +247,9 @@ public class LogicalConnection implements Connection {
     }
 
     private Runnable admitClose(Step<Unit> cleanup) {
-        var nothingHeld = closed || !running && physical.isEmpty();
-
         closed = true;
 
-        return nothingHeld
-               ? () -> cleanup.outcome()
-                              .succeed(unit())
-               : startIfIdle(cleanup);
+        return startIfIdle(cleanup);
     }
 
     private Promise<Unit> cleanUp(PgConnection connection) {
@@ -319,16 +325,24 @@ public class LogicalConnection implements Connection {
     private <T> Runnable start(Step<T> next) {
         return next.admissible()
                    .get()
-                   .fold(cause -> refuseAndContinue(next, cause),
-                         _ -> physical.fold(() -> () -> borrowFor(next),
+                   .fold(cause -> settleUnstarted(next,
+                                                  cause.result()),
+                         _ -> physical.fold(() -> startUnheld(next),
                                             held -> () -> next.outcome()
                                                               .async(_ -> runStep(next, held))));
     }
 
-    private <T> Runnable refuseAndContinue(Step<T> step, Cause refusal) {
+    private <T> Runnable startUnheld(Step<T> next) {
+        return next.unheld()
+                   .fold(() -> () -> borrowFor(next),
+                         outcome -> settleUnstarted(next, outcome));
+    }
+
+    /// Settles a step that never ran (refused, or nothing to act on): no holder changes, so its effect is not applied.
+    private <T> Runnable settleUnstarted(Step<T> step, Result<T> outcome) {
         var continuation = startNext();
 
-        return () -> settleAfter(step, refusal.result(), continuation);
+        return () -> settleAfter(step, outcome, continuation);
     }
 
     private Runnable returnIfUnheld() {

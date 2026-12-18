@@ -5,7 +5,10 @@ import org.pragmatica.postgres.net.Connection;
 import org.pragmatica.postgres.net.QueryExecutor;
 import org.pragmatica.postgres.net.ResultSet;
 import org.pragmatica.postgres.net.SqlException;
+import org.pragmatica.postgres.net.PoolMode;
+import org.pragmatica.postgres.net.SslConfig;
 import org.pragmatica.postgres.net.Transaction;
+import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -413,6 +416,38 @@ public class TransactionModePoolingTest {
 
         assertTrue(victim.getConnection().close().await(GUARD).isFailure());
         assertBorrowerGetsLiveBackend(pool, held, pending, victimPid);
+    }
+
+    // F3: close while the only step's borrow is pending, and that borrow then fails: nothing is held when the cleanup's
+    // turn comes, so the close succeeds without borrowing again (which here would fail a second time).
+    @Test
+    public void d1F3_closeWhileBorrowPendingThenBorrowFails_closesWithoutBorrowing() {
+        var conn = blockWithin(rejectingPool().getConnection());
+        var query = conn.completeQuery("SELECT 1");
+        var close = conn.close();
+
+        assertTrue(query.await(GUARD).isFailure());
+        assertTrue(close.await(GUARD).isSuccess());
+    }
+
+    /// A pool whose every connect fails on authentication, after a server round trip, so a borrow stays pending a while.
+    private static Connectible rejectingPool() {
+        dbr.pool();
+
+        var pool = new NettyConnectibleBuilder().ssl(SslConfig.disabled())
+                                                .encoding("utf-8")
+                                                .poolMode(PoolMode.TRANSACTION)
+                                                .maxConnections(1)
+                                                .hostname(DatabaseExtension.postgres.getHost())
+                                                .port(DatabaseExtension.postgres.getMappedPort(5432))
+                                                .database(DatabaseExtension.postgres.getDatabaseName())
+                                                .username(DatabaseExtension.postgres.getUsername())
+                                                .password("not-" + DatabaseExtension.postgres.getPassword())
+                                                .pool();
+
+        FRESH_POOLS.add(pool);
+
+        return pool;
     }
 
     private static List<Transaction> holdEverySlot(Connectible pool) {
