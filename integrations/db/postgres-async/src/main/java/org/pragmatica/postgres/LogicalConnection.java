@@ -299,7 +299,7 @@ public class LogicalConnection implements Connection {
     }
 
     private boolean anyHolder() {
-        return !openLevels.isEmpty() || !liveSubscriptions.isEmpty();
+        return ! openLevels.isEmpty() || !liveSubscriptions.isEmpty();
     }
 
     private Promise<Unit> cleanUp(PgConnection connection) {
@@ -317,10 +317,7 @@ public class LogicalConnection implements Connection {
     }
 
     private static Promise<Unit> unlistenAll(PgConnection connection, List<LogicalListening> subscriptions) {
-        return Promise.allOf(subscriptions.stream()
-                                          .map(subscription -> subscription.unlistenOn(connection))
-                                          .toList())
-                      .flatMap(LogicalConnection::allUnlistened);
+        return Promise.allOf(subscriptions.stream().map(subscription -> subscription.unlistenOn(connection)).toList()).flatMap(LogicalConnection::allUnlistened);
     }
 
     private static Promise<Unit> allUnlistened(List<Result<Unit>> results) {

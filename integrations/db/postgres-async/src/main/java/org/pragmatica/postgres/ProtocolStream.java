@@ -59,6 +59,7 @@ public interface ProtocolStream {
     /// caller that names its subscriptions (a transaction-mode logical connection) subscribes only plain handlers.
     @Contract
     void unsubscribe(String channel, Consumer<String> onNotification);
+
     boolean isConnected();
     Promise<Unit> close();
 }
