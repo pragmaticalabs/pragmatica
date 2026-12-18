@@ -48,7 +48,9 @@ class GeneratedRuntimeCodecSkipTest {
         var codec = loaded(PlatformTypesSliceFactory.platformTypesSliceSlice(context()));
         var items = new ArrayList<>(List.of("a", "b"));
 
-        assertThat((List<?>) codec.decode(codec.encode(items))).containsExactly("a", "b");
+        List<String> decoded = codec.decode(codec.encode(items));
+
+        assertThat(decoded).containsExactly("a", "b");
     }
 
     @Test
