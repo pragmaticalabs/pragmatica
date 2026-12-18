@@ -930,7 +930,7 @@ max_connections = 5
 
 The config maps to a `DatabaseConnectorConfig` record. The runtime uses Java SPI to discover
 the appropriate `ResourceFactory` — `JdbcSqlConnectorFactory` for JDBC (backed by
-HikariCP), `R2dbcSqlConnectorFactory` for reactive — and provisions the connector.
+HikariCP), `AsyncSqlConnectorFactory` for postgres-async — and provisions the connector.
 The result is cached: identical `(type, config)` pairs always return the same instance.
 
 ### How Resource Provisioning Works
