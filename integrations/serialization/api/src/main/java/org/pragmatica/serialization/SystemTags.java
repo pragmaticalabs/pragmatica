@@ -947,6 +947,15 @@ public interface SystemTags {
         pin(table, 3244, "org.pragmatica.dht.api.DelSeq");
         pin(table, 3245, "org.pragmatica.dht.api.RingVersion");
         pin(table, 3246, "org.pragmatica.dht.api.RingView");
+        // streams W1 lane T: the identity value types of the streams redesign (spec 3.1). Inside the 3170..3239 streams-w1
+        // reservation of wire-tag-ranges.txt (C-DHT-1 Q10); `ReadOrigin` itself is a sealed interface and carries no tag, its three variants do.
+        pin(table, 3170, "org.pragmatica.aether.slice.stream.StreamUid");
+        pin(table, 3171, "org.pragmatica.aether.slice.stream.OwnerEpoch");
+        pin(table, 3172, "org.pragmatica.aether.slice.stream.ReadOrigin.Earliest");
+        pin(table, 3173, "org.pragmatica.aether.slice.stream.ReadOrigin.Latest");
+        pin(table, 3174, "org.pragmatica.aether.slice.stream.ReadOrigin.At");
+        pin(table, 3175, "org.pragmatica.aether.slice.stream.ConsumerGroupId");
+        pin(table, 3176, "org.pragmatica.aether.slice.stream.CommandId");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

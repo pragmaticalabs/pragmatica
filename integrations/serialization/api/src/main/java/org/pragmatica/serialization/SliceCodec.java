@@ -61,6 +61,12 @@ public interface SliceCodec extends Serializer, Deserializer {
     int TAG_ARRAY = 18;
     int TAG_TUPLE = 19;
     int TAG_MAP = 20;
+    /// `java.time.Instant` and `java.math.BigDecimal` (#4140): framework value types in the SYSTEM range, reserved in
+    /// `wire-tag-ranges.txt` (`190..191`). They sit outside `0..20` because that block is closed (`21..` is pinned in
+    /// [SystemTags]); like the primitives they are registered by [FrameworkCodecs] from these constants and never
+    /// appear in the [SystemTags] table.
+    int TAG_INSTANT = 190;
+    int TAG_BIG_DECIMAL = 191;
     // --- Tag space ---
     ///
     /// Tags are VLQ-encoded ([#writeCompact]), so the tag VALUE decides its wire cost:

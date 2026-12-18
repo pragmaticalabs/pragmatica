@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
+import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.ClusterIdentity;
 import org.pragmatica.aether.config.cluster.CoreTopology;
 import org.pragmatica.aether.config.cluster.InfrastructureConfig;
@@ -44,6 +45,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import picocli.CommandLine;
 
@@ -90,18 +92,19 @@ class BootstrapResumeRefusalTest {
         Files.deleteIfExists(BootstrapStatePersistence.AETHER_DIR.resolve(name.value()));
     }
 
-    /// R3 — the config-hash compare (`validateResumeState`). The ledger records a live VM.
+    /// R3 — the config-hash compare (`validateResumeState`). The ledger records a live VM and a `b1:` identity of another
+    /// config, so this is a plain mismatch.
     @Test
     @SuppressWarnings("JBCT-EX-01")
     void bootstrap_resumeWithHashMismatch_refusesWithoutReapingTheLedger() throws IOException {
-        assertRefusedWithoutReaping(recordedWithHash("some-other-config-hash"));
+        assertRefusedWithoutReaping(recordedWithHash(OTHER_CONFIG_IDENTITY));
     }
 
-    /// R3, variant (b) — the stored hash is empty.
+    /// R3, variant (b) — the stored hash is empty: untagged, so R-TAG refuses it before the compare.
     @Test
     @SuppressWarnings("JBCT-EX-01")
     void bootstrap_resumeWithEmptyStoredHash_refusesWithoutReapingTheLedger() throws IOException {
-        assertRefusedWithoutReaping(recordedWithHash(""));
+        assertForeignLedgerRefusedWithoutReaping(recordedWithHash(""), "untagged");
     }
 
     /// R3, variant (b) — the ledger carries no `configHash` field at all (it reads back as empty).
@@ -113,25 +116,81 @@ class BootstrapResumeRefusalTest {
                                                     "");
 
         assertThat(untagged).doesNotContain("configHash");
-        assertRefusedWithoutReaping(recorded, untagged);
+        assertRefusedWithoutReaping(recorded, untagged, this::resumeRefusal, foreignLedgerText("untagged"));
     }
 
     /// R3, variant (c) — the stored hash is the current one with a single byte replaced by a space.
     @Test
     @SuppressWarnings("JBCT-EX-01")
     void bootstrap_resumeWithStoredHashOneByteOff_refusesWithoutReapingTheLedger() throws IOException {
-        var current = ClusterBootstrapOrchestrator.computeConfigHash(forgeConfig(name));
+        var current = ConfigDigest.configDigest(storedToml());
         var oneByteOff = current.substring(0, current.length() - 1) + " ";
 
         assertThat(oneByteOff).hasSameSizeAs(current).isNotEqualTo(current);
         assertRefusedWithoutReaping(recordedWithHash(oneByteOff));
     }
 
+    // ---------------------------------------------------------------- TimeSpan PR0 (#4059), R-BOOT and R-TAG
+
+    /// A `b1:` identity of another config: a plain mismatch, not a foreign ledger.
+    private static final String OTHER_CONFIG_IDENTITY = ConfigDigest.configDigest("another config");
+
+    private static final String PHASE_CHAIN_REACHED = "TS PR0: the resumed phase chain was reached";
+
+    /// The config text the ledger was written from.
+    private String storedToml() {
+        return """
+               config_version = "1.0.0"
+               [cluster]
+               name = "%s"
+               version = "1.0.0"
+               [source.local]
+               type = "docker"
+               [source.local.core]
+               count = 1
+               """.formatted(name.value());
+    }
+
+    /// Byte-different from [#storedToml] and parse-equal to it: one added space, and one added comment line.
+    private List<String> parseEqualEdits() {
+        return List.of(storedToml().replace("count = 1", "count =  1"), storedToml() + "# an added comment\n");
+    }
+
+    private Cause resumeWithText(String rawToml) {
+        return ClusterBootstrapOrchestrator.bootstrap(ClusterBootstrapConfigParser.parse(rawToml).unwrap(), true, false, List.of(), false, rawToml)
+                                           .fold(c -> c, _ -> Assertions.<Cause> fail("expected the resume to stop"));
+    }
+
+    /// R-BOOT: the ledger records the identity of the raw TOML text, so a resume with a byte-different file is refused
+    /// pre-flight: no cleanup call, ledger bytes unchanged.
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithParseEqualButByteDifferentFile_refusesWithoutReapingTheLedger() throws IOException {
+        ClusterBootstrapOrchestrator.setResumedPhaseChain(_ -> Causes.cause(PHASE_CHAIN_REACHED).result());
+
+        for (var edited : parseEqualEdits()) {
+            var recorded = recordedWithHash(ConfigIdentityFixtures.ledgerIdentityOf(storedToml()));
+
+            assertRefusedWithoutReaping(recorded, recorded.toJson(), () -> resumeWithText(edited));
+        }
+    }
+
+    /// R-TAG: a stored hash under another identity format (another tag, today's untagged SHA-256 hex, the `hashCode`
+    /// fallback) is incomparable, so the resume is refused pre-flight with "destroy, then bootstrap", before the compare.
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithForeignTaggedStoredHash_refusesWithoutReapingTheLedger() throws IOException {
+        assertForeignLedgerRefusedWithoutReaping(recordedWithHash("c9:abc"), "c9");
+        assertForeignLedgerRefusedWithoutReaping(recordedWithHash("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"),
+                                                 "untagged");
+        assertForeignLedgerRefusedWithoutReaping(recordedWithHash("7f3a9c01"), "untagged");
+    }
+
     /// The hash-mismatch refusal keeps the ledger, so a plain fresh bootstrap would trip the existing-cluster guard:
     /// the message must send the operator through `aether cluster destroy` first.
     @Test
     void bootstrap_resumeWithHashMismatch_tellsTheOperatorToDestroyThenBootstrap() {
-        assertThat(BootstrapStatePersistence.save(recordedWithHash("some-other-config-hash")).isSuccess()).isTrue();
+        assertThat(BootstrapStatePersistence.save(recordedWithHash(OTHER_CONFIG_IDENTITY)).isSuccess()).isTrue();
         assertThat(resumeRefusal().message()).contains("aether cluster destroy --cluster " + name.value())
                   .contains("and then bootstrap it again");
     }
@@ -140,7 +199,7 @@ class BootstrapResumeRefusalTest {
     @Test
     void runResumedPhases_phaseFailureAfterSideEffects_stillCleansUpTheLedger() {
         var config = forgeConfig(name);
-        var recorded = recordedWithHash(ClusterBootstrapOrchestrator.computeConfigHash(config));
+        var recorded = recordedWithHash(ConfigDigest.configDigest(storedToml()));
 
         assertThat(BootstrapStatePersistence.save(recorded).isSuccess()).isTrue();
         var cause = ClusterBootstrapOrchestrator.runResumedPhases(config,
@@ -164,12 +223,12 @@ class BootstrapResumeRefusalTest {
     void bootstrap_resumePhaseFailureAfterSideEffects_reachesTheCleanup() {
         var config = forgeConfig(name);
 
-        assertThat(BootstrapStatePersistence.save(recordedWithHash(ClusterBootstrapOrchestrator.computeConfigHash(config)))
+        assertThat(BootstrapStatePersistence.save(recordedWithHash(ConfigDigest.configDigest(storedToml())))
                                             .isSuccess()).isTrue();
         ClusterBootstrapOrchestrator.setResumedPhaseChain(_ -> Causes.cause("provision failed after the VM was created")
                                                                      .result());
 
-        var cause = ClusterBootstrapOrchestrator.bootstrap(config, true, false)
+        var cause = ClusterBootstrapOrchestrator.bootstrap(config, true, false, List.of(), false, storedToml())
                                                 .fold(c -> c, _ -> Assertions.<Cause> fail("expected the phase failure"));
 
         assertThat(cause.message()).contains("provision failed after the VM was created");
@@ -232,7 +291,7 @@ class BootstrapResumeRefusalTest {
         var config = forgeConfig(name);
         var terminated = new ArrayList<String>();
 
-        assertThat(BootstrapStatePersistence.save(recordedWithHash("some-other-config-hash")).isSuccess()).isTrue();
+        assertThat(BootstrapStatePersistence.save(recordedWithHash(OTHER_CONFIG_IDENTITY)).isSuccess()).isTrue();
         assertThat(resumeRefusal().message()).contains("aether cluster destroy --cluster " + name.value());
         ClusterBootstrapOrchestrator.setCleanupHook(state -> BootstrapCleanup.cleanup(state,
                                                                                       _ -> Result.success(new BootstrapCleanupTest.RecordingComputeProvider(terminated))));
@@ -408,14 +467,38 @@ class BootstrapResumeRefusalTest {
 
     @SuppressWarnings("JBCT-EX-01")
     private void assertRefusedWithoutReaping(BootstrapState recorded, String ledgerJson) throws IOException {
+        assertRefusedWithoutReaping(recorded, ledgerJson, this::resumeRefusal);
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private void assertRefusedWithoutReaping(BootstrapState recorded, String ledgerJson, Supplier<Cause> resume) throws IOException {
+        assertRefusedWithoutReaping(recorded, ledgerJson, resume, "Config has changed");
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private void assertForeignLedgerRefusedWithoutReaping(BootstrapState recorded, String tag) throws IOException {
+        assertRefusedWithoutReaping(recorded, recorded.toJson(), this::resumeRefusal, foreignLedgerText(tag));
+    }
+
+    /// The R-TAG refusal for a ledger under `tag`: it names the tag and this CLI's format, and the way forward.
+    private static String foreignLedgerText(String tag) {
+        return "ledger written by another CLI version (identity format " + tag + ", this CLI writes b1:); nothing was changed;"
+               + " destroy the cluster, then bootstrap";
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private void assertRefusedWithoutReaping(BootstrapState recorded,
+                                             String ledgerJson,
+                                             Supplier<Cause> resume,
+                                             String expectedText) throws IOException {
         var stateFile = BootstrapStatePersistence.statePath(name);
 
         Files.createDirectories(stateFile.getParent());
         Files.writeString(stateFile, ledgerJson, StandardCharsets.UTF_8);
         var bytesBefore = Files.readAllBytes(stateFile);
-        var cause = resumeRefusal();
+        var cause = resume.get();
 
-        assertThat(cause.message()).contains("Config has changed");
+        assertThat(cause.message()).contains(expectedText);
         assertThat(reaped).as("a refused resume must not reach the cleanup that reaps the recorded resources").isEmpty();
         assertThat(Files.readAllBytes(stateFile)).as("the ledger recording the VM is untouched").isEqualTo(bytesBefore);
         assertThat(BootstrapStatePersistence.read(name).unwrap().map(BootstrapState::createdResources)).as("the recorded resource is still present")
@@ -423,7 +506,7 @@ class BootstrapResumeRefusalTest {
     }
 
     private Cause resumeRefusal() {
-        return ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), true, false)
+        return ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), true, false, List.of(), false, storedToml())
                                            .fold(c -> c, _ -> Assertions.<Cause>fail("expected the resume to be refused"));
     }
 

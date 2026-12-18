@@ -5,6 +5,7 @@ package org.pragmatica.aether.cli.cluster;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.concurrent.Callable;
 
 import org.pragmatica.aether.cli.ExitCode;
@@ -81,9 +82,18 @@ class ClusterApplyCommand implements Callable<Integer> {
                              .fold(ClusterApplyCommand::onFailure, v -> v);
     }
 
+    /// R-APPLY: the text read (after the cluster-name override) is the identity compared with the ledger, and the resolved
+    /// config parsed from it is what the waves act on.
     private int handleResume() {
-        return readAndResolveConfig().flatMap(this::resumeApply)
-                                   .fold(ClusterApplyCommand::onFailure, v -> v);
+        return readConfigFile().flatMap(this::resumeWithText)
+                             .fold(ClusterApplyCommand::onFailure, v -> v);
+    }
+
+    /// The config the wave ACTS on: references resolved from the operator's environment, exactly as `aether cluster bootstrap`
+    /// resolves them. The scalar `credentials` is the provider's `api_token` verbatim, so an unresolved reference would be sent
+    /// to the provider as the token (a 401 at the first call of `--resume`).
+    private Result<Integer> resumeWithText(String desiredText) {
+        return parseResolved(desiredText).flatMap(desired -> resumeApply(desired, desiredText));
     }
 
     private Integer rollbackWithTarget() {
@@ -105,8 +115,8 @@ class ClusterApplyCommand implements Callable<Integer> {
         return ExitCode.SUCCESS;
     }
 
-    private Result<Integer> resumeApply(ClusterBootstrapConfig desired) {
-        return fetchAndParseStoredConfig().flatMap(stored -> ApplyOrchestrator.resume(desired, stored))
+    private Result<Integer> resumeApply(ClusterBootstrapConfig desired, String desiredText) {
+        return fetchAndParseStoredConfig().flatMap(stored -> ApplyOrchestrator.resume(desired, desiredText, stored))
                                         .map(this::printApplyResult);
     }
 
@@ -123,13 +133,6 @@ class ClusterApplyCommand implements Callable<Integer> {
     /// needs the cluster's name and nothing else, so it must not fail on a reference it does not use).
     private Result<ClusterBootstrapConfig> readAndParseConfig() {
         return readConfigFile().flatMap(ClusterBootstrapConfigParser::parse);
-    }
-
-    /// The config the wave ACTS on: references resolved from the operator's environment, exactly as `aether cluster bootstrap`
-    /// resolves them. The scalar `credentials` is the provider's `api_token` verbatim, so an unresolved reference would be sent
-    /// to the provider as the token (a 401 at the first call of `--resume`).
-    private Result<ClusterBootstrapConfig> readAndResolveConfig() {
-        return readConfigFile().flatMap(ClusterApplyCommand::parseResolved);
     }
 
     static Result<ClusterBootstrapConfig> parseResolved(String rawToml) {
@@ -182,12 +185,12 @@ class ClusterApplyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> sendApplyRequest(String tomlContent, long expectedVersion) {
-        var jsonBody = buildApplyJson(tomlContent,
-                                      dryRun
-                                      ? 0
-                                      : expectedVersion);
-
-        return ClusterHttpClient.post(CLUSTER_CONFIG_APPLY, jsonBody).map(this::printResult);
+        return buildApplyJson(tomlContent,
+                              dryRun
+                              ? 0
+                              : expectedVersion).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY,
+                                                                                            jsonBody))
+                             .map(this::printResult);
     }
 
     private int printResult(String json) {
@@ -198,18 +201,9 @@ class ClusterApplyCommand implements Callable<Integer> {
                                            : "Applied successfully.");
     }
 
-    private static String buildApplyJson(String tomlContent, long expectedVersion) {
-        var escapedToml = escapeJsonString(tomlContent);
-
-        return "{\"tomlContent\":\"" + escapedToml + "\",\"expectedVersion\":" + expectedVersion + "}";
-    }
-
-    private static String escapeJsonString(String value) {
-        return value.replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                    .replace("\r", "\\r")
-                    .replace("\t", "\\t");
+    /// R-WIRE (TS PR0): serialised by `JsonMapper`, so the cluster stores exactly the text read from the file.
+    private static Result<String> buildApplyJson(String tomlContent, long expectedVersion) {
+        return MAPPER.writeAsString(Map.of("tomlContent", tomlContent, "expectedVersion", expectedVersion));
     }
 
     private static int onFailure(Cause cause) {
