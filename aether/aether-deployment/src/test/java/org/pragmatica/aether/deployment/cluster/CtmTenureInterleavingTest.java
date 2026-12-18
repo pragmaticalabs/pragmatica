@@ -249,4 +249,36 @@ class CtmTenureInterleavingTest {
                             + "Control: an undisturbed reap of the same shape spent its retries and marked")
                          .isZero();
     }
+
+    @Test
+    void chainF5_tenureReplacedWhileTerminationPending_noListingInTheNewTenure() {
+        world.confirmedReapRetires(PEER_E);
+        var listings = world.listingsAfterReplacementDuringTermination(PEER_D);
+
+        assertThat(listings).as("the termination was issued under e and answered under e+1; the listing after it must re-check the tenure and not ask the "
+                               + "provider anything under e+1, a read included. Control: an undisturbed confirmed reap of the same shape listed again and confirmed")
+                            .isZero();
+    }
+
+    @Test
+    void chainF6_tenureReplacedWhileMarkRecheckListingPending_noSecondWarningInTheNewTenure() {
+        world.adoptedMarkIsWarnedOnceAbsent(PEER_E);
+        var events = world.unconfirmedEventsAfterReplacementDuringMarkRecheck(PEER_D);
+
+        assertThat(events).as("the re-check's listing was issued under e and answered under e+1; its failure handler must re-check the tenure and not "
+                             + "warn and rewrite the mark under e+1: the new tenure's own re-check warned once. "
+                             + "Control: an undisturbed adopted mark of the same shape was warned")
+                          .isEqualTo(1L);
+    }
+
+    @Test
+    void chainF7_tenureReplacedWhileSourcelessTerminationPending_noConfirmationInTheNewTenure() {
+        world.sourcelessReapRetires(PEER_E);
+        var retirements = world.retirementsAfterReplacementDuringSourcelessTermination(PEER_D);
+
+        assertThat(retirements).as("the termination by node id was issued under e and answered under e+1; the confirmation after it must re-check the tenure "
+                                  + "and not retire the node's directive and departure record under e+1. "
+                                  + "Control: an undisturbed sourceless reap of the same shape confirmed and retired")
+                               .isZero();
+    }
 }

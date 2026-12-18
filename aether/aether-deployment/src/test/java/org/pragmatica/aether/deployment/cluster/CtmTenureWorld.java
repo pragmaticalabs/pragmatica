@@ -106,6 +106,10 @@ final class CtmTenureWorld implements AutoCloseable {
     /// #4138: the nodes the lifecycle double calls EXTERNAL, and the answer of the next release of each (absent: released at once).
     private final AtomicReference<Set<NodeId>> externalNodes = new AtomicReference<>(Set.of());
     private final Map<NodeId, Promise<Unit>> scriptedReleases = new ConcurrentHashMap<>();
+    /// #4138: the answer of the next termination of a node (absent: terminated at once).
+    private final Map<NodeId, Promise<Unit>> scriptedTerminations = new ConcurrentHashMap<>();
+    /// #4138: the nodes the lifecycle double can name no source for (the interface default: the reap terminates by node id alone).
+    private final AtomicReference<Set<NodeId>> sourcelessNodes = new AtomicReference<>(Set.of());
     private final AtomicReference<Set<NodeId>> coreCounted = new AtomicReference<>(Set.of());
 
     private final AtomicReference<Option<ClusterConfigValue>> clusterConfig = new AtomicReference<>(Option.none());
@@ -595,6 +599,80 @@ final class CtmTenureWorld implements AutoCloseable {
         return unconfirmedEventsOf(node);
     }
 
+    /// Chain F5 (#4138): the confirmed reap lists a RUNNING instance of `node` and issues its termination under tenure e; the tenure is replaced
+    /// while the termination is pending, and the termination then succeeds. Returns the listings of `node` issued after the replacement
+    /// (`terminateThenConfirm`'s listing after the terminate): 0 when the chain re-checked the tenure after the termination and asked the provider
+    /// nothing under e+1, a read included.
+    long listingsAfterReplacementDuringTermination(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        var termination = Promise.<Unit> promise();
+
+        scriptedTerminations.put(node, termination);
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(terminations, node) >= 1);
+        var before = countOf(listings, node);
+
+        termination.succeed(Unit.unit());
+        settle();
+
+        return countOf(listings, node) - before;
+    }
+
+    /// Chain F7 (#4138), the control: the lifecycle names no source for `node`, so the reap terminates it by id alone (`reapOf`'s `terminateNode(nodeId)`
+    /// branch) and confirms (a confirmed-reap retirement is recorded).
+    void sourcelessReapRetires(NodeId node) {
+        swimAlive.set(Set.of());
+        sourcelessNodes.set(Set.of(node));
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
+        await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
+    }
+
+    /// Chain F7 (#4138): the sourceless reap of `node` issues its termination under tenure e, the tenure is replaced while it is pending, and it then
+    /// succeeds. Returns the confirmed-reap retirements recorded for `node` (`reapOf`'s success answer, the only confirmation of this branch): 0 when
+    /// the answer re-checked the tenure and confirmed nothing under e+1.
+    long retirementsAfterReplacementDuringSourcelessTermination(NodeId node) {
+        swimAlive.set(Set.of());
+        sourcelessNodes.set(Set.of(node));
+        var termination = Promise.<Unit> promise();
+
+        scriptedTerminations.put(node, termination);
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(terminations, node) >= 1);
+        termination.succeed(Unit.unit());
+        settle();
+
+        return countOf(retirements, node);
+    }
+
+    /// Chain F6 (#4138), the control: `node` carries a replicated mark that neither saw an instance nor listed none; the activation adopts it, the
+    /// re-check lists no instance of it, and the operator warning of an absent instance is raised (an unconfirmed-termination event is logged).
+    void adoptedMarkIsWarnedOnceAbsent(NodeId node) {
+        swimAlive.set(Set.of());
+        ctm.setUnconfirmedMarks(() -> Map.of(node, unseenMark()));
+        reactivate();
+        await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) > 0);
+        ctm.setUnconfirmedMarks(Map::of);
+    }
+
+    /// Chain F6 (#4138): the activation adopts the mark and its re-check lists `node` under tenure e (`recheckMarked`'s `reapRetiredIn`); the tenure
+    /// is replaced while that listing is pending (the new tenure adopts the mark too and its own re-check lists no instance: its one warning), and
+    /// the pending listing then shows no instance as well. Returns the unconfirmed-termination events logged for `node`: 1 when only the new tenure
+    /// warned, 2 when the chain of e warned under e+1 as well (`operatorOnlyOnceAbsent`, the re-check's failure handler).
+    long unconfirmedEventsAfterReplacementDuringMarkRecheck(NodeId node) {
+        swimAlive.set(Set.of());
+        ctm.setUnconfirmedMarks(() -> Map.of(node, unseenMark()));
+        var listing = scriptPendingListing(node);
+
+        replaceTenureWhilePending(this::reactivate, () -> countOf(listings, node) >= 1);
+        await().atMost(Duration.ofSeconds(10)).until(() -> unconfirmedEventsOf(node) >= 1);
+        listing.succeed(List.of());
+        settle();
+        ctm.setUnconfirmedMarks(Map::of);
+
+        return unconfirmedEventsOf(node);
+    }
+
     /// Runs `trigger`, waits until `issued` (the async step is in flight under tenure e), and replaces the tenure. Asserts the tenure was replaced.
     private void replaceTenureWhilePending(Runnable trigger, Callable<Boolean> issued) {
         var tenureBefore = ctm.drainTenure();
@@ -855,6 +933,11 @@ final class CtmTenureWorld implements AutoCloseable {
         markLoan.set(Map.of(node, mark()));
     }
 
+    /// A mark whose instance was neither seen nor listed absent: the re-check of its node is the first to learn either.
+    private static UnconfirmedTerminationValue unseenMark() {
+        return new UnconfirmedTerminationValue("test mark", false, false);
+    }
+
     private static UnconfirmedTerminationValue mark() {
         return new UnconfirmedTerminationValue("test mark", true, false);
     }
@@ -1001,7 +1084,8 @@ final class CtmTenureWorld implements AutoCloseable {
             acts.add(nodeId);
             terminations.add(nodeId);
 
-            return Promise.success(Unit.unit());
+            return Option.option(scriptedTerminations.remove(nodeId))
+                         .or(Promise::unitPromise);
         }
 
         @Override
@@ -1035,7 +1119,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
         @Override
         public Option<SourceName> sourceOf(NodeId nodeId) {
-            return Option.some(SourceName.DEFAULT);
+            return sourcelessNodes.get()
+                                  .contains(nodeId)
+                   ? Option.none()
+                   : Option.some(SourceName.DEFAULT);
         }
 
         @Override
