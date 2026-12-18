@@ -29,7 +29,10 @@ public record StreamValidationFailure(String field, String rule, String message,
 
     /// A held cause reported under a prefix both texts carry: the message keeps the cause's `message()`, the client text the
     /// cause's `clientMessage()`. A prefix is schema-only text (an alias the client declared), so it is safe in both.
-    public static StreamValidationFailure streamValidationFailure(String field, String rule, String prefix, Cause cause) {
+    public static StreamValidationFailure streamValidationFailure(String field,
+                                                                  String rule,
+                                                                  String prefix,
+                                                                  Cause cause) {
         return new StreamValidationFailure(field, rule, prefix + cause.message(), prefix + cause.clientMessage());
     }
 }

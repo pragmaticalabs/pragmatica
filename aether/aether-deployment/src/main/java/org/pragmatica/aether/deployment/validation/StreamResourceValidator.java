@@ -786,9 +786,7 @@ public sealed interface StreamResourceValidator {
     }
 
     static StreamValidationFailure consumerFailure(String alias, Cause cause) {
-        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]",
-                                                               ruleFor(cause),
-                                                               cause);
+        return StreamValidationFailure.streamValidationFailure("[streams." + alias + "]", ruleFor(cause), cause);
     }
 
     private static void guardConsumerConfig(String alias,
