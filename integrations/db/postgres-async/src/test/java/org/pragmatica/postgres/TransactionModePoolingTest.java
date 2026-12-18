@@ -8,7 +8,6 @@ import org.pragmatica.postgres.net.SqlException;
 import org.pragmatica.postgres.net.Transaction;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -33,14 +32,11 @@ import java.util.stream.IntStream;
 import static org.pragmatica.postgres.DatabaseExtension.block;
 import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Tag("Slow")
 public class TransactionModePoolingTest {
 
-    private static final String TRIPWIRE = "D1 lane B: enable the @Disabled twin";
     private static final int CAPACITY = 3;
     private static final TimeSpan GUARD = TimeSpan.fromDuration(Duration.ofSeconds(10));
     private static final long SETTLE_NANOS = Duration.ofSeconds(3).toNanos();
@@ -166,18 +162,6 @@ public class TransactionModePoolingTest {
 
     // T1: connection-level query inside a transaction.
     @Test
-    public void d1T1_queryInsideTransaction_todayBorrowsSecondPhysicalAndLeaksTxBackend() {
-        var pool = freshPool();
-        var conn = blockWithin(pool.getConnection());
-        var tx = blockWithin(conn.begin());
-
-        assertNotEquals(backendPid(tx), backendPid(conn), TRIPWIRE);
-        assertThrows(NullPointerException.class, tx::commit, TRIPWIRE);
-        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
-    }
-
-    @Disabled("D1 lane B")
-    @Test
     public void d1T1_queryInsideTransaction_runsOnTxBackendAndCommitReturnsIt() {
         var pool = freshPool();
         var conn = blockWithin(pool.getConnection());
@@ -192,35 +176,83 @@ public class TransactionModePoolingTest {
         assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
     }
 
+    // T1 (au3-d1b): the other connection-level operations inside a transaction, same shape as the query twin.
+    @Test
+    public void d1T1_scriptInsideTransaction_runsOnTxBackendAndCommitReturnsIt() {
+        assertOperationRunsOnTxBackendAndCommitReturnsIt(TransactionModePoolingTest::scriptBackendPid);
+    }
+
+    @Test
+    public void d1T1_prepareStatementInsideTransaction_runsOnTxBackendAndCommitReturnsIt() {
+        assertOperationRunsOnTxBackendAndCommitReturnsIt(TransactionModePoolingTest::preparedBackendPid);
+    }
+
+    @Test
+    public void d1T1_beginInsideTransaction_runsOnTxBackendAndCommitReturnsIt() {
+        assertOperationRunsOnTxBackendAndCommitReturnsIt(TransactionModePoolingTest::nestedBeginBackendPid);
+    }
+
+    /// A begin on the connection while a transaction is open opens a savepoint level: rolling it back discards only
+    /// its own work, and the outer commit keeps the rest.
+    @Test
+    public void d1T1_beginInsideTransaction_opensSavepointLevel() {
+        var pool = freshPool();
+        var conn = blockWithin(pool.getConnection());
+        var tx = blockWithin(conn.begin());
+
+        blockWithin(tx.completeQuery("INSERT INTO TXP_TEST(ID) VALUES(400)"));
+
+        var nested = blockWithin(conn.begin());
+
+        blockWithin(nested.completeQuery("INSERT INTO TXP_TEST(ID) VALUES(401)"));
+        blockWithin(nested.rollback());
+        blockWithin(tx.commit());
+
+        assertEquals(1L, dbr.query("SELECT ID FROM TXP_TEST WHERE ID = 400").size());
+        assertEquals(0L, dbr.query("SELECT ID FROM TXP_TEST WHERE ID = 401").size());
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    private static void assertOperationRunsOnTxBackendAndCommitReturnsIt(Function<Connection, Long> backendPidOf) {
+        var pool = freshPool();
+        var conn = blockWithin(pool.getConnection());
+        var tx = blockWithin(conn.begin());
+
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY - 1));
+        assertEquals(backendPid(tx), backendPidOf.apply(conn).longValue());
+        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY - 1));
+
+        blockWithin(tx.commit());
+
+        assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
+    }
+
+    private static Long scriptBackendPid(Connection conn) {
+        return blockWithin(conn.completeScript("SELECT pg_backend_pid()")).iterator()
+                                                                          .next()
+                                                                          .index(0)
+                                                                          .getLong(0);
+    }
+
+    private static Long preparedBackendPid(Connection conn) {
+        var statement = blockWithin(conn.prepareStatement("SELECT pg_backend_pid()"));
+        var pid = blockWithin(statement.query()).index(0).getLong(0);
+
+        blockWithin(statement.close());
+
+        return pid;
+    }
+
+    private static Long nestedBeginBackendPid(Connection conn) {
+        var nested = blockWithin(conn.begin());
+        var pid = backendPid(nested);
+
+        blockWithin(nested.commit());
+
+        return pid;
+    }
+
     // T2: an operation on a connection pinned by listen, then unlisten.
-    @Test
-    public void d1T2_scriptWhilePinned_todayLosesPinnedBackend() {
-        var pool = freshPool();
-
-        listenOperateUnlisten(pool, conn -> conn.completeScript("SELECT 1"));
-
-        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
-    }
-
-    @Test
-    public void d1T2_prepareWhilePinned_todayLosesPinnedBackend() {
-        var pool = freshPool();
-
-        listenOperateUnlisten(pool, conn -> conn.prepareStatement("SELECT 1").flatMap(ps -> ps.close()));
-
-        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
-    }
-
-    @Test
-    public void d1T2_beginWhilePinned_todayLosesPinnedBackend() {
-        var pool = freshPool();
-
-        listenOperateUnlisten(pool, conn -> conn.begin().flatMap(tx -> tx.commit()));
-
-        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
-    }
-
-    @Disabled("D1 lane B")
     @Test
     public void d1T2_scriptWhilePinned_returnsPinnedBackendExactlyOnce() {
         var pool = freshPool();
@@ -230,7 +262,6 @@ public class TransactionModePoolingTest {
         assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
     }
 
-    @Disabled("D1 lane B")
     @Test
     public void d1T2_prepareWhilePinned_returnsPinnedBackendExactlyOnce() {
         var pool = freshPool();
@@ -240,7 +271,6 @@ public class TransactionModePoolingTest {
         assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
     }
 
-    @Disabled("D1 lane B")
     @Test
     public void d1T2_beginWhilePinned_returnsPinnedBackendExactlyOnce() {
         var pool = freshPool();
@@ -263,12 +293,6 @@ public class TransactionModePoolingTest {
     // the server: pg_prepared_statements of the bound backend, counted from inside the executions themselves.
     private static final String T3_SQL = "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%d1_t3_marker%'";
 
-    @Test
-    public void d1T3_preparedStatementExecutedTwice_todayParsesOnEveryExecution() {
-        assertEquals(List.of(2L, 3L), namedStatementCountsDuringTwoExecutions(freshPool()), TRIPWIRE);
-    }
-
-    @Disabled("D1 lane B")
     @Test
     public void d1T3_preparedStatementExecutedTwice_parsesOnce() {
         assertEquals(List.of(1L, 1L), namedStatementCountsDuringTwoExecutions(freshPool()));
@@ -294,27 +318,6 @@ public class TransactionModePoolingTest {
     private static final String T4_WAITING = "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'advisory' "
                                              + "AND query LIKE '%d1_t4_blocked%' AND pid <> pg_backend_pid()";
 
-    @Test
-    public void d1T4_twoOperationsWithoutAwaiting_todayBorrowsSecondPhysicalAndLeaksFirst() {
-        var pool = freshPool();
-        var conn = blockWithin(pool.getConnection());
-        var holder = holdAdvisoryLock();
-        var first = conn.completeQuery(T4_BLOCKED);
-
-        awaitFirstBlockedOnServer();
-
-        var second = conn.completeQuery("SELECT pg_backend_pid()");
-        var secondPid = blockWithin(second).index(0).getLong(0);
-
-        blockWithin(holder.commit());
-
-        var firstPid = blockWithin(first).index(0).getLong(0);
-
-        assertNotEquals(firstPid, secondPid, TRIPWIRE);
-        assertEquals(CAPACITY - 1, freeSlots(pool, CAPACITY), TRIPWIRE);
-    }
-
-    @Disabled("D1 lane B")
     @Test
     public void d1T4_twoOperationsWithoutAwaiting_keepAtMostOnePhysical() {
         var pool = freshPool();
@@ -349,16 +352,6 @@ public class TransactionModePoolingTest {
 
     // T5: one logical connection over a mixed sequence (query, listen/unlisten with a script, prepared, transaction
     // with a connection-level query, close): every borrow must be back in the pool at the end.
-    @Test
-    public void d1T5_mixedSequence_todayLeaksTwoBorrows() {
-        var pool = freshPool();
-
-        runMixedSequence(pool);
-
-        assertEquals(CAPACITY - 2, freeSlots(pool, CAPACITY), TRIPWIRE);
-    }
-
-    @Disabled("D1 lane B")
     @Test
     public void d1T5_mixedSequence_returnsEveryBorrowOnce() {
         var pool = freshPool();
