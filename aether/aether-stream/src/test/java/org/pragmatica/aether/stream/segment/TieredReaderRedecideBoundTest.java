@@ -40,33 +40,41 @@ class TieredReaderRedecideBoundTest {
     private static final int RUNAWAY_PASSES = 50;
     private static final int REDECIDE_BOUND = 2;
 
-    /// An index that models a retention/writer pair flapping on the cursor's segment: every snapshot first re-puts the segment
-    /// (so the snapshot holds the offset) and then retention removes it again before the segment read starts. Flapping stops
-    /// after [#RUNAWAY_PASSES] snapshots so a reader that never stops fails the pass count instead of hanging.
-    private static final class FlappingIndex extends SegmentIndex {
+    /// An index that counts the snapshots one read takes, and models a retention/writer pair flapping on the cursor's segment
+    /// when asked to: every snapshot first re-puts the segment (so the snapshot holds the offset) and then retention removes it
+    /// again before the segment read starts. Every read, flapping or not, is cut off after [#RUNAWAY_PASSES] snapshots (the
+    /// segment is removed for good, so the next snapshot finds nothing) so a reader that never stops fails the pass count as an
+    /// assertion instead of recursing until the fork dies.
+    private static final class CountingIndex extends SegmentIndex {
         private final AtomicInteger snapshots = new AtomicInteger();
-        private List<SegmentRef> flapped = List.of();
-
-        void flapSegmentsOf(String streamName, int partition) {
-            flapped = listSegments(streamName, partition);
-        }
+        private List<SegmentRef> tracked = List.of();
+        private boolean flapping;
 
         int snapshots() {
             return snapshots.get();
         }
 
+        void track(String streamName, int partition) {
+            tracked = listSegments(streamName, partition);
+        }
+
+        void flap() {
+            flapping = true;
+        }
+
         @Override
         public ReadSnapshot readSnapshot(String streamName, int partition, long fromOffset) {
-            var flapping = snapshots.incrementAndGet() <= RUNAWAY_PASSES;
+            var pass = snapshots.incrementAndGet();
+            var flapsThisPass = flapping && pass <= RUNAWAY_PASSES;
 
-            if (flapping) {
-                flapped.forEach(ref -> putBack(streamName, partition, ref));
+            if (flapsThisPass) {
+                tracked.forEach(ref -> putBack(streamName, partition, ref));
             }
 
             var snapshot = super.readSnapshot(streamName, partition, fromOffset);
 
-            if (flapping) {
-                flapped.forEach(ref -> removeSegment(streamName, partition, ref.startOffset()));
+            if (flapsThisPass || pass >= RUNAWAY_PASSES) {
+                tracked.forEach(ref -> removeSegment(streamName, partition, ref.startOffset()));
             }
 
             return snapshot;
@@ -85,7 +93,7 @@ class TieredReaderRedecideBoundTest {
         }
     }
 
-    private FlappingIndex index;
+    private CountingIndex index;
     private StorageSegmentSink sink;
     private TieredStreamReader reader;
 
@@ -93,35 +101,43 @@ class TieredReaderRedecideBoundTest {
     void setUp() {
         var storage = StorageInstance.storageInstance("test", List.of(MemoryTier.memoryTier(ONE_GB)));
 
-        index = new FlappingIndex();
+        index = new CountingIndex();
         sink = storageSegmentSink(storage, index);
         reader = tieredStreamReader(index, storage);
         seal(0, 9);
+        index.track(STREAM, PARTITION);
     }
 
     @Test
     void read_zeroMaxEvents_atSegmentStart_answersEmpty() {
         assertSettledEmpty(read(0, 0));
+        assertBounded();
     }
 
     @Test
     void read_zeroMaxEvents_insideSegment_answersEmpty() {
         assertSettledEmpty(read(5, 0));
+        assertBounded();
     }
 
     @Test
     void read_negativeMaxEvents_answersEmpty() {
         assertSettledEmpty(read(0, -1));
+        assertBounded();
     }
 
     @Test
     void read_segmentKeepsFlapping_redecidesAtMostOnce() {
-        index.flapSegmentsOf(STREAM, PARTITION);
+        index.flap();
 
         var outcome = read(2, 5);
 
-        assertThat(index.snapshots()).as("snapshots taken by one read").isLessThanOrEqualTo(REDECIDE_BOUND);
+        assertBounded();
         assertSettledEmpty(outcome);
+    }
+
+    private void assertBounded() {
+        assertThat(index.snapshots()).as("snapshots taken by one read").isLessThanOrEqualTo(REDECIDE_BOUND);
     }
 
     private static void assertSettledEmpty(Result<List<RawEvent>> outcome) {
