@@ -5,8 +5,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import static org.pragmatica.lang.Option.option;
@@ -88,8 +90,8 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
         return exitAction.apply(context)
                          .flatMap(_ -> transition.executeAction(context))
                          .flatMap(_ -> entryAction.apply(context))
-                         .map(_ -> recordTransition(instance,
-                                                    transition.toState()));
+                         .flatMap(_ -> recordTransition(instance,
+                                                        transition.toState()));
     }
 
     private Promise<StateInfo<S>> invalidTransitionError(Transition<S, E, C> transition) {
@@ -100,12 +102,31 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
         return error.promise();
     }
 
-    private StateInfo<S> recordTransition(MachineInstance<S, C> instance, S newState) {
-        var newStateInfo = instance.stateInfo.transitionTo(newState);
+    private Promise<StateInfo<S>> recordTransition(MachineInstance<S, C> read, S newState) {
+        return swap(read, MachineInstance.machineInstance(read.stateInfo.transitionTo(newState), read.userContext)).async();
+    }
 
-        instances.put(instance.stateInfo.machineId(), MachineInstance.machineInstance(newStateInfo, instance.userContext));
+    /// The only write of an existing instance (ruling T1): replaces `read` with `next` only while the map still holds the
+    /// very instance the step read, compared by identity (R-ABA). Records compare by value, so an `equals` swap would let
+    /// a stale step win against a reset landing in the same clock tick. A lost swap records nothing: the instance gone
+    /// is [StateMachineError.NotStarted]; any other instance in its place is [StateMachineError.ConcurrentTransition].
+    private Result<StateInfo<S>> swap(MachineInstance<S, C> read, MachineInstance<S, C> next) {
+        var machineId = read.stateInfo.machineId();
 
-        return newStateInfo;
+        return option(instances.compute(machineId, (_, current) -> swapIfRead(current, read, next)))
+                     .toResult(StateMachineError.notStarted(machineId))
+                     .filter(StateMachineError.concurrentTransition(machineId), stored -> stored == next)
+                     .map(MachineInstance::stateInfo);
+    }
+
+    /// The `compute` remapping: `current` is null when the instance is gone, and returning it keeps the key absent.
+    @NullReturn
+    private static <S, C> MachineInstance<S, C> swapIfRead(MachineInstance<S, C> current,
+                                                           MachineInstance<S, C> read,
+                                                           MachineInstance<S, C> next) {
+        return current == read
+               ? next
+               : current;
     }
 
     @Override
@@ -140,15 +161,13 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
 
     @Override
     public Promise<StateInfo<S>> reset(String machineId) {
-        return getInstanceOrFail(machineId).map(this::resetInstance);
+        return getInstanceOrFail(machineId).flatMap(this::resetInstance);
     }
 
-    private StateInfo<S> resetInstance(MachineInstance<S, C> instance) {
-        var newStateInfo = StateInfo.stateInfo(instance.stateInfo.machineId(), definition.initialState());
+    private Promise<StateInfo<S>> resetInstance(MachineInstance<S, C> read) {
+        var initial = StateInfo.stateInfo(read.stateInfo.machineId(), definition.initialState());
 
-        instances.put(instance.stateInfo.machineId(), MachineInstance.machineInstance(newStateInfo, instance.userContext));
-
-        return newStateInfo;
+        return swap(read, MachineInstance.machineInstance(initial, read.userContext)).async();
     }
 
     @Override

@@ -41,6 +41,15 @@ public sealed interface StateMachineError extends Cause {
         }
     }
 
+    /// A step lost its compare-and-swap: another send or a reset changed the instance after the step read it.
+    /// The step records nothing.
+    record ConcurrentTransition(String machineId) implements StateMachineError {
+        @Override
+        public String message() {
+            return "State machine '" + machineId + "' changed concurrently; the step recorded nothing";
+        }
+    }
+
     /// State machine already started.
     record AlreadyStarted(String machineId, String currentState) implements StateMachineError {
         @Override
@@ -81,6 +90,10 @@ public sealed interface StateMachineError extends Cause {
 
     static NotStarted notStarted(String machineId) {
         return new NotStarted(machineId);
+    }
+
+    static ConcurrentTransition concurrentTransition(String machineId) {
+        return new ConcurrentTransition(machineId);
     }
 
     static AlreadyStarted alreadyStarted(String machineId, String currentState) {

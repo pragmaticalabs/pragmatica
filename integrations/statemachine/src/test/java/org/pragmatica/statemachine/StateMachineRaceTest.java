@@ -46,16 +46,6 @@ class StateMachineRaceTest {
     // -- (a) two-thread send race on one instance ------------------------------------------------------------------------------------
 
     @Test
-    void tripwire_sendRace_bothSendsSucceedAndTheLaterWriteWins() throws Exception {
-        var race = sendRace();
-
-        assertThat(race.cancel().isSuccess()).as(ENABLE.formatted("sendRace_loserFailsTyped_winnerRecordedOnce")).isTrue();
-        assertThat(race.last().map(StateInfo::currentState)).as(ENABLE.formatted("sendRace_loserFailsTyped_winnerRecordedOnce"))
-                                                            .isEqualTo(Option.some(State.CANCELLED));
-    }
-
-    @Disabled("T1 lane B")
-    @Test
     void sendRace_loserFailsTyped_winnerRecordedOnce() throws Exception {
         var race = sendRace();
 
@@ -69,16 +59,6 @@ class StateMachineRaceTest {
     // -- (b) send vs delete ----------------------------------------------------------------------------------------------------------
 
     @Test
-    void tripwire_sendDuringDelete_resurrectsTheInstance() throws Exception {
-        var outcome = sendDuringDelete();
-
-        assertThat(outcome.deleted()).as("precondition: delete removed the instance").isTrue();
-        assertThat(outcome.send().isSuccess()).as(ENABLE.formatted("sendDuringDelete_failsTyped_noResurrection")).isTrue();
-        assertThat(outcome.existsAfter()).as(ENABLE.formatted("sendDuringDelete_failsTyped_noResurrection")).isTrue();
-    }
-
-    @Disabled("T1 lane B")
-    @Test
     void sendDuringDelete_failsTyped_noResurrection() throws Exception {
         var outcome = sendDuringDelete();
 
@@ -91,16 +71,6 @@ class StateMachineRaceTest {
 
     // -- (b') send vs reset: the same lost update, through reset (defect 2) -----------------------------------------------------------
 
-    @Test
-    void tripwire_sendDuringReset_overwritesTheReset() throws Exception {
-        var outcome = sendDuringReset();
-
-        assertThat(outcome.send().isSuccess()).as(ENABLE.formatted("sendDuringReset_failsTyped_resetStands")).isTrue();
-        assertThat(outcome.last().map(StateInfo::currentState)).as(ENABLE.formatted("sendDuringReset_failsTyped_resetStands"))
-                                                               .isEqualTo(Option.some(State.PAID));
-    }
-
-    @Disabled("T1 lane B")
     @Test
     void sendDuringReset_failsTyped_resetStands() throws Exception {
         var outcome = sendDuringReset();
