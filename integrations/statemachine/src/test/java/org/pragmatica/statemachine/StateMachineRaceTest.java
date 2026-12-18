@@ -45,7 +45,7 @@ class StateMachineRaceTest {
 
         assertThat(race.pay().map(StateInfo::currentState)).as("the first swap wins").isEqualTo(Result.success(State.PAID));
         assertThat(race.cancel().isFailure()).as("the second swap read a stale StateInfo, so its step fails").isTrue();
-        race.cancel().onFailure(cause -> assertThat(cause).as("the loser's cause is typed").isInstanceOf(StateMachineError.class));
+        race.cancel().onFailure(cause -> assertThat(cause).as("the loser's cause is typed").isInstanceOf(StateMachineError.ConcurrentTransition.class));
         assertThat(race.last().map(StateInfo::currentState)).as("the loser records nothing").isEqualTo(Option.some(State.PAID));
         assertThat(race.last().map(StateInfo::transitionCount)).as("exactly one transition is recorded").isEqualTo(Option.some(1L));
     }
@@ -58,7 +58,7 @@ class StateMachineRaceTest {
 
         assertThat(outcome.deleted()).as("precondition: delete removed the instance").isTrue();
         assertThat(outcome.send().isFailure()).as("the swap finds the instance gone, so the send fails").isTrue();
-        outcome.send().onFailure(cause -> assertThat(cause).as("the cause is typed").isInstanceOf(StateMachineError.class));
+        outcome.send().onFailure(cause -> assertThat(cause).as("the cause is typed").isInstanceOf(StateMachineError.NotStarted.class));
         assertThat(outcome.existsAfter()).as("no resurrection").isFalse();
         assertThat(outcome.last()).as("no transition recorded after the delete").isEqualTo(Option.none());
     }
@@ -70,7 +70,7 @@ class StateMachineRaceTest {
         var outcome = sendDuringReset();
 
         assertThat(outcome.send().isFailure()).as("the send read the pre-reset StateInfo, so its swap is lost").isTrue();
-        outcome.send().onFailure(cause -> assertThat(cause).as("the cause is typed").isInstanceOf(StateMachineError.class));
+        outcome.send().onFailure(cause -> assertThat(cause).as("the cause is typed").isInstanceOf(StateMachineError.ConcurrentTransition.class));
         assertThat(outcome.last().map(StateInfo::currentState)).as("the reset stands").isEqualTo(Option.some(State.CREATED));
         assertThat(outcome.last().map(StateInfo::transitionCount)).as("the reset stands").isEqualTo(Option.some(0L));
     }
