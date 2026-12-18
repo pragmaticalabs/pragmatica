@@ -7,6 +7,7 @@ package org.pragmatica.aether.stream;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -22,6 +23,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
@@ -61,6 +63,8 @@ class ZeroOwnerEpochNeverPositionedTest {
     private final List<Epoch> sentEpochs = new CopyOnWriteArrayList<>();
     private final AtomicLong tick = new AtomicLong();
     private final List<Epoch> committedOwnerEpochs = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean recordAppearsAfterAdmission = new AtomicBoolean();
+    private final AtomicReference<Promise<Unit>> readGate = new AtomicReference<>(Promise.unitPromise());
     private List<Epoch> phaseOneEpochs = List.of();
     private List<String> phaseOneDelivered = List.of();
     private StreamPartitionManager owner;
@@ -74,7 +78,7 @@ class ZeroOwnerEpochNeverPositionedTest {
         owner = streamPartitionManager();
         owner.createStream(config()).onFailure(cause -> fail(cause.message()));
         owner.ownerLease(OwnerLease.TEST_VALID);
-        owner.ownershipRecords((_, _) -> record.get());
+        owner.ownershipRecords((_, _) -> admissionSees());
         publish(0, 5);
         record.set(Option.none());
     }
@@ -90,9 +94,28 @@ class ZeroOwnerEpochNeverPositionedTest {
     void neverPositioned_readUnderNoRecord_thenLineageReplacedBelowCursor_deliversE2Offsets() {
         run(Option.none());
 
-        assertThat(delivered.stream().filter("3:r-3"::equals).count())
+        assertThat(offsetThreeDeliveries())
             .as("E2's offset 3, assigned below the cursor 5, is delivered after the record appears; delivered=" + delivered)
             .isEqualTo(2L);
+    }
+
+    /// #4189: the record appears between the owner's admission and its read of the events, so r-5..r-7 are served and delivered
+    /// under no record. At that point offset 3 has been delivered once; its redelivery comes only with the next read, which is
+    /// held here. A wait that ends at r-7 ends in this state.
+    @Test
+    void neverPositioned_recordAppearsBetweenAdmissionAndRead_deliversR7BeforeTheRedeliveredOffset3() {
+        runUntilPhaseOneDelivered(Option.none());
+        recordAppearsAfterAdmission.set(true);
+        keepWaking("race: r-7 delivered under the read admitted before the record appeared", () -> delivered.contains("7:r-7"));
+
+        assertThat(offsetThreeDeliveries()).as("r-7 is delivered while offset 3 is still delivered once; delivered=" + delivered)
+                                           .isEqualTo(1L);
+
+        readGate.get().succeed(Unit.unit());
+        keepWaking("released: E2's offset 3 redelivered", () -> offsetThreeDeliveries() == 2L);
+
+        assertThat(delivered.lastIndexOf("3:r-3")).as("the redelivery follows r-7; delivered=" + delivered)
+                                                  .isGreaterThan(delivered.indexOf("7:r-7"));
     }
 
     /// A brand-new group at offset 0 with no ownership record still reads: no refusal, no rewind below 0, each offset once.
@@ -111,7 +134,7 @@ class ZeroOwnerEpochNeverPositionedTest {
     void control_positionedFromZeroCursor_rereadsE2Offsets() {
         run(Option.some(ConsumerCursorStore.Cursor.cursor(0L, REWIND, Epoch.ZERO)));
 
-        assertThat(delivered.stream().filter("3:r-3"::equals).count())
+        assertThat(offsetThreeDeliveries())
             .as("control: UNKNOWN_LINEAGE is judged and re-reads from the lowest start; delivered=" + delivered)
             .isEqualTo(2L);
     }
@@ -137,11 +160,37 @@ class ZeroOwnerEpochNeverPositionedTest {
         assertThat(committedOwnerEpochs.getLast()).as("adopted from the owner's answer").isEqualTo(RECORD.ownerEpoch());
     }
 
+    /// The owner reads the record (admission) and then the events (`StreamPartitionManager#readServing`): a read admitted under no
+    /// record can still serve offsets published after the record appeared. The consumer then delivers r-7 first, and the redelivery
+    /// of E2's offset 3 comes on its next poll (at most MAX_POLL_MS later), so phase 2 waits for what the tests assert: r-7 AND the
+    /// redelivered offset 3 (#4189).
     private void run(Option<ConsumerCursorStore.Cursor> cursor) {
         runUntilPhaseOneDelivered(cursor);
         record.set(Option.some(RECORD));
         publish(5, 8);
-        keepWaking("phase 2: r-7 delivered after the record appeared", () -> delivered.contains("7:r-7"));
+        keepWaking("phase 2: r-7 and the redelivered offset 3 delivered after the record appeared",
+                   () -> delivered.contains("7:r-7") && offsetThreeDeliveries() == 2L);
+    }
+
+    private long offsetThreeDeliveries() {
+        return delivered.stream()
+                        .filter("3:r-3"::equals)
+                        .count();
+    }
+
+    /// What the owner's admission reads. Armed, it answers "no record" once and then, before the events are read, makes the record
+    /// appear and publishes r-5..r-7: the one interleaving of the production read where r-7 is served before the lineage check.
+    /// Later reads are held at the reader until released, so the state right after r-7 stays observable.
+    private Option<StreamPartitionOwnershipValue> admissionSees() {
+        var seen = record.get();
+
+        if (recordAppearsAfterAdmission.compareAndSet(true, false)) {
+            readGate.set(Promise.promise());
+            record.set(Option.some(RECORD));
+            publish(5, 8);
+        }
+
+        return seen;
     }
 
     private void runUntilPhaseOneDelivered(Option<ConsumerCursorStore.Cursor> cursor) {
@@ -217,7 +266,9 @@ class ZeroOwnerEpochNeverPositionedTest {
             @Override
             public Promise<StreamPartitionManager.EpochRead> readFrom(String stream, int partition, long from, int max, Epoch consumerEpoch) {
                 sentEpochs.add(consumerEpoch);
-                return owner.readServing(stream, partition, from, max, consumerEpoch).async();
+                return readGate.get()
+                               .flatMap(() -> owner.readServing(stream, partition, from, max, consumerEpoch)
+                                                   .async());
             }
         };
     }
