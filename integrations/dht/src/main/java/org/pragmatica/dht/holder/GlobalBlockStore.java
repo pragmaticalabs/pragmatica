@@ -63,6 +63,11 @@ import static org.pragmatica.lang.Result.unitResult;
 /// threads; neither marks its threads beyond that, so a call from any virtual thread or from such a scheduler thread is
 /// refused with [HolderError.StoreCalledOnTierExecutor] before the tier is touched.
 ///
+/// **Block file layout (C-D9-LAYOUT-1; supersedes dht.md:196's `p<NNN>/<blockId>` directories).** A block file lives where
+/// `LocalDiskTier.blockPath` puts it, hex-sharded from the block id alone (`hex[0:2]/hex[2:4]/hex`; Q5-frozen). The
+/// partition appears only in the journal file name (`p<NNN>.stamps`), so the journal is the one partition authority: no
+/// code derives a partition from a block path, and the boot scan of D9b reads the journals, never directories.
+///
 /// **Tier list.** Only [MemoryTier], [LocalDiskTier] and [RemoteTier] are accepted, with exactly one [LocalDiskTier]; a
 /// `DhtStorageTier` is never underneath a DHT holder (dht.md:195). This store reads and writes the [LocalDiskTier] only.
 public final class GlobalBlockStore implements BlockStore {
