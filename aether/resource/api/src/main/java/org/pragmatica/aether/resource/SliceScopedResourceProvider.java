@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.ServiceLoader;
 
+import org.pragmatica.aether.resource.db.RemovedDatasourceKeys;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.lang.Functions.Fn2;
@@ -48,7 +49,7 @@ public final class SliceScopedResourceProvider implements ResourceProviderFacade
     /// factories of its own — the overwhelmingly common case — so nothing is wrapped for nothing.
     public static Option<ResourceProviderFacade> sliceScopedResourceProvider(ClassLoader sliceClassLoader,
                                                                              ResourceProviderFacade nodeProvider) {
-        return sliceScopedResourceProvider(sliceClassLoader, nodeProvider, SpiResourceProvider::loadFromConfigService);
+        return sliceScopedResourceProvider(sliceClassLoader, nodeProvider, RemovedDatasourceKeys::loadFromConfigService);
     }
 
     /// Variant taking an explicit configuration loader, for callers that do not run against the

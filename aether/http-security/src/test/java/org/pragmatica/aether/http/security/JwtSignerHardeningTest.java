@@ -17,12 +17,13 @@ import org.pragmatica.aether.config.AuthSchemes;
 import org.pragmatica.aether.config.JwtConfig;
 import org.pragmatica.aether.config.JwtKeyMode;
 import org.pragmatica.aether.config.JwtSecret;
+import org.pragmatica.aether.resource.token.JwtClaims;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /// #2895 hardening: typed [SecurityError] failures, the lifetime bound, the factory-only construction, and pins on the
 /// header, the reserved claims, the defensive copy and the merge order that the first suite left unkilled.
@@ -38,7 +39,7 @@ class JwtSignerHardeningTest {
     }
 
     private static JwtSigner signer() {
-        return JwtSigner.jwtSigner(hsConfig(JwtSecret.jwtSecret(SECRET).unwrap()), FIXED).unwrap();
+        return JwtSigners.jwtSigner(hsConfig(JwtSecret.jwtSecret(SECRET).unwrap()), FIXED).unwrap();
     }
 
     private static String payloadOf(String token) {
@@ -58,29 +59,6 @@ class JwtSignerHardeningTest {
 
         assertThat(new String(Base64.getUrlDecoder().decode(token.split("\\.")[0])))
             .isEqualTo("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
-    }
-
-    @Test
-    void everyReservedClaim_isRefusedInExtras_asInvalidCredentials() {
-        assertThat(JwtClaims.RESERVED).containsExactlyInAnyOrder("iss", "aud", "sub", "iat", "exp", "nbf");
-        JwtClaims.RESERVED.forEach(name -> assertSecurityError(JwtClaims.jwtClaims("u", MINUTE, Map.of(name, "x")),
-                                                              SecurityError.InvalidCredentials.class, name));
-    }
-
-    @Test
-    void claimsFailures_areTypedSecurityErrors() {
-        assertSecurityError(JwtClaims.jwtClaims(" ", MINUTE, Map.of()), SecurityError.InvalidCredentials.class, "subject");
-        assertSecurityError(JwtClaims.jwtClaims("u", Duration.ZERO, Map.of()), SecurityError.InvalidCredentials.class, "lifetime");
-        assertSecurityError(JwtClaims.jwtClaims("u", MINUTE.negated(), Map.of()), SecurityError.InvalidCredentials.class, "lifetime");
-    }
-
-    @Test
-    void hugeLifetime_isRefusedAtClaimsConstruction_andTheBoundItselfIsAccepted() {
-        assertSecurityError(JwtClaims.jwtClaims("u", Duration.ofSeconds(Long.MAX_VALUE), Map.of()),
-                            SecurityError.InvalidCredentials.class, "lifetime");
-        assertSecurityError(JwtClaims.jwtClaims("u", JwtClaims.MAX_LIFETIME.plusSeconds(1), Map.of()),
-                            SecurityError.InvalidCredentials.class, "lifetime");
-        assertThat(JwtClaims.jwtClaims("u", JwtClaims.MAX_LIFETIME, Map.of()).isSuccess()).isTrue();
     }
 
     @Test
@@ -105,28 +83,16 @@ class JwtSignerHardeningTest {
         var noSecret = JwtConfig.jwtConfig("", Option.empty(), Option.empty(), "role", 3600, 30, AuthSchemes.DEFAULT,
                                            JwtKeyMode.HS256, Option.empty()).unwrap();
 
-        assertSecurityError(JwtSigner.jwtSigner(jwks), SecurityError.KeyNotFound.class, "HS256 mode");
-        assertSecurityError(JwtSigner.jwtSigner(noSecret), SecurityError.KeyNotFound.class, "No HS256 shared secret");
+        assertSecurityError(JwtSigners.jwtSigner(jwks), SecurityError.KeyNotFound.class, "HS256 mode");
+        assertSecurityError(JwtSigners.jwtSigner(noSecret), SecurityError.KeyNotFound.class, "No HS256 shared secret");
     }
 
     @Test
     void factory_refusesAShortSecret_thatTheJwtSecretConstructorLetThrough() {
         var shortSecret = new JwtSecret(new byte[5]);
 
-        assertSecurityError(JwtSigner.jwtSigner(hsConfig(shortSecret), FIXED), SecurityError.KeyNotFound.class, "shorter than");
-        assertThat(JwtSigner.jwtSigner(hsConfig(new JwtSecret(new byte[JwtSecret.MIN_BYTES])), FIXED).isSuccess()).isTrue();
-    }
-
-    @Test
-    void claims_copyTheCallersMap_andExposeAnUnmodifiableOne() {
-        var source = new HashMap<String, Object>(Map.of("a", "1"));
-        var claims = JwtClaims.jwtClaims("u", MINUTE, source).unwrap();
-
-        source.put("b", "2");
-
-        assertThat(claims.extra()).containsOnlyKeys("a");
-        assertThatThrownBy(() -> claims.extra().put("c", "3"))
-                                       .isInstanceOf(UnsupportedOperationException.class);
+        assertSecurityError(JwtSigners.jwtSigner(hsConfig(shortSecret), FIXED), SecurityError.KeyNotFound.class, "shorter than");
+        assertThat(JwtSigners.jwtSigner(hsConfig(new JwtSecret(new byte[JwtSecret.MIN_BYTES])), FIXED).isSuccess()).isTrue();
     }
 
     @Test

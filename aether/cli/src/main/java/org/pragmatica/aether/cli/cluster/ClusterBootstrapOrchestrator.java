@@ -3,12 +3,9 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -65,29 +62,8 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
         RESUMED_PHASE_CHAIN.set(chain);
     }
 
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config) {
-        return bootstrap(config, false, false, List.of(), false, "");
-    }
-
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config, boolean resume, boolean fullCheck) {
-        return bootstrap(config, resume, fullCheck, List.of(), false, "");
-    }
-
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
-                                             boolean resume,
-                                             boolean fullCheck,
-                                             List<SshPublicKey> sshPublicKeys) {
-        return bootstrap(config, resume, fullCheck, sshPublicKeys, false, "");
-    }
-
-    static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
-                                             boolean resume,
-                                             boolean fullCheck,
-                                             List<SshPublicKey> sshPublicKeys,
-                                             boolean keepOnFailure) {
-        return bootstrap(config, resume, fullCheck, sshPublicKeys, keepOnFailure, "");
-    }
-
+    /// `rawTomlContent` is the committed config text: the bootstrap ledger's identity is its [ConfigDigest] (R-BOOT), on the
+    /// fresh path and on the resume path, so it is required on every entry.
     static Result<BootstrapResult> bootstrap(ClusterBootstrapConfig config,
                                              boolean resume,
                                              boolean fullCheck,
@@ -132,9 +108,8 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                           List<SshPublicKey> sshPublicKeys,
                                                           boolean keepOnFailure,
                                                           String rawTomlContent) {
-        return BootstrapPhaseValidate.execute(config, fullCheck)
+        return BootstrapPhaseValidate.execute(config, fullCheck, rawTomlContent)
                                      .map(ctx -> ctx.withSshPublicKeys(sshPublicKeys))
-                                     .map(ctx -> ctx.withRawTomlContent(rawTomlContent))
                                      .flatMap(ClusterBootstrapOrchestrator::runPhaseChain)
                                      .fold(cause -> Result.<BootstrapResult> failure(decorateAfterCleanup(config.cluster()
                                                                                                                 .name(),
@@ -148,12 +123,12 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                            List<SshPublicKey> sshPublicKeys,
                                                            boolean keepOnFailure,
                                                            String rawTomlContent) {
-        return refuseUnresumable(config).flatMap(state -> runResumedPhases(config,
-                                                                           state,
-                                                                           sshPublicKeys,
-                                                                           keepOnFailure,
-                                                                           rawTomlContent,
-                                                                           resumedPhaseChain()));
+        return refuseUnresumable(config, rawTomlContent).flatMap(state -> runResumedPhases(config,
+                                                                                           state,
+                                                                                           sshPublicKeys,
+                                                                                           keepOnFailure,
+                                                                                           rawTomlContent,
+                                                                                           resumedPhaseChain()));
     }
 
     /// #4074 — every refusal of a resume is PRE-FLIGHT, so it runs OUTSIDE the cleanup fold of [#runResumedPhases]
@@ -162,7 +137,7 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
     /// refusal leaves behind records the cluster that is still running, and the cleanup would reap it.
     ///
     /// C-4074-2 — every refusal names a next step that succeeds from the state it leaves behind.
-    private static Result<BootstrapState> refuseUnresumable(ClusterBootstrapConfig config) {
+    private static Result<BootstrapState> refuseUnresumable(ClusterBootstrapConfig config, String rawTomlContent) {
         var clusterName = config.cluster().name();
 
         return BootstrapStatePersistence.read(clusterName)
@@ -171,7 +146,7 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                                                                             "No bootstrap state found for resume; nothing was touched."
                                                                                                            + " Nothing is recorded for this cluster on this machine:"
                                                                                                            + " run bootstrap without --resume.")))
-                                        .flatMap(state -> validateResumeState(state, config));
+                                        .flatMap(state -> validateResumeState(state, rawTomlContent));
     }
 
     /// R1 — every CLI path refuses while an unreadable ledger exists (the existing-cluster guard, and destroy, which
@@ -203,11 +178,22 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                                                                                                            keepOnFailure));
     }
 
+    /// R-BOOT: the ledger records the [ConfigDigest] of the raw TOML text, so a byte-different file is refused.
     /// The refusal keeps the ledger, so a plain fresh bootstrap over it is refused by the existing-cluster guard:
     /// the way forward is to restore the config, or to destroy the cluster and then bootstrap it.
-    private static Result<BootstrapState> validateResumeState(BootstrapState state, ClusterBootstrapConfig config) {
-        var currentHash = computeConfigHash(config);
+    /// R-TAG: a ledger under another identity format is refused before the compare, pre-flight like a mismatch.
+    private static Result<BootstrapState> validateResumeState(BootstrapState state, String rawTomlContent) {
         var clusterName = state.clusterName().value();
+
+        return ConfigDigest.foreignLedgerRefusal(state.configHash())
+                           .map(refusal -> new BootstrapError.ProvisionFailed(clusterName, refusal).<BootstrapState> result())
+                           .or(() -> validateSameDigest(state, rawTomlContent, clusterName));
+    }
+
+    private static Result<BootstrapState> validateSameDigest(BootstrapState state,
+                                                             String rawTomlContent,
+                                                             String clusterName) {
+        var currentHash = ConfigDigest.configDigest(rawTomlContent);
 
         if (!currentHash.equals(state.configHash())) {
             return new BootstrapError.ProvisionFailed(clusterName,
@@ -520,19 +506,6 @@ public sealed interface ClusterBootstrapOrchestrator permits ClusterBootstrapOrc
                                .name())
                     .findFirst()
                     .orElse("UNKNOWN");
-    }
-
-    @SuppressWarnings("JBCT-EX-01")
-    static String computeConfigHash(ClusterBootstrapConfig config) {
-        return Result.lift(() -> sha256(config.toString())).or(Integer.toHexString(config.hashCode()));
-    }
-
-    @SuppressWarnings("JBCT-EX-01")
-    private static String sha256(String input) throws Exception {
-        var digest = MessageDigest.getInstance("SHA-256");
-        var hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-
-        return HexFormat.of().formatHex(hash);
     }
 
     static String generateApiKey() {

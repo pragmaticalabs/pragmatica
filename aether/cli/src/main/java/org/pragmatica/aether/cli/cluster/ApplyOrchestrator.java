@@ -34,16 +34,21 @@ import static org.pragmatica.lang.Result.success;
 public final class ApplyOrchestrator {
     private ApplyOrchestrator() {}
 
+    /// `desiredText` is the committed config text, the exact string the commit request carries: the ledger's identity is its
+    /// [ConfigDigest] (R-APPLY).
     public static Result<ApplyResult> apply(ClusterBootstrapConfig desired,
+                                            String desiredText,
                                             ClusterBootstrapConfig currentStored,
                                             boolean skipConfirmation) {
         return checkClusterHealth(currentStored).flatMap(_ -> computeValidPlan(desired, currentStored))
                                  .flatMap(plan -> presentPlanAndConfirm(plan, currentStored, desired, skipConfirmation))
-                                 .flatMap(plan -> executeWithState(plan, currentStored, desired));
+                                 .flatMap(plan -> executeWithState(plan, currentStored, desired, desiredText));
     }
 
-    public static Result<ApplyResult> apply(ClusterBootstrapConfig desired, ClusterBootstrapConfig currentStored) {
-        return apply(desired, currentStored, true);
+    public static Result<ApplyResult> apply(ClusterBootstrapConfig desired,
+                                            String desiredText,
+                                            ClusterBootstrapConfig currentStored) {
+        return apply(desired, desiredText, currentStored, true);
     }
 
     public static Result<String> dryRun(ClusterBootstrapConfig desired, ClusterBootstrapConfig currentStored) {
@@ -55,8 +60,12 @@ public final class ApplyOrchestrator {
     /// Continues a halted apply from its ledger (spec 4.3): the cluster's commit state decides whether `--resume` may run,
     /// every INTENDED row is looked up at its provider (adopted when found, created never twice), DONE actions are skipped,
     /// a partly done action creates only the remainder, and the apply-label audit runs before the ledger is closed.
-    public static Result<ApplyResult> resume(ClusterBootstrapConfig desired, ClusterBootstrapConfig currentStored) {
+    /// `desiredText` is the text `--resume` read: its [ConfigDigest] must equal the ledger's (R-APPLY).
+    public static Result<ApplyResult> resume(ClusterBootstrapConfig desired,
+                                             String desiredText,
+                                             ClusterBootstrapConfig currentStored) {
         return resume(desired,
+                      desiredText,
                       currentStored,
                       productionComputes(desired.cluster().name()),
                       WaveExecutor::execute,
@@ -64,13 +73,14 @@ public final class ApplyOrchestrator {
     }
 
     static Result<ApplyResult> resume(ClusterBootstrapConfig desired,
+                                      String desiredText,
                                       ClusterBootstrapConfig currentStored,
                                       Function<String, Result<ComputeProvider>> computeFor,
                                       Fn4<Result<ApplyResult>, DiffPlan, ClusterBootstrapConfig, ClusterBootstrapConfig, ApplyRecorder> executor,
                                       Supplier<Result<Option<ApplyCommitRecovery.ClusterConfigView>>> view) {
         var clusterName = desired.cluster().name();
 
-        return loadRequiredState(clusterName).flatMap(state -> validateResumeState(state, desired))
+        return loadRequiredState(clusterName).flatMap(state -> validateResumeState(state, desiredText))
                                 .flatMap(state -> gate(state, ApplyCommitRecovery.Verb.RESUME, view))
                                 .flatMap(state -> continueApply(state, desired, currentStored, computeFor, executor));
     }
@@ -178,11 +188,10 @@ public final class ApplyOrchestrator {
                            : ProviderResolver.resolveCloudComputeForCleanup(provider);
     }
 
-    /// What the cluster holds: empty when it cannot be reached (retry later), a typed failure when what it holds cannot be compared
-    /// with this apply's config. The cluster stores the TOML as the operator sent it, references unresolved, while the ledger
-    /// hashes the RESOLVED config, so the stored TOML is parsed through [ClusterApplyCommand#parseResolved] too: both sides then hash
-    /// the same thing, and a landed commit whose config holds a `${env:...}` reference is recognised as landed. A reference that
-    /// does not resolve is a refusal naming it, never a "not landed".
+    /// What the cluster holds: empty when it cannot be reached (retry later), a typed failure when its answer cannot be read.
+    /// R-APPLY: the identity is the [ConfigDigest] of the exact `tomlContent` string the cluster returns, the string the commit
+    /// request carried, so no parse and no reference resolution: a landed commit whose config holds a `${env:...}` reference is
+    /// recognised as landed whatever the recovering host's environment holds.
     static Result<Option<ApplyCommitRecovery.ClusterConfigView>> clusterView() {
         return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET).fold(_ -> success(Option.none()), ApplyOrchestrator::viewOf);
     }
@@ -190,9 +199,9 @@ public final class ApplyOrchestrator {
     private static Result<Option<ApplyCommitRecovery.ClusterConfigView>> viewOf(String body) {
         return JsonMapper.defaultJsonMapper()
                          .readTree(body)
-                         .flatMap(node -> ClusterApplyCommand.parseResolved(node.path("tomlContent").asText("")).map(config -> new ApplyCommitRecovery.ClusterConfigView(ClusterBootstrapOrchestrator.computeConfigHash(config),
-                                                                                                                                                                         node.path("configVersion")
-                                                                                                                                                                             .asLong(0))))
+                         .map(node -> new ApplyCommitRecovery.ClusterConfigView(ConfigDigest.configDigest(node.path("tomlContent")
+                                                                                                              .asText("")),
+                                                                                node.path("configVersion").asLong(0)))
                          .map(Option::some)
                          .mapError(cause -> new ApplyAborted("Refused: cannot determine the commit state, the cluster's stored config cannot be compared with this apply's: " + cause.message()
                                                             + ". Nothing was changed."));
@@ -301,16 +310,11 @@ public final class ApplyOrchestrator {
 
     private static Result<ApplyResult> executeWithState(DiffPlan plan,
                                                         ClusterBootstrapConfig stored,
-                                                        ClusterBootstrapConfig desired) {
+                                                        ClusterBootstrapConfig desired,
+                                                        String desiredText) {
         return plan.isEmpty()
                ? success(applyResult(plan, 0, 0, 0))
-               : executeAndPersist(plan, stored, desired);
-    }
-
-    private static Result<ApplyResult> executeAndPersist(DiffPlan plan,
-                                                         ClusterBootstrapConfig stored,
-                                                         ClusterBootstrapConfig desired) {
-        return executeAndPersist(plan, stored, desired, WaveExecutor::execute);
+               : executeAndPersist(plan, stored, desired, desiredText, WaveExecutor::execute);
     }
 
     /// A fresh apply replaces a halted apply's state, but only one it could READ: an unreadable file may
@@ -319,12 +323,13 @@ public final class ApplyOrchestrator {
     static Result<ApplyResult> executeAndPersist(DiffPlan plan,
                                                  ClusterBootstrapConfig stored,
                                                  ClusterBootstrapConfig desired,
+                                                 String desiredText,
                                                  Fn4<Result<ApplyResult>, DiffPlan, ClusterBootstrapConfig, ClusterBootstrapConfig, ApplyRecorder> executor) {
         var clusterName = desired.cluster().name();
 
         return ApplyState.read(clusterName)
                          .mapError(cause -> unreadableState(clusterName, cause))
-                         .flatMap(_ -> persistInitialAndExecute(plan, stored, desired, executor));
+                         .flatMap(_ -> persistInitialAndExecute(plan, stored, desired, desiredText, executor));
     }
 
     /// The ledger is written BEFORE the executor runs and a failed write stops the apply: VMs created with no
@@ -333,9 +338,10 @@ public final class ApplyOrchestrator {
     private static Result<ApplyResult> persistInitialAndExecute(DiffPlan plan,
                                                                 ClusterBootstrapConfig stored,
                                                                 ClusterBootstrapConfig desired,
+                                                                String desiredText,
                                                                 Fn4<Result<ApplyResult>, DiffPlan, ClusterBootstrapConfig, ClusterBootstrapConfig, ApplyRecorder> executor) {
         var clusterName = desired.cluster().name();
-        var started = startedState(plan, desired);
+        var started = startedState(plan, desired, desiredText);
         // Plan time: a cluster name whose minted node ids cannot be provider labels refuses the whole apply before the ledger exists.
         return ApplyLabels.requireMintable(desired,
                                            started.applyId())
@@ -347,9 +353,10 @@ public final class ApplyOrchestrator {
                           .onSuccess(_ -> clearFinishedState(clusterName));
     }
 
-    private static ApplyState startedState(DiffPlan plan, ClusterBootstrapConfig desired) {
+    // R-APPLY: the ledger digest is computed from the same `String` that is put in the commit request body.
+    private static ApplyState startedState(DiffPlan plan, ClusterBootstrapConfig desired, String desiredText) {
         return ApplyState.startedApply(desired.cluster().name(),
-                                       ClusterBootstrapOrchestrator.computeConfigHash(desired),
+                                       ConfigDigest.configDigest(desiredText),
                                        0L,
                                        Instant.now().toString(),
                                        ApplyAction.fromPlan(plan));
@@ -363,8 +370,15 @@ public final class ApplyOrchestrator {
         ApplyState.delete(clusterName).onFailure(cause -> System.err.println("Warning: the apply succeeded but its state file could not be removed: " + cause.message()));
     }
 
-    private static Result<ApplyState> validateResumeState(ApplyState state, ClusterBootstrapConfig desired) {
-        var currentHash = ClusterBootstrapOrchestrator.computeConfigHash(desired);
+    /// R-TAG: a ledger under another identity format is refused before the compare.
+    private static Result<ApplyState> validateResumeState(ApplyState state, String desiredText) {
+        return ConfigDigest.foreignLedgerRefusal(state.configHash())
+                           .map(refusal -> new ApplyAborted(refusal).<ApplyState> result())
+                           .or(() -> validateSameDigest(state, desiredText));
+    }
+
+    private static Result<ApplyState> validateSameDigest(ApplyState state, String desiredText) {
+        var currentHash = ConfigDigest.configDigest(desiredText);
 
         if (!currentHash.equals(state.configHash())) {
             return new ApplyAborted("Config has changed since last apply (hash mismatch). Use fresh apply or restore the original config.").result();

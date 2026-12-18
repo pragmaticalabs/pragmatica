@@ -116,6 +116,14 @@ org.pragmatica.aether.http.security.SecurityError$SignatureInvalid=urn:pragmatic
 org.pragmatica.aether.http.security.SecurityError$TokenExpired=urn:pragmatica:problem:security-error.token-expired
 org.pragmatica.aether.http.security.SecurityError$TokenNotYetValid=urn:pragmatica:problem:security-error.token-not-yet-valid
 
+# root org.pragmatica.aether.resource.token.JwtClaimsError (4 leaves)
+# Every leaf declares ProblemTypeAware -> about:blank here; its wire type is security-error.invalid-credentials, the type of the
+# InvalidCredentials it replaced (ruling C-4040-2), pinned per instance in ProblemTypeGoldenTest#table().
+org.pragmatica.aether.resource.token.JwtClaimsError$BlankSubject=about:blank
+org.pragmatica.aether.resource.token.JwtClaimsError$LifetimeOutOfRange=about:blank
+org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
+org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
+
 # root org.pragmatica.aether.update.DeploymentError (7 leaves)
 org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
 org.pragmatica.aether.update.DeploymentError$ConsensusFailure=urn:pragmatica:problem:deployment-error.consensus-failure

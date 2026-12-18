@@ -82,7 +82,7 @@ class BootstrapTimeoutBoundTest {
         var caps = new ArrayList<Option<Integer>>();
 
         ClusterBootstrapCommand.bootstrapInvoker = (config, resume, fullCheck, keys, keepOnFailure, raw) -> {
-            hashes.add(ClusterBootstrapOrchestrator.computeConfigHash(config));
+            hashes.add(ConfigDigest.configDigest(raw));
             caps.add(BootstrapWaitCap.seconds);
 
             return Causes.cause("stub").result();

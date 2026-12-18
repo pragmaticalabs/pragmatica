@@ -6,6 +6,8 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.holdDrainer;
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.recorder;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import java.time.Duration;
@@ -38,8 +40,6 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
-import org.pragmatica.statemachine.FsmObserver;
-import org.pragmatica.statemachine.FsmTags;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -61,11 +61,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// behaviour row per timer of leader main (the state's own timers are the step events `PollDue`, `ObservationDue` and
 /// `LeaseCheckDue` since #3846 L3a). Round-4 ruling (know 4c954b1c5d): a NEW unwrapped site
 /// is caught by enforcement, not by a count of the source: every leader dispatch goes through
-/// [LeaderElectionContext#dispatchConfined], which refuses a caller off the drainer ([LeaderDispatchConfinementTest]).
+/// [LeaderElectionContext#dispatchConfined], which refuses a caller off the drainer ([LeaderDispatchConfinementTest]),
+/// and the serial executor is private to the context, so a new `serial.execute` elsewhere does not compile (C-TRBb-1).
+/// A source count is kept only where nothing else enforces: the lifetime-effects scan and the five hook-handle-dispatch
+/// scans of [LeaderOrderPathScanTest] are the ONLY guard of those six rows.
 /// What the `serialized` wrap adds beyond that is that the callback's READS (the KV leader, the ping freshness, the
 /// jitter, the transport view, the pre-vote episode) and its sends happen in the order.
 ///
-/// Instrument: another thread holds the drainer ([LeaderEntryPointAtomicityTest#holdDrainer]); the timer under test is
+/// Instrument: another thread holds the drainer ([LeaderFsmFixtures#holdDrainer]); the timer under test is
 /// armed AFTER that, with a short delay (every other timer of the context is 60 s), so it fires on a scheduler thread
 /// while the drainer is held. Every input the callback reads is a test supplier that records the read, every send and
 /// every FSM event is recorded, all in one trace. The test awaits the condition the firing produces: the callback's task
@@ -296,7 +299,7 @@ class LeaderTimerSerialCensusTest {
         var ctx = context(testCase);
 
         testCase.prepare().accept(ctx);
-        var held = LeaderEntryPointAtomicityTest.holdDrainer(ctx);
+        var held = holdDrainer(ctx);
 
         enterInitialState(ctx);
         var cleanup = testCase.arm().apply(this, ctx);
@@ -555,42 +558,18 @@ class LeaderTimerSerialCensusTest {
     private LeaderElectionContext context(Case testCase) {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderTimerSerialCensusTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         router.addRoute(Send.class, trace::add);
         fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-timer-serial-census",
                                                                  f -> testCase.initial()
                                                                               .apply(context(f,
                                                                                              router,
                                                                                              testCase.timings())),
-                                                                 recorder());
+                                                                 recorder(trace));
 
         return fsm.current()
                   .ctx();
     }
-
-    private FsmObserver<LeaderElectionState, ClusterFsmEvent> recorder() {
-        return new FsmObserver<>() {
-            @Override
-            public void onTransition(FsmTags tags, LeaderElectionState from, LeaderElectionState to) {
-                trace.add(to);
-            }
-
-            @Override
-            public void onCasLost(FsmTags tags, LeaderElectionState expected, LeaderElectionState actual) {}
-
-            @Override
-            public void onEventIgnored(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {
-                trace.add(event);
-            }
-
-            @Override
-            public void onHandled(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {
-                trace.add(event);
-            }
-        };
-    }
-
-    private static void ignoreChange(LeaderChange change) {}
 
     private LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
                                           MessageRouter router,

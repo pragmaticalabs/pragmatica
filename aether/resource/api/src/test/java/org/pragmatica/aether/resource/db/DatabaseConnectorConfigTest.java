@@ -36,7 +36,6 @@ class DatabaseConnectorConfigTest {
             assertThat(config.poolConfig().effectiveIoThreads()).isGreaterThanOrEqualTo(8);
             assertThat(config.properties()).isEmpty();
             assertThat(config.jdbcUrl().isEmpty()).isTrue();
-            assertThat(config.r2dbcUrl().isEmpty()).isTrue();
         }
 
         @Test
@@ -143,7 +142,6 @@ class DatabaseConnectorConfigTest {
                                                   PoolConfig.DEFAULT,
                                                   Map.of("useSSL", "true"),
                                                   none(),
-                                                  none(),
                                                   none())
                 .unwrap();
 
@@ -187,20 +185,6 @@ class DatabaseConnectorConfigTest {
             assertThat(config.effectiveHost()).isEqualTo("dbhost");
             assertThat(config.effectivePort()).isEqualTo(5433);
             assertThat(config.effectiveDatabase()).isEqualTo("myapp");
-        }
-
-        @Test
-        void databaseConnectorConfig_succeeds_withR2dbcUrlOnly() {
-            var config = databaseConnectorConfigBuilder()
-                .withName("r2dbc-db")
-                .withR2dbcUrl("r2dbc:mysql://mysqlhost:3307/orders")
-                .build()
-                .unwrap();
-
-            assertThat(config.effectiveType()).isEqualTo(DatabaseType.MYSQL);
-            assertThat(config.effectiveHost()).isEqualTo("mysqlhost");
-            assertThat(config.effectivePort()).isEqualTo(3307);
-            assertThat(config.effectiveDatabase()).isEqualTo("orders");
         }
 
         @Test
@@ -334,19 +318,10 @@ class DatabaseConnectorConfigTest {
                                                   PoolConfig.DEFAULT,
                                                   Map.of(),
                                                   some(overrideUrl),
-                                                  none(),
                                                   none())
                 .unwrap();
 
             assertThat(config.effectiveJdbcUrl()).isEqualTo(overrideUrl);
-        }
-
-        @Test
-        void effectiveR2dbcUrl_constructsUrl_fromComponents() {
-            var config = databaseConnectorConfig("db", DatabaseType.POSTGRESQL, "localhost", "testdb", "u", "p")
-                .unwrap();
-
-            assertThat(config.effectiveR2dbcUrl()).isEqualTo("r2dbc:postgresql://localhost:5432/testdb");
         }
 
         @Test
@@ -438,7 +413,6 @@ class DatabaseConnectorConfigTest {
                                                   PoolConfig.DEFAULT,
                                                   Map.of("useSSL", "true", "serverTimezone", "UTC"),
                                                   none(),
-                                                  none(),
                                                   none())
                 .unwrap();
 
@@ -475,7 +449,6 @@ class DatabaseConnectorConfigTest {
                                                   PoolConfig.DEFAULT,
                                                   Map.of(),
                                                   some("jdbc:postgresql://user:pass@host/db"),
-                                                  none(),
                                                   none())
                 .unwrap();
 
@@ -485,7 +458,7 @@ class DatabaseConnectorConfigTest {
         }
     }
 
-    // #769: resource-reference.md:337,354 documents a URL (async_url, jdbc_url, r2dbc_url) as
+    // #769: resource-reference.md:337,354 documents a URL (async_url, jdbc_url) as
     // highest priority, replacing host/port/database. The effective accessors previously gave
     // discrete fields unconditional precedence over the URL, so an operator override that only
     // touched async_url was silently ignored by every consumer of effectiveHost/Port/Database.
@@ -544,7 +517,7 @@ class DatabaseConnectorConfigTest {
         }
 
         @Test
-        void effectiveHost_prefersUrl_overDiscreteFields_forJdbcAndR2dbcUrlsToo() {
+        void effectiveHost_prefersUrl_overDiscreteFields_forJdbcUrlToo() {
             var jdbcConfig = databaseConnectorConfigBuilder()
                 .withName("jdbc-db")
                 .withHost("intrinsic-host")
@@ -557,32 +530,18 @@ class DatabaseConnectorConfigTest {
             assertThat(jdbcConfig.effectiveHost()).isEqualTo("override-host");
             assertThat(jdbcConfig.effectivePort()).isEqualTo(6543);
             assertThat(jdbcConfig.effectiveDatabase()).isEqualTo("override-db");
-
-            var r2dbcConfig = databaseConnectorConfigBuilder()
-                .withName("r2dbc-db")
-                .withHost("intrinsic-host")
-                .withPort(5432)
-                .withDatabase("intrinsic-db")
-                .withR2dbcUrl("r2dbc:postgresql://override-host2:6544/override-db2")
-                .build()
-                .unwrap();
-
-            assertThat(r2dbcConfig.effectiveHost()).isEqualTo("override-host2");
-            assertThat(r2dbcConfig.effectivePort()).isEqualTo(6544);
-            assertThat(r2dbcConfig.effectiveDatabase()).isEqualTo("override-db2");
         }
     }
 
     /// #784 — a datasource may carry several URL kinds, and the transport that connects is the best one on THAT
     /// slice's classpath, so each connector derives host, port, database, credentials and type from ITS OWN URL
     /// (`effective*(Transport)`). There is no global "effective" value for a connector to consume: the first version
-    /// of this fix read the URLs in one fixed priority (async, r2dbc, jdbc), which handed a JDBC pool the async URL's
+    /// of this fix read the URLs in one fixed priority (async, jdbc), which handed a JDBC pool the async URL's
     /// credentials and a PostgreSQL dialect while it connected to MySQL. The no-argument `effective*()` accessors are
     /// the datasource-level view for the provisioning log only, taken from `preferredTransport()`.
     @Nested
     class EffectiveValuesFollowTheSelectedTransport {
         private static final String JDBC = "jdbc:postgresql://jdbc-host:5001/jdbc-db";
-        private static final String R2DBC = "r2dbc:postgresql://r2dbc-host:5002/r2dbc-db";
         private static final String ASYNC = "postgresql://async-user:async-pw@async-host:5003/async-db";
         private static final String MYSQL_JDBC = "jdbc:mysql://jdbc-user:jdbc-pw@mysql-host:3306/orders";
 
@@ -624,30 +583,15 @@ class DatabaseConnectorConfigTest {
             assertThat(config.effectiveDatabase(DatabaseConnectorConfig.Transport.JDBC)).isEqualTo("jdbc-db");
         }
 
-        @Test
-        void r2dbcAndJdbcBothSet_eachTransportReadsItsOwnUrl() {
-            var config = databaseConnectorConfigBuilder().withName("db")
-                                                         .withJdbcUrl(JDBC)
-                                                         .withR2dbcUrl(R2DBC)
-                                                         .build()
-                                                         .unwrap();
-
-            assertThat(config.effectiveHost(DatabaseConnectorConfig.Transport.R2DBC)).isEqualTo("r2dbc-host");
-            assertThat(config.effectivePort(DatabaseConnectorConfig.Transport.R2DBC)).isEqualTo(5002);
-            assertThat(config.effectiveHost(DatabaseConnectorConfig.Transport.JDBC)).isEqualTo("jdbc-host");
-        }
-
-        /// The datasource-level view (the provisioning log) is the documented-priority transport's: async over r2dbc
-        /// over jdbc.
+        /// The datasource-level view (the provisioning log) is the documented-priority transport's: async over
+        /// jdbc.
         @Test
         void thePreferredTransportView_followsTheDocumentedPriority() {
-            var all = databaseConnectorConfigBuilder().withName("db").withJdbcUrl(JDBC).withR2dbcUrl(R2DBC).withAsyncUrl(ASYNC).build().unwrap();
-            var noAsync = databaseConnectorConfigBuilder().withName("db").withJdbcUrl(JDBC).withR2dbcUrl(R2DBC).build().unwrap();
+            var all = databaseConnectorConfigBuilder().withName("db").withJdbcUrl(JDBC).withAsyncUrl(ASYNC).build().unwrap();
             var jdbcOnly = databaseConnectorConfigBuilder().withName("db").withJdbcUrl(JDBC).build().unwrap();
 
             assertThat(all.preferredTransport()).isEqualTo(DatabaseConnectorConfig.Transport.ASYNC);
             assertThat(all.effectiveHost()).isEqualTo("async-host");
-            assertThat(noAsync.preferredTransport()).isEqualTo(DatabaseConnectorConfig.Transport.R2DBC);
             assertThat(jdbcOnly.preferredTransport()).isEqualTo(DatabaseConnectorConfig.Transport.JDBC);
         }
 

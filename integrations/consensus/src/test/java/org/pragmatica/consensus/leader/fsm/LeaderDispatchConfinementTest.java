@@ -252,13 +252,11 @@ class LeaderDispatchConfinementTest {
         return true;
     }
 
-    private static void ignoreChange(LeaderChange change) {}
-
     private LeaderElectionContext context(Function<LeaderElectionContext, LeaderElectionState> initial,
                                           TimeSpan ledDelay) {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderDispatchConfinementTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-dispatch-confinement",
                                                                  f -> initial.apply(context(f, router, ledDelay)));
 

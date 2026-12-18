@@ -39,14 +39,13 @@ import org.pragmatica.lang.Tuple.*;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
-import org.pragmatica.lang.utils.ResultCollector;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Result.unitResult;
-import static org.pragmatica.lang.utils.ActionableThreshold.threshold;
-import static org.pragmatica.lang.utils.ResultCollector.resultCollector;
+import static org.pragmatica.lang.ActionableThreshold.threshold;
+import static org.pragmatica.lang.ResultCollector.resultCollector;
 
 
 /// This is a simple implementation of Promise monad. Promise is one of the three `Core Monads` (along with [Option] and [Result])

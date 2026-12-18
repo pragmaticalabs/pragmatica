@@ -52,7 +52,18 @@ final class ApplyCommitRecovery {
         };
     }
 
+    /// R-TAG: a ledger under another identity format is incomparable, one more zero-verb cause beside "cluster could not
+    /// be read". It is checked before the `!moved` branch, so an unmoved foreign ledger gets no RESUME either, and it keeps
+    /// the ledger's own phase, so the caller writes nothing.
     private static Decision decideCommitting(ApplyState state, ClusterConfigView seen) {
+        return ConfigDigest.foreignLedgerRefusal(state.configHash())
+                           .map(refusal -> new Decision(Set.of(),
+                                                        state.phase(),
+                                                        refusal))
+                           .or(() -> decideComparable(state, seen));
+    }
+
+    private static Decision decideComparable(ApplyState state, ClusterConfigView seen) {
         var sameConfig = seen.configHash().equals(state.configHash());
         var moved = seen.configVersion() != state.storedVersion();
 

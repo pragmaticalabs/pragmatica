@@ -27,6 +27,7 @@ import org.pragmatica.jbct.slice.routing.RouteDsl;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.type.PlatformTypes;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -58,13 +59,6 @@ public class ManifestGenerator {
         var artifactId = options.getOrDefault("slice.artifactId", "unknown");
 
         return groupId + ":" + artifactId;
-    }
-
-    private String getSliceArtifact(String sliceName) {
-        var groupId = options.getOrDefault("slice.groupId", "unknown");
-        var artifactId = options.getOrDefault("slice.artifactId", "unknown");
-
-        return groupId + ":" + artifactId + "-" + toKebabCase(sliceName);
     }
 
     /// Generate per-slice manifest with class listings for multi-artifact packaging.
@@ -366,15 +360,10 @@ public class ManifestGenerator {
         classes.add(model.qualifiedName());
         // Generated factory class
         classes.add(model.packageName() + "." + model.simpleName() + "Factory");
-        // Factory inner classes (adapter record for createSlice)
-        var adapterName = Character.toLowerCase(model.simpleName().charAt(0)) + model.simpleName().substring(1)
-                        + "Slice";
-
-        classes.add(model.packageName() + "." + model.simpleName() + "Factory$" + adapterName);
-        // Proxy records for all dependencies
-        for (var dep : model.dependencies()) {
-            classes.add(model.packageName() + "." + model.simpleName() + "Factory$" + dep.localRecordName());
-        }
+        // The adapter record of createSlice and the proxy records of the dependencies are declared INSIDE factory
+        // methods. javac names a local class `Factory$<n>name`, a number unknown here, so no name declared from
+        // source can match a class file; they ship as nested classes of the factory and are gated through its
+        // bytecode references (#767).
         // For resource deps where the interface type differs from the resource type
         // (e.g., @PgSql persistence interfaces), include the interface and its generated factory
         for (var dep : model.dependencies()) {
@@ -508,8 +497,12 @@ public class ManifestGenerator {
         return type.toString();
     }
 
+    /// A type the runtime provides, so the manifest never declares it: `void`, a primitive, or a class of the JDK
+    /// platform's exported packages (the closure gate resolves exactly those, see [PlatformTypes]). An array type is
+    /// judged by its element class: the brackets are stripped here, the predicate takes class names only.
     private boolean isStandardType(String typeName) {
-        return typeName.startsWith("java.lang.") || typeName.startsWith("java.util.") || typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float");
+        return typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float") || PlatformTypes.isPlatformClass(typeName.replace("[]",
+                                                                                                                                                                                                                                     ""));
     }
 
     /// Collect all distinct stream event types from publishers, subscribers, and access resources.
