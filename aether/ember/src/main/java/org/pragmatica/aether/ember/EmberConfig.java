@@ -10,7 +10,6 @@ import org.pragmatica.aether.config.ClusterSizeGate;
 import org.pragmatica.aether.invoke.ObservabilityConfig;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
@@ -40,7 +39,6 @@ public record EmberConfig(int nodes,
                           int managementPort,
                           int forgePort,
                           int appHttpPort,
-                          EmberH2Config h2Config,
                           ObservabilityConfig observability,
                           boolean lbEnabled,
                           int lbPort,
@@ -71,7 +69,6 @@ public record EmberConfig(int nodes,
                                                               DEFAULT_MANAGEMENT_PORT,
                                                               DEFAULT_FORGE_PORT,
                                                               DEFAULT_APP_HTTP_PORT,
-                                                              EmberH2Config.disabled(),
                                                               ObservabilityConfig.DEFAULT,
                                                               DEFAULT_LB_ENABLED,
                                                               DEFAULT_LB_PORT,
@@ -83,7 +80,6 @@ public record EmberConfig(int nodes,
                            managementPort,
                            forgePort,
                            DEFAULT_APP_HTTP_PORT,
-                           EmberH2Config.disabled(),
                            ObservabilityConfig.DEFAULT,
                            DEFAULT_LB_ENABLED,
                            DEFAULT_LB_PORT,
@@ -95,7 +91,6 @@ public record EmberConfig(int nodes,
                            managementPort,
                            forgePort,
                            appHttpPort,
-                           EmberH2Config.disabled(),
                            ObservabilityConfig.DEFAULT,
                            DEFAULT_LB_ENABLED,
                            DEFAULT_LB_PORT,
@@ -106,29 +101,11 @@ public record EmberConfig(int nodes,
                                                   int managementPort,
                                                   int forgePort,
                                                   int appHttpPort,
-                                                  EmberH2Config h2Config) {
-        return emberConfig(nodes,
-                           managementPort,
-                           forgePort,
-                           appHttpPort,
-                           h2Config,
-                           ObservabilityConfig.DEFAULT,
-                           DEFAULT_LB_ENABLED,
-                           DEFAULT_LB_PORT,
-                           DEFAULT_CORE_MAX);
-    }
-
-    public static Result<EmberConfig> emberConfig(int nodes,
-                                                  int managementPort,
-                                                  int forgePort,
-                                                  int appHttpPort,
-                                                  EmberH2Config h2Config,
                                                   ObservabilityConfig observability) {
         return emberConfig(nodes,
                            managementPort,
                            forgePort,
                            appHttpPort,
-                           h2Config,
                            observability,
                            DEFAULT_LB_ENABLED,
                            DEFAULT_LB_PORT,
@@ -139,7 +116,6 @@ public record EmberConfig(int nodes,
                                                   int managementPort,
                                                   int forgePort,
                                                   int appHttpPort,
-                                                  EmberH2Config h2Config,
                                                   ObservabilityConfig observability,
                                                   boolean lbEnabled,
                                                   int lbPort) {
@@ -147,7 +123,6 @@ public record EmberConfig(int nodes,
                            managementPort,
                            forgePort,
                            appHttpPort,
-                           h2Config,
                            observability,
                            lbEnabled,
                            lbPort,
@@ -158,7 +133,6 @@ public record EmberConfig(int nodes,
                                                   int managementPort,
                                                   int forgePort,
                                                   int appHttpPort,
-                                                  EmberH2Config h2Config,
                                                   ObservabilityConfig observability,
                                                   boolean lbEnabled,
                                                   int lbPort,
@@ -168,7 +142,6 @@ public record EmberConfig(int nodes,
                            managementPort,
                            forgePort,
                            appHttpPort,
-                           h2Config,
                            observability,
                            lbEnabled,
                            lbPort,
@@ -184,7 +157,6 @@ public record EmberConfig(int nodes,
                                                   int managementPort,
                                                   int forgePort,
                                                   int appHttpPort,
-                                                  EmberH2Config h2Config,
                                                   ObservabilityConfig observability,
                                                   boolean lbEnabled,
                                                   int lbPort,
@@ -238,8 +210,7 @@ public record EmberConfig(int nodes,
                                               managementPort,
                                               forgePort,
                                               appHttpPort,
-                                              h2Config,
-                                              observability,
+                                                                 observability,
                                               lbEnabled,
                                               lbPort,
                                               coreMax,
@@ -247,28 +218,18 @@ public record EmberConfig(int nodes,
     }
 
     public static Result<EmberConfig> load(Path path) {
-        var baseDir = path.toAbsolutePath().getParent();
-
-        return TomlParser.parseFile(path).flatMap(doc -> fromDocument(doc, baseDir));
+        return TomlParser.parseFile(path).flatMap(EmberConfig::fromDocument);
     }
 
     public static Result<EmberConfig> loadFromString(String content) {
         return TomlParser.parse(content).flatMap(EmberConfig::fromDocument);
     }
 
-    private static Result<EmberConfig> fromDocument(org.pragmatica.config.toml.TomlDocument doc) {
-        return fromDocument(doc, Option.none());
-    }
-
-    private static Result<EmberConfig> fromDocument(org.pragmatica.config.toml.TomlDocument doc, Path baseDir) {
-        return fromDocument(doc, Option.some(baseDir));
-    }
-
     // #1455: every typed read here answers Option and takes the default for a present-but-wrong-typed
     // value; the document records those reads and the load refuses naming every one.
-    private static Result<EmberConfig> fromDocument(org.pragmatica.config.toml.TomlDocument doc, Option<Path> baseDir) {
+    private static Result<EmberConfig> fromDocument(org.pragmatica.config.toml.TomlDocument doc) {
         return refuseRenamedKeys(doc).flatMap(_ -> refuseH2DatabaseKeys(doc))
-                                .flatMap(_ -> assembleFromDocument(doc, baseDir))
+                                .flatMap(_ -> assembleFromDocument(doc))
                                 .flatMap(config -> doc.requireNoTypeMismatches()
                                                       .map(_ -> config));
     }
@@ -300,14 +261,12 @@ public record EmberConfig(int nodes,
         return Result.unitResult();
     }
 
-    private static Result<EmberConfig> assembleFromDocument(org.pragmatica.config.toml.TomlDocument doc,
-                                                            Option<Path> baseDir) {
+    private static Result<EmberConfig> assembleFromDocument(org.pragmatica.config.toml.TomlDocument doc) {
         int nodes = doc.getInt("cluster", "nodes").or(DEFAULT_NODES);
         int basePort = doc.getInt("cluster", "base_port").or(DEFAULT_BASE_PORT);
         int managementPort = doc.getInt("cluster", "management_port").or(DEFAULT_MANAGEMENT_PORT);
         int forgePort = doc.getInt("cluster", "forge_port").or(DEFAULT_FORGE_PORT);
         int appHttpPort = doc.getInt("cluster", "app_http_port").or(DEFAULT_APP_HTTP_PORT);
-        var h2Config = parseH2Config(doc, baseDir);
         var observability = parseObservabilityConfig(doc);
         boolean lbEnabled = doc.getBoolean("lb", "enabled").or(DEFAULT_LB_ENABLED);
         int lbPort = doc.getInt("lb", "port").or(DEFAULT_LB_PORT);
@@ -319,7 +278,6 @@ public record EmberConfig(int nodes,
                            managementPort,
                            forgePort,
                            appHttpPort,
-                           h2Config,
                            observability,
                            lbEnabled,
                            lbPort,
@@ -334,35 +292,6 @@ public record EmberConfig(int nodes,
                                     .or(ObservabilityConfig.DEFAULT.targetTracesPerSec());
 
         return ObservabilityConfig.observabilityConfig(depthThreshold, targetTracesPerSec);
-    }
-
-    private static EmberH2Config parseH2Config(org.pragmatica.config.toml.TomlDocument doc, Option<Path> baseDir) {
-        boolean enabled = doc.getBoolean("database", "enabled").or(false);
-
-        if (!enabled) {
-            return EmberH2Config.disabled();
-        }
-
-        int port = doc.getInt("database", "port").or(EmberH2Config.DEFAULT_PORT);
-        String name = doc.getString("database", "name").or(EmberH2Config.DEFAULT_NAME);
-        boolean persistent = doc.getBoolean("database", "persistent").or(EmberH2Config.DEFAULT_PERSISTENT);
-        Option<String> initScript = doc.getString("database", "init_script")
-                                       .map(script -> resolveRelativePath(script, baseDir));
-
-        return EmberH2Config.emberH2Config(enabled, port, name, persistent, initScript);
-    }
-
-    private static String resolveRelativePath(String path, Option<Path> baseDir) {
-        var filePath = Path.of(path);
-
-        if (filePath.isAbsolute()) {
-            return filePath.toString();
-        }
-
-        return baseDir.map(dir -> dir.resolve(filePath)
-                                     .toAbsolutePath()
-                                     .toString())
-                      .or(path);
     }
 
     /// The one refusal of a cluster below [#MINIMUM_NODES], shared by the configuration path and
