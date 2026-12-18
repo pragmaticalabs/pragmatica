@@ -16,8 +16,6 @@
     <description>Database access integrations</description>
 
     <modules>
-        <module>jooq</module>
-        <module>jdbc</module>
         <module>postgres-async</module>
     </modules>
 

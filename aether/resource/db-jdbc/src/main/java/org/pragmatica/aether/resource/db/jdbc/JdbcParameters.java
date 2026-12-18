@@ -14,7 +14,7 @@
  *  limitations under the License.
  *
  */
-package org.pragmatica.jdbc;
+package org.pragmatica.aether.resource.db.jdbc;
 
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -31,15 +31,15 @@ import java.util.TimeZone;
 /// column, so the stored value moves with `-Duser.timezone`. With the UTC calendar both a `timestamptz` and a
 /// `timestamp` column receive the same UTC instant on every JVM zone, for instants from 1582-10-15 onward (`Timestamp` is
 /// hybrid Julian/Gregorian, PostgreSQL proleptic Gregorian, so earlier instants shift by days). Reading a `timestamp` column back with the
-/// default-calendar `getTimestamp` is still JVM-zone dependent: read it with [JdbcResults#getInstant].
-public final class JdbcParameters {
+/// default-calendar `getTimestamp` is still JVM-zone dependent: read it through `JdbcRowAccessor.getObject(col, Instant.class)`.
+final class JdbcParameters {
     private static final TimeZone UTC = TimeZone.getTimeZone("UTC");
 
     private JdbcParameters() {}
 
     /// JDBC boundary: mirrors `PreparedStatement.setObject`, whose callers already run inside the driver's `SQLException` handling.
     @SuppressWarnings({"JBCT-RET-01", "JBCT-EX-01"})
-    public static void bind(PreparedStatement statement, int index, Object value) throws SQLException {
+    static void bind(PreparedStatement statement, int index, Object value) throws SQLException {
         if (value instanceof Instant instant) {
             statement.setTimestamp(index, Timestamp.from(instant), Calendar.getInstance(UTC));
         } else {

@@ -146,8 +146,6 @@ Statuses in the table:
 | integrations/config/toml | toml | default | yes | no | GATED |  |
 | integrations/consensus | consensus | default | yes | no | GATED |  |
 | integrations/db | db | default | - | - | NO-SOURCES |  |
-| integrations/db/jdbc | jdbc | default | yes | no | GATED |  |
-| integrations/db/jooq | jooq | default | yes | no | GATED |  |
 | integrations/db/postgres-async | postgres-async | default | yes | no | GATED |  |
 | integrations/dht | dht | default | yes | no | GATED |  |
 | integrations/dht-api | dht-api | default | yes | no | GATED |  |
