@@ -119,7 +119,7 @@ class GlobalDeleteLogValueTest {
     @Test
     void theBlockIdIsImmutableAfterConstructionAndAccess() {
         var source = block(7);
-        var delete = DeleteEvent.deleteEvent(1, 1, source, GcStamp.gcStamp(1, 1));
+        var delete = DeleteEvent.deleteEvent(1, 1, source, GcStamp.gcStamp(5, 9));
 
         source[0] = 99;
         delete.blockId()[1] = 99;
