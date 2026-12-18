@@ -203,12 +203,12 @@ public sealed interface PartitionStorageError extends Cause {
     }
 
     /// The partition storage was closed: no member answers after `close`, so none reads or writes the released buffer.
-    record Closed(String stream, int partition, String message) implements PartitionStorageError {
+    record Closed(String streamUid, int partition, String message) implements PartitionStorageError {
         static final Fn2<Closed, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s is closed",
                                                                                 Closed::new);
 
-        static Closed closed(String stream, int partition) {
-            return FACTORY.apply(stream, partition);
+        static Closed closed(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
         }
     }
 
