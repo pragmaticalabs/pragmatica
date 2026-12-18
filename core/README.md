@@ -212,8 +212,6 @@ Explore comprehensive examples in the [examples](../examples) directory:
 |-------------------|-----------------------------------------------|-----------------------------------|-----------------------------------------------------|
 | **Config**        | [toml](../integrations/config/toml)              | Zero-dependency TOML parser       | [README](../integrations/config/toml/README.md)        |
 | **Consensus**     | [consensus](../integrations/consensus)           | Rabia consensus protocol (CFT)    | [README](../integrations/consensus/README.md)          |
-| **Database**      | [jdbc](../integrations/db/jdbc)                  | Promise-based JDBC with HikariCP  | [README](../integrations/db/jdbc/README.md)            |
-|                   | [jooq](../integrations/db/jooq)                  | Promise-based JOOQ with JDBC      | —                                                   |
 | **Distributed**   | [dht](../integrations/dht)                       | Distributed Hash Table            | [README](../integrations/dht/README.md)                |
 | **JSON**          | [jackson](../integrations/json/jackson)          | Jackson 3.0 serialization         | [README](../integrations/json/jackson/README.md)       |
 | **Messaging**     | [messaging](../integrations/messaging)           | Message queue abstractions        | [README](../integrations/messaging/README.md)          |

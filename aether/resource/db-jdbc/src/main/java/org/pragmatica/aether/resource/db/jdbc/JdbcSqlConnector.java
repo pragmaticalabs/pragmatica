@@ -276,7 +276,7 @@ public final class JdbcSqlConnector implements SqlConnector {
 
     private void applyParameters(PreparedStatement stmt, Object[] params) throws SQLException {
         for (int i = 0; i < params.length; i++) {
-            org.pragmatica.jdbc.JdbcParameters.bind(stmt, i + 1, params[i]);
+            JdbcParameters.bind(stmt, i + 1, params[i]);
         }
     }
 
@@ -534,7 +534,7 @@ public final class JdbcSqlConnector implements SqlConnector {
 
         private void txApplyParameters(PreparedStatement stmt, Object[] params) throws SQLException {
             for (int i = 0; i < params.length; i++) {
-                org.pragmatica.jdbc.JdbcParameters.bind(stmt, i + 1, params[i]);
+                JdbcParameters.bind(stmt, i + 1, params[i]);
             }
         }
     }
