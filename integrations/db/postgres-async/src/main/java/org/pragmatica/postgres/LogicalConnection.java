@@ -318,7 +318,8 @@ public class LogicalConnection implements Connection {
                    .get()
                    .fold(cause -> refuseAndContinue(next, cause),
                          _ -> physical.fold(() -> () -> borrowFor(next),
-                                            held -> () -> next.outcome().async(_ -> runStep(next, held))));
+                                            held -> () -> next.outcome()
+                                                              .async(_ -> runStep(next, held))));
     }
 
     private <T> Runnable refuseAndContinue(Step<T> step, Cause refusal) {
