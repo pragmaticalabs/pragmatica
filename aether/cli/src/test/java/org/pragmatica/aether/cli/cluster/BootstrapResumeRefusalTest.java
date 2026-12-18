@@ -190,6 +190,14 @@ class BootstrapResumeRefusalTest {
         }
     }
 
+    /// R-TAG, already green after #4076: a stored hash under a foreign tag never equals the current identity, so the
+    /// resume is refused pre-flight.
+    @Test
+    @SuppressWarnings("JBCT-EX-01")
+    void bootstrap_resumeWithForeignTaggedStoredHash_refusesWithoutReapingTheLedger() throws IOException {
+        assertRefusedWithoutReaping(recordedWithHash("c9:abc"));
+    }
+
     /// The hash-mismatch refusal keeps the ledger, so a plain fresh bootstrap would trip the existing-cluster guard:
     /// the message must send the operator through `aether cluster destroy` first.
     @Test
