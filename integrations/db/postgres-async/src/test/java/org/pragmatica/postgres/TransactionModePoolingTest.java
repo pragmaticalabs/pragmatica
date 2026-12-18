@@ -260,7 +260,7 @@ public class TransactionModePoolingTest {
     public void d1T2_scriptWhilePinned_returnsPinnedBackendExactlyOnce() {
         var pool = freshPool();
 
-        listenOperateUnlisten(pool, conn -> conn.completeScript("SELECT 1"));
+        listenOperateUnlisten(pool, TransactionModePoolingTest::scriptBackendPid);
 
         assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
     }
@@ -269,7 +269,7 @@ public class TransactionModePoolingTest {
     public void d1T2_prepareWhilePinned_returnsPinnedBackendExactlyOnce() {
         var pool = freshPool();
 
-        listenOperateUnlisten(pool, conn -> conn.prepareStatement("SELECT 1").flatMap(ps -> ps.close()));
+        listenOperateUnlisten(pool, TransactionModePoolingTest::preparedBackendPid);
 
         assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
     }
@@ -278,18 +278,39 @@ public class TransactionModePoolingTest {
     public void d1T2_beginWhilePinned_returnsPinnedBackendExactlyOnce() {
         var pool = freshPool();
 
-        listenOperateUnlisten(pool, conn -> conn.begin().flatMap(tx -> tx.commit()));
+        listenOperateUnlisten(pool, TransactionModePoolingTest::nestedBeginBackendPid);
 
         assertEquals(CAPACITY, freeSlots(pool, CAPACITY));
     }
 
-    /// Listen pins a physical, the operation runs while it is held, unlisten ends the pin.
-    private static void listenOperateUnlisten(Connectible pool, Function<Connection, Promise<?>> operation) {
+    /// Listen pins a physical (au3-d1d: the pin is observed, not assumed). While it is pinned, CAPACITY transactions
+    /// begin on other logical connections: exactly CAPACITY - 1 start, none on the pinned backend, and the operation
+    /// completes within GUARD on the pinned backend. Unlisten ends the pin, and the last transaction then starts.
+    private static void listenOperateUnlisten(Connectible pool, Function<Connection, Long> backendPidOf) {
         var conn = blockWithin(pool.getConnection());
         var listening = blockWithin(conn.subscribe("d1_t2", _ -> {}));
+        var pinnedPid = backendPid(conn);
+        var others = IntStream.range(0, CAPACITY)
+                              .mapToObj(_ -> blockWithin(pool.getConnection()).begin())
+                              .toList();
 
-        blockWithin(operation.apply(conn));
+        awaitCondition(() -> startedCount(others) >= CAPACITY - 1);
+
+        assertEquals(pinnedPid, backendPidOf.apply(conn).longValue());
+        assertEquals(CAPACITY - 1, startedCount(others));
+        assertTrue(others.stream()
+                         .filter(Promise::isResolved)
+                         .map(TransactionModePoolingTest::blockWithin)
+                         .allMatch(tx -> backendPid(tx) != pinnedPid));
+
         blockWithin(listening.unlisten());
+        others.forEach(begun -> blockWithin(blockWithin(begun).rollback()));
+    }
+
+    private static long startedCount(List<Promise<Transaction>> begun) {
+        return begun.stream()
+                    .filter(Promise::isResolved)
+                    .count();
     }
 
     // U1 (au3-d1d): a stale unlisten (its subscription already ended) acts on nothing. Every slot is pinned by another
