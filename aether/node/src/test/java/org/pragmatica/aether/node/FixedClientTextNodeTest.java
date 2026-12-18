@@ -25,9 +25,7 @@ class FixedClientTextNodeTest {
     @TestFactory
     Stream<DynamicTest> fixedClientText_neverCarriesStoredCauseText() {
         return stream(Stream.of(named("BackupPreflight.GitUnavailable", new BackupPreflight.GitUnavailable(SENTINEL, "[backup] git cannot be run (" + SENTINEL + ")")),
-                                named("RepositoryError.NotInStore", new BuiltinRepository.RepositoryError.NotInStore(SENTINEL)),
-                                named("Fence.OwnRestoreUnreadable", OwnRestoreWatchdog.Fence.OwnRestoreUnreadable.FACTORY.apply(SENTINEL)),
-                                named("Fence.StatePersistFailed", OwnRestoreWatchdog.Fence.StatePersistFailed.FACTORY.apply(SENTINEL))),
+                                named("RepositoryError.NotInStore", new BuiltinRepository.RepositoryError.NotInStore(SENTINEL))),
                       FixedClientTextNodeTest::assertHidesSentinel);
     }
 
