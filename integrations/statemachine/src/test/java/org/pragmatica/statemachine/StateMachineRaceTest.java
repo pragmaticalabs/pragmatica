@@ -31,8 +31,8 @@ import static org.pragmatica.statemachine.Transition.transitionGuarded;
 ///
 /// Interleavings are forced, never timed. A send race gates each transition action on a [Promise] the test resolves, so
 /// both steps have read the instance before either writes. The create race has no user code between its read and its
-/// write, so it swaps in an `instances` map whose `get` holds both absent-readers at a barrier (reflection: the seam
-/// proposed to lane B is a package-private factory taking the map). Every wait is bounded by [#BOUND_SECONDS], which
+/// write, so it hands the machine an `instances` map whose `get` holds both absent-readers at a barrier, through the
+/// package-private factory that takes the map (ruling C-AU3-T1-SEAM, no reflection). Every wait is bounded by [#BOUND_SECONDS], which
 /// turns a wrong interleaving into a failure rather than a hang; no outcome depends on it.
 class StateMachineRaceTest {
     private static final String ENABLE = "ENABLE the @Disabled twin %s and DELETE this tripwire when the T1 fix lands (lane B, branch audit/statemachine-cas).";
@@ -255,9 +255,8 @@ class StateMachineRaceTest {
 
     /// Two threads create the same id; both read it absent (held at a barrier) before either writes.
     private static List<Result<StateInfo<State>>> createRace() throws Exception {
-        var machine = InMemoryStateMachine.inMemoryStateMachine(definition(gatelessPay()));
-
-        installInstances(machine, BarrierOnAbsentRead.barrierOnAbsentRead(2));
+        var machine = InMemoryStateMachine.inMemoryStateMachine(definition(gatelessPay()),
+                                                                BarrierOnAbsentRead.<String, InMemoryStateMachine.MachineInstance<State, String>>barrierOnAbsentRead(2));
 
         try (var threads = Executors.newFixedThreadPool(2)) {
             var first = threads.submit(() -> machine.create(ID, "first").await());
@@ -325,7 +324,7 @@ class StateMachineRaceTest {
     /// so every check-then-act reader has seen "absent" before any of them writes. A `putIfAbsent`-based create never
     /// calls `get` on an absent key and is unaffected; reads after the race find the key present and never wait.
     @SuppressWarnings("serial")
-    private static final class BarrierOnAbsentRead extends ConcurrentHashMap<Object, Object> {
+    private static final class BarrierOnAbsentRead<K, V> extends ConcurrentHashMap<K, V> {
         private final CyclicBarrier readers;
         private final AtomicInteger armed;
 
@@ -334,13 +333,13 @@ class StateMachineRaceTest {
             this.armed = new AtomicInteger(parties);
         }
 
-        static BarrierOnAbsentRead barrierOnAbsentRead(int parties) {
-            return new BarrierOnAbsentRead(parties);
+        static <K, V> BarrierOnAbsentRead<K, V> barrierOnAbsentRead(int parties) {
+            return new BarrierOnAbsentRead<>(parties);
         }
 
         @Override
         @NullReturn
-        public Object get(Object key) {
+        public V get(Object key) {
             var value = super.get(key);
 
             if (value == null && armed.getAndDecrement() > 0) {
@@ -356,13 +355,5 @@ class StateMachineRaceTest {
                 throw new IllegalStateException("create race precondition: every create must read the id absent before any writes", e);
             }
         }
-    }
-
-    /// Reflection stands in for the seam proposed to lane B (a package-private factory that takes the map); main code is untouched.
-    private static void installInstances(InMemoryStateMachine<?, ?, ?> machine, ConcurrentHashMap<Object, Object> map) throws Exception {
-        var field = InMemoryStateMachine.class.getDeclaredField("instances");
-
-        field.setAccessible(true);
-        field.set(machine, map);
     }
 }

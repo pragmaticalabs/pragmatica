@@ -17,14 +17,23 @@ import static org.pragmatica.lang.Unit.unit;
 /// Uses ConcurrentHashMap for thread-safe storage.
 final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     private final StateMachineDefinition<S, E, C> definition;
-    private final ConcurrentHashMap<String, MachineInstance<S, C>> instances = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, MachineInstance<S, C>> instances;
 
-    private InMemoryStateMachine(StateMachineDefinition<S, E, C> definition) {
+    private InMemoryStateMachine(StateMachineDefinition<S, E, C> definition,
+                                 ConcurrentHashMap<String, MachineInstance<S, C>> instances) {
         this.definition = definition;
+        this.instances = instances;
     }
 
     static <S, E, C> InMemoryStateMachine<S, E, C> inMemoryStateMachine(StateMachineDefinition<S, E, C> definition) {
-        return new InMemoryStateMachine<>(definition);
+        return inMemoryStateMachine(definition, new ConcurrentHashMap<>());
+    }
+
+    /// Package-private seam (ruling C-AU3-T1-SEAM): a test supplies the instance map, so a race can be forced at the
+    /// map without reflection. No public overload: the map is the machine's private state.
+    static <S, E, C> InMemoryStateMachine<S, E, C> inMemoryStateMachine(StateMachineDefinition<S, E, C> definition,
+                                                                        ConcurrentHashMap<String, MachineInstance<S, C>> instances) {
+        return new InMemoryStateMachine<>(definition, instances);
     }
 
     @Override
@@ -41,7 +50,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
 
     private Promise<StateInfo<S>> createNewInstance(String machineId, C context) {
         var stateInfo = StateInfo.stateInfo(machineId, definition.initialState());
-        var instance = new MachineInstance<>(stateInfo, context);
+        var instance = MachineInstance.machineInstance(stateInfo, context);
 
         instances.put(machineId, instance);
 
@@ -101,7 +110,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     private StateInfo<S> recordTransition(MachineInstance<S, C> instance, S newState) {
         var newStateInfo = instance.stateInfo.transitionTo(newState);
 
-        instances.put(instance.stateInfo.machineId(), new MachineInstance<>(newStateInfo, instance.userContext));
+        instances.put(instance.stateInfo.machineId(), MachineInstance.machineInstance(newStateInfo, instance.userContext));
 
         return newStateInfo;
     }
@@ -144,7 +153,7 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
     private StateInfo<S> resetInstance(MachineInstance<S, C> instance) {
         var newStateInfo = StateInfo.stateInfo(instance.stateInfo.machineId(), definition.initialState());
 
-        instances.put(instance.stateInfo.machineId(), new MachineInstance<>(newStateInfo, instance.userContext));
+        instances.put(instance.stateInfo.machineId(), MachineInstance.machineInstance(newStateInfo, instance.userContext));
 
         return newStateInfo;
     }
@@ -169,5 +178,10 @@ final class InMemoryStateMachine<S, E, C> implements StateMachine<S, E, C> {
                      .async();
     }
 
-    private record MachineInstance<S, C>(StateInfo<S> stateInfo, C userContext) {}
+    /// One stored instance. Package-private for the test seam only; a swap compares it by identity, never by `equals`.
+    record MachineInstance<S, C>(StateInfo<S> stateInfo, C userContext) {
+        static <S, C> MachineInstance<S, C> machineInstance(StateInfo<S> stateInfo, C userContext) {
+            return new MachineInstance<>(stateInfo, userContext);
+        }
+    }
 }
