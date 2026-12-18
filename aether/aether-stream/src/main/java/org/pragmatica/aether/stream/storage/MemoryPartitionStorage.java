@@ -237,9 +237,15 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private Result<Log> sealAndCap(Log current) {
         return sealedBlock().flatMap(this::stored)
                           .flatMap(entry -> current.sealedWith(entry,
-                                                               some(chunk.getLast().epoch())))
+                                                               lastChunkEpoch()))
                           .map(this::emptied)
                           .flatMap(this::enforceCap);
+    }
+
+    private Option<OwnerEpoch> lastChunkEpoch() {
+        return chunk.isEmpty()
+               ? none()
+               : some(chunk.getLast().epoch());
     }
 
     private Result<StreamBlock> sealedBlock() {
@@ -531,15 +537,19 @@ public final class MemoryPartitionStorage implements PartitionStorage {
 
             return AnchorBlockIndex.anchorBlockIndex(remaining).flatMap(trimmed -> log(trimmed,
                                                                                        chunkBytes,
-                                                                                       remaining.isEmpty()
-                                                                                       ? bounds.sealedOffset()
-                                                                                       : remaining.getFirst()
-                                                                                                  .baseOffset(),
+                                                                                       lowOffsetAfter(remaining),
                                                                                        next,
                                                                                        sealedEpoch,
                                                                                        lastEpoch,
                                                                                        cutGeneration,
                                                                                        writeSeq));
+        }
+
+        private long lowOffsetAfter(List<BlockIndexEntry> remaining) {
+            return remaining.isEmpty()
+                   ? bounds.sealedOffset()
+                   : remaining.getFirst()
+                              .baseOffset();
         }
 
         Log closedCopy() {
