@@ -1,0 +1,5 @@
+### Fixed (2026-12-18 — #4138: the rest of the cluster topology manager's async continuations ran under a replaced tenure)
+- **Every continuation after an async step of the manager now re-checks the tenure it started under, through `whileCurrent`, before any effect** (C-CTM4138-1). Six sites were unfenced: the worker placement record and the placement provision (a KV commit or write answered after the manager was deactivated and activated again, then remembered placements and logged a provisioned instance in the new tenure), the lookup of a dropped replacement (a late answer started a reap or scheduled a re-check), and the three steps of the operator's clear of an unconfirmed reap (labels read, by-id read, mark delete: a late answer read the provider, deleted the mark, returned capacity and raised the CLEARED event under the new tenure). A stale chain now ends as a failure no one reads, with a debug line naming the chain.
+- Pinned by red rows `chainG1`..`chainG6` in `CtmTenureInterleavingTest`; each fence has a mutant that removes it and goes red on its own row.
+
+Refs #4138
