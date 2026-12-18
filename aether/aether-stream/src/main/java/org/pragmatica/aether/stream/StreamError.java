@@ -865,7 +865,9 @@ public sealed interface StreamError extends Cause {
 
         @Override
         public String clientMessage() {
-            return "Append refused for %s[%d]: the partition's WAL on this node can no longer write (%s); replace the node".formatted(streamName, partition, cause.clientMessage());
+            return "Append refused for %s[%d]: the partition's WAL on this node can no longer write (%s); replace the node".formatted(streamName,
+                                                                                                                                      partition,
+                                                                                                                                      cause.clientMessage());
         }
 
         @Override

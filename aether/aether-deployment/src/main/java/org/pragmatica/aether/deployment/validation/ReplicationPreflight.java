@@ -137,7 +137,10 @@ public sealed interface ReplicationPreflight {
 
         @Override
         public String clientMessage() {
-            return "Slice " + slice + ": " + kind + " section [" + section + "] replication refused: " + cause.clientMessage();
+            return "Slice " + slice
+                 + ": " + kind
+                 + " section [" + section
+                 + "] replication refused: " + cause.clientMessage();
         }
     }
 

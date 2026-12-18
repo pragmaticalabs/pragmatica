@@ -3,8 +3,8 @@
     {
       "id": "m1-stream-partition-failstopped-client-text",
       "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamError.java",
-      "old_text": "replace the node\".formatted(streamName, partition, cause.clientMessage());",
-      "new_text": "replace the node\".formatted(streamName, partition, cause.message());",
+      "old_text": "cause.clientMessage());",
+      "new_text": "cause.message());",
       "expect": [
         "FixedClientTextStreamTest#heldCause_clientTextDerivesFromTheHeldClientText"
       ]
