@@ -43,6 +43,14 @@
             <artifactId>toml</artifactId>
         </dependency>
 
+        <!-- The codec sweep skips exactly what FrameworkCodecs registers, read from the registry itself (C-4029-5b).
+             Brings netty-all onto the processor path: FrameworkCodecs links ByteBuf, so it cannot be excluded. -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>serialization-api</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
         <!-- Aether Resource API (for aspect config types) -->
         <dependency>
             <groupId>org.pragmatica-lite.aether</groupId>
