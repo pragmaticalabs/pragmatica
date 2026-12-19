@@ -49,13 +49,13 @@ class ArtifactStoreRepairTest {
 
         var resolved = af.store2.resolve(af.v1).await();
 
-        assertThat(failureName(again))
-            .as("T1 TRIPWIRE (rc6 behaviour: the re-PUT does not write the block back; since D7 it reads the pointer's manifest first and is"
-                + " refused with a typed ResolveFailed, C-D7U2-1.am3, so no pointer is committed over the missing block). PR-2 flips it: delete"
-                + " this test, enable T1_real; the write-back must cover the manifest block, not only chunks. Got: " + again)
-            .isEqualTo("ResolveFailed");
+        assertThat(again.isSuccess())
+            .as("T1 TRIPWIRE (rc6 behaviour: the re-PUT does not write the block back; store 1 still reads its own copy of the pointer's"
+                + " manifest, so the re-PUT is an identical no-op and commits no pointer). PR-2 flips it: delete this test, enable T1_real;"
+                + " the write-back must cover the manifest block, not only chunks. Got: " + again)
+            .isTrue();
         assertThat(failureName(resolved))
-            .as("T1 TRIPWIRE the resolve after the refused re-PUT is a typed ResolveFailed (C-D7U2-1.am3). Got: " + resolved)
+            .as("T1 TRIPWIRE the resolve from store 2 after the no-op re-PUT is a typed ResolveFailed (C-D7U2-1.am3). Got: " + resolved)
             .isEqualTo("ResolveFailed");
         assertThat(failureMessage(resolved))
             .as("T1 TRIPWIRE the ResolveFailed names the pointer's missing manifest block (C-D7U2-1.am3). Got: " + resolved)
