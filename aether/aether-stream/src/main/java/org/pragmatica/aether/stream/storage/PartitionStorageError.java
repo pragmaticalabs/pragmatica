@@ -284,4 +284,49 @@ public sealed interface PartitionStorageError extends Cause {
             return FACTORY.apply(offset);
         }
     }
+
+    /// The partition storage was closed: no member answers after `close`, so none reads or writes the released buffer.
+    record Closed(String streamUid, int partition, String message) implements PartitionStorageError {
+        static final Fn2<Closed, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s is closed",
+                                                                                Closed::new);
+
+        static Closed closed(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
+        }
+    }
+
+    /// A memory partition was offered a storage instance that is not memory-only: `tiers` lists its tier levels. A memory
+    /// stream never claims durability, so it refuses an instance that could be read as durable.
+    record DurableInstanceRefused(String instance, String tiers, String message) implements PartitionStorageError {
+        static final Fn2<DurableInstanceRefused, String, String> FACTORY = Causes.forTwoValues("Storage instance %s is not memory-only: its tiers are %s",
+                                                                                               DurableInstanceRefused::new);
+
+        static DurableInstanceRefused durableInstanceRefused(String instance, String tiers) {
+            return FACTORY.apply(instance, tiers);
+        }
+    }
+
+    /// A truncation reaches below `sealedOffset`: sealed blocks are immutable, only the unsealed tail is cut.
+    record TruncateBelowSealed(long fromOffset, long sealedOffset, String message) implements PartitionStorageError {
+        static final Fn2<TruncateBelowSealed, Long, Long> FACTORY = Causes.forTwoValues("Cannot truncate from offset %d: offsets below %d are sealed",
+                                                                                        TruncateBelowSealed::new);
+
+        static TruncateBelowSealed truncateBelowSealed(long fromOffset, long sealedOffset) {
+            return FACTORY.apply(fromOffset, sealedOffset);
+        }
+    }
+
+    /// Fixed-text refusals of a memory partition's configuration.
+    enum MemoryConfig implements PartitionStorageError {
+        BYTE_CAP_NOT_POSITIVE("A memory partition's byte cap must be at least 1"),
+        CHUNK_BYTES_NOT_POSITIVE("A memory partition's chunk size must be at least 1");
+        private final String message;
+        MemoryConfig(String message) {
+            this.message = message;
+        }
+        @Override
+        public String message() {
+            return message;
+        }
+    }
 }
