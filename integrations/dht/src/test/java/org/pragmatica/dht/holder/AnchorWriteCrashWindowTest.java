@@ -85,8 +85,8 @@ class AnchorWriteCrashWindowTest {
     }
 
     /// Two compactions with acknowledged records between them: the state S every crash window must replay to, and the
-    /// frame of anchor 2 as the tier wrote it under its key.
-    private record Written(HolderState state, byte[] secondFrame) {}
+    /// frame of the newest anchor as the tier wrote it under its key.
+    private record Written(HolderState state, byte[] newestFrame) {}
 
     private Written twoCompactions() throws IOException {
         var booted = boot().unwrap();
@@ -121,7 +121,7 @@ class AnchorWriteCrashWindowTest {
     void crashBeforeThePartialForce_tornPartial_bootAdoptsTheOldAnchor() throws IOException {
         var written = twoCompactions();
 
-        secondAnchorOnlyInPartial(Arrays.copyOf(written.secondFrame(), written.secondFrame().length / 2));
+        secondAnchorOnlyInPartial(Arrays.copyOf(written.newestFrame(), written.newestFrame().length / 2));
 
         var booted = boot().unwrap();
 
@@ -134,7 +134,7 @@ class AnchorWriteCrashWindowTest {
     void crashBeforeTheRename_wholePartial_bootAdoptsTheOldAnchor() throws IOException {
         var written = twoCompactions();
 
-        secondAnchorOnlyInPartial(written.secondFrame());
+        secondAnchorOnlyInPartial(written.newestFrame());
 
         var booted = boot().unwrap();
 
@@ -168,7 +168,7 @@ class AnchorWriteCrashWindowTest {
     void keyWithATornFrame_isNeverAdopted_andBootRefusesWithoutFallback() throws IOException {
         var written = twoCompactions();
 
-        secondAnchorAs(Arrays.copyOf(written.secondFrame(), written.secondFrame().length - 3));
+        secondAnchorAs(Arrays.copyOf(written.newestFrame(), written.newestFrame().length - 3));
 
         assertThat(refusal(boot())).isInstanceOf(CheckpointDamaged.class);
         assertThat(Files.exists(key(1))).as("the older version is kept, not read").isTrue();
@@ -178,7 +178,7 @@ class AnchorWriteCrashWindowTest {
     @Test
     void keyWithABadCrc_isNeverAdopted_andBootRefusesWithoutFallback() throws IOException {
         var written = twoCompactions();
-        var corrupted = written.secondFrame().clone();
+        var corrupted = written.newestFrame().clone();
 
         corrupted[corrupted.length - 1] ^= 0x5A;
         secondAnchorAs(corrupted);
@@ -194,5 +194,93 @@ class AnchorWriteCrashWindowTest {
         secondAnchorAs(Files.readAllBytes(key(1)));
 
         assertThat(refusal(boot())).isInstanceOf(CheckpointDamaged.class);
+    }
+
+    // --- G1: the crash states of a FIRST anchor write, no earlier anchor: boot opens generation 0 or generation 1, both
+    // holding every acknowledged record
+
+    private Written oneCompaction() throws IOException {
+        var booted = boot().unwrap();
+        var holder = booted.holder();
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        succeeded(holder.applyStorageMutation(putOf("y", 1, 1)));
+        succeeded(booted.store().compacted(holder.state()));
+
+        assertThat(Files.exists(key(1))).as("anchor 1 under its key").isTrue();
+
+        return new Written(holder.state(), Files.readAllBytes(key(1)));
+    }
+
+    private Unit firstAnchorOnlyInPartial(byte[] partialContent) throws IOException {
+        Files.delete(key(1));
+        Files.write(partialOf(1), partialContent);
+
+        return Unit.unit();
+    }
+
+    @Test
+    void firstAnchorWrite_crashBeforeThePartialForce_bootOpensGenerationZero_withNoAckedLoss() throws IOException {
+        var written = oneCompaction();
+
+        firstAnchorOnlyInPartial(Arrays.copyOf(written.newestFrame(), written.newestFrame().length / 2));
+
+        var booted = boot().unwrap();
+
+        assertThat(booted.holder().state()).isEqualTo(written.state());
+        assertThat(booted.store().generation()).as("no anchor stands for generation 0").isZero();
+        assertThat(Files.exists(gen(1))).as("the generation no anchor names is deleted").isFalse();
+    }
+
+    /// A whole partial and no key: the state before the rename, and the state after a rename lost to power loss.
+    @Test
+    void firstAnchorWrite_crashBeforeTheRenameOrRenameLost_bootOpensGenerationZero_withNoAckedLoss() throws IOException {
+        var written = oneCompaction();
+
+        firstAnchorOnlyInPartial(written.newestFrame());
+
+        var booted = boot().unwrap();
+
+        assertThat(booted.holder().state()).isEqualTo(written.state());
+        assertThat(booted.store().generation()).as("a partial is never a version").isZero();
+        assertThat(Files.exists(gen(1))).as("the generation no anchor names is deleted").isFalse();
+    }
+
+    @Test
+    void firstAnchorWrite_crashBeforeTheDirectoryForce_renameKept_bootOpensGenerationOne_withNoAckedLoss() throws IOException {
+        var written = oneCompaction();
+        var booted = boot().unwrap();
+
+        assertThat(booted.holder().state()).isEqualTo(written.state());
+        assertThat(booted.store().generation()).isEqualTo(1);
+    }
+
+    // --- G2: an anchor read while a partial still exists, with no tier open sweep before it (the reopen from
+    // AWAITING_REPLAY or DOWN runs over the tier already open)
+
+    /// Compaction 3's anchor renamed and then lost back to its partial while the tier stays open: the reopen over that tier
+    /// lists the partial, adopts the newest whole anchor (version 2), and deletes generation 3.
+    @Test
+    void partialAtAReopenWithoutTheOpenSweep_isNeverAdopted_theNewestWholeAnchorWins() throws IOException {
+        var booted = boot().unwrap();
+        var holder = booted.holder();
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        succeeded(booted.store().compacted(holder.state()));
+        succeeded(holder.applyStorageMutation(putOf("y", 1, 1)));
+        succeeded(booted.store().compacted(holder.state()));
+        succeeded(holder.applyStorageMutation(putOf("z", 1, 1)));
+        succeeded(booted.store().compacted(holder.state()));
+
+        var acked = holder.state();
+
+        Files.move(key(3), partialOf(3));
+        succeeded(holder.crash());
+        succeeded(holder.restart());
+
+        assertThat(Files.exists(partialOf(3))).as("no open sweep ran: the partial is still there").isTrue();
+        assertThat(holder.state()).isEqualTo(acked);
+        assertThat(Files.exists(gen(3))).as("the newest whole anchor is version 2: generation 3 is deleted").isFalse();
+        assertThat(Files.exists(gen(2))).as("generation 2 is the one opened").isTrue();
     }
 }
