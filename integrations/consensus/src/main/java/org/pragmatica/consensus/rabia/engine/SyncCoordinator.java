@@ -19,6 +19,7 @@ import java.util.List;
 
 import org.pragmatica.consensus.rabia.Phase;
 
+
 /// Sync admission for a CATCHING_UP replica (rows T-05..T-08b).
 ///
 /// A pure, total decision: for the replica's catching-up view and one sync metadata response it names exactly one
@@ -44,14 +45,22 @@ public sealed interface SyncCoordinator {
                                                     long syncRoundId,
                                                     List<MetaResponse> syncResps,
                                                     boolean quorumActive) {
-            return new CatchingUpView(voters, selfVoterId, currentPhase, syncRoundId, List.copyOf(syncResps), quorumActive);
+            return new CatchingUpView(voters,
+                                      selfVoterId,
+                                      currentPhase,
+                                      syncRoundId,
+                                      List.copyOf(syncResps),
+                                      quorumActive);
         }
     }
 
     /// One sync metadata response as the decision reads it: its round, its sender, the sender's whole installed
     /// configuration and the sender's phase.
     record MetaResponse(long roundId, VoterId sender, VoterConfiguration configuration, Phase phase) {
-        public static MetaResponse metaResponse(long roundId, VoterId sender, VoterConfiguration configuration, Phase phase) {
+        public static MetaResponse metaResponse(long roundId,
+                                                VoterId sender,
+                                                VoterConfiguration configuration,
+                                                Phase phase) {
             return new MetaResponse(roundId, sender, configuration, phase);
         }
     }

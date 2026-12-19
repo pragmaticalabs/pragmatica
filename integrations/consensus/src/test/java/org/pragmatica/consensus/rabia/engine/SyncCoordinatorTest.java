@@ -20,7 +20,6 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.rabia.Phase;
 import org.pragmatica.consensus.rabia.engine.SyncCoordinator.CatchingUpView;
 import org.pragmatica.consensus.rabia.engine.SyncCoordinator.MetaResponse;
@@ -32,8 +31,11 @@ import org.pragmatica.consensus.rabia.engine.SyncDecision.DropResponse;
 import org.pragmatica.consensus.rabia.engine.SyncDecision.FetchSnapshot;
 import org.pragmatica.consensus.rabia.engine.SyncDecision.RecordResponse;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.seat;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// Rows T-05..T-08b of SyncCoordinator.onSyncMetaResponse; R-I10a / R-I10d (one confirming set Q_k(r)) and
 /// R-I10e (a newer epoch is adopted from one member witness).
@@ -41,7 +43,6 @@ class SyncCoordinatorTest {
     private static final EngineIncarnationId INCARNATION = EngineIncarnationId.engineIncarnationId(1L, 2L);
     private static final long ROUND = 7;
     private static final Phase CURRENT = Phase.phase(5);
-
     private static final VoterId S1 = seat("n1", 1).unwrap();
     private static final VoterId S2 = seat("n2", 2).unwrap();
     private static final VoterId S3 = seat("n3", 3).unwrap();
@@ -50,7 +51,6 @@ class SyncCoordinatorTest {
     private static final VoterId S6 = seat("n6", 6).unwrap();
     private static final VoterId S7 = seat("n7", 7).unwrap();
     private static final VoterId SELF = S1;
-
     // A holds SELF, B does not; both have 5 seats (quorum 3).
     private static final VoterConfiguration A0 = configuration(0, S1, S2, S3, S4, S5);
     private static final VoterConfiguration A1 = configuration(1, S1, S2, S3, S4, S5);
@@ -73,7 +73,6 @@ class SyncCoordinatorTest {
 
         round.deliver(response(S2, A1, 5));
         round.deliver(response(S3, B1, 9));
-
         assertThat(round.deliver(response(S4, A1, 5))).isInstanceOf(AdmitVoter.class);
     }
 
@@ -83,10 +82,9 @@ class SyncCoordinatorTest {
 
         round.deliver(response(S2, A1, 6));
         round.deliver(response(S3, B1, 9));
-
         assertThat(round.deliver(response(S4, A1, 7))).isEqualTo(FetchSnapshot.fetchSnapshot(response(S4, A1, 7),
-                                                                                            S4,
-                                                                                            Phase.phase(7)));
+                                                                                             S4,
+                                                                                             Phase.phase(7)));
     }
 
     @Test
@@ -95,7 +93,6 @@ class SyncCoordinatorTest {
 
         round.deliver(response(S3, B1, 5));
         round.deliver(response(S4, B1, 5));
-
         assertThat(round.deliver(response(S2, A1, 5))).isInstanceOf(RecordResponse.class);
     }
 
@@ -161,7 +158,6 @@ class SyncCoordinatorTest {
         var round = round(A1, true);
 
         round.deliver(response(S2, A1, 5));
-
         assertThat(round.deliver(response(S3, A1, 4))).isInstanceOf(AdmitVoter.class);
     }
 
@@ -170,7 +166,6 @@ class SyncCoordinatorTest {
         var round = round(A1, false);
 
         round.deliver(response(S2, A1, 5));
-
         assertThat(round.deliver(response(S3, A1, 4))).isInstanceOf(AdmitPaused.class);
     }
 
@@ -180,7 +175,6 @@ class SyncCoordinatorTest {
 
         round.deliver(response(S2, B1, 5));
         round.deliver(response(S3, B1, 3));
-
         assertThat(round.deliver(response(S4, B1, 4))).isInstanceOf(AdmitNonMember.class);
     }
 
@@ -189,10 +183,9 @@ class SyncCoordinatorTest {
         var round = round(A1, true);
 
         round.deliver(response(S4, A1, 9));
-
         assertThat(round.deliver(response(S2, A1, 8))).isEqualTo(FetchSnapshot.fetchSnapshot(response(S2, A1, 8),
-                                                                                            S4,
-                                                                                            Phase.phase(9)));
+                                                                                             S4,
+                                                                                             Phase.phase(9)));
     }
 
     @Test
@@ -200,10 +193,9 @@ class SyncCoordinatorTest {
         var round = round(A1, true);
 
         round.deliver(response(S3, A1, 9));
-
         assertThat(round.deliver(response(S4, A1, 9))).isEqualTo(FetchSnapshot.fetchSnapshot(response(S4, A1, 9),
-                                                                                            S3,
-                                                                                            Phase.phase(9)));
+                                                                                             S3,
+                                                                                             Phase.phase(9)));
     }
 
     // Input 6: over a small domain of every guard input, exactly one row's guard holds and the decision is that row.
@@ -224,9 +216,10 @@ class SyncCoordinatorTest {
                                 for (var phase : List.of(4L, 5L, 6L)) {
                                     var response = MetaResponse.metaResponse(roundId, sender, cfg, Phase.phase(phase));
 
-                                    assertThat(SyncCoordinator.onSyncMetaResponse(view, response))
-                                        .as("view %s, response %s", view, response)
-                                        .isEqualTo(oracle(view, response));
+                                    assertThat(SyncCoordinator.onSyncMetaResponse(view, response)).as("view %s, response %s",
+                                                                                                      view,
+                                                                                                      response)
+                                              .isEqualTo(oracle(view, response));
                                     checked++;
                                 }
                             }
@@ -242,32 +235,36 @@ class SyncCoordinatorTest {
     /// The guard column of rows T-05..T-08b, transcribed literally; fails unless exactly one guard holds.
     private static SyncDecision oracle(CatchingUpView view, MetaResponse r) {
         var voters = view.voters();
-        var valid = r.roundId() == view.syncRoundId()
-                    && r.configuration().roster().contains(r.sender())
-                    && r.configuration().epoch() >= voters.epoch();
+        var valid = r.roundId() == view.syncRoundId() && r.configuration().roster().contains(r.sender()) && r.configuration()
+                                                                                                             .epoch() >= voters.epoch();
         var sameEpoch = r.configuration().epoch() == voters.epoch();
-
         var confirming = new ArrayList<MetaResponse>();
+
         for (var m : view.syncResps()) {
             if (m.configuration().equals(r.configuration())) {
                 confirming.add(m);
             }
         }
+
         confirming.add(r);
         var senders = new HashSet<VoterId>();
         var maxPhase = 0L;
+
         for (var m : confirming) {
             senders.add(m.sender());
-            maxPhase = Math.max(maxPhase, m.phase().value());
+            maxPhase = Math.max(maxPhase,
+                                m.phase().value());
         }
+
         if (voters.epoch() == r.configuration().epoch() && r.configuration().roster().contains(view.selfVoterId())) {
             senders.add(view.selfVoterId());
-            maxPhase = Math.max(maxPhase, view.currentPhase().value());
+            maxPhase = Math.max(maxPhase,
+                                view.currentPhase().value());
         }
+
         var confirmed = senders.size() >= r.configuration().roster().quorum();
         var atFrontier = maxPhase <= view.currentPhase().value();
         var member = voters.roster().contains(view.selfVoterId());
-
         var t05 = valid && r.configuration().epoch() > voters.epoch();
         var t06 = valid && sameEpoch && confirmed && !atFrontier;
         var t07a = valid && sameEpoch && confirmed && atFrontier && member && view.quorumActive();
@@ -275,44 +272,53 @@ class SyncCoordinatorTest {
         var t07c = valid && sameEpoch && confirmed && atFrontier && !member;
         var t08a = valid && sameEpoch && !confirmed;
         var t08b = !valid;
-
         var holding = List.of(t05, t06, t07a, t07b, t07c, t08a, t08b).stream().filter(guard -> guard).count();
-        assertThat(holding).as("guards holding for %s", r).isEqualTo(1);
 
+        assertThat(holding).as("guards holding for %s", r).isEqualTo(1);
         if (t05) {
             return AdoptConfiguration.adoptConfiguration(r.configuration());
         }
+
         if (t06) {
             var top = maxPhase;
             var donor = confirming.stream()
-                                  .filter(m -> m.phase().value() == top)
+                                  .filter(m -> m.phase()
+                                                .value() == top)
                                   .map(MetaResponse::sender)
                                   .min(Comparator.naturalOrder())
                                   .orElseThrow();
+
             return FetchSnapshot.fetchSnapshot(r, donor, Phase.phase(top));
         }
+
         if (t07a) {
             return AdmitVoter.admitVoter();
         }
+
         if (t07b) {
             return AdmitPaused.admitPaused();
         }
+
         if (t07c) {
             return AdmitNonMember.admitNonMember();
         }
+
         if (t08a) {
             return RecordResponse.recordResponse(r);
         }
+
         return DropResponse.dropResponse();
     }
 
     private static List<MetaResponse> subset(List<MetaResponse> pool, int mask) {
         var chosen = new ArrayList<MetaResponse>();
+
         for (var i = 0; i < pool.size(); i++) {
             if ((mask & (1 << i)) != 0) {
                 chosen.add(pool.get(i));
             }
         }
+
         return chosen;
     }
 
@@ -340,8 +346,10 @@ class SyncCoordinatorTest {
 
         SyncDecision deliver(MetaResponse response) {
             var decision = SyncCoordinator.onSyncMetaResponse(view, response);
+
             if (decision instanceof RecordResponse || decision instanceof FetchSnapshot) {
                 var recorded = new ArrayList<>(view.syncResps());
+
                 recorded.add(response);
                 view = CatchingUpView.catchingUpView(view.voters(),
                                                      view.selfVoterId(),
@@ -350,6 +358,7 @@ class SyncCoordinatorTest {
                                                      recorded,
                                                      view.quorumActive());
             }
+
             return decision;
         }
     }

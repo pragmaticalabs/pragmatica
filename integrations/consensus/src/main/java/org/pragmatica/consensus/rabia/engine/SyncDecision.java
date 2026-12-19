@@ -18,6 +18,7 @@ package org.pragmatica.consensus.rabia.engine;
 import org.pragmatica.consensus.rabia.Phase;
 import org.pragmatica.consensus.rabia.engine.SyncCoordinator.MetaResponse;
 
+
 /// The one row a CATCHING_UP replica takes for one sync metadata response (rows T-05..T-08b), with the data that
 /// row's actions need. A decision only: the caller performs the row's actions.
 public sealed interface SyncDecision {
