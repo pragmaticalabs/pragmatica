@@ -798,6 +798,7 @@ public sealed interface Outbox {
             case AetherKey.TopicPublisherKey k -> m.topicRows.get(k);
             case AetherKey.FsmWarningKey k -> m.warningRows.get(k).map(v -> (AetherValue) v);
             case AetherKey.NodeRecordKey k -> m.membership.committed(k.nodeId()).map(v -> (AetherValue) v);
+            case AetherKey.RingStateKey k -> m.membership.committedRing(k).map(v -> (AetherValue) v);
             default -> Option.none();
         };
     }

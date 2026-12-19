@@ -284,10 +284,10 @@ public sealed interface NodeDrainGate {
         return fence.node()
                     .equals(state.node())
                ? DrainStep.drainStep(state.leaseExpired(fence.drainSeq()),
-                                     List.of(DrainEffect.LeaseWindowElapsed.leaseWindowElapsed(fence.ring(),
-                                                                                               fence.node(),
-                                                                                               fence.boot(),
-                                                                                               fence.drainSeq())))
+                                     List.of(DrainEffect.ToLeader.toLeader(Input.LeaseWindowElapsed.leaseWindowElapsed(fence.ring(),
+                                                                                                                       fence.node(),
+                                                                                                                       fence.boot(),
+                                                                                                                       fence.drainSeq()))))
                : DrainStep.unchanged(state);
     }
 
@@ -345,11 +345,11 @@ public sealed interface NodeDrainGate {
 
     /// `rep`: the DrainReport for the node's current drain, read from the state before the push ends.
     private static DrainEffect report(DrainState state, DrainOutcome outcome) {
-        return DrainEffect.DrainReport.drainReport(state.node(),
-                                                   state.boot(),
-                                                   state.appliedEp(),
-                                                   state.drainSeq(),
-                                                   outcome);
+        return DrainEffect.ToLeader.toLeader(Input.DrainReport.drainReport(state.node(),
+                                                                           state.boot(),
+                                                                           state.appliedEp(),
+                                                                           state.drainSeq(),
+                                                                           outcome));
     }
 
     /// `procPushing[n] /\ procPhase[n] = "DRAINING"`, shared by both reports.
@@ -549,21 +549,12 @@ public sealed interface NodeDrainGate {
             }
         }
 
-        /// The `DrainReport` message `[from |-> n, boot, ep, drainSeq, outcome]` to the leader.
-        record DrainReport(NodeId from, long boot, long ep, long drainSeq, DrainOutcome outcome) implements DrainEffect {
-            public static DrainReport drainReport(NodeId from,
-                                                  long boot,
-                                                  long ep,
-                                                  long drainSeq,
-                                                  DrainOutcome outcome) {
-                return new DrainReport(from, boot, ep, drainSeq, outcome);
-            }
-        }
-
-        /// The `LeaseWindowElapsed` message `[ring, node |-> n, boot, drainSeq]` to the leader.
-        record LeaseWindowElapsed(RingId ring, NodeId node, long boot, long drainSeq) implements DrainEffect {
-            public static LeaseWindowElapsed leaseWindowElapsed(RingId ring, NodeId node, long boot, long drainSeq) {
-                return new LeaseWindowElapsed(ring, node, boot, drainSeq);
+        /// A message to the leader: the `DrainReport` and `LeaseWindowElapsed` messages ARE the leader step's [Input]s
+        /// ([Input.DrainReport], [Input.LeaseWindowElapsed]), so the node side sends the leader's own record rather than a
+        /// field-for-field copy of it (v4180a N2: merged, not mapped).
+        record ToLeader(Input message) implements DrainEffect {
+            public static ToLeader toLeader(Input message) {
+                return new ToLeader(message);
             }
         }
     }

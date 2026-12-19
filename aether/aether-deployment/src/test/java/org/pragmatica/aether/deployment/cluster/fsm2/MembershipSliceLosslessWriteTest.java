@@ -13,6 +13,7 @@ import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
 import org.pragmatica.aether.deployment.membership.committed.RingId;
+import org.pragmatica.aether.deployment.membership.committed.Transition;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -44,7 +45,8 @@ class MembershipSliceLosslessWriteTest {
     void admitStatic_onARingOtherThanTheGlobalRing_writesNothingAndLeavesTheSliceUnchanged() {
         var slice = leaderSlice();
         var stepped = slice.step(Input.AdmitStatic.admitStatic(N, 42L, RingId.ringId(2)),
-                                 NOW);
+                                 NOW,
+                                 Timing.DEFAULT);
 
         assertThat(slice.state().leaderReady()).isTrue();
         assertThat(stepped.drafts()).isEmpty();
@@ -70,12 +72,13 @@ class MembershipSliceLosslessWriteTest {
                                                             plain.reapAttempts(),
                                                             plain.freedAtMs());
 
-        assertThat(leaderSlice().drafts(List.of(effect), NOW).isEmpty()).isFalse();
-        assertThat(leaderSlice().withCommitted(N, withCommunity).drafts(List.of(effect), NOW).isEmpty()).isTrue();
+        assertThat(drafts(leaderSlice(), List.of(effect)).isEmpty()).isFalse();
+        assertThat(drafts(leaderSlice().withCommitted(N, withCommunity), List.of(effect)).isEmpty()).isTrue();
     }
 
+    /// The wire carries a `drainSeq` only in `DRAINING` (the model zeroes it on every exit), so one outside it is lossy.
     @Test
-    void drafts_withADrainSeqTheWireCannotCarry_writeNoTransactionEvenForALosslessSibling() {
+    void drafts_withADrainSeqOutsideDraining_writeNoTransactionEvenForALosslessSibling() {
         var lossless = Effect.RecordUpdate.recordUpdate(N, NodeRecord.admitted(42L, MembershipSlice.GLOBAL_RING, 7L));
         var unheldDrainSeq = Effect.RecordUpdate.recordUpdate(N2,
                                                               NodeRecord.nodeRecord(NodePhase.ADMITTED,
@@ -88,12 +91,14 @@ class MembershipSliceLosslessWriteTest {
                                                                                     none(),
                                                                                     Set.of()));
 
-        assertThat(leaderSlice().drafts(List.of(lossless, unheldDrainSeq), NOW).isEmpty()).isTrue();
+        assertThat(drafts(leaderSlice(), List.of(lossless, unheldDrainSeq)).isEmpty()).isTrue();
     }
 
     @Test
     void admitStatic_onTheGlobalRing_writesTheRecordItProjectsBackTo() {
-        var stepped = leaderSlice().step(Input.AdmitStatic.admitStatic(N, 42L, MembershipSlice.GLOBAL_RING), NOW);
+        var stepped = leaderSlice().step(Input.AdmitStatic.admitStatic(N, 42L, MembershipSlice.GLOBAL_RING),
+                                         NOW,
+                                         Timing.DEFAULT);
 
         assertThat(written(stepped)).extracting(NodeRecord::phase, NodeRecord::boot, NodeRecord::ring)
                   .containsExactly(tuple(NodePhase.ADMITTED, 42L, MembershipSlice.GLOBAL_RING));
@@ -103,7 +108,7 @@ class MembershipSliceLosslessWriteTest {
     void unplannedDepart_ofAnActiveRecord_writesItsDepartedRecord() {
         var slice = leaderSlice().withCommitted(N,
                                                 value(NodeRecord.admitted(41L, MembershipSlice.GLOBAL_RING, 7L).activated(7L)));
-        var stepped = slice.step(Input.UnplannedDepart.unplannedDepart(N), NOW);
+        var stepped = slice.step(Input.UnplannedDepart.unplannedDepart(N), NOW, Timing.DEFAULT);
 
         assertThat(written(stepped)).extracting(NodeRecord::phase, NodeRecord::ep, NodeRecord::drainOutcome)
                   .containsExactly(tuple(NodePhase.DEPARTED, 3L, DrainOutcome.NONE_UNPLANNED_FAILURE));
@@ -119,10 +124,17 @@ class MembershipSliceLosslessWriteTest {
                       .stream()
                       .map(KVCommand.Mutation::replacement)
                       .flatMap(Option::stream)
+                      .filter(NodeRecordValue.class::isInstance)
                       .map(NodeRecordValue.class::cast)
                       .map(MembershipSlice::toRecord)
                       .flatMap(Result::stream)
                       .toList();
+    }
+
+    private static Option<List<ClusterModel.TxDraft>> drafts(MembershipSlice slice, List<Effect> effects) {
+        return slice.drafts(Transition.transition(slice.state(), effects),
+                            NOW,
+                            Timing.DEFAULT);
     }
 
     private static MembershipSlice leaderSlice() {
@@ -133,6 +145,6 @@ class MembershipSliceLosslessWriteTest {
     }
 
     private static NodeRecordValue value(NodeRecord record) {
-        return MembershipSlice.toValue(record, none(), WALL);
+        return MembershipSlice.toValue(record, none(), WALL, Timing.DEFAULT.drainTimeout());
     }
 }
