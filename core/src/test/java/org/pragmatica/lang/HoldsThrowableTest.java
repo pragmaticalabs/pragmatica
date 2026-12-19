@@ -20,4 +20,26 @@ class HoldsThrowableTest {
         assertThat(cause.message()).contains(SENTINEL);
         assertThat(cause.clientMessage()).doesNotContain(SENTINEL);
     }
+
+    @Test
+    void clientMessage_isTheFixedTextNamingOnlyTheFailureClass() {
+        var cause = new CoreError.Exception(new IllegalStateException(SENTINEL));
+
+        assertThat(cause.clientMessage()).isEqualTo("Internal error: Exception");
+    }
+
+    record Wrapper(Cause origin) implements Cause.Wrapped {
+        @Override
+        public String message() {
+            return "wrapped: " + origin.message();
+        }
+    }
+
+    @Test
+    void wrapperOverAHoldingCause_derivesItsClientTextFromTheHoldersClientText() {
+        var wrapper = new Wrapper(new CoreError.Exception(new IllegalStateException(SENTINEL)));
+
+        assertThat(wrapper.message()).contains(SENTINEL);
+        assertThat(wrapper.clientMessage()).isEqualTo("Internal error: Exception");
+    }
 }
