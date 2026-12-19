@@ -238,6 +238,7 @@ public final class AppendLog implements AutoCloseable {
     /// `writeLock`, read by any thread.
     private final AtomicLong cutGeneration = new AtomicLong();
     private volatile Supplier<Result<Unit>> readWindowProbe = Result::unitResult;  // test seam: runs between an instance read's scan and its generation compare
+    private volatile Supplier<Result<Unit>> promiseWindowProbe = Result::unitResult;  // test seam: runs between an instance read's promise and its file open
     private final TornTailSink sink;
 
     private AppendLog(Path file,
@@ -281,6 +282,18 @@ public final class AppendLog implements AutoCloseable {
     /// an explicit open, and never on a read-only path ([#inspect], [StorageInstance#listLogs]).
     public static Result<AppendLog> open(Path file, TornTailSink sink) {
         return open(file, sink, FileOps::writeBytesForced);
+    }
+
+    /// [#open(Path, TornTailSink)] with recovery on the storage layer's bounded I/O executor ([RecoveryPool]) instead of the
+    /// calling thread. The result is the one the synchronous open answers for the same file, and a failure is that open's typed
+    /// failure, carried by the promise. No existing caller of the synchronous open moves here (streams A2; Wave 2 moves them).
+    public static Promise<AppendLog> openAsync(Path file, TornTailSink sink) {
+        return promise(() -> open(file, sink));
+    }
+
+    /// [#openAsync(Path, TornTailSink)] for a caller that has published `processPromise`: as [#open(Path, TornTailSink, long)].
+    static Promise<AppendLog> openAsync(Path file, TornTailSink sink, long processPromise) {
+        return promise(() -> open(file, sink, processPromise));
     }
 
     /// Test-only (#3128): `probe` runs on the calling thread at the start of every epoch-history persist (a synchronous file
@@ -629,8 +642,12 @@ public final class AppendLog implements AutoCloseable {
 
         return cutInProgress(before)
                ? new WalError.CutRaced(before, before).result()
-               : fenced(before,
-                        readRange(file, fromOffset, maxRecords, startPosition, Math.max(heldBound, promisedHead())));
+               : fenced(before, scanPromised(fromOffset, maxRecords, startPosition, Math.max(heldBound, promisedHead())));
+    }
+
+    private Result<RangePage> scanPromised(long fromOffset, int maxRecords, long startPosition, long promise) {
+        return promiseWindowProbe.get()
+                                 .flatMap(_ -> readRange(file, fromOffset, maxRecords, startPosition, promise));
     }
 
     private Result<RangePage> fenced(long before, Result<RangePage> scanned) {
@@ -748,6 +765,11 @@ public final class AppendLog implements AutoCloseable {
     @Contract
     void readWindowProbe(Supplier<Result<Unit>> probe) {
         readWindowProbe = probe;
+    }
+
+    @Contract
+    void promiseWindowProbe(Supplier<Result<Unit>> probe) {
+        promiseWindowProbe = probe;
     }
 
     /// The byte length of the leading run of records with `offset <= keepThrough`, and the last offset in it. Runs under `writeLock`.

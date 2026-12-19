@@ -28,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// ([AppendLog#cutGeneration]: odd while a cut is in progress); the read snapshots it before its scan and compares after.
 class AppendLogCutGenerationTest {
     private static final int CUT = 5;
+    private static final int COMPACT_RECORDS = 200;  // 200 frames of 64 KiB: past the 8 MiB compaction threshold
+    private static final int COMPACT_PAYLOAD = 64 * 1024;
+    private static final long COMPACT_FRAME = 24L + COMPACT_PAYLOAD;  // u32 len, u64 offset, u64 timestamp, u32 crc, payload
 
     @TempDir
     Path dir;
@@ -137,6 +140,30 @@ class AppendLogCutGenerationTest {
 
         wal.truncateSuffix(CUT).onSuccess(_ -> fail("a cut below the discarded prefix must be refused"));
         assertThat(wal.cutGeneration()).as("nothing changed, nothing to fence").isEqualTo(before);
+        wal.close();
+    }
+
+    /// #4190: a compaction swap lands between the read's promise and its file open, so the scan would open the compacted file
+    /// with a position of the old layout. The read answers CutRaced -- never a shifted page, never LogDamaged for this healthy
+    /// log -- and a retry at the compacted layout's position reads the same records.
+    @Test
+    void aCompactionBetweenThePromiseAndTheFileOpen_isCutRaced() {
+        var wal = AppendLog.open(file()).unwrap();
+
+        for (var i = 0; i < COMPACT_RECORDS; i++) {
+            wal.append(i, new byte[COMPACT_PAYLOAD], i).await().onFailure(c -> fail(c.message()));
+        }
+        wal.markSealed(99L);
+        var ran = new AtomicBoolean();
+
+        wal.promiseWindowProbe(() -> once(ran, () -> wal.truncate(99L)));
+        var read = wal.readRange(150, 10, 150L * COMPACT_FRAME, AppendLog.NO_HELD_BOUND);
+
+        assertThat(ran).as("control: the compaction ran inside the window").isTrue();
+        assertCutRaced(read);
+        assertThat(offsets(wal.readRange(150, 10, 50L * COMPACT_FRAME, AppendLog.NO_HELD_BOUND).unwrap()))
+                  .as("a retry at the compacted layout reads the records the read asked for")
+                  .containsExactly(150L, 151L, 152L, 153L, 154L, 155L, 156L, 157L, 158L, 159L);
         wal.close();
     }
 
