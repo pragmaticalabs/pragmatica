@@ -99,6 +99,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// Every text of the unconfirmed-termination operator event carries it (`raiseUnconfirmedEvent`).
     /// The source an activation's re-emitted provisioned-replacement warning carries (C-CTM4138-1.am2 (3)), so a reader counting lines can tell it from the first.
     private static final String RE_DERIVED_SOURCE = "activation-rederive";
+    /// The WARN a failed lookup of a dropped replacement logs right before it schedules the absence re-check.
+    private static final String ABSENCE_RETRY_LINE = "asking again";
     private static final String UNCONFIRMED_EVENT = "may still be running at the provider and billing";
 
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
@@ -130,6 +132,14 @@ final class CtmTenureWorld implements AutoCloseable {
     /// (an unresolved one keeps its commit in flight; an empty queue accepts at once).
     private final Queue<AetherKey> commitKeys = new ConcurrentLinkedQueue<>();
     private final Queue<Promise<Unit>> pendingCommits = new ConcurrentLinkedQueue<>();
+    /// #4138 R2 (inline fences): the answers the next `provisionNode` calls take (an unresolved one keeps the create in flight) and the calls so far; the answers
+    /// the next WORKER listings take and the calls so far (both ahead of the world's other answers).
+    private final Queue<Promise<InstanceInfo>> pendingProvisions = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger provisionCalls = new AtomicInteger();
+    private final Queue<Promise<List<InstanceInfo>>> pendingWorkerListings = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger workerListingCalls = new AtomicInteger();
+    /// Runs once, on the logging thread, when the lookup of a dropped replacement logs that it failed and will ask again: right before the absence re-check is scheduled.
+    private final AtomicReference<Runnable> atAbsenceSchedule = new AtomicReference<>(() -> {});
     /// What the recording writer's commits left in the KV, by key, served to its reads.
     private final Map<AetherKey, AetherValue> committedValues = new ConcurrentHashMap<>();
     /// The inventories the next worker listings answer with, in order; an empty queue answers with no instance.
@@ -910,6 +920,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var delete = scriptPendingCommit();
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
 
+        ctm.setHierarchyStateWriter(recordingWriter());
         lendMark(node);
 
         return answerOfTheReplacedClear(node, () -> commitsOf(mark) >= 1, () -> delete.succeed(Unit.unit()));
@@ -1009,6 +1020,89 @@ final class CtmTenureWorld implements AutoCloseable {
         return infoMessages().stream()
                              .filter(message -> message.contains("node " + node.id() + " was provisioned with intended role 'worker'"))
                              .count();
+    }
+
+    /// Row R2-1 (#4138, the inline fence of `recordPlacementProvision`): a placement provision of `node` issues its create under tenure e; the tenure is
+    /// replaced while the create is pending, and the create then answers. Waits for the provision's own answer (the chain ends there, fenced or not).
+    /// Returns the `NodePlacementKey` commits recorded for `node`: 0 when the continuation re-checked the tenure and put nothing under e.
+    long placementPutsAfterReplacementDuringProvision(NodeId node) {
+        var create = Promise.<InstanceInfo> promise();
+        var answer = new AtomicReference<Promise<Unit>>();
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        pendingProvisions.add(create);
+        replaceTenureWhilePending(() -> answer.set(ctm.provisionPlacementNode(placementOperation(node))), () -> provisionCalls.get() >= 1);
+        create.succeed(orphanInstance(node));
+        awaitAnswered(answer.get());
+
+        return commitsOf(new AetherKey.NodePlacementKey(node));
+    }
+
+    /// Row R2-3 (#4138, the inline fence of the worker listing's continuation): a worker pass issues its listing under tenure e; the tenure is replaced
+    /// while the listing is pending, and the listing then shows an instance of `node`. The fence ends the stale pass silently, so the row waits for a
+    /// pass of e+1 over an instance of `sentinel` to record it (the same writer, started after the stale answer). Returns the `NodePlacementKey` commits
+    /// recorded for `node`: 0 when the stale continuation re-checked the tenure and committed nothing under e.
+    long placementCommitsAfterReplacementDuringWorkerListing(NodeId node, NodeId sentinel) {
+        var listing = Promise.<List<InstanceInfo>> promise();
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        clusterConfig.set(Option.some(workerConfig()));
+        pendingWorkerListings.add(listing);
+        replaceTenureWhilePending(ctm::reconcileWorkerTopology, () -> workerListingCalls.get() >= 1);
+        listing.succeed(List.of(orphanInstance(node)));
+        workerInventories.add(List.of(orphanInstance(sentinel)));
+        ctm.reconcileWorkerTopology();
+        await("the pass of e+1 recording the placement of " + sentinel.id()).atMost(Duration.ofSeconds(10))
+                                                                          .until(() -> ctm.recordedPlacements().containsKey(sentinel));
+
+        return commitsOf(new AetherKey.NodePlacementKey(node));
+    }
+
+    /// Row R2-9 (#4138, the inline fence of `recheckAbsence`): the first lookup of a dropped replacement of `node` (a create that may never have existed)
+    /// fails; the world replaces the tenure right before the absence re-check is scheduled (the WARN of the failed lookup), and the re-check fires under
+    /// e+1. Waits for the re-check's stop line or for a listing of `node` after the first. Returns the listings of `node` after the first: 0 when the
+    /// re-check's fence stopped it and asked the provider nothing under e.
+    long absenceListingsAfterReplacementBetweenScheduleAndFire(NodeId node) {
+        var stopText = "absence check of dropped replacement " + node + " stopped";
+        var stopsBefore = dropsOfLine(stopText);
+        var tenureBefore = ctm.drainTenure();
+
+        scriptListing(node, Causes.cause("test listing failure").promise());
+        atAbsenceSchedule.set(this::reactivate);
+        ctm.reapDroppedReplacement(node, "test", ClusterTopologyManager.DroppedInstance.MAYBE);
+        assertThat(ctm.drainTenure()).as("the tenure must have been replaced between the schedule and the fire of the absence re-check")
+                  .isPositive()
+                  .isNotEqualTo(tenureBefore);
+        await("the re-check's stop line \"" + stopText + "\" or a listing of the stale re-check").atMost(Duration.ofSeconds(10))
+                                                                                               .until(() -> dropsOfLine(stopText) > stopsBefore || countOf(listings, node) >= 2);
+
+        return countOf(listings, node) - 1;
+    }
+
+    /// The confirmed-reap identity retirements recorded for `node` (the directive and departure record the reap deletes): the baseline of an undisturbed
+    /// reap, and what a disturbed one is compared with.
+    long retirementsOf(NodeId node) {
+        return countOf(retirements, node);
+    }
+
+    /// Chain F5 (#4138, identity retire after a pending termination): as [#listingsAfterReplacementDuringTermination], returning the confirmed-reap
+    /// identity retirements recorded for `node` once the stale chain has answered.
+    long retirementsAfterReplacementDuringTermination(NodeId node) {
+        swimAlive.set(Set.of());
+        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        var termination = Promise.<Unit> promise();
+
+        scriptedTerminations.put(node, termination);
+        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
+                                  () -> countOf(terminations, node) >= 1);
+        var dropsBefore = dropsOf(node);
+
+        termination.succeed(Unit.unit());
+        awaitDropsOf(node, dropsBefore, 2);
+
+        return countOf(retirements, node);
     }
 
     /// Runs `trigger` under tenure e until `issued` (the async step is in flight), replaces the tenure, lets `answer` answer the step, and returns what
@@ -1498,6 +1592,10 @@ final class CtmTenureWorld implements AutoCloseable {
         if (isInfoOrMore(level) && message.contains(REARMING_LINE)) {
             betweenGuardAndCapture.getAndSet(() -> {}).run();
         }
+
+        if (isInfoOrMore(level) && message.contains(ABSENCE_RETRY_LINE)) {
+            atAbsenceSchedule.getAndSet(() -> {}).run();
+        }
     }
 
     private MembershipLiveness evidence() {
@@ -1584,6 +1682,13 @@ final class CtmTenureWorld implements AutoCloseable {
 
         @Override
         public Promise<InstanceInfo> provisionNode(ProvisionSpec spec, String expectedBinding) {
+            provisionCalls.incrementAndGet();
+
+            return Option.option(pendingProvisions.poll())
+                         .or(() -> provisioned(spec));
+        }
+
+        private Promise<InstanceInfo> provisioned(ProvisionSpec spec) {
             return provisionable.get()
                    ? Promise.success(provisionedInstance(spec))
                    : EnvironmentError.operationNotSupported("provisionNode").promise();
@@ -1640,8 +1745,15 @@ final class CtmTenureWorld implements AutoCloseable {
             return isCoreSweep(tagFilter)
                    ? Promise.success(coreListing())
                    : isWorkerListing(tagFilter)
-                     ? Promise.success(Option.option(workerInventories.poll()).or(List.of()))
+                     ? workerListing()
                      : EnvironmentError.operationNotSupported("listInstances").promise();
+        }
+
+        private Promise<List<InstanceInfo>> workerListing() {
+            workerListingCalls.incrementAndGet();
+
+            return Option.option(pendingWorkerListings.poll())
+                         .or(() -> Promise.success(Option.option(workerInventories.poll()).or(List.of())));
         }
 
         @Override

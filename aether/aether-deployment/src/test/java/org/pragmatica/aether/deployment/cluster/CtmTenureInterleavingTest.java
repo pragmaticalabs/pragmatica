@@ -407,4 +407,72 @@ class CtmTenureInterleavingTest {
                   .isEqualTo(1L);
         });
     }
+
+    /// R2 (C-CTM4138-1, the three inline fences): green at the fence's commit and killed by removing it (the mutate run of #4186 round 2). Each asserts an
+    /// ABSENCE only after the chain has answered, or after the world saw a later pass of e+1 record a sentinel.
+    @Test
+    void r2Provision_tenureReplacedWhileProvisionNodePending_noPlacementPutByTheOldTenure() {
+        var puts = world.placementPutsAfterReplacementDuringProvision(PEER_D);
+
+        assertThat(puts).as("the create was issued under e and answered under e+1; `recordPlacementProvision` must re-check the tenure and not write the "
+                           + "placement of the billable instance under e+1")
+                        .isZero();
+    }
+
+    @Test
+    void r2WorkerListing_tenureReplacedWhileWorkerListingPending_noPlacementCommitByTheOldTenure() {
+        var commits = world.placementCommitsAfterReplacementDuringWorkerListing(PEER_D, PEER_E);
+
+        assertThat(commits).as("the worker listing was issued under e and answered under e+1; the continuation must re-check the tenure and not commit the "
+                              + "placement it lists. Sentinel: a pass of e+1 over another node recorded its placement first")
+                           .isZero();
+    }
+
+    @Test
+    void r2AbsenceTimer_tenureReplacedBetweenScheduleAndFire_noAbsenceListingByTheOldTenure() {
+        var listings = world.absenceListingsAfterReplacementBetweenScheduleAndFire(PEER_D);
+
+        assertThat(listings).as("the absence re-check was scheduled under e and fired under e+1; `recheckAbsence` must re-check the tenure and not list the "
+                               + "provider for it")
+                            .isZero();
+    }
+
+    /// Identity retire (C-CTM4138-1.am2 (4), rows 5, 7/10 and 11 of the am1 facts): the directive and departure record of a node whose termination was
+    /// confirmed under e must end as the undisturbed baseline leaves them, whichever tenure completes the retire. The internal caller's retry tick
+    /// is not run: a tick re-reaps under e+1 and retires the node by itself, which would hide the obligation the replaced tenure left undone.
+    @Test
+    void chainF3_tenureReplacedWhileExternalReleasePending_identityRetiredAsInTheNoDropBaseline() {
+        world.externalReapRetires(PEER_E);
+        var baseline = world.retirementsOf(PEER_E);
+        var retired = world.retirementsAfterReplacementDuringRelease(PEER_D);
+
+        assertThat(baseline).as("control: an undisturbed external reap retired the identity").isPositive();
+        assertThat(retired).as("the release of an EXTERNAL node committed under e and was answered under e+1: the identity retirement of the confirmed reap must "
+                              + "not be lost with the replaced tenure")
+                           .isEqualTo(baseline);
+    }
+
+    @Test
+    void chainF5_tenureReplacedWhileTerminationPending_identityRetiredAsInTheNoDropBaseline() {
+        world.confirmedReapRetires(PEER_E);
+        var baseline = world.retirementsOf(PEER_E);
+        var retired = world.retirementsAfterReplacementDuringTermination(PEER_D);
+
+        assertThat(baseline).as("control: an undisturbed confirmed reap retired the identity").isPositive();
+        assertThat(retired).as("the termination of an instance was accepted under e and answered under e+1: the identity retirement of the confirmed reap must "
+                              + "not be lost with the replaced tenure")
+                           .isEqualTo(baseline);
+    }
+
+    @Test
+    void chainF7_tenureReplacedWhileSourcelessTerminationPending_identityRetiredAsInTheNoDropBaseline() {
+        world.sourcelessReapRetires(PEER_E);
+        var baseline = world.retirementsOf(PEER_E);
+        var retired = world.retirementsAfterReplacementDuringSourcelessTermination(PEER_D);
+
+        assertThat(baseline).as("control: an undisturbed sourceless reap retired the identity").isPositive();
+        assertThat(retired).as("the termination by node id was accepted under e and answered under e+1: the identity retirement of the reap (the first one, in this "
+                              + "branch) must not be lost with the replaced tenure")
+                           .isEqualTo(baseline);
+    }
 }
