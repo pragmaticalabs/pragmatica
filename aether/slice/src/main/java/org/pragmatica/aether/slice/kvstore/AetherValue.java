@@ -4437,8 +4437,10 @@ public sealed interface AetherValue {
     }
 
     /// #1543 replacement steps. `DONE` and `ROLLED_BACK` are terminal and inert; `FAILED_KEPT_BOTH` is terminal
-    /// and keeps both nodes until an operator settles it. `REVERTING` swaps the original back into the electorate
-    /// after a failed canary, before the replacement is terminated.
+    /// and keeps both nodes until an operator settles it. `REVERTING` gives the replacement up (a failed worker canary, or an
+    /// operator's roll-back) and terminates it once the original serves alone. It never swaps a core original back into the
+    /// electorate (C-RV-2): a core revert exists only before the original's removal, and a removed VoterId never returns
+    /// (rabia.md:434), so a core `REVERTING` whose original holds no seat is refused back to `FAILED_KEPT_BOTH`.
     @Codec
     enum NodeReplacementPhase {
         PROVISIONING,
