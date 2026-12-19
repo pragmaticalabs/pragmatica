@@ -128,6 +128,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
     /// C-D6-2 (2): a restore needs leader election, a git fetch and the chunked restore commits before the check may read.
     private static final TimeSpan RESTORE_START_BOUND = timeSpan(90).seconds();
+    private static final String BACKUP_BRANCH = "kv-backup";
     private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
     private static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
     private static final Cause NOT_ADMITTED = Causes.cause("test: DHT tier not admitted");
@@ -525,7 +526,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         return (System.nanoTime() - startedAtNanos) / 1_000_000;
     }
 
-    /// C-D6-2 (2): a bare git remote whose `backup` branch holds a KV backup carrying the encrypted marker of the
+    /// C-D6-2 (2): a bare git remote whose `kv-backup` branch (the one `ClusterBootstrapAssembly` restores from) holds a KV backup carrying the encrypted marker of the
     /// `artifacts` instance's DHT namespace, beside the cluster incarnation a backup always carries.
     private void seedBackupRemote(Path remote, String prefix) {
         var header = BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40);
@@ -542,11 +543,11 @@ class AetherNodeDhtMarkerPostFormationBootTest {
 
         git(tempDir, "init", "--quiet", "--bare", remote.toString());
         git(tempDir, "clone", "--quiet", remote.toString(), seeder.toString());
-        git(seeder, "checkout", "--quiet", "-B", "backup");
+        git(seeder, "checkout", "--quiet", "-B", BACKUP_BRANCH);
         writeFile(seeder.resolve(GitBackupRepository.FILE), document);
         git(seeder, "add", GitBackupRepository.FILE);
         git(seeder, "-c", "user.email=s@x", "-c", "user.name=seed", "commit", "--quiet", "-m", "kv backup (seed)");
-        git(seeder, "push", "--quiet", "origin", "backup");
+        git(seeder, "push", "--quiet", "origin", BACKUP_BRANCH);
     }
 
     private static void writeFile(Path file, String content) {
