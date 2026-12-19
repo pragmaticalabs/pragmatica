@@ -1348,7 +1348,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     .onSuccess(instance -> recordProvisionedReplacement(instance,
                                                                                         newNodeId,
                                                                                         intendedRole,
-                                                                                        sourceName))
+                                                                                        sourceName,
+                                                                                        FIRST_STATEMENT))
                                     .withSuccess(_ -> provisionedRoleIntents.put(newNodeId, intendedRole))
                                     .map(instance -> asDispatched(instance, ceiling))
                                     .fold(result -> completeProvision(result, sourceName))
@@ -1472,16 +1473,24 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static void recordProvisionedReplacement(InstanceInfo instance,
                                                      NodeId newNodeId,
                                                      NodeRole intendedRole,
-                                                     SourceName sourceName) {
+                                                     SourceName sourceName,
+                                                     String origin) {
         log.warn("CTM: auto-heal PROVISIONED a billable instance the bootstrap ledger does NOT hold — "
-                + "instanceId={}, nodeId={}, role={}, source={}, status={}. Teardown reaches it only through "
+                + "instanceId={}, nodeId={}, role={}, source={}, status={}{}. Teardown reaches it only through "
                 + "the aether-cluster label sweep; if that sweep does not run, delete it by this instanceId.",
                  instance.id().value(),
                  newNodeId.id(),
                  intendedRole.value(),
                  sourceName,
-                 instance.status());
+                 instance.status(),
+                 origin);
     }
+
+    /// The line of [#recordProvisionedReplacement] stated by the tenure that provisioned the instance: it carries no origin.
+    private static final String FIRST_STATEMENT = "";
+    /// The line stated again by a tenure that finds the placement committed (G2, C-CTM4138-1.am2 (3)): same fields, source kept, so a reader counting
+    /// lines can tell it from the first one.
+    private static final String RE_DERIVED_STATEMENT = ", origin=activation-rederive";
 
     /// A successful boot is a real DISPATCH — a VM is genuinely coming, so the reconciler keeps its
     /// in-flight placeholder. A boot FAILURE stays in the `Promise` failure channel (handled by the
@@ -1975,9 +1984,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         var writer = hierarchyWriter.get();
         var key = new AetherKey.NodePlacementKey(node);
-        var observed = new AetherValue.NodePlacementValue(source.value(),
-                                                          instance.observedZone(),
-                                                          instance.id().value());
+        var observed = placementOf(instance, source);
 
         return writer.put(key,
                           writer.read().apply(key),
@@ -1989,10 +1996,17 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private Promise<Unit> rememberPlacementProvision(InstanceInfo instance, NodeId node, SourceName source) {
-        recordProvisionedReplacement(instance, node, NodeRole.WORKER, source);
+        recordProvisionedReplacement(instance, node, NodeRole.WORKER, source, FIRST_STATEMENT);
         provisionedRoleIntents.put(node, NodeRole.WORKER);
+        recordedPlacements.put(node, placementOf(instance, source));
 
         return Promise.unitPromise();
+    }
+
+    private static AetherValue.NodePlacementValue placementOf(InstanceInfo instance, SourceName source) {
+        return new AetherValue.NodePlacementValue(source.value(),
+                                                  instance.observedZone(),
+                                                  instance.id().value());
     }
 
     private Promise<Unit> runWorkerReconcilePass(long epoch) {
@@ -2083,13 +2097,47 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                      .flatMap(_ -> whileCurrent(epoch,
                                                 PLACEMENT_RECORD_CHAIN,
                                                 entry,
-                                                () -> rememberPlacements(observations)));
+                                                () -> rememberPlacements(observations, actual)));
     }
 
-    private Promise<Unit> rememberPlacements(Map<NodeId, AetherValue.NodePlacementValue> observations) {
+    /// The placements this tenure has just committed, held in memory; and, for each, the statement the replaced tenure may never have made (G2,
+    /// C-CTM4138-1.am2 (3)): an instance of a worker topology entry has a committed [AetherKey.NodePlacementKey] only if it is a placed worker, so the
+    /// provisioned-replacement line is stated again for it, source kept, tagged [#RE_DERIVED_STATEMENT], and the role intent is rebuilt as WORKER. The
+    /// statement is made by the first pass of a tenure to record the node: [#recordedPlacements] is emptied at activation, and a provision of this tenure
+    /// ([#rememberPlacementProvision]) records its own placement, so a node it stated is not stated twice. No new KV value.
+    private Promise<Unit> rememberPlacements(Map<NodeId, AetherValue.NodePlacementValue> observations, List<InstanceInfo> actual) {
         recordedPlacements.putAll(observations);
+        actual.forEach(instance -> restateProvision(instance, observations));
 
         return Promise.unitPromise();
+    }
+
+    @Contract
+    private void restateProvision(InstanceInfo instance, Map<NodeId, AetherValue.NodePlacementValue> observations) {
+        instance.nodeId()
+                .flatMap(id -> NodeId.nodeId(id).option())
+                .filter(observations::containsKey)
+                .onPresent(node -> restateProvision(instance, node, observations.get(node)));
+    }
+
+    @Contract
+    private void restateProvision(InstanceInfo instance, NodeId node, AetherValue.NodePlacementValue placement) {
+        recordProvisionedReplacement(instance,
+                                     node,
+                                     NodeRole.WORKER,
+                                     SourceName.sourceNameOrDefault(placement.sourceName()),
+                                     RE_DERIVED_STATEMENT);
+        provisionedRoleIntents.put(node, NodeRole.WORKER);
+        restateRoleMismatch(node);
+    }
+
+    /// The intent the replaced tenure held is rebuilt after the activation's replay of role mismatches ([#rederiveRoleMismatches]) already ran, so a node
+    /// membership tracks is compared here, once, against what it advertises now.
+    @Contract
+    private void restateRoleMismatch(NodeId node) {
+        if (liveness.trackedMembers().get().contains(node)) {
+            checkAdvertisedRole(node, liveness.advertisedRole().apply(node), "activation replay");
+        }
     }
 
     @Override
