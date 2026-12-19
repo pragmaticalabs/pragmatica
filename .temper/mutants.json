@@ -1,31 +1,33 @@
 {
-  "mutants": [
-    {
-      "id": "m1-stream-partition-failstopped-client-text",
-      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamError.java",
-      "old_text": "cause.clientMessage());",
-      "new_text": "cause.message());",
-      "expect": [
-        "FixedClientTextStreamTest#heldCause_clientTextDerivesFromTheHeldClientText"
-      ]
-    },
-    {
-      "id": "m2-swim-transport-failure-client-text",
-      "file": "integrations/swim/src/main/java/org/pragmatica/swim/SwimError.java",
-      "old_text": "return \"SWIM transport failure\";",
-      "new_text": "return message();",
-      "expect": [
-        "FixedClientTextSwimTest#fixedClientText_neverCarriesThrowableText"
-      ]
-    },
-    {
-      "id": "m3-spm-sync-directory-site",
-      "file": "aether/aether-stream/src/main/java/org/pragmatica/aether/stream/StreamPartitionManager.java",
-      "old_text": "return DirectorySyncFailed.directorySyncFailed(String.valueOf(e.getMessage())).result();",
-      "new_text": "return org.pragmatica.lang.utils.Causes.cause(\"directory fsync failed: \" + e.getMessage()).result();",
-      "expect": [
-        "FixedClientTextStreamTest#syncDirectory_failureClientTextNeverCarriesThePath"
-      ]
-    }
-  ]
+ "mutants": [
+  {
+   "id": "qb-latest-is-last-received",
+   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/ConsensusQuorumMonitor.java",
+   "old_text": "return isPeer(sender) && beat > latestOf(sender);",
+   "new_text": "return isPeer(sender) && beat > expiredOf(sender);",
+   "expect": [
+    "ConsensusQuorumMonitorTest#latestBeat_isTheMaximumReceived_soADelayedBeatAfterExpiryNeverRecountsThePeer"
+   ]
+  },
+  {
+   "id": "qr-reconfigured-restarts-qseq",
+   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/ConsensusQuorumMonitor.java",
+   "old_text": "seatedIn(expiredBeat, next),\n                                                 qseq,",
+   "new_text": "seatedIn(expiredBeat, next),\n                                                 0,",
+   "expect": [
+    "ConsensusQuorumMonitorTest#reconfigured_everySignalAfterAnEpochChange_passesTheFsmGuardOnTheLastQuorumSeq",
+    "ConsensusQuorumMonitorTest#reconfigured_activeClusterWhoseNewRosterKeepsQuorum_emitsNothing"
+   ]
+  },
+  {
+   "id": "qd-reconfigured-drops-shared-beats",
+   "file": "integrations/consensus/src/main/java/org/pragmatica/consensus/rabia/engine/ConsensusQuorumMonitor.java",
+   "old_text": "seatedIn(latestBeat, next),\n                                                 seatedIn(expiredBeat, next),",
+   "new_text": "Map.of(),\n                                                 Map.of(),",
+   "expect": [
+    "ConsensusQuorumMonitorTest#reconfigured_peerCrashedBeforeTheChange_yieldsLostOnItsTimeout_withNoFurtherBeat",
+    "ConsensusQuorumMonitorTest#reconfigured_activeClusterWhoseNewRosterKeepsQuorum_emitsNothing"
+   ]
+  }
+ ]
 }
