@@ -613,7 +613,7 @@ class CheckpointCompactionTest {
         var anchor = PartitionCheckpointAnchor.partitionCheckpointAnchor(1, snapshot.size(), journal.end(), state);
 
         journal.closed();
-        tier.storeAnchor(ckpt(), 1, anchor.encoded().unwrap()).await().unwrap();
+        tier.storeAnchor(ckpt(), 1L, anchor.encoded().unwrap()).await().unwrap();
 
         return Unit.unit();
     }
