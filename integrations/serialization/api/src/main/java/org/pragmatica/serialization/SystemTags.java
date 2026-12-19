@@ -967,6 +967,22 @@ public interface SystemTags {
         pin(table, 3174, "org.pragmatica.aether.slice.stream.ReadOrigin.At");
         pin(table, 3175, "org.pragmatica.aether.slice.stream.ConsumerGroupId");
         pin(table, 3176, "org.pragmatica.aether.slice.stream.CommandId");
+        // streams W1 lane V: the stream control-plane values and their helper records and enums (spec 3.2), nested in AetherValue.Streams. Inside the 3170..3239 streams-w1 reservation.
+        pin(table, 3177, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamNameIndexValue");
+        pin(table, 3178, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue");
+        pin(table, 3179, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue");
+        pin(table, 3180, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CursorValue");
+        pin(table, 3181, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.ConsumerGroupValue");
+        pin(table, 3182, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.EntityCheckpointValue");
+        pin(table, 3183, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamHolderValue");
+        pin(table, 3184, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy");
+        pin(table, 3185, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart");
+        pin(table, 3186, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.FenceTarget");
+        pin(table, 3187, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupAssignment");
+        pin(table, 3188, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState");
+        pin(table, 3189, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator");
+        pin(table, 3190, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind");
+        pin(table, 3191, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CheckpointBlockId");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 
