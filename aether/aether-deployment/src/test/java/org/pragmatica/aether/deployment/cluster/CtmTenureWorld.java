@@ -47,6 +47,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
@@ -893,7 +894,7 @@ final class CtmTenureWorld implements AutoCloseable {
         return clearOutcomeOf(node);
     }
 
-    /// Chains G4-G5 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
+    /// Chain G4 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
     /// read then answers. A failed answer is returned as its cause; any other answer as a stand-in cause saying so.
     Cause clearAnswerAfterReplacementDuringLabelRead(NodeId node) {
         var labels = scriptPendingListing(node);
@@ -903,7 +904,7 @@ final class CtmTenureWorld implements AutoCloseable {
         return answerOfTheReplacedClear(node, () -> countOf(listings, node) >= 1, () -> labels.succeed(List.of()));
     }
 
-    /// Chains G4-G6 (#4138, am1 floor): as above, for the clear whose by-id read is pending.
+    /// Chain G5 (#4138, am1 floor): as above, for the clear whose by-id read is pending.
     Cause clearAnswerAfterReplacementDuringStatusRead(NodeId node) {
         var status = Promise.<InstanceInfo> promise();
 
