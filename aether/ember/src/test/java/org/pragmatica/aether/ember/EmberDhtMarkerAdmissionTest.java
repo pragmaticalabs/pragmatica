@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.NodeCodecs;
@@ -54,7 +55,11 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 ///   so the cluster start never settled (bounded here by [#START_BOUND]: red is a failure, not a job timeout).
 /// - **am2, observer.** Once the decision is FRESH, a fourth core added after formation joins as an observer; its
 ///   check keeps retrying `NodeInactive` (part 1 has no observer branch), so its `start()` must still settle while its
-///   DHT tier stays refused and it stays not ready.
+///   DHT tier stays refused and it stays not ready. The fourth core is surplus to the three configured cores, so the
+///   leader drains it once the drain-safety grace (twice the membership split timeout) has passed, and the stop
+///   abandons its check, which settles the gates with `Cancelled`. The case raises the split timeout
+///   ([EmberCluster#withRaisedSwimTimeouts]: grace 120 s) so both gated operations, each bounded by the 30 s admission
+///   timeout, are refused by the gate itself and not by that drain.
 /// - **am4.** A terminal refusal (`EncryptedTierRequiresKeyring`: the restored backup carries a `true` marker and Ember
 ///   nodes have no keyring) reaches Ember's `abortStart`, which records the refusal text as the start failure. A
 ///   not-ready-only node would leave no start failure, and this test goes red.
@@ -113,7 +118,8 @@ class EmberDhtMarkerAdmissionTest {
     void am2_observer_startSettles_gatedDhtOpsRefused_andNotReady_whileItsCheckRetries() {
         var remote = temp.resolve("remote.git");
 
-        startCluster(remote);
+        // C-D6-1.am2: the grace raised past both gated operations, so the surplus drain cannot answer them (see the class doc).
+        startCluster(remote, EmberCluster::withRaisedSwimTimeouts);
         git(temp, "init", "--quiet", "--bare", remote.toString());
         awaitTrue("every voter admits its DHT tier once the FRESH decision commits",
                   () -> cluster.allNodes()
@@ -151,6 +157,10 @@ class EmberDhtMarkerAdmissionTest {
 
     // --- helpers ---
     private void startCluster(Path remote) {
+        startCluster(remote, _ -> {});
+    }
+
+    private void startCluster(Path remote, Consumer<EmberCluster> harness) {
         cluster = EmberTestPorts.startedCluster(PORTS, basePort -> {
                                                     var attempt = emberCluster(CLUSTER_SIZE,
                                                                                basePort,
@@ -159,6 +169,7 @@ class EmberDhtMarkerAdmissionTest {
                                                                                PREFIX);
 
                                                     attempt.withKvBackup(temp.resolve("nodes"), remote.toString(), RestoreMode.AUTO);
+                                                    harness.accept(attempt);
                                                     return attempt;
                                                 },
                                                 attempt -> attempt.start(Set.of()),
