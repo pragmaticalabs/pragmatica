@@ -24,3 +24,10 @@ SharedPools	live	28800	20g	measured 13,348 s, 101,374,939 distinct, 20 GB (out o
 CommittedMembership	code_drain	3600	-	measured 1,688 s on cloudbb-tla (16,522,772 distinct states); a 1,800 s cap left 6% margin
 CommittedMembership	code_leader_fence	6000	-	BOUNDED, not exhaustive (C-L5B-4), NOT SCHEDULED (C-L5B-4/am2, models.tsv dropped): a hand run only; the cap of the Architect's run 20261218T190409Z-mem-ql5b2-fence (depth 26, 148M distinct, no violation, stopped at 6000 s); d1 is the scheduled check
 CommittedMembership	code_leader_fence_d1	3600	-	measured 1,100 s on 7 workers (arch-20261218T215249Z-mem-cl5b4-reduced, 7,063,752 distinct); about 2x at the 4-worker default [guess: the 4-worker time is not measured]
+DirectiveReceipt	receipt_retire_worker	3000	-	measured 1,512 s, 18,990,446 distinct on a hosted runner (4 vCPU, auto workers, run 50468878915); budget about 2x
+DirectiveReceipt	receipt_retire_core	3000	-	measured 1,749 s, 21,862,376 distinct on a hosted runner (run 50468878915); budget about 2x
+DirectiveReceipt	residual_forced_memo	1800	-	measured 422 s, 21,625,196 distinct on a hosted runner (run 50468878915), stops at the violation; budget about 4x since the time to the violation varies with the search order
+DirectiveReceipt	e7_admit_foreign	2400	-	measured 838 s, 523,968 distinct on a hosted runner (run 50468878915); budget about 2.9x
+DirectiveReceipt	receipt_composed	18000	-	measured 13,424 s, 146,773,952 distinct on a hosted runner (run 50468878915); the hosted limit, alone in its heavy shard (heavy-shards.tsv) so the job cap holds it
+DirectiveReceipt	e7_composed_worker	4000	-	measured 1,996 s, 1,871,396 distinct on a hosted runner (run 50468878915); budget about 2x
+DirectiveReceipt	e7_composed_core	4000	-	not measured: never reached in run 50468878915; set equal to e7_composed_worker (liveness twin) and re-set from the #4215 dispatch
