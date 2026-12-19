@@ -460,8 +460,6 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// refused on ownership grounds. Forge/unit/legacy managers keep this; `AetherNode` late-binds the real
     /// committed-`StreamPartitionOwnershipValue` check.
     private static final OwnerWriteAdmission ADMIT_ALL = (_, _) -> Option.none();
-    /// Default owner promotion gate (#1555): Forge/unit/legacy managers act as owner without promotion.
-    private static final OwnerServeGate ADMIT_OWNER = (_, _) -> Result.unitResult();
     /// Default owner promotion block source (#1555): no promotion gate, so nothing is ever blocked.
     private static final OwnerBlockSource NO_BLOCK = (_, _) -> Option.none();
     /// Replication receipt and backfill land the COMMITTED owner's events on a replica, so they carry no
@@ -478,9 +476,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// a replica. Default: [#ADMIT_ALL]. Volatile: set once at wiring, read on every owner-path append.
     private volatile OwnerWriteAdmission ownerWriteAdmission = ADMIT_ALL;
     /// Owner promotion gate (#1555), consulted by every application append (after the committed-owner
-    /// admission) and by owner-role reads ([#readServing], [#mayServeAsOwner]). Default: [#ADMIT_OWNER].
+    /// admission) and by owner-role reads ([#readServing], [#mayServeAsOwner]). Default: [#admitUnwired].
     /// Volatile: set once at wiring.
-    private volatile OwnerServeGate ownerServeGate = ADMIT_OWNER;
+    private volatile OwnerServeGate ownerServeGate = this::admitUnwired;
     /// Why this node's owner promotion of a partition waits for an operator (#1555), read by the partition status
     /// view. Default: [#NO_BLOCK]. Volatile: set once at wiring.
     private volatile OwnerBlockSource ownerBlockSource = NO_BLOCK;
@@ -836,20 +834,24 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// Owner promotion gate (#1555): whether this node may ACT as owner of `(stream, partition)` — admitted, or
     /// refused with a transient cause while promotion (fresh ownership view + catch-up) is pending.
-    /// `AetherNode` binds [OwnerActivation#admit]; the default admits everything.
+    /// `AetherNode` binds [OwnerActivation#admit]; the default admits everything ([#admitUnwired]).
+    ///
+    /// C-4110-1 (#4110): an admission carries the `ownerEpoch` of the ONE committed record the gate read and judged, the only
+    /// epoch an owner append stamps; `none` when it admitted with no record. An append refuses a `none` from a wired gate.
     @FunctionalInterface
     public interface OwnerServeGate {
-        Result<Unit> admit(String stream, int partition);
+        Result<Option<Epoch>> admit(String stream, int partition);
     }
 
     /// #2981 step 2 (design §2.2 check 3): whether this node is activated for exactly the ownership it holds now, with no side
     /// effect. `AetherNode` binds [OwnerActivation#isActivated]; the default reports activated (the pre-lease owner rule).
+    /// C-4110-1 (#4110): judged against `record`, the committed record the caller read once, never a second read.
     @FunctionalInterface
     public interface OwnerActivatedView {
-        boolean isActivated(String stream, int partition);
+        boolean isActivated(String stream, int partition, Option<StreamPartitionOwnershipValue> record);
     }
 
-    private static final OwnerActivatedView ACTIVATION_UNCHECKED = (_, _) -> true;
+    private static final OwnerActivatedView ACTIVATION_UNCHECKED = (_, _, _) -> true;
 
     /// Owner promotion block (#1555): the reason this node's promotion of `(stream, partition)` cannot complete
     /// without an operator, if any. `AetherNode` binds [OwnerActivation#blockOf]; the default reports none.
@@ -1004,9 +1006,15 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// production means [OwnerActivation#admit] found this node activated -- consensus active, a committed record naming self
     /// read after a barrier round, the lineage commit landed. Since #3307 the activation itself restores the marker
     /// ([#onOwnerActivated]); this trigger remains for an unwired gate. A ring rebuild never raises from the marker.
-    private Result<Unit> admitAsOwner(String streamName, int partition) {
+    private Result<Option<Epoch>> admitAsOwner(String streamName, int partition) {
         return ownerServeGate.admit(streamName, partition)
                              .onSuccess(_ -> restoreAckedMarker(streamName, partition));
+    }
+
+    /// Default owner promotion gate (#1555): Forge/unit/legacy managers act as owner without promotion. C-4110-1.am3 (#4110): the
+    /// unwired gate admits with ONE epoch-source read as its snapshot, so an append under it stamps that read and no other.
+    private Result<Option<Epoch>> admitUnwired(String streamName, int partition) {
+        return Result.success(some(ownerEpochSource.currentOwnerEpoch(streamName, partition)));
     }
 
     /// #3307: the owner's activation of `(streamName, partition)` completed ([OwnerActivation#recordActivation]). The acked
@@ -1020,7 +1028,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// PR-2f (I-05): restore the owner's acked marker once per ring incarnation, when the owner path holds for the committed
     /// record naming this node: at activation ([#onOwnerActivated], #3307), at a lease-regained edge ([#onLeaseRegained]),
     /// and at an owner admission ([#admitAsOwner]). The admission call is the only trigger of a manager with an unwired gate
-    /// ([#ADMIT_OWNER], no activation event); with the gate wired the activation takes the marker first and an admission
+    /// ([#admitUnwired], no activation event); with the gate wired the activation takes the marker first and an admission
     /// finds nothing. While the role is not OWNER, or no record is committed, or the record names another node, or the owner
     /// path does not hold ([#ownerRoleHolds]: a lapsed lease, no activation), the marker stays pending and is not read; once
     /// those hold it is read and judged ([#settleMarker]). After it is taken the check is one volatile read per trigger.
@@ -1551,14 +1559,15 @@ public final class StreamPartitionManager implements AutoCloseable {
                                .or(0L);
     }
 
-    /// The ownership epoch an owner append of `(streamName, partition)` is stamped with now.
+    /// The committed ownership epoch the epoch source answers for `(streamName, partition)` now. An owner append does not stamp
+    /// this read: it stamps the epoch its owner gate admitted under (C-4110-1, #4110).
     public Epoch currentOwnerEpoch(String streamName, int partition) {
         return ownerEpochSource.currentOwnerEpoch(streamName, partition);
     }
 
     private Result<Unit> ownerRoleGate(String streamName, int partition) {
         return placementRoleSupplier.roleFor(streamName, partition) == Role.OWNER
-               ? admitAsOwner(streamName, partition)
+               ? admitAsOwner(streamName, partition).mapToUnit()
                : Result.unitResult();
     }
 
@@ -2983,18 +2992,12 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                                               partition,
                                                                               payload,
                                                                               timestamp,
-                                                                              ownerEpochSource.currentOwnerEpoch(streamName,
-                                                                                                                 partition),
                                                                               minAcks,
                                                                               systemWriter));
     }
 
     public Result<Long> publishLocal(String streamName, int partition, byte[] payload, long timestamp) {
-        return publishLocal(streamName,
-                            partition,
-                            payload,
-                            timestamp,
-                            ownerEpochSource.currentOwnerEpoch(streamName, partition));
+        return publishLocal(streamName, partition, payload, timestamp, none(), NO_REPLICA_FLOOR, false);
     }
 
     /// Owner-local publish that also checks the replica floor (#1236) — `minAcks` in-sync peers must exist
@@ -3018,20 +3021,15 @@ public final class StreamPartitionManager implements AutoCloseable {
                                             long timestamp,
                                             int minAcks,
                                             boolean systemWriter) {
-        return publishLocal(streamName,
-                            partition,
-                            payload,
-                            timestamp,
-                            ownerEpochSource.currentOwnerEpoch(streamName, partition),
-                            minAcks,
-                            systemWriter);
+        return publishLocal(streamName, partition, payload, timestamp, none(), minAcks, systemWriter);
     }
 
-    /// Owner-local publish stamped with an explicit `ownerEpoch` fencing token (#345 item 1d-ii). The
-    /// append is fenced against the partition high-water before `buffer.append`; on accept the event is
-    /// replicated to the registered replica set carrying the SAME `ownerEpoch` so every replica fences
-    /// the deposed owner identically. The no-epoch overload above stamps the node's current owner epoch
-    /// from the injected [StreamOwnerEpochSource] (floor [Epoch#ZERO] when unowned/non-fenced).
+    /// Owner-local publish by a writer presenting the `presented` epoch it believes it owns under (#345 item 1d-ii). C-4110-1 (#4110):
+    /// `presented` is a CLAIM, fenced against the partition high-water first, so a deposed writer presenting a stale epoch is
+    /// told it is deposed ([StreamError.StaleEpochAppend]) before any other check. C-4110-1.am5: the owner gate runs next
+    /// ([OwnerServeGate]), and `presented` must EQUAL the epoch it admitted under, or the append is refused with
+    /// [StreamError.PresentedEpochNotAdmitted] and nothing is appended. The stamp is the gate's epoch, which then equals the
+    /// claim; it is fenced again on that epoch and replicated carrying it, so every replica fences a deposed owner identically.
     ///
     /// Crash durability (streaming-persistence W3): when a per-partition WAL is configured the event's
     /// frame is written to that partition's [AppendLog] and the publish does NOT resolve as success
@@ -3051,7 +3049,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// A failed frame write or fsync therefore never exposes the event, even when a peer acks it later.
     ///
     /// Owner admission (#1230): refused with [StreamError.NotOwnerAppend] when the committed owner of
-    /// `(streamName, partition)` is another node — see [OwnerWriteAdmission]. It runs AFTER the epoch fence,
+    /// `(streamName, partition)` is another node — see [OwnerWriteAdmission]. It runs AFTER the fence on the presented epoch,
     /// so a deposed writer presenting a stale epoch is told it is deposed ([StreamError.StaleEpochAppend],
     /// permanent) rather than being redirected (`NotOwnerAppend`, transient); a current-epoch append from a
     /// live non-owner passes the fence and is refused here.
@@ -3059,18 +3057,24 @@ public final class StreamPartitionManager implements AutoCloseable {
                                      int partition,
                                      byte[] payload,
                                      long timestamp,
-                                     Epoch ownerEpoch) {
-        return publishLocal(streamName, partition, payload, timestamp, ownerEpoch, NO_REPLICA_FLOOR, false);
+                                     Epoch presented) {
+        return ensureNotStale(streamName, partition, presented).flatMap(_ -> publishLocal(streamName,
+                                                                                          partition,
+                                                                                          payload,
+                                                                                          timestamp,
+                                                                                          some(presented),
+                                                                                          NO_REPLICA_FLOOR,
+                                                                                          false));
     }
 
     private Result<Long> publishLocal(String streamName,
                                       int partition,
                                       byte[] payload,
                                       long timestamp,
-                                      Epoch ownerEpoch,
+                                      Option<Epoch> claim,
                                       int minAcks,
                                       boolean systemWriter) {
-        return ownerAppend(streamName, partition, payload, timestamp, ownerEpoch, minAcks, systemWriter).flatMap(this::awaitDurable)
+        return ownerAppend(streamName, partition, payload, timestamp, claim, minAcks, systemWriter).flatMap(this::awaitDurable)
                           .onSuccess(offset -> ownerDurable(streamName, partition, offset))
                           .fold(cause -> handleDrop(cause, streamName, partition),
                                 Result::success);
@@ -3083,15 +3087,14 @@ public final class StreamPartitionManager implements AutoCloseable {
                                          int partition,
                                          byte[] payload,
                                          long timestamp,
-                                         Epoch ownerEpoch,
                                          int minAcks,
                                          boolean systemWriter) {
-        return ownerAppend(streamName, partition, payload, timestamp, ownerEpoch, minAcks, systemWriter).fold(cause -> handleDrop(cause,
+        return ownerAppend(streamName, partition, payload, timestamp, none(), minAcks, systemWriter).fold(cause -> handleDrop(cause,
+                                                                                                                              streamName,
+                                                                                                                              partition).async(),
+                                                                                                          logged -> durableOffset(logged,
                                                                                                                                   streamName,
-                                                                                                                                  partition).async(),
-                                                                                                              logged -> durableOffset(logged,
-                                                                                                                                      streamName,
-                                                                                                                                      partition));
+                                                                                                                                  partition));
     }
 
     /// The append's offset once its fsync resolves, marked durable here BEFORE the promise's dependents run
@@ -3106,31 +3109,73 @@ public final class StreamPartitionManager implements AutoCloseable {
                                              int partition,
                                              byte[] payload,
                                              long timestamp,
-                                             Epoch ownerEpoch,
+                                             Option<Epoch> claim,
                                              int minAcks,
                                              boolean systemWriter) {
         return StreamWriteRouter.systemWriteRefusal(streamName, systemWriter)
                                 .<Result<LoggedAppend>> map(Cause::result)
-                                .or(() -> admittedAppend(streamName, partition, payload, timestamp, ownerEpoch, minAcks));
+                                .or(() -> admittedAppend(streamName, partition, payload, timestamp, claim, minAcks));
     }
 
     private Result<LoggedAppend> admittedAppend(String streamName,
                                                 int partition,
                                                 byte[] payload,
                                                 long timestamp,
-                                                Epoch ownerEpoch,
+                                                Option<Epoch> claim,
                                                 int minAcks) {
-        return resolveWritableEntry(streamName).flatMap(entry -> publishInSection(entry,
-                                                                                  streamName,
+        return resolveWritableEntry(streamName).flatMap(entry -> stampedAppend(entry,
+                                                                               streamName,
+                                                                               partition,
+                                                                               payload,
+                                                                               timestamp,
+                                                                               claim,
+                                                                               minAcks));
+    }
+
+    /// C-4110-1 (#4110): the append stamps the epoch its owner gate returned ([#ownerStamp]) and no other read. C-4110-1.am5: a
+    /// writer's `claim` must equal that epoch ([#claimHonoured]), so the stamp is the gate's epoch AND the caller's claim.
+    private Result<LoggedAppend> stampedAppend(StreamEntry entry,
+                                               String streamName,
+                                               int partition,
+                                               byte[] payload,
+                                               long timestamp,
+                                               Option<Epoch> claim,
+                                               int minAcks) {
+        return ownerStamp(streamName, partition).flatMap(admitted -> claimHonoured(streamName,
+                                                                                   partition,
+                                                                                   claim,
+                                                                                   admitted))
+                         .flatMap(ownerEpoch -> publishInSection(entry,
+                                                                 streamName,
+                                                                 partition,
+                                                                 payload,
+                                                                 timestamp,
+                                                                 ownerEpoch,
+                                                                 stampedAdmission(streamName,
                                                                                   partition,
-                                                                                  payload,
-                                                                                  timestamp,
-                                                                                  ownerEpoch,
-                                                                                  admitOwnerWrite(streamName,
-                                                                                                  partition,
-                                                                                                  minAcks).flatMap(_ -> provenanceAdmits(streamName,
-                                                                                                                                         partition,
-                                                                                                                                         some(ownerEpoch)))));
+                                                                                  minAcks,
+                                                                                  ownerEpoch)));
+    }
+
+    /// The checks of an owner append admitted under `ownerEpoch`: the replica floor and the segment tier ([#ownerWriteRoom]),
+    /// then the provenance of that epoch.
+    /// C-4110-1.am5 (#4110): the epoch a writer presented, when it presented one, must EQUAL the epoch its owner gate admitted
+    /// under; otherwise the append is refused with [StreamError.PresentedEpochNotAdmitted] and nothing is appended. The stale
+    /// fence on the presented epoch ran first, so a deposed writer was already told [StreamError.StaleEpochAppend]. No claim
+    /// (every append but the presented-epoch publish) passes the admitted epoch through.
+    private static Result<Epoch> claimHonoured(String streamName, int partition, Option<Epoch> claim, Epoch admitted) {
+        return claim.filter(presented -> !presented.equals(admitted))
+                    .map(presented -> new StreamError.PresentedEpochNotAdmitted(streamName,
+                                                                                partition,
+                                                                                presented,
+                                                                                admitted).<Epoch> result())
+                    .or(() -> Result.success(admitted));
+    }
+
+    private Result<Unit> stampedAdmission(String streamName, int partition, int minAcks, Epoch ownerEpoch) {
+        return ownerWriteRoom(streamName, partition, minAcks).flatMap(_ -> provenanceAdmits(streamName,
+                                                                                            partition,
+                                                                                            some(ownerEpoch)));
     }
 
     /// The owner's append at `offset` is durable — its group commit resolved, and group commit resolves in
@@ -3569,7 +3614,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// bypasses this role check (so does a manager with both the lease and the ownership-record seams unwired): at CF 1 the
     /// visible advance is not held back by the lease or by the role, which is harmless because `replicatedThrough` answers
     /// `Long.MAX_VALUE` for no required acks, so the bound is already durable on the owner. Appends and owner reads at CF 1 are
-    /// NOT ungated: they pass the activation gate in [OwnerActivation#admit] (`admitOwnerWrite`, `ownerRoleGate`), which at CF 1
+    /// NOT ungated: they pass the activation gate in [OwnerActivation#admit] (`ownerStamp`, `ownerRoleGate`), which at CF 1
     /// skips only the node lease. A half-wired manager fails closed (an unwired lease is never valid, an unwired record source
     /// holds none).
     private boolean ownerRoleHolds(String streamName, int partition, int confirmationFactor) {
@@ -3577,9 +3622,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     /// C-4110-1 (#4110): [#ownerRoleHolds] as a snapshot, the epoch an action taken under the gate carries. When the checks
-    /// apply it is the `ownerEpoch` of the record [#activatedRecord] read for the presence and remote-owner checks, never a second read
-    /// for the epoch; activation is judged on [OwnerActivation]'s own read until PR 2 (#4110 follow-up) collapses it, and the
-    /// carried epoch is never newer than the one activation was judged on. When they are
+    /// apply it is the `ownerEpoch` of the record [#activatedRecord] read and judged, never a second read; when they are
     /// bypassed no record is read, and the epoch source is read once. Empty when the gate refuses.
     private Option<Epoch> ownerRoleEpoch(String streamName, int partition, int confirmationFactor) {
         if (ownerChecksBypassed(confirmationFactor)) {
@@ -3596,14 +3639,14 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     /// The committed owner record, read once, when it names this node activated: no remote committed owner and the activation
-    /// holds. The record returned is the one the presence and remote-owner checks read; activation is judged on
-    /// [OwnerActivation]'s own read until PR 2 (#4110 follow-up) collapses it, so the epoch it carries is never newer than
-    /// the one activation was judged on.
+    /// holds. The record returned is the one judged.
     private Option<StreamPartitionOwnershipValue> activatedRecord(String streamName, int partition) {
         return ownershipRecords.committed(streamName, partition)
                                .filter(_ -> ownerWriteAdmission.remoteCommittedOwner(streamName, partition)
                                                                .isEmpty())
-                               .filter(_ -> ownerActivated.isActivated(streamName, partition));
+                               .filter(record -> ownerActivated.isActivated(streamName,
+                                                                            partition,
+                                                                            some(record)));
     }
 
     private long peerAcknowledgedThrough(String streamName, int partition) {
@@ -4707,15 +4750,24 @@ public final class StreamPartitionManager implements AutoCloseable {
         }
     }
 
-    /// Owner admission first, then the replica floor: the floor is evaluated only for an admitted write.
-    private Result<Unit> admitOwnerWrite(String streamName, int partition, int minAcks) {
+    /// C-4110-1 (#4110): the owner admission of an append and the ONLY source of the epoch it stamps -- a committed owner elsewhere
+    /// answers [StreamError.NotOwnerAppend], the ring exists ([#ensureOwnerRing]), then the promotion gate's one committed read
+    /// ([#admitAsOwner]) yields the epoch. C-4110-1.am3: a wired gate admitting with no record (`none`) is NOT an admission of an
+    /// append: it is refused with the transient [StreamError.OwnerNotActivated] and nothing is stamped, never [Epoch#ZERO]. Only
+    /// the unwired gate ([#admitUnwired]) admits with its single epoch-source read.
+    private Result<Epoch> ownerStamp(String streamName, int partition) {
         return ownerWriteAdmission.remoteCommittedOwner(streamName, partition)
                                   .map(owner -> new StreamError.NotOwnerAppend(streamName, partition, owner).<Unit> result())
                                   .or(Result::unitResult)
                                   .flatMap(_ -> ensureOwnerRing(streamName, partition))
                                   .flatMap(_ -> admitAsOwner(streamName, partition))
-                                  .flatMap(_ -> ensureReplicaFloor(streamName, partition, minAcks))
-                                  .flatMap(_ -> ensureSegmentTierRoom());
+                                  .flatMap(snapshot -> snapshot.toResult(new StreamError.OwnerNotActivated(streamName,
+                                                                                                           partition)));
+    }
+
+    /// The room an admitted owner write needs, after [#ownerStamp]: the replica floor (#1236), then the segment tier (#1604).
+    private Result<Unit> ownerWriteRoom(String streamName, int partition, int minAcks) {
+        return ensureReplicaFloor(streamName, partition, minAcks).flatMap(_ -> ensureSegmentTierRoom());
     }
 
     /// The ring an owner write enters exists BEFORE the owner gate runs (#1873): the gate commits where the epoch begins, which is
@@ -5123,15 +5175,12 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                 List<byte[]> payloads,
                                                 long timestamp,
                                                 int minAcks) {
-        var ownerEpoch = ownerEpochSource.currentOwnerEpoch(streamName, partition);
-
         return ensureWritableConsistency(streamName).flatMap(_ -> resolveWritableEntry(streamName))
                                         .flatMap(entry -> publishBatchInSection(entry,
                                                                                 streamName,
                                                                                 partition,
                                                                                 payloads,
                                                                                 timestamp,
-                                                                                ownerEpoch,
                                                                                 minAcks))
                                         .map(logged -> controlRunAppend(streamName,
                                                                         partition,
@@ -5176,30 +5225,43 @@ public final class StreamPartitionManager implements AutoCloseable {
                                        List<byte[]> payloads,
                                        long timestamp,
                                        int minAcks) {
-        var ownerEpoch = ownerEpochSource.currentOwnerEpoch(streamName, partition);
-
         return resolveWritableEntry(streamName).flatMap(entry -> publishBatchInSection(entry,
                                                                                        streamName,
                                                                                        partition,
                                                                                        payloads,
                                                                                        timestamp,
-                                                                                       ownerEpoch,
                                                                                        minAcks))
                                    .flatMap(this::awaitDurable)
                                    .onSuccess(offset -> ownerDurable(streamName, partition, offset));
     }
 
+    /// C-4110-1 (#4110): the batch stamps the epoch its owner gate returned ([#ownerStamp]) and no other read.
     private Result<LoggedAppend> publishBatchInSection(StreamEntry entry,
                                                        String streamName,
                                                        int partition,
                                                        List<byte[]> payloads,
                                                        long timestamp,
-                                                       Epoch ownerEpoch,
                                                        int minAcks) {
+        return ownerStamp(streamName, partition).flatMap(ownerEpoch -> stampedBatch(entry,
+                                                                                    streamName,
+                                                                                    partition,
+                                                                                    payloads,
+                                                                                    timestamp,
+                                                                                    ownerEpoch,
+                                                                                    minAcks));
+    }
+
+    private Result<LoggedAppend> stampedBatch(StreamEntry entry,
+                                              String streamName,
+                                              int partition,
+                                              List<byte[]> payloads,
+                                              long timestamp,
+                                              Epoch ownerEpoch,
+                                              int minAcks) {
         var bytes = payloads.stream().mapToLong(payload -> payload.length).sum();
-        var reservation = ensureNotStale(streamName, partition, ownerEpoch).flatMap(_ -> admitOwnerWrite(streamName,
-                                                                                                         partition,
-                                                                                                         minAcks))
+        var reservation = ensureNotStale(streamName, partition, ownerEpoch).flatMap(_ -> ownerWriteRoom(streamName,
+                                                                                                        partition,
+                                                                                                        minAcks))
                                         .flatMap(_ -> provenanceAdmits(streamName,
                                                                        partition,
                                                                        some(ownerEpoch)))
