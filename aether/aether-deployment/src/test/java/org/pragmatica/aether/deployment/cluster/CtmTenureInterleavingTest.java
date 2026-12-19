@@ -400,12 +400,27 @@ class CtmTenureInterleavingTest {
         var run = world.recheckConfirmsGoneAfterAForcedClearFailed(PEER_D);
 
         assertSoftly(softly -> {
+            softly.assertThat(run.failedAnswer())
+                  .as("schedule 2: the clear stopped at its failed capacity return before the re-check was released: a typed step failure")
+                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed.class);
             softly.assertThat(run.markDeletes())
-                  .as("schedule 2 (OLD EXPECTATION, red): no delete of the mark")
-                  .isZero();
+                  .as("schedule 2 (re-check confirms gone mid-clear): the mark was deleted exactly once, by the re-check (the stopped clear and its retry delete nothing)")
+                  .isEqualTo(1L);
             softly.assertThat(run.unconfirmed())
-                  .as("schedule 2 (OLD EXPECTATION, red): the node stays unconfirmed")
-                  .isTrue();
+                  .as("schedule 2: the confirmed node is no longer held as unconfirmed")
+                  .isFalse();
+            softly.assertThat(run.confirmedEvents())
+                  .as("schedule 2: the warning is closed once, as CONFIRMED")
+                  .isEqualTo(1L);
+            softly.assertThat(run.retryAnswer())
+                  .as("schedule 2: the retry answers the existing not-found refusal (it maps to a 404)")
+                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.NotMarked.class);
+            softly.assertThat(run.capacityReturns())
+                  .as("schedule 2: the stopped clear returned no capacity and the retry, refused, returned none")
+                  .isZero();
+            softly.assertThat(run.clearedEvents())
+                  .as("schedule 2: no CLEARED event: the operator's clear never completed")
+                  .isZero();
         });
     }
 

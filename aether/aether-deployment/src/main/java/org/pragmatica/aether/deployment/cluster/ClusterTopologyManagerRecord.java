@@ -4409,7 +4409,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// confirmed reservation back when every read showed no instance live (and none failed); an EXTERNAL node (the operator started it, no provider of ours
     /// behind it) gets its external reservation back through the fenced external release, which is nothing when the release is refused or there is none. A
     /// node that shows life again, or a new incarnation, keeps what it holds. The return is idempotent, so a retry of a clear that stopped later repeats it
-    /// harmlessly. A FAILED return stops the clear ([UnconfirmedClearRefusal.StepFailed], nothing done, the mark stays): it is no longer logged and
+    /// harmlessly. A FAILED return stops the clear ([UnconfirmedClearRefusal.StepFailed], nothing done, the mark stays unless a concurrent re-check confirms the node gone): it is no longer logged and
     /// forgotten, because the mark delete that followed it left a half-done state nothing reconciles.
     private Promise<Unit> returnCapacity(NodeId nodeId, long generation, ProviderSeen seen) {
         if (!sameIncarnation(nodeId, generation) || liveness.demonstrablyLive(nodeId)) {

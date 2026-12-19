@@ -947,14 +947,14 @@ final class CtmTenureWorld implements AutoCloseable {
                               long markDeletes,
                               boolean unconfirmed,
                               long confirmedEvents,
-                              Result<Unit> retryAnswer,
+                              Cause retryAnswer,
                               long capacityReturns,
                               long clearedEvents) {
         static ClosedByTheRecheck closedByTheRecheck(Cause failedAnswer,
                                                      long markDeletes,
                                                      boolean unconfirmed,
                                                      long confirmedEvents,
-                                                     Result<Unit> retryAnswer,
+                                                     Cause retryAnswer,
                                                      long capacityReturns,
                                                      long clearedEvents) {
             return new ClosedByTheRecheck(failedAnswer,
@@ -994,7 +994,10 @@ final class CtmTenureWorld implements AutoCloseable {
         recheckReleased.set(true);
         await().atMost(Duration.ofSeconds(10)).until(() -> confirmedEventsOf(node) >= 1);
 
-        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
+                         .await()
+                         .fold(cause -> cause,
+                               _ -> Causes.cause("the retry answered with success"));
 
         return ClosedByTheRecheck.closedByTheRecheck(failed,
                                                      commitsOf(mark),
