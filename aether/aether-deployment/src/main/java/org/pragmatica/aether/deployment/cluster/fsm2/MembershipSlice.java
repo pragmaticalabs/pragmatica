@@ -25,9 +25,11 @@ import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.deployment.membership.committed.Transition;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.DrainCause;
@@ -59,18 +61,21 @@ import static org.pragmatica.lang.Option.some;
 
 
 /// The membership slice of the cluster model (lane L5a): the leader-side [MembershipState] the membership step reads, and
-/// the committed `NodeRecordKey` and `RingStateKey` values it was projected from.
+/// the committed `NodeRecordKey`, `RingStateKey` and `QuorumHeartbeatKey` values it was projected from.
 ///
 /// - `committed`: every committed node record, stored VERBATIM as the KV holds it. A transaction's CAS `expected` is read
 ///   from here and never re-derived from a [NodeRecord]: the applier compares by exact equality, so a re-encoded value
 ///   could differ in a field membership does not own and refuse every write.
 /// - `committedRings`: every committed `RingStateKey` value (A-6), verbatim, for the same reason. Core KV holds only
 ///   [#GLOBAL_RING_STATE] (C-L5B-5).
+/// - `committedHeartbeat`: the committed `QuorumHeartbeatKey` value (A-3, lane L9), verbatim, for the same reason: the
+///   heartbeat write is a CAS on it.
 /// - `state`: `state.records` is the projection of `committed` ([#toRecord]); `state.nextDrainSeq` and
 ///   `state.ringFenceHolder` are the projection of `committedRings` (`lastDrainSeq + 1` and the fence), never carried from
 ///   the previous in-process state, so a new leader resumes from what the KV holds; every other field is the step's own.
 ///   `state.ringEpoch` is NOT committed: GLOBAL's epoch is `GlobalRingAuthority`'s alone (C-L5B-3 am.1), so the in-process
-///   GLOBAL `ringEpoch` is not authoritative and nothing reads it outside the step.
+///   GLOBAL `ringEpoch` is not authoritative and nothing reads it outside the step. `state.committedSlot` is at least the
+///   committed heartbeat's slot ([#projectedFrom]).
 ///
 /// **Per-ring state (A-6).** A step that changes a ring's `(nextDrainSeq - 1, fence)` writes that ring's `RingStateKey` as a
 /// CAS on the committed value, in the SAME transaction as its record writes ([#drafts]); the value carries no `ringEpoch`.
@@ -91,7 +96,8 @@ import static org.pragmatica.lang.Option.some;
 /// a `drainSeq` outside `DRAINING` (the wire drain is none on every other phase).
 public record MembershipSlice(MembershipState state,
                               Map<NodeId, NodeRecordValue> committed,
-                              Map<RingStateKey, RingStateValue> committedRings) {
+                              Map<RingStateKey, RingStateValue> committedRings,
+                              Option<QuorumHeartbeatValue> committedHeartbeat) {
     /// The ring of every core record: a record whose `communityId` is none is in the global ring (a core record carries no
     /// `communityId` by spec, membership.md:200-201, :220; worker records get their own codec in Wave 4).
     static final RingId GLOBAL_RING = RingId.ringId(1);
@@ -132,8 +138,9 @@ public record MembershipSlice(MembershipState state,
 
     public static MembershipSlice membershipSlice(MembershipState state,
                                                   Map<NodeId, NodeRecordValue> committed,
-                                                  Map<RingStateKey, RingStateValue> committedRings) {
-        return new MembershipSlice(state, committed, committedRings);
+                                                  Map<RingStateKey, RingStateValue> committedRings,
+                                                  Option<QuorumHeartbeatValue> committedHeartbeat) {
+        return new MembershipSlice(state, committed, committedRings, committedHeartbeat);
     }
 
     /// The slice of a model with no committed record and no leader.
@@ -149,7 +156,8 @@ public record MembershipSlice(MembershipState state,
                                                                Map.of(),
                                                                Set.of()),
                                Map.of(),
-                               Map.of());
+                               Map.of(),
+                               none());
     }
 
     /// The committed value of `node`'s record, verbatim.
@@ -179,7 +187,8 @@ public record MembershipSlice(MembershipState state,
         return leader.map(value -> membershipSlice(state.withLeader(value.leader(),
                                                                     value.viewSequence()),
                                                    committed,
-                                                   committedRings))
+                                                   committedRings,
+                                                   committedHeartbeat))
                      .or(this);
     }
 
@@ -233,7 +242,7 @@ public record MembershipSlice(MembershipState state,
     }
 
     private Stepped committing(Transition transition, List<TxDraft> drafts) {
-        return Stepped.stepped(projectedFrom(transition.state(), committed, committedRings), drafts);
+        return Stepped.stepped(projectedFrom(transition.state(), committed, committedRings, committedHeartbeat), drafts);
     }
 
     /// The ONE transaction of a step (no transaction when the step writes nothing): its effects' record writes and the
@@ -281,8 +290,8 @@ public record MembershipSlice(MembershipState state,
             // (it also covers the post-lease promotion, which emits no RingViewUpdate). GLOBAL's views and epoch are
             // GlobalRingAuthority's (C-L5B-3 am.1): nothing else of the view is committed here.
             case Effect.RingViewUpdate _ -> Stream.empty();
-            // Lane L9: the QuorumHeartbeatKey commit.
-            case Effect.Heartbeat _ -> Stream.empty();
+            // Lane L9: the QuorumHeartbeatKey commit. Nothing produces HeartbeatTick until lane L7 (C-L9-1).
+            case Effect.Heartbeat heartbeat -> Stream.of(some(heartbeatCas(heartbeat)));
             // Lane L10: the lease removal, atomic with the record.
             case Effect.RemoveNodeLease _ -> Stream.empty();
             // Lane L10: the owned-effect clear, atomic with the record.
@@ -314,6 +323,16 @@ public record MembershipSlice(MembershipState state,
         return new KVCommand.Mutation<>(NodeRecordKey.nodeRecordKey(node),
                                         prior.map(AetherValue.class::cast),
                                         some(value));
+    }
+
+    /// `PutHeartbeat(msgs, slot, voters, voters, FALSE)` as the `QuorumHeartbeatKey` CAS on the committed heartbeat: the
+    /// ballots are the voters, because the value is applied only once a voter majority decided the commit (A-3).
+    private KVCommand.Mutation<AetherKey, AetherValue> heartbeatCas(Effect.Heartbeat heartbeat) {
+        return new KVCommand.Mutation<>(QuorumHeartbeatKey.INSTANCE,
+                                        committedHeartbeat.map(AetherValue.class::cast),
+                                        some(QuorumHeartbeatValue.quorumHeartbeatValue(heartbeat.slot(),
+                                                                                       heartbeat.voters(),
+                                                                                       heartbeat.voters())));
     }
 
     /// The `RingStateKey` CAS of every ring whose `(nextDrainSeq - 1, fence)` in `next` differs from its committed value
@@ -431,7 +450,7 @@ public record MembershipSlice(MembershipState state,
 
         next.put(node, value);
 
-        return projectedFrom(state, next, committedRings);
+        return projectedFrom(state, next, committedRings, committedHeartbeat);
     }
 
     /// The slice after `node`'s record was removed from the KV. Membership never removes a record (A-2); the slice still
@@ -441,7 +460,7 @@ public record MembershipSlice(MembershipState state,
 
         next.remove(node);
 
-        return projectedFrom(state, next, committedRings);
+        return projectedFrom(state, next, committedRings, committedHeartbeat);
     }
 
     /// The slice after the ring state under `key` committed as `value`: kept verbatim, the per-ring state projected again.
@@ -450,7 +469,7 @@ public record MembershipSlice(MembershipState state,
 
         next.put(key, value);
 
-        return projectedFrom(state, committed, next);
+        return projectedFrom(state, committed, next, committedHeartbeat);
     }
 
     /// The slice after the ring state under `key` was removed from the KV (membership never removes it; the slice mirrors
@@ -460,14 +479,23 @@ public record MembershipSlice(MembershipState state,
 
         next.remove(key);
 
-        return projectedFrom(state, committed, next);
+        return projectedFrom(state, committed, next, committedHeartbeat);
+    }
+
+    /// The slice after the quorum heartbeat committed as `value` (lane L9): kept verbatim, the next heartbeat's CAS expects
+    /// it.
+    MembershipSlice withCommittedHeartbeat(QuorumHeartbeatValue value) {
+        return projectedFrom(state, committed, committedRings, some(value));
     }
 
     /// `state` over the committed rows: `records` from `committed`, `nextDrainSeq` and `ringFenceHolder` from
-    /// `committedRings` (A-6: never from the previous in-process state); every other field is the step's own.
+    /// `committedRings` (A-6: never from the previous in-process state); `committedSlot` at least the committed heartbeat's
+    /// slot, so a new leader's heartbeats advance the sequence nodes already observed (A-3); every other field is the
+    /// step's own.
     private static MembershipSlice projectedFrom(MembershipState state,
                                                  Map<NodeId, NodeRecordValue> committed,
-                                                 Map<RingStateKey, RingStateValue> committedRings) {
+                                                 Map<RingStateKey, RingStateValue> committedRings,
+                                                 Option<QuorumHeartbeatValue> committedHeartbeat) {
         return membershipSlice(MembershipState.membershipState(projection(committed),
                                                                state.deadLives(),
                                                                state.leader(),
@@ -475,11 +503,18 @@ public record MembershipSlice(MembershipState state,
                                                                state.commanded(),
                                                                fences(committedRings),
                                                                state.ringEpoch(),
-                                                               state.committedSlot(),
+                                                               committedSlot(state, committedHeartbeat),
                                                                nextDrainSeqs(committedRings),
                                                                state.replicaReported()),
                                committed,
-                               committedRings);
+                               committedRings,
+                               committedHeartbeat);
+    }
+
+    private static long committedSlot(MembershipState state, Option<QuorumHeartbeatValue> committedHeartbeat) {
+        return Math.max(state.committedSlot(),
+                        committedHeartbeat.map(QuorumHeartbeatValue::slot)
+                                          .or(0L));
     }
 
     /// `nextDrainSeq` of the rings core KV holds: GLOBAL's `lastDrainSeq + 1`; no entry (the model's `Init`, 1) with no
