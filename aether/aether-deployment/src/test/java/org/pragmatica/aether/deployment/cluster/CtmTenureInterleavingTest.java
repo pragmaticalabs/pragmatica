@@ -400,7 +400,7 @@ class CtmTenureInterleavingTest {
         assertSoftly(softly -> {
             softly.assertThat(seen.reDerivedWarnings())
                   .as("the placement write was issued under e and committed under e+1; e+1 must log the provisioned-replacement warning for the node once, "
-                     + "carrying source=activation-rederive (the line the dropped continuation would have logged is the only place the instance id is stated)")
+                     + "carrying origin=activation-rederive (source=<provider> kept) (the line the dropped continuation would have logged is the only place the instance id is stated)")
                   .isEqualTo(1L);
             softly.assertThat(seen.roleMismatchWarnings())
                   .as("the role intent of the provisioned worker must be held by e+1: a join of the node advertising a core role logs the role-mismatch warning once")

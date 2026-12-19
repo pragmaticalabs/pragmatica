@@ -99,7 +99,7 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String FORMATION_COMPLETE_LINE = "Cluster formation complete";
     /// Every text of the unconfirmed-termination operator event carries it (`raiseUnconfirmedEvent`).
     /// The source an activation's re-emitted provisioned-replacement warning carries (C-CTM4138-1.am2 (3)), so a reader counting lines can tell it from the first.
-    private static final String RE_DERIVED_SOURCE = "activation-rederive";
+    private static final String RE_DERIVED_ORIGIN = "activation-rederive";
     /// The WARN a failed lookup of a dropped replacement logs right before it schedules the absence re-check.
     private static final String ABSENCE_RETRY_LINE = "asking again";
     private static final String UNCONFIRMED_EVENT = "may still be running at the provider and billing";
@@ -1017,7 +1017,7 @@ final class CtmTenureWorld implements AutoCloseable {
     private long reDerivedProvisionWarningsOf(NodeId node) {
         return infoMessages().stream()
                              .filter(message -> message.contains("PROVISIONED a billable instance") && message.contains("nodeId=" + node.id() + ",")
-                                                && message.contains("source=" + RE_DERIVED_SOURCE))
+                                                && message.contains("origin=" + RE_DERIVED_ORIGIN))
                              .count();
     }
 
