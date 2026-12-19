@@ -163,13 +163,19 @@ class NodeReplacementEnvTest {
         assertThat(committedRecord().phase()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
     }
 
+    /// Was `withoutAReportedDrain_aLostReplacementIsReverted_notKept`, ruled out by C-RV-2: in DRAINING_OLD the original's
+    /// seat is already removed (no installed roster seats it here), so a replacement lost before any drain is surfaced as
+    /// FAILED_KEPT_BOTH in the one committed record, never REVERTING or ROLLED_BACK, and nothing swaps the original back.
     @Test
-    void withoutAReportedDrain_aLostReplacementIsReverted_notKept() {
+    void withoutAReportedDrain_aLostReplacementIsSurfacedKeptBoth_neverReverted() {
         record(NodeReplacementPhase.DRAINING_OLD, 999_999L);
         states.put(NEW, "Dead");
         wiring.reconciler().reconcile().await();
 
-        assertThat(committedRecord().phase()).isEqualTo(NodeReplacementPhase.REVERTING);
+        var committed = committedRecord();
+
+        assertThat(committed.phase()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(committed.reason()).contains("replacement died before the old node was drained");
     }
 
     /// Only the slice floor is a block an operator can act on; every other refusal is retried quietly and remembered.

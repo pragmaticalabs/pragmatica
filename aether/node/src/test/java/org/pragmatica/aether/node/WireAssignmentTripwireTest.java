@@ -507,8 +507,10 @@ class WireAssignmentTripwireTest {
         // `Option.None`), so the discriminating assertion is that the empty ones stay a handful.
         var emptyShapes = current.stream().filter(line -> line.startsWith("SHAPE ") && line.endsWith(" ()")).count();
 
-        assertTrue(emptyShapes <= 20,
-                   ("%d of %d pinned shapes have no components. 5 do legitimately; a jump means the"
+        // Ceiling raised 20 -> 25 by DHT Wave 1 D3: `GlobalGcSweepKey` is a marker key (the 21st component-less record). A derivation that returns
+        // nothing pins every one of the 271+ records as `()`, so any ceiling far below that stays discriminating.
+        assertTrue(emptyShapes <= 25,
+                   ("%d of %d pinned shapes have no components. Marker keys do legitimately; a jump means the"
                    + " component derivation returned nothing and the SHAPE column is pinning air.").formatted(emptyShapes,
                                                                                                               pinnedShapes));
     }

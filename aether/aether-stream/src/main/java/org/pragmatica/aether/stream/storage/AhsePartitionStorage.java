@@ -130,12 +130,20 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     @Override
     public LogBounds bounds() {
-        var generation = log.cutGeneration();
-        var snapshot = snapshot(generation);
+        long generation;
+        LogBounds snapshot;
+        // A loop, not a retry by recursion: a cut or compaction holds the generation odd for as long as it takes (C-A2B-FENCE), and
+        // the stack depth must not depend on that.
+        do {
+            generation = log.cutGeneration();
+            snapshot = snapshot(generation);
+        } while (!settled(generation));
 
-        return generation % 2 == 0 && log.cutGeneration() == generation
-               ? snapshot
-               : bounds();
+        return snapshot;
+    }
+
+    private boolean settled(long generation) {
+        return generation % 2 == 0 && log.cutGeneration() == generation;
     }
 
     @Contract
@@ -167,7 +175,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private Result<ReadSlice> readTail(Limits limits) {
         return log.readRange(limits.fromOffset(),
                              limits.maxRecords(),
-                             0L)
+                             0L,
+                             AppendLog.NO_HELD_BOUND)
                   .flatMap(page -> storedRecords(page.records()))
                   .flatMap(records -> sliceOf(limits, records));
     }
@@ -283,7 +292,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
                              log.durableOffset(),
                              _ -> nothingToSeal(fromOffset, toOffset))
                      .flatMap(_ -> count(fromOffset, toOffset))
-                     .flatMap(count -> log.readRange(fromOffset, count, 0L)
+                     .flatMap(count -> log.readRange(fromOffset, count, 0L, AppendLog.NO_HELD_BOUND)
                                           .flatMap(page -> sealRecords(count,
                                                                        page.records())))
                      .flatMap(records -> PackedBlock.packedBlock(streamUid, partition, fromOffset, toOffset, records));
@@ -496,7 +505,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
         return anchored.index()
                        .entries()
                        .isEmpty()
-               ? log.readRange(0L, 1, 0L)
+               ? log.readRange(0L, 1, 0L, AppendLog.NO_HELD_BOUND)
                     .map(page -> SealedExtent.sealedExtent(anchored.index(),
                                                            anchored.version(),
                                                            firstOffset(page.records())))

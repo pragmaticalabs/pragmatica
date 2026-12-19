@@ -173,13 +173,14 @@ public record ProjectConfig(String basePackage, String groupId, String artifactI
     }
 
     /// Resolve a package specification relative to basePackage.
-    /// Starts with "." = relative (e.g., ".shared.resource" -> basePackage + ".shared.resource").
-    /// Otherwise treated as absolute package name.
+    /// Starts with "." = relative (e.g., ".shared.events" -> basePackage + ".shared.events").
+    /// Otherwise treated as absolute package name. Blank = `<basePackage>.shared`, the package model's role package for what
+    /// several slices use (NAM-07: no technical sub-package such as `resource`).
     public String resolvePackage(String packageSpec) {
         return Option.option(packageSpec)
                      .filter(Verify.Is::notBlank)
                      .map(this::qualifyPackage)
-                     .or(() -> basePackage + ".shared.resource");
+                     .or(() -> basePackage + ".shared");
     }
 
     private String qualifyPackage(String packageSpec) {

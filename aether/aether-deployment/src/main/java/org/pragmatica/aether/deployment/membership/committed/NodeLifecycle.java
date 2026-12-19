@@ -17,8 +17,8 @@ import static org.pragmatica.lang.Option.some;
 /// The leader's pure membership step: `(MembershipState, Input) -> (MembershipState, List<Effect>)`, one method per
 /// leader action of the model `CommittedMembership`, each carrying that action's fragment verbatim. Join and departure
 /// are lane L3a; the drain actions (request, replacement, cancel, report, head timeout, post-lease promotion, queued
-/// failure, replica ready, and the replacement election) are lane L3b. No production path routes a drain input yet: the
-/// slice wiring is lane L5b.
+/// failure, replica ready, and the replacement election) are lane L3b. `MembershipSlice` commits their records and
+/// per-ring state (lane L5b2); no production path routes a drain input until lanes L6b/L7.
 ///
 /// What the code leaves out of each fragment, and why that removes no guarantee:
 /// - model bounds (`MaxEpoch`, `MaxTerm`, `MaxBoot`, `MaxSlot`, `MaxDrainSeq`) bound the state space only and have no
@@ -264,6 +264,9 @@ public sealed interface NodeLifecycle {
     /// ```tla CommittedMembership:LeaderFailover
     /// \* SIDE: leader
     /// LeaderFailover(newL) ==
+    ///     \* Q-L5B-2: ringFenceHolder, nextDrainSeq and ringEpoch are committed per-ring state (membership.md
+    ///     \* RingState(r), written in the same KV batch as the record change), so activation reads them back:
+    ///     \* UNCHANGED below is a durable read, not leader memory. Mutants *LostOnFailover model in-memory loss.
     ///     /\ AllowLeaderChange
     ///     /\ LeaderReady
     ///     /\ newL \in CommittedVoters(rec)
@@ -816,6 +819,9 @@ public sealed interface NodeLifecycle {
     ///
     /// \* SIDE: leader
     /// LeaderElectReplacement(newL) ==
+    ///     \* Q-L5B-2: ringFenceHolder, nextDrainSeq and ringEpoch are committed per-ring state (membership.md
+    ///     \* RingState(r), written in the same KV batch as the record change), so activation reads them back:
+    ///     \* UNCHANGED below is a durable read, not leader memory. Mutants *LostOnFailover model in-memory loss.
     ///     /\ genesisCommitted
     ///     /\ leader \notin CommittedVoters(rec)
     ///     /\ newL \in CommittedVoters(rec)

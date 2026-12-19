@@ -4,6 +4,7 @@
 package org.pragmatica.aether.slice.kvstore;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -96,6 +97,7 @@ import org.pragmatica.aether.slice.resource.ResourceCodecsSliceApi;
 import org.pragmatica.aether.slice.stream.StreamCodecsSliceApi;
 import org.pragmatica.cluster.state.kvstore.KvstoreCodecs;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
@@ -267,7 +269,28 @@ final class BackupFixtures {
                                                                                                                                                     AWKWARD),
                                                                                                     PartitionRecoveryReason.partitionRecoveryReason(PartitionRecoveryReasonKind.DIVERGED,
                                                                                                                                                     Option.none(),
-                                                                                                                                                    "first differing offset 11")))));
+                                                                                                                                                    "first differing offset 11")))),
+                       new Fixture(AetherKey.GlobalGcSweepKey.globalGcSweepKey(),
+                                   AetherValue.GlobalGcSweepValue.globalGcSweepValue(GcStamp.gcStamp(2, 7))),
+                       new Fixture(AetherKey.GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
+                                   AetherValue.GlobalDeleteLogValue.globalDeleteLogValue(7,
+                                                                                         List.of(DeleteLogEntry.DeleteEvent.deleteEvent(1, 1, blockId(1), GcStamp.gcStamp(1, 3)),
+                                                                                                 DeleteLogEntry.DeleteEvent.deleteEvent(1, 2, blockId(2), GcStamp.gcStamp(1, 4))))),
+                       new Fixture(AetherKey.EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
+                                   AetherValue.EncryptionMarkerValue.encryptionMarkerValue(true)),
+                       new Fixture(AetherKey.ArtifactPointerKey.artifactPointerKey(ArtifactBase.artifactBase("org.example:orders-slice").unwrap(),
+                                                                                   "1.0.0",
+                                                                                   "slice.jar").unwrap(),
+                                   AetherValue.ArtifactPointerValue.artifactPointerValue(blockId(9), Option.some(1_700_000_000_000L))));
+    }
+
+    /// A 32-byte block id (SHA-256 width) filled with `fill`.
+    private static byte[] blockId(int fill) {
+        var id = new byte[32];
+
+        Arrays.fill(id, (byte) fill);
+
+        return id;
     }
 
     private static Artifact artifact(String coordinates) {

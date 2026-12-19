@@ -50,6 +50,11 @@ final class FakeTier implements StorageTier {
         return inner.exists(id);
     }
 
+    /// The unlink the tier really applies, for a behavior that answers late.
+    Promise<Unit> applyDelete(BlockId id) {
+        return inner.delete(id);
+    }
+
     /// The write the tier really applies, for a behavior that answers late.
     Promise<Unit> applyPut(BlockId id, byte[] content) {
         return inner.put(id, content);
