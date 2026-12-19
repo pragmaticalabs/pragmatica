@@ -31,14 +31,14 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
-import static org.pragmatica.lang.Result.success;
-
 
 /// The Rabia engine transition table (spec §3.2) as data: one [Row] per table row, each tagged with its row id.
 ///
 /// Every row's guard is evaluated independently, so a gap (no row) or an overlap (two rows) is observable rather than
 /// hidden behind a first-match `if` chain. [#step] dispatches to the single matching row (totality, R1-04 / R4-03);
 /// EngineFsmTotalityTest enumerates every (state, event, guard valuation) and asserts exactly one row matches.
+///
+/// A slot with no recorded decided digest is no `conflictHit` (T-20b, never T-20a; R-I3, vrd1a m3).
 public sealed interface EngineFsm {
     /// The ballot eligibility window (R-I1b, row 92): `W = 100 >= MAX_PHASE_AHEAD`.
     long W = 100;
@@ -97,29 +97,17 @@ public sealed interface EngineFsm {
     /// Dispatch `event` in `view`: the transition of the single matching row, or a [TableError] when no row or more
     /// than one matches. This is the one run-time enforcer of totality: an overlap is reported, never resolved by order.
     static Result<Transition> step(GuardView view, EngineEvent event) {
-        return single(view, event, matchingRows(view, event)).map(row -> row.fire(view, event));
+        return EngineTable.step(EngineTable.ROWS, view, event);
     }
 
     /// Every row whose state, event and guard match. A total, disjoint table yields exactly one.
     static List<Row> matchingRows(GuardView view, EngineEvent event) {
-        return EngineTable.ROWS.stream()
-                               .filter(row -> row.matches(view, event))
-                               .toList();
+        return EngineTable.matchingRows(EngineTable.ROWS, view, event);
     }
 
     /// The rows of the table, in spec order.
     static List<Row> rows() {
         return EngineTable.ROWS;
-    }
-
-    private static Result<Row> single(GuardView view, EngineEvent event, List<Row> rows) {
-        return switch (rows.size()) {
-            case 0 -> TableError.NoMatchingRow.FACTORY.apply(view.state(),
-                                                             event.getClass().getSimpleName()).result();
-            case 1 -> success(rows.getFirst());
-            default -> TableError.AmbiguousRows.FACTORY.apply(view.state() + "/" + event.getClass().getSimpleName(),
-                                                              rows.stream().map(Row::id).toList()).result();
-        };
     }
 
     // ---- Guard shorthands (spec §3.2), each written once; the rows in EngineTable name them. ----
@@ -170,8 +158,8 @@ public sealed interface EngineFsm {
                       .count() == targets.size();
     }
 
-    /// `conflictHit(s, val)`: `s ∈ [currentPhase - 100, currentPhase - 1] ∧ val != decidedDigest[s]`. A slot with no
-    /// recorded digest (known only by snapshot) has nothing to differ from, so it is no hit.
+    /// `conflictHit(s, val)`: `s ∈ [currentPhase - 100, currentPhase - 1] ∧ s ∈ dom(decidedDigest) ∧ val !=
+    /// decidedDigest[s]`. A slot with no recorded digest (known only by snapshot) is no hit.
     static boolean conflictHit(GuardView view, long s, ValueDigest val) {
         return s >= view.currentPhase() - 100
                && s <= view.currentPhase() - 1

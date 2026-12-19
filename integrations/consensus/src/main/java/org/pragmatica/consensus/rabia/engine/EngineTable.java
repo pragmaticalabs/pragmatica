@@ -41,7 +41,10 @@ import org.pragmatica.consensus.rabia.engine.EngineEvent.SyncMetaResp;
 import org.pragmatica.consensus.rabia.engine.EngineEvent.SyncRetryTimeout;
 import org.pragmatica.consensus.rabia.engine.EngineEffect.Rejection;
 import org.pragmatica.consensus.rabia.engine.EngineFsm.Row;
+import org.pragmatica.consensus.rabia.engine.EngineFsm.TableError;
+import org.pragmatica.consensus.rabia.engine.EngineFsm.Transition;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 import static org.pragmatica.consensus.rabia.engine.EngineEffect.Action.*;
 import static org.pragmatica.consensus.rabia.engine.EngineEffect.AdoptVoters.adoptVoters;
@@ -79,6 +82,7 @@ import static org.pragmatica.consensus.rabia.engine.EngineEffect.SetSyncRoundId.
 import static org.pragmatica.consensus.rabia.engine.EngineFsm.*;
 import static org.pragmatica.consensus.rabia.engine.EngineState.*;
 import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Result.success;
 
 
 /// The rows of the engine transition table (spec §3.2, rows T-01 .. T-39b), in spec order, one [Row] per spec row.
@@ -796,6 +800,29 @@ sealed interface EngineTable {
                                     Set.of(STOPPED),
                                     to(STOPPED),
                                     EngineEvent.ALPHABET.stream().filter(type -> type != SubmitBatch.class).toList()));
+
+    /// Dispatch `event` in `view` over `rows`: the transition of the single matching row, or a [TableError] when no
+    /// row or more than one matches. [EngineFsm#step] runs it over [#ROWS]; tests run it over a row list they build.
+    static Result<Transition> step(List<Row> rows, GuardView view, EngineEvent event) {
+        return single(view, event, matchingRows(rows, view, event)).map(row -> row.fire(view, event));
+    }
+
+    /// Every row of `rows` whose state, event and guard match.
+    static List<Row> matchingRows(List<Row> rows, GuardView view, EngineEvent event) {
+        return rows.stream()
+                   .filter(row -> row.matches(view, event))
+                   .toList();
+    }
+
+    private static Result<Row> single(GuardView view, EngineEvent event, List<Row> rows) {
+        return switch (rows.size()) {
+            case 0 -> TableError.NoMatchingRow.FACTORY.apply(view.state(),
+                                                             event.getClass().getSimpleName()).result();
+            case 1 -> success(rows.getFirst());
+            default -> TableError.AmbiguousRows.FACTORY.apply(view.state() + "/" + event.getClass().getSimpleName(),
+                                                              rows.stream().map(Row::id).toList()).result();
+        };
+    }
 
     /// A row over one event type: its guard and effects read the event at its own type.
     private static <E extends EngineEvent> Row on(String id,
