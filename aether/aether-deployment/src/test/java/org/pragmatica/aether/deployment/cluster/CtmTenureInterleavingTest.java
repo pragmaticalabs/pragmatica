@@ -366,6 +366,29 @@ class CtmTenureInterleavingTest {
                             .isEqualTo(baseline);
     }
 
+    /// C-CTM4138-1.am2 (5): a failed capacity return STOPS the clear before the mark delete; going on would leave a half-done state nothing reconciles.
+    @Test
+    void chainG6_capacityReturnFails_markStaysRefusalTypedAndTheRetryReturnsCapacityOnce() {
+        var run = world.forcedClearWhoseCapacityReturnFailsOnceThenRetried(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.markKeptAfterFailure())
+                  .as("the capacity return failed before the mark delete: the mark stays (and the node stays unconfirmed) for the operator's retry")
+                  .isTrue();
+            softly.assertThat(run.failedAnswer()
+                                 .fold(cause -> cause, _ -> null))
+                  .as("the answer of the stopped clear is a typed refusal (it maps to a conflict) naming what was done, not a success: " + run.failedAnswer())
+                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+            softly.assertThat(run.retryAnswer()
+                                 .isSuccess())
+                  .as("the operator's retry after the fault clears: " + run.retryAnswer())
+                  .isTrue();
+            softly.assertThat(run.capacityReturnsAfterRetry())
+                  .as("the failed return was not a return: after the retry the capacity was returned exactly once")
+                  .isEqualTo(1L);
+        });
+    }
+
     @Test
     void chainG4_tenureReplacedWhileClearLabelReadPending_clearAnswersATypedRefusal() {
         var answer = world.clearAnswerAfterReplacementDuringLabelRead(PEER_D);

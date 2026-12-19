@@ -119,6 +119,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// #4138 (am1/am2): the identity retirements of a FORCED clear, and the capacity returns after an operator's clear (`releaseAfterOperatorClear`), per node.
     private final Queue<NodeId> forcedRetirements = new ConcurrentLinkedQueue<>();
     private final Queue<NodeId> capacityReturns = new ConcurrentLinkedQueue<>();
+    /// The next capacity return of an operator's clear fails once (am2 (5)): it is not recorded as a return, and the clear's answer carries the failure.
+    private final AtomicBoolean capacityReturnFailsOnce = new AtomicBoolean();
     /// #4138: the answers the next listings of a node take, in order (a pending one keeps the listing in flight); an empty queue answers with no instance.
     private final Map<NodeId, Queue<Promise<List<InstanceInfo>>>> scriptedListings = new ConcurrentHashMap<>();
     /// #4138: the nodes the lifecycle double calls EXTERNAL, and the answer of the next release of each (absent: released at once).
@@ -894,6 +896,34 @@ final class CtmTenureWorld implements AutoCloseable {
         return clearOutcomeOf(node);
     }
 
+    /// What an operator's forced clear answered and left when its capacity return failed once, and then when the operator retried (am2 (5)).
+    record FailedReturnThenRetry(Result<Unit> failedAnswer, boolean markKeptAfterFailure, Result<Unit> retryAnswer, long capacityReturnsAfterRetry) {
+        static FailedReturnThenRetry failedReturnThenRetry(Result<Unit> failedAnswer,
+                                                           boolean markKeptAfterFailure,
+                                                           Result<Unit> retryAnswer,
+                                                           long capacityReturnsAfterRetry) {
+            return new FailedReturnThenRetry(failedAnswer, markKeptAfterFailure, retryAnswer, capacityReturnsAfterRetry);
+        }
+    }
+
+    /// Chain G6 (#4138, am2 (5)): the node is held as unconfirmed with a mark, the provider shows no instance, and the capacity return of the operator's
+    /// forced clear fails once. The mark is kept when no delete of it was committed and the manager still holds the node as unconfirmed. The operator then
+    /// retries with the same attestation (the mark and the provider's answer are lent again, as a later read of the KV and the provider would give them).
+    FailedReturnThenRetry forcedClearWhoseCapacityReturnFailsOnceThenRetried(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        markedForAForcedClear(node);
+        capacityReturnFailsOnce.set(true);
+        var failed = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+        var kept = commitsOf(mark) == 0 && ctm.unconfirmedReaps().contains(node);
+
+        providerShowsNoInstance(node);
+        lendMark(node);
+        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+
+        return FailedReturnThenRetry.failedReturnThenRetry(failed, kept, retried, countOf(capacityReturns, node));
+    }
+
     /// Chain G4 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
     /// read then answers. A failed answer is returned as its cause; any other answer as a stand-in cause saying so.
     Cause clearAnswerAfterReplacementDuringLabelRead(NodeId node) {
@@ -958,9 +988,13 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.activate();
         ctm.unconfirmedReaps().add(node);
+        providerShowsNoInstance(node);
+        lendMark(node);
+    }
+
+    private void providerShowsNoInstance(NodeId node) {
         scriptedStatuses.put(attestedInstance(node),
                              EnvironmentError.InstanceNotFound.instanceNotFound(new InstanceId(attestedInstance(node))).unwrap().<InstanceInfo> promise());
-        lendMark(node);
     }
 
     private ClearOutcome clearOutcomeOf(NodeId node) {
@@ -1740,6 +1774,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
         @Override
         public Promise<Unit> releaseAfterOperatorClear(NodeId nodeId, SourceName source) {
+            if (capacityReturnFailsOnce.compareAndSet(true, false)) {
+                return Causes.cause("test capacity return failure").promise();
+            }
+
             capacityReturns.add(nodeId);
 
             return Promise.unitPromise();
