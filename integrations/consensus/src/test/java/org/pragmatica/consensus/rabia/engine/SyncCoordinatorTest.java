@@ -57,6 +57,12 @@ class SyncCoordinatorTest {
     private static final VoterConfiguration B1 = configuration(1, S2, S3, S4, S5, S6);
     private static final VoterConfiguration A2 = configuration(2, S1, S2, S3, S4, S5);
     private static final VoterConfiguration B2 = configuration(2, S2, S3, S4, S5, S6);
+    // C holds SELF and 7 seats (quorum 4): the same epoch as A1, a roster of another size.
+    private static final VoterConfiguration C1 = configuration(1, S1, S2, S3, S4, S5, S6, S7);
+    // Same roster and epoch as A1, another engine incarnation: not the same whole configuration.
+    private static final VoterConfiguration A1_OTHER_INCARNATION = configuration(EngineIncarnationId.engineIncarnationId(3L, 4L),
+                                                                                  1,
+                                                                                  S1, S2, S3, S4, S5);
 
     // Input 1: a different roster at the same epoch neither confirms nor donates (bad_admit_without_confirm).
     @Test
@@ -198,10 +204,57 @@ class SyncCoordinatorTest {
                                                                                              Phase.phase(9)));
     }
 
+    // Input 7 (R-I10a): the quorum counts DISTINCT senders; a re-delivered response is never a second confirmer.
+    @Test
+    void onSyncMetaResponse_sameResponseDeliveredTwice_isRecordedNotAdmitted() {
+        var round = round(A1, true);
+
+        assertThat(round.deliver(response(S2, A1, 5))).isInstanceOf(RecordResponse.class);
+        assertThat(round.deliver(response(S2, A1, 5))).isEqualTo(RecordResponse.recordResponse(response(S2, A1, 5)));
+        assertThat(round.deliver(response(S3, A1, 4))).isInstanceOf(AdmitVoter.class);
+    }
+
+    // Input 8 (R-I10a): the threshold is Quorum(r.cfg.roster), not the installed roster's.
+    @Test
+    void onSyncMetaResponse_largerRosterAtSameEpoch_needsItsOwnQuorum() {
+        var round = round(A1, true);
+
+        assertThat(round.deliver(response(S2, C1, 5))).isInstanceOf(RecordResponse.class);
+        assertThat(round.deliver(response(S3, C1, 5))).isEqualTo(RecordResponse.recordResponse(response(S3, C1, 5)));
+        assertThat(round.deliver(response(S4, C1, 5))).isInstanceOf(AdmitVoter.class);
+    }
+
+    // Input 9 (R-I10a): Q_k(r) holds r's WHOLE configuration; another epoch or incarnation of the roster does not confirm.
+    @Test
+    void onSyncMetaResponse_recordedResponseOfAnotherEpoch_doesNotCount() {
+        var view = CatchingUpView.catchingUpView(A1, SELF, CURRENT, ROUND, List.of(response(S2, A0, 5)), true);
+
+        assertThat(SyncCoordinator.onSyncMetaResponse(view, response(S3, A1, 5))).isEqualTo(RecordResponse.recordResponse(response(S3, A1, 5)));
+    }
+
+    @Test
+    void onSyncMetaResponse_recordedResponseOfAnotherIncarnation_doesNotCount() {
+        var view = CatchingUpView.catchingUpView(A1,
+                                                 SELF,
+                                                 CURRENT,
+                                                 ROUND,
+                                                 List.of(response(S2, A1_OTHER_INCARNATION, 5)),
+                                                 true);
+
+        assertThat(SyncCoordinator.onSyncMetaResponse(view, response(S3, A1, 5))).isEqualTo(RecordResponse.recordResponse(response(S3, A1, 5)));
+    }
+
     // Input 6: over a small domain of every guard input, exactly one row's guard holds and the decision is that row.
     @Test
     void onSyncMetaResponse_everyGuardCombination_takesExactlyTheOneRowWhoseGuardHolds() {
-        var pool = List.of(response(S3, A1, 4), response(S4, A1, 7), response(S4, B1, 7), response(S5, B1, 4));
+        // Pool: plain A1/B1 entries, a repeated sender (S2 twice in A1 at 6 and r's S2), another epoch (A0), a 7-seat roster (C1).
+        var pool = List.of(response(S3, A1, 4),
+                           response(S4, A1, 7),
+                           response(S4, B1, 7),
+                           response(S5, B1, 4),
+                           response(S2, A1, 6),
+                           response(S2, A0, 5),
+                           response(S5, C1, 4));
         var checked = 0;
 
         for (var voters : List.of(A1, B1)) {
@@ -211,7 +264,7 @@ class SyncCoordinatorTest {
                     var view = CatchingUpView.catchingUpView(voters, SELF, CURRENT, ROUND, recorded, quorumActive);
 
                     for (var roundId : List.of(ROUND, ROUND - 1)) {
-                        for (var cfg : List.of(A0, A1, B1, A2, B2)) {
+                        for (var cfg : List.of(A0, A1, B1, A2, B2, C1)) {
                             for (var sender : List.of(S2, S6, S7)) {
                                 for (var phase : List.of(4L, 5L, 6L)) {
                                     var response = MetaResponse.metaResponse(roundId, sender, cfg, Phase.phase(phase));
@@ -229,7 +282,7 @@ class SyncCoordinatorTest {
             }
         }
 
-        assertThat(checked).isEqualTo(2 * 2 * 16 * 2 * 5 * 3 * 3);
+        assertThat(checked).isEqualTo(2 * 2 * 128 * 2 * 6 * 3 * 3);
     }
 
     /// The guard column of rows T-05..T-08b, transcribed literally; fails unless exactly one guard holds.
@@ -323,8 +376,12 @@ class SyncCoordinatorTest {
     }
 
     private static VoterConfiguration configuration(long epoch, VoterId... seats) {
+        return configuration(INCARNATION, epoch, seats);
+    }
+
+    private static VoterConfiguration configuration(EngineIncarnationId incarnation, long epoch, VoterId... seats) {
         return Roster.roster(List.of(seats))
-                     .flatMap(roster -> VoterConfiguration.voterConfiguration(INCARNATION, epoch, roster))
+                     .flatMap(roster -> VoterConfiguration.voterConfiguration(incarnation, epoch, roster))
                      .unwrap();
     }
 
