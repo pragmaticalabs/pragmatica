@@ -368,24 +368,44 @@ class CtmTenureInterleavingTest {
                   .isEqualTo(baseline);
     }
 
-    /// C-CTM4138-1.am2 (5): a failed capacity return STOPS the clear before the mark delete; going on would leave a half-done state nothing reconciles.
+    /// C-CTM4138-1.am2 (5), schedule 1 (am4): a failed capacity return STOPS the clear before the mark delete; going on would leave a half-done state nothing
+    /// reconciles. The background re-check is held, so nothing else touches the mark: it stays and the retry clears it.
     @Test
-    void chainG6_capacityReturnFails_markStaysRefusalTypedAndTheRetryReturnsCapacityOnce() {
-        var run = world.forcedClearWhoseCapacityReturnFailsOnceThenRetried(PEER_D);
+    void chainG6_schedule1_recheckHeld_capacityReturnFails_markStaysRefusalTypedAndTheRetryReturnsCapacityOnce() {
+        var run = world.recheckHeldWhileAForcedClearFailsAndIsRetried(PEER_D);
 
         assertSoftly(softly -> {
-            softly.assertThat(run.markKeptAfterFailure())
-                  .as("the capacity return failed before the mark delete: the mark stays (and the node stays unconfirmed) for the operator's retry")
+            softly.assertThat(run.markDeletesAfterFailure())
+                  .as("schedule 1 (re-check held): the capacity return failed before the mark delete: no delete of the mark was committed")
+                  .isZero();
+            softly.assertThat(run.unconfirmedAfterFailure())
+                  .as("schedule 1 (re-check held): the capacity return failed before the mark delete: the node stays unconfirmed for the operator's retry")
                   .isTrue();
             softly.assertThat(run.failedAnswer())
-                  .as("the answer of the stopped clear is a typed refusal (it maps to a conflict) naming what was done, not a success")
-                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+                  .as("schedule 1: the answer of the stopped clear is a typed refusal (it maps to a conflict) naming what was done, not a success")
+                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed.class);
             softly.assertThat(run.retryAnswer().isSuccess())
-                  .as("the operator's retry after the fault clears: " + run.retryAnswer())
+                  .as("schedule 1: the operator's retry after the fault clears: " + run.retryAnswer())
                   .isTrue();
             softly.assertThat(run.capacityReturnsAfterRetry())
-                  .as("the failed return was not a return: after the retry the capacity was returned exactly once")
+                  .as("schedule 1: the failed return was not a return: after the retry the capacity was returned exactly once")
                   .isEqualTo(1L);
+        });
+    }
+
+    /// C-CTM4138-1.am4, schedule 2: the background re-check that confirms the node gone may close the mark while the operator's clear is in flight; that is
+    /// correct. The clear still answers its typed refusal, the retry then answers the existing not-found, and the mark is closed once, by the re-check alone.
+    @Test
+    void chainG6_schedule2_recheckConfirmsGone_capacityReturnFails_markClosedByTheRecheckAndTheRetryIsNotFound() {
+        var run = world.recheckConfirmsGoneAfterAForcedClearFailed(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(run.markDeletes())
+                  .as("schedule 2 (OLD EXPECTATION, red): no delete of the mark")
+                  .isZero();
+            softly.assertThat(run.unconfirmed())
+                  .as("schedule 2 (OLD EXPECTATION, red): the node stays unconfirmed")
+                  .isTrue();
         });
     }
 

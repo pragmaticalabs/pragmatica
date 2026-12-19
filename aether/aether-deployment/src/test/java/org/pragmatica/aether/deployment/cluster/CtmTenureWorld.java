@@ -180,6 +180,10 @@ final class CtmTenureWorld implements AutoCloseable {
     private final AtomicBoolean refuseNextReap = new AtomicBoolean();
     /// Holds the timer of a replacement tenure still, so the verdict is read before it acts on its own behalf; released at [#close].
     private final AtomicBoolean timerReleased = new AtomicBoolean();
+    /// The background re-check of the unconfirmed marks, held at its entry ([#parkTheRecheck]) until the row releases it; released at [#close] too.
+    private static final String RECHECK_ENTRY = "recheckUnconfirmed";
+    private final AtomicBoolean recheckParked = new AtomicBoolean();
+    private final AtomicBoolean recheckReleased = new AtomicBoolean();
     private final LogCapture capture;
     private final ClusterTopologyManagerRecord ctm;
 
@@ -918,42 +922,120 @@ final class CtmTenureWorld implements AutoCloseable {
         return clearOutcomeOf(node);
     }
 
-    /// What an operator's forced clear answered (its failure, or a stand-in cause saying it succeeded) and left when its capacity return failed once, and
-    /// then when the operator retried (am2 (5)).
+    /// What an operator's forced clear answered (its failure, or a stand-in cause saying it succeeded) and left when its capacity return failed once while the
+    /// background re-check was held, and then when the operator retried (am2 (5), am4 schedule 1).
     record FailedReturnThenRetry(Cause failedAnswer,
-                                 boolean markKeptAfterFailure,
+                                 long markDeletesAfterFailure,
+                                 boolean unconfirmedAfterFailure,
                                  Result<Unit> retryAnswer,
                                  long capacityReturnsAfterRetry) {
         static FailedReturnThenRetry failedReturnThenRetry(Cause failedAnswer,
-                                                           boolean markKeptAfterFailure,
+                                                           long markDeletesAfterFailure,
+                                                           boolean unconfirmedAfterFailure,
                                                            Result<Unit> retryAnswer,
                                                            long capacityReturnsAfterRetry) {
-            return new FailedReturnThenRetry(failedAnswer, markKeptAfterFailure, retryAnswer, capacityReturnsAfterRetry);
+            return new FailedReturnThenRetry(failedAnswer,
+                                             markDeletesAfterFailure,
+                                             unconfirmedAfterFailure,
+                                             retryAnswer,
+                                             capacityReturnsAfterRetry);
         }
     }
 
-    /// Chain G6 (#4138, am2 (5)): the node is held as unconfirmed with a mark, the provider shows no instance, and the capacity return of the operator's
-    /// forced clear fails once. The mark is kept when no delete of it was committed and the manager still holds the node as unconfirmed. The operator then
-    /// retries with the same attestation (the mark and the provider's answer are lent again, as a later read of the KV and the provider would give them).
-    FailedReturnThenRetry forcedClearWhoseCapacityReturnFailsOnceThenRetried(NodeId node) {
-        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+    /// What the same failed clear and its retry left when the held background re-check then confirmed the node gone (am4 schedule 2).
+    record ClosedByTheRecheck(Cause failedAnswer,
+                              long markDeletes,
+                              boolean unconfirmed,
+                              long confirmedEvents,
+                              Result<Unit> retryAnswer,
+                              long capacityReturns,
+                              long clearedEvents) {
+        static ClosedByTheRecheck closedByTheRecheck(Cause failedAnswer,
+                                                     long markDeletes,
+                                                     boolean unconfirmed,
+                                                     long confirmedEvents,
+                                                     Result<Unit> retryAnswer,
+                                                     long capacityReturns,
+                                                     long clearedEvents) {
+            return new ClosedByTheRecheck(failedAnswer,
+                                          markDeletes,
+                                          unconfirmed,
+                                          confirmedEvents,
+                                          retryAnswer,
+                                          capacityReturns,
+                                          clearedEvents);
+        }
+    }
 
-        markedForAForcedClear(node);
-        capacityReturnFailsOnce.set(true);
-        var failed = ctm.clearUnconfirmed(node,
-                                          "operator",
-                                          attestedInstance(node),
-                                          true)
-                        .await()
-                        .fold(cause -> cause,
-                              _ -> Causes.cause("the clear answered with success"));
-        var kept = commitsOf(mark) == 0 && ctm.unconfirmedReaps().contains(node);
+    /// Chain G6, schedule 1 (#4138, am2 (5), C-CTM4138-1.am4): the node is held as unconfirmed with a mark, the provider shows no instance, the background
+    /// re-check is HELD at its entry, and the capacity return of the operator's forced clear fails once. No delete of the mark was committed and the manager
+    /// still holds the node as unconfirmed. The operator then retries (the provider answers again; the KV still holds the mark) and the re-check is released last.
+    FailedReturnThenRetry recheckHeldWhileAForcedClearFailsAndIsRetried(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var failed = forcedClearFailingOnCapacityWithTheRecheckHeld(node);
+        var deletes = commitsOf(mark);
+        var unconfirmed = ctm.unconfirmedReaps().contains(node);
 
         providerShowsNoInstance(node);
-        lendMark(node);
+
         var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
 
-        return FailedReturnThenRetry.failedReturnThenRetry(failed, kept, retried, countOf(capacityReturns, node));
+        recheckReleased.set(true);
+
+        return FailedReturnThenRetry.failedReturnThenRetry(failed, deletes, unconfirmed, retried, countOf(capacityReturns, node));
+    }
+
+    /// Chain G6, schedule 2 (#4138, C-CTM4138-1.am4): as schedule 1, but the held re-check is released after the clear failed and confirms the node gone
+    /// (its listing is empty and the mark says the instance was seen), and the operator retries only then.
+    ClosedByTheRecheck recheckConfirmsGoneAfterAForcedClearFailed(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+        var failed = forcedClearFailingOnCapacityWithTheRecheckHeld(node);
+
+        recheckReleased.set(true);
+        await().atMost(Duration.ofSeconds(10)).until(() -> confirmedEventsOf(node) >= 1);
+
+        var retried = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+
+        return ClosedByTheRecheck.closedByTheRecheck(failed,
+                                                     commitsOf(mark),
+                                                     ctm.unconfirmedReaps().contains(node),
+                                                     confirmedEventsOf(node),
+                                                     retried,
+                                                     countOf(capacityReturns, node),
+                                                     clearedEventsOf(node));
+    }
+
+    private Cause forcedClearFailingOnCapacityWithTheRecheckHeld(NodeId node) {
+        markedForAForcedClearWithTheRecheckHeld(node);
+        capacityReturnFailsOnce.set(true);
+
+        return ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
+                  .await()
+                  .fold(cause -> cause,
+                        _ -> Causes.cause("the clear answered with success"));
+    }
+
+    /// As [#markedForAForcedClear], with the KV serving the mark to every reader until its delete commits (the re-check reads it from its own thread), and the
+    /// background re-check parked at its entry before the node is marked: [#parkTheRecheck] holds the one an activation schedules (and any later tick).
+    private void markedForAForcedClearWithTheRecheckHeld(NodeId node) {
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        ctm.setHierarchyStateWriter(recordingWriter());
+        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        ctm.activate();
+        await().atMost(Duration.ofSeconds(10)).until(recheckParked::get);
+        ctm.unconfirmedReaps().add(node);
+        providerShowsNoInstance(node);
+        ctm.setUnconfirmedMarks(() -> commitsOf(mark) == 0
+                                      ? Map.of(node, mark())
+                                      : Map.of());
+    }
+
+    @Contract
+    private void parkTheRecheck() {
+        cell.arm(HookedCell.When.BEFORE, this::parkTheRecheck, RECHECK_ENTRY);
+        recheckParked.set(true);
+        await().atMost(Duration.ofSeconds(60)).until(recheckReleased::get);
     }
 
     /// Chain G4 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
@@ -1295,6 +1377,12 @@ final class CtmTenureWorld implements AutoCloseable {
                            .count();
     }
 
+    private long confirmedEventsOf(NodeId node) {
+        return infoMessages().stream()
+                           .filter(message -> message.contains("Termination of the instance of retired node " + node.id() + " is now confirmed"))
+                           .count();
+    }
+
     private long clearedEventsOf(NodeId node) {
         return infoMessages().stream()
                            .filter(message -> message.contains("cleared the unconfirmed termination of retired node " + node.id()))
@@ -1380,6 +1468,7 @@ final class CtmTenureWorld implements AutoCloseable {
     @Override
     public void close() {
         timerReleased.set(true);
+        recheckReleased.set(true);
         ctm.deactivate();
         capture.close();
     }
