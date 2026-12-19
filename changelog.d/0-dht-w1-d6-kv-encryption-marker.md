@@ -9,3 +9,8 @@
   after its replica reports ready, re-polled on every attempt, and the restore decision is final. Until then it
   answers a retryable "pending", the tier stays gated and the node stays not ready. [mechanism:
   `EncryptionMarkerKv#readable`; `StorageFactoryKvMarkerGateTest`]
+- The refusal text for a Core KV marker says the key id is not recorded and asks for the original keyring; it never tells
+  the operator to keep a placeholder key id. The marker survives a whole-cluster restart only through `[backup]`: without it
+  the consensus log is in memory only and a restarted cluster no longer knows the namespace was encrypted.
+  [mechanism: `EncryptionError.EncryptedTierRequiresKeyring#message`; `AetherNodeDhtMarkerPostFormationBootTest` pins the
+  restore-decision wait through a real `start()` with `[backup]` on]
