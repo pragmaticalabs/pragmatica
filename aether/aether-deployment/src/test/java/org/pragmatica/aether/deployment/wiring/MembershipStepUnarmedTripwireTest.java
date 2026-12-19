@@ -124,9 +124,15 @@ class MembershipStepUnarmedTripwireTest {
                                                                              "NodeDrainRunner.java",
                                                                              "DrainCommandSender.java");
 
-    /// The production sources that may name the leader's DrainCommand transport: the sender and the message it builds.
-    /// Every other production mention is a sender or a route, and there is none until lane L7 arms the transport.
-    private static final Set<String> SENDER_DECLARATIONS = Set.of("DrainCommandSender.java", "DrainCommandMessage.java");
+    /// The production sources that may name the leader's DrainCommand transport: its own declaration. Every other production
+    /// mention constructs it, and there is none until lane L7 arms the transport.
+    private static final Set<String> SENDER_DECLARATIONS = Set.of("DrainCommandSender.java");
+
+    /// The production sources that may name the DrainCommand message: its declaration, the sender that builds it, and the
+    /// wire-tag table that pins it (3150). Every other production mention sends or routes it, and there is none until L7.
+    private static final Set<String> MESSAGE_DECLARATIONS = Set.of("DrainCommandMessage.java",
+                                                                   "DrainCommandSender.java",
+                                                                   "SystemTags.java");
 
     /// ENABLED tripwire (C-L5B-1 am.2): no production path reaches the node half of the drain. When it fails, a production
     /// assembly constructs `NodeDrainRunner`: flip it in L7 with the node drain sender.
@@ -150,7 +156,7 @@ class MembershipStepUnarmedTripwireTest {
     void productionSources_constructNoDrainCommandSender() {
         assertThat(productionFilesNaming("DrainCommandSender", SENDER_DECLARATIONS)).as("flip in L7 with the DrainCommand transport")
                   .isEmpty();
-        assertThat(productionFilesNaming("DrainCommandMessage", SENDER_DECLARATIONS)).as("flip in L7 with the DrainCommand route")
+        assertThat(productionFilesNaming("DrainCommandMessage", MESSAGE_DECLARATIONS)).as("flip in L7 with the DrainCommand route")
                   .isEmpty();
     }
 
@@ -159,7 +165,8 @@ class MembershipStepUnarmedTripwireTest {
     void productionScan_findsTheExemptDeclarations() {
         assertThat(productionFilesNaming("NodeDrainRunner", Set.of())).containsAll(NODE_HALF_DECLARATIONS);
         assertThat(productionFilesNaming("AppliedGlobalEpoch", Set.of())).containsAll(GLOBAL_EPOCH_PORT_DECLARATIONS);
-        assertThat(productionFilesNaming("DrainCommandMessage", Set.of())).containsAll(SENDER_DECLARATIONS);
+        assertThat(productionFilesNaming("DrainCommandSender", Set.of())).containsAll(SENDER_DECLARATIONS);
+        assertThat(productionFilesNaming("DrainCommandMessage", Set.of())).containsAll(MESSAGE_DECLARATIONS);
     }
 
     private static List<String> productionFilesNaming(String symbol, Set<String> exempt) {
