@@ -1208,7 +1208,8 @@ final class DefaultStorageInstance implements StorageInstance {
     @Override
     public Promise<BlockId> seal(AppendLog log, long fromOffset, long toOffset, String refName, byte[] block) {
         return checkSealable(fromOffset, toOffset).async()
-                            .flatMap(_ -> storeDurably(block, new AhseDiskGuard.ReclaimProgress()))
+                            .flatMap(_ -> storeDurably(block,
+                                                       new AhseDiskGuard.ReclaimProgress()))
                             .map(id -> repointRef(refName, id).current())
                             .map(id -> markSealed(log, toOffset, id));
     }
@@ -1719,8 +1720,8 @@ final class DefaultStorageInstance implements StorageInstance {
                                                           boolean fresh,
                                                           AhseDiskGuard.WriteClass writeClass) {
         return TierWrites.put(tier, id, content, writeClass)
-                   .mapError(cause -> RequiredTierFailed.requiredTierFailed(created, cause))
-                   .map(_ -> withCreated(created, tier, fresh));
+                         .mapError(cause -> RequiredTierFailed.requiredTierFailed(created, cause))
+                         .map(_ -> withCreated(created, tier, fresh));
     }
 
     private static List<StorageTier> withCreated(List<StorageTier> created, StorageTier tier, boolean fresh) {

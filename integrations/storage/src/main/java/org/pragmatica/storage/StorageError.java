@@ -82,8 +82,10 @@ public sealed interface StorageError extends Cause {
 
         @Override
         public String message() {
-            return "Storage volume full: " + availableBytes + " usable bytes after in-flight writes, a write of " + requestedBytes
-                   + " bytes would go below the " + floorBytes + "-byte floor";
+            return "Storage volume full: " + availableBytes
+                 + " usable bytes after in-flight writes, a write of " + requestedBytes
+                 + " bytes would go below the " + floorBytes
+                 + "-byte floor";
         }
     }
 

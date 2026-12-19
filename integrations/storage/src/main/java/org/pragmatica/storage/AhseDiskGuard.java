@@ -15,6 +15,7 @@ import org.pragmatica.lang.Unit;
 
 import static org.pragmatica.lang.Unit.unit;
 
+
 /// The disk-full guard of one volume (#4197, C-STR-Q10): the write-ahead log and the local disk tier on the volume ask it
 /// before they write, and it refuses a write that would take the volume's usable space too low with the retryable
 /// [StorageError.StorageFull], before any byte or file of the write exists.
@@ -106,8 +107,9 @@ public final class AhseDiskGuard {
 
             @Override
             public String message() {
-                return "Disk guard watermarks must satisfy low >= critical > hard floor >= 0, got low " + lowBytes + ", critical "
-                       + criticalBytes + ", hard floor " + hardFloorBytes;
+                return "Disk guard watermarks must satisfy low >= critical > hard floor >= 0, got low " + lowBytes
+                     + ", critical " + criticalBytes
+                     + ", hard floor " + hardFloorBytes;
             }
         }
 
@@ -120,14 +122,16 @@ public final class AhseDiskGuard {
 
             @Override
             public String message() {
-                return "Disk guard band (critical watermark minus hard floor) is " + bandBytes + " bytes; a seal needs at least "
-                       + requiredBytes + " (maximum block plus maximum anchor write)";
+                return "Disk guard band (critical watermark minus hard floor) is " + bandBytes
+                     + " bytes; a seal needs at least " + requiredBytes
+                     + " (maximum block plus maximum anchor write)";
             }
         }
 
         record VolumeUnreadable(Path volume, String detail) implements GuardError {
             static VolumeUnreadable volumeUnreadable(Path volume, Throwable thrown) {
-                return new VolumeUnreadable(volume, String.valueOf(thrown.getMessage()));
+                return new VolumeUnreadable(volume,
+                                            String.valueOf(thrown.getMessage()));
             }
 
             @Override
@@ -233,7 +237,12 @@ public final class AhseDiskGuard {
                                                       long maxBlockBytes,
                                                       long maxAnchorWriteBytes,
                                                       PressureListener listener) {
-        return ahseDiskGuard(() -> usableSpace(volume), System::nanoTime, watermarks, maxBlockBytes, maxAnchorWriteBytes, listener);
+        return ahseDiskGuard(() -> usableSpace(volume),
+                             System::nanoTime,
+                             watermarks,
+                             maxBlockBytes,
+                             maxAnchorWriteBytes,
+                             listener);
     }
 
     /// Variant with an injected reading of the usable space and an injected nanosecond clock, for tests. Refused with
@@ -272,12 +281,15 @@ public final class AhseDiskGuard {
 
     private Result<Reservation> reserve(long floor, long bytes) {
         var before = ledger.getAndUpdate(current -> current.fits(bytes, floor)
-                                                   ? current.withReserved(bytes)
-                                                   : current);
+                                                    ? current.withReserved(bytes)
+                                                    : current);
 
         return before.fits(bytes, floor)
                ? Result.success(new Reservation(this, bytes))
-               : StorageError.StorageFull.storageFull(before.available(), bytes, floor).result();
+               : StorageError.StorageFull.storageFull(before.available(),
+                                                      bytes,
+                                                      floor)
+                                         .result();
     }
 
     private Result<Unit> current() {
@@ -333,7 +345,9 @@ public final class AhseDiskGuard {
     private static Result<Watermarks> checkBand(Watermarks watermarks, long requiredBytes) {
         return watermarks.band() >= requiredBytes
                ? Result.success(watermarks)
-               : GuardError.BandTooSmall.bandTooSmall(watermarks.band(), requiredBytes).result();
+               : GuardError.BandTooSmall.bandTooSmall(watermarks.band(),
+                                                      requiredBytes)
+                                        .result();
     }
 
     private static Result<Long> usableSpace(Path volume) {

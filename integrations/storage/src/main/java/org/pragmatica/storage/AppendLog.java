@@ -1251,7 +1251,8 @@ public final class AppendLog implements AutoCloseable {
 
     /// Runs under `writeLock`. The disk guard's refusal returns before any byte is written and before the fail-stop path.
     private Result<Long> writeGuarded(long offset, byte[] payload, long timestampMillis) {
-        return diskGuard.admit(AhseDiskGuard.NORMAL, frameLength(payload))
+        return diskGuard.admit(AhseDiskGuard.NORMAL,
+                               frameLength(payload))
                         .flatMap(reservation -> reservation.settle(writeNext(offset, payload, timestampMillis)));
     }
 
@@ -1296,8 +1297,13 @@ public final class AppendLog implements AutoCloseable {
                                                 long timestampMillis,
                                                 EpochKey key,
                                                 EpochOrder order) {
-        return diskGuard.admit(AhseDiskGuard.NORMAL, frameLength(payload))
-                        .flatMap(reservation -> reservation.settle(writeEpochThenFrame(offset, payload, timestampMillis, key, order)));
+        return diskGuard.admit(AhseDiskGuard.NORMAL,
+                               frameLength(payload))
+                        .flatMap(reservation -> reservation.settle(writeEpochThenFrame(offset,
+                                                                                       payload,
+                                                                                       timestampMillis,
+                                                                                       key,
+                                                                                       order)));
     }
 
     /// Runs under `writeLock`.
