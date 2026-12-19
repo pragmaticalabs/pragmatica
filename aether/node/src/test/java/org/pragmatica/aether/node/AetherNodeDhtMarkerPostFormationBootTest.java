@@ -128,6 +128,11 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
     /// C-D6-2 (2): a restore needs leader election, a git fetch and the chunked restore commits before the check may read.
     private static final TimeSpan RESTORE_START_BOUND = timeSpan(90).seconds();
+    /// How long start() is watched for resolving before any leader exists. Without the restore-decision wait the first
+    /// marker read runs right after the formation steps (milliseconds, no leader or fetch needed), so 5 s is ample to
+    /// see it resolve; with the wait, nothing can resolve it until the leader is elected below, so the bound is only
+    /// paid in full on the passing path.
+    private static final TimeSpan HOLD_BEFORE_LEADER = timeSpan(5).seconds();
     private static final String BACKUP_BRANCH = "kv-backup";
     private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
     private static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
@@ -260,6 +265,12 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         seedBackupRemote(remote, check.dhtKeyPrefix());
 
         var started = node.start();
+
+        // Deterministic hold: no leader exists yet, so a start() that resolves now did not wait for the restore decision.
+        started.await(HOLD_BEFORE_LEADER);
+        assertThat(started.isResolved()).as("C-D6-1 (1): start() resolved before any leader or restore existed; "
+                                            + "start() did not wait for the restore decision")
+                                        .isFalse();
 
         // A lone node elects no leader of its own (LoneNodeGenesis): the leader the restore coordinator waits for is committed
         // here, with no genesis, so the cluster state the node ends with is the restore's.
