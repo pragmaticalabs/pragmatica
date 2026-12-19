@@ -2871,6 +2871,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private Promise<Unit> confirmedIfSameIncarnation(NodeId node, long generation) {
+        // residual: identity retire left to #4226 (C-CTM4138-1.am3): a drop around this confirmation (row 7) leaves the retire to a retry of the reap's caller, which may not come.
         return sameIncarnation(node, generation)
                ? retiredAndConfirmed(node)
                : Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was terminating").promise();
@@ -3247,6 +3248,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// instance still listed (a provider whose listing lags its delete) is a failure the caller retries, and the memory kept in
     /// [#seenInstances] lets the retry call an empty listing gone.
     private Promise<Unit> terminateThenConfirm(long e, NodeId node, SourceName source) {
+        // residual: identity retire left to #4226 (C-CTM4138-1.am3): a drop after the terminate was accepted (row 10) retires nothing; retire-before-terminate violates the nt98 ordering.
         return lifecycleManager.terminateNode(node, source)
                                .flatMap(_ -> whileCurrent(e,
                                                           REAP_CHAIN,
@@ -3707,6 +3709,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// The answer of `reapOf`'s chain. With a source the confirmation (and the identity retirement) came with the chain's own steps; with none, the
     /// terminate's answer is the confirmation and the first retirement ([#retireConfirmedReap]).
     private Promise<Unit> reapAnswered(NodeId nodeId, boolean withoutSource) {
+        // residual: identity retire left to #4226 (C-CTM4138-1.am3): a sourceless reap answered under a replaced tenure (row 11) never reaches this retire.
         if (withoutSource) {
             retireConfirmedReap(nodeId);
         }

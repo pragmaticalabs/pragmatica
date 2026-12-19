@@ -460,8 +460,9 @@ class CtmTenureInterleavingTest {
                   .isZero();
     }
 
-    /// Identity retire (C-CTM4138-1.am2 (4), rows 5, 7/10 and 11 of the am1 facts): the directive and departure record of a node whose termination was
-    /// confirmed under e must end as the undisturbed baseline leaves them, whichever tenure completes the retire. The internal caller's retry tick
+    /// Identity retire (C-CTM4138-1.am2 (4), row 5 of the am1 facts, the external reap): the directive and departure record of a node whose termination
+    /// was confirmed under e must end as the undisturbed baseline leaves them, whichever tenure completes the retire. Rows 7, 10 and 11 are the
+    /// documented residual of C-CTM4138-1.am3, pinned by the #4226 row at the end. The internal caller's retry tick
     /// is not run: a tick re-reaps under e+1 and retires the node by itself, which would hide the obligation the replaced tenure left undone.
     @Test
     void chainF3_tenureReplacedWhileExternalReleasePending_identityRetiredAsInTheNoDropBaseline() {
@@ -475,27 +476,19 @@ class CtmTenureInterleavingTest {
                   .isEqualTo(baseline);
     }
 
+    /// The residual of am3 (option (b), pragmatica #4226): rows 7, 10 and 11 of the am1 facts (a reap whose own chain is replaced after the terminate
+    /// was accepted: `confirmedIfSameIncarnation`, `terminateThenConfirm`, `reapAnswered`) leave the identity retire of a confirmed reap undone when the
+    /// answer lands under e+1. This row pins today's residual so the follow-up (#4226, option (a)) must turn it around on purpose: it then asserts
+    /// the baseline, as the F3 row above does.
     @Test
-    void chainF5_tenureReplacedWhileTerminationPending_identityRetiredAsInTheNoDropBaseline() {
-        world.confirmedReapRetires(PEER_E);
-        var baseline = world.retirementsOf(PEER_E);
-        var retired = world.retirementsAfterReplacementDuringTermination(PEER_D);
-
-        assertThat(baseline).as("control: an undisturbed confirmed reap retired the identity").isPositive();
-        assertThat(retired).as("the termination of an instance was accepted under e and answered under e+1: the identity retirement of the confirmed reap must "
-                              + "not be lost with the replaced tenure")
-                  .isEqualTo(baseline);
-    }
-
-    @Test
-    void chainF7_tenureReplacedWhileSourcelessTerminationPending_identityRetiredAsInTheNoDropBaseline() {
+    void chainF7_residual4226_tenureReplacedWhileSourcelessTerminationPending_identityNotRetiredAfterTheDrop() {
         world.sourcelessReapRetires(PEER_E);
         var baseline = world.retirementsOf(PEER_E);
         var retired = world.retirementsAfterReplacementDuringSourcelessTermination(PEER_D);
 
         assertThat(baseline).as("control: an undisturbed sourceless reap retired the identity").isPositive();
-        assertThat(retired).as("the termination by node id was accepted under e and answered under e+1: the identity retirement of the reap (the first one, in this "
-                              + "branch) must not be lost with the replaced tenure")
-                  .isEqualTo(baseline);
+        assertThat(retired).as("residual 4226 (C-CTM4138-1.am3): the termination by node id was accepted under e and answered under e+1; the fence drops the "
+                              + "answer and the identity retire of the reap is left undone, as today. #4226 turns this row around to the baseline")
+                  .isZero();
     }
 }

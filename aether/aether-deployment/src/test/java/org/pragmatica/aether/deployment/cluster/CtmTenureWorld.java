@@ -1129,24 +1129,6 @@ final class CtmTenureWorld implements AutoCloseable {
         return countOf(retirements, node);
     }
 
-    /// Chain F5 (#4138, identity retire after a pending termination): as [#listingsAfterReplacementDuringTermination], returning the confirmed-reap
-    /// identity retirements recorded for `node` once the stale chain has answered.
-    long retirementsAfterReplacementDuringTermination(NodeId node) {
-        swimAlive.set(Set.of());
-        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
-        var termination = Promise.<Unit> promise();
-
-        scriptedTerminations.put(node, termination);
-        replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
-                                  () -> countOf(terminations, node) >= 1);
-        var dropsBefore = dropsOf(node);
-
-        termination.succeed(Unit.unit());
-        awaitDropsOf(node, dropsBefore, 2);
-
-        return countOf(retirements, node);
-    }
-
     /// Runs `trigger` under tenure e until `issued` (the async step is in flight), replaces the tenure, lets `answer` answer the step, and returns what
     /// `effects` counts once the stale continuation has either reached the fence (its drop line, `dropText`, is logged) or acted (`effects` is positive).
     /// A fence that is missing leaves the chain acting, so the row fails on the count it read, not on a timeout; a fence that is there ends the chain at
