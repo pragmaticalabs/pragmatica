@@ -3142,17 +3142,20 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                long timestamp,
                                                Option<Epoch> claim,
                                                int minAcks) {
-        return ownerStamp(streamName, partition).flatMap(admitted -> claimHonoured(streamName, partition, claim, admitted))
-                                                .flatMap(ownerEpoch -> publishInSection(entry,
-                                                                                        streamName,
-                                                                                        partition,
-                                                                                        payload,
-                                                                                        timestamp,
-                                                                                        ownerEpoch,
-                                                                                        stampedAdmission(streamName,
-                                                                                                         partition,
-                                                                                                         minAcks,
-                                                                                                         ownerEpoch)));
+        return ownerStamp(streamName, partition).flatMap(admitted -> claimHonoured(streamName,
+                                                                                   partition,
+                                                                                   claim,
+                                                                                   admitted))
+                         .flatMap(ownerEpoch -> publishInSection(entry,
+                                                                 streamName,
+                                                                 partition,
+                                                                 payload,
+                                                                 timestamp,
+                                                                 ownerEpoch,
+                                                                 stampedAdmission(streamName,
+                                                                                  partition,
+                                                                                  minAcks,
+                                                                                  ownerEpoch)));
     }
 
     /// The checks of an owner append admitted under `ownerEpoch`: the replica floor and the segment tier ([#ownerWriteRoom]),
