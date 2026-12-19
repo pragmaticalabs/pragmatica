@@ -6,6 +6,7 @@ package org.pragmatica.aether.resource.artifact;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -18,6 +19,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactVersionsValue;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 
@@ -55,10 +57,14 @@ public interface ArtifactVersionIndex {
 
     /// The pointer key of a file: named exactly as its [org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactContentKey].
     static Promise<ArtifactPointerKey> pointerKey(ArtifactFile file) {
+        return keyOf(file).async();
+    }
+
+    /// As [#pointerKey], synchronously.
+    static Result<ArtifactPointerKey> keyOf(ArtifactFile file) {
         return ArtifactPointerKey.artifactPointerKey(ArtifactBase.artifactBase(file.artifact()),
                                                      file.artifact().version().withQualifier(),
-                                                     file.fileName())
-                                 .async();
+                                                     file.fileName());
     }
 
     /// A process-local index with the cluster index's merge semantics. For single-process use and tests; a
@@ -126,18 +132,54 @@ public interface ArtifactVersionIndex {
                 return pointerKey(file).map(key -> Option.option(pointers.get(key)));
             }
 
-            /// RED STAGE (D7): answers no pointer until the fix lands.
             @Override
             public Promise<Map<String, ArtifactPointerValue>> pointers(Artifact artifact) {
-                return Promise.success(Map.of());
+                return Promise.success(ArtifactVersionIndex.pointersOf(pointers, artifact));
             }
 
-            /// RED STAGE (D7): accepts and drops the pointers until the fix lands.
             @Override
             public Promise<Unit> commitPointers(Artifact artifact, Map<String, ArtifactPointerValue> byFileName) {
-                return Promise.unitPromise();
+                return ArtifactVersionIndex.keyed(artifact, byFileName)
+                                           .map(batch -> mergeAll(pointers, batch))
+                                           .async();
             }
         };
+    }
+
+    /// The pointers of the artifact's version among `entries`, keyed by file name.
+    static Map<String, ArtifactPointerValue> pointersOf(Map<?, ?> entries, Artifact artifact) {
+        var base = ArtifactBase.artifactBase(artifact);
+        var version = artifact.version().withQualifier();
+
+        return entries.entrySet()
+                      .stream()
+                      .filter(entry -> entry.getKey() instanceof ArtifactPointerKey key
+                                       && key.artifactBase()
+                                             .equals(base)
+                                       && key.version()
+                                             .equals(version))
+                      .filter(entry -> entry.getValue() instanceof ArtifactPointerValue)
+                      .collect(Collectors.toUnmodifiableMap(entry -> ((ArtifactPointerKey) entry.getKey()).file(),
+                                                            entry -> (ArtifactPointerValue) entry.getValue()));
+    }
+
+    /// The batch under its pointer keys; a file name or version a pointer key cannot carry fails the whole batch.
+    static Result<Map<ArtifactPointerKey, ArtifactPointerValue>> keyed(Artifact artifact,
+                                                                       Map<String, ArtifactPointerValue> byFileName) {
+        return Result.allOf(byFileName.entrySet()
+                                      .stream()
+                                      .map(entry -> keyOf(ArtifactFile.named(artifact,
+                                                                             entry.getKey())).map(key -> Map.entry(key,
+                                                                                                                   entry.getValue())))).map(entries -> entries.stream()
+                                                                                                                                                              .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
+                                                                                                                                                                                                    Map.Entry::getValue)));
+    }
+
+    private static Unit mergeAll(ConcurrentHashMap<ArtifactPointerKey, ArtifactPointerValue> pointers,
+                                 Map<ArtifactPointerKey, ArtifactPointerValue> batch) {
+        batch.forEach((key, value) -> pointers.merge(key, value, (committed, incoming) -> incoming.mergeInto(committed)));
+
+        return Unit.unit();
     }
 
     private static Promise<Unit> write(ConcurrentHashMap<ArtifactBase, ArtifactVersionsValue> sets,

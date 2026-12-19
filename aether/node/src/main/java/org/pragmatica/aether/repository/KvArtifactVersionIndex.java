@@ -17,6 +17,7 @@ import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.artifact.ArtifactVersionIndex;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactContentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactVersionsKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue;
@@ -123,22 +124,34 @@ public final class KvArtifactVersionIndex implements ArtifactVersionIndex {
     /// The local committed pointer, like every read of this index.
     @Override
     public Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file) {
-        return ArtifactVersionIndex.pointerKey(file)
-                                   .map(key -> store.get(key)
-                                                    .filter(ArtifactPointerValue.class::isInstance)
-                                                    .map(ArtifactPointerValue.class::cast));
+        return ArtifactVersionIndex.pointerKey(file).map(key -> store.get(key)
+                                                                     .filter(ArtifactPointerValue.class::isInstance)
+                                                                     .map(ArtifactPointerValue.class::cast));
     }
 
-    /// RED STAGE (D7): answers no pointer until the fix lands.
+    /// The version's file list: its pointers in the local committed state, read under one store monitor hold.
     @Override
     public Promise<Map<String, ArtifactPointerValue>> pointers(Artifact artifact) {
-        return Promise.success(Map.of());
+        return Promise.success(ArtifactVersionIndex.pointersOf(store.snapshotWithRevision(ArtifactPointerKey.class::isInstance)
+                                                                    .entries(),
+                                                               artifact));
     }
 
-    /// RED STAGE (D7): commits nothing until the fix lands.
+    /// ONE apply of the whole batch; the applier merges each `Put` into the committed pointer ([ArtifactPointerValue#mergeInto]).
     @Override
     public Promise<Unit> commitPointers(Artifact artifact, Map<String, ArtifactPointerValue> byFileName) {
-        return Promise.unitPromise();
+        return ArtifactVersionIndex.keyed(artifact, byFileName)
+                                   .async()
+                                   .flatMap(this::applyPointers);
+    }
+
+    private Promise<Unit> applyPointers(Map<ArtifactPointerKey, ArtifactPointerValue> batch) {
+        return cluster.apply(batch.entrySet()
+                                  .stream()
+                                  .<KVCommand<AetherKey>> map(entry -> new Put<>(entry.getKey(),
+                                                                                 entry.getValue()))
+                                  .toList())
+                      .mapToUnit();
     }
 
     private Promise<Unit> submit(Artifact artifact, ArtifactVersionsValue value) {
