@@ -131,7 +131,7 @@ public final class StorageFactory {
     /// two-argument entry point). `AetherNode` passes its `PeriodicTasks` cancellation instead.
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
     /// D6: the Core KV marker records that a namespace is encrypted, not under which key id (the DHT marker did).
-    static final String KEY_ID_NOT_RECORDED = "<not recorded by the Core KV marker>";
+    static final String KEY_ID_NOT_RECORDED = EncryptionError.EncryptedTierRequiresKeyring.KEY_ID_NOT_RECORDED;
     /// #1473: the node state directory holds the volume sentinels. It must be on the BOOT filesystem and
     /// outlive the guarded volume; the image provisions the default (Dockerfile `mkdir` + `chown`, systemd
     /// `StateDirectory=aether`).
