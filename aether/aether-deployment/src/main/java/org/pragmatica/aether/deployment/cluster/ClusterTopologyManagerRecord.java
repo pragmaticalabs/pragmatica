@@ -1978,10 +1978,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private Promise<Unit> recordPlacementProvision(InstanceInfo instance, NodeId node, SourceName source, long epoch) {
-        if (!tenure.holds(epoch)) {
-            return HierarchyStateWriter.Refusal.INACTIVE.promise();
-        }
+        return whileCurrent(epoch,
+                            PLACEMENT_PROVISION_CHAIN,
+                            node,
+                            HierarchyStateWriter.Refusal.INACTIVE::promise,
+                            () -> putPlacementProvision(instance, node, source, epoch));
+    }
 
+    private Promise<Unit> putPlacementProvision(InstanceInfo instance, NodeId node, SourceName source, long epoch) {
         var writer = hierarchyWriter.get();
         var key = new AetherKey.NodePlacementKey(node);
         var observed = placementOf(instance, source);
@@ -2050,11 +2054,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                             entry.role());
 
         return lifecycleManager.listInstances(filter)
-                               .flatMap(actual -> tenure.holds(epoch)
-                                                  ? recordWorkerPlacement(entry, actual, epoch).flatMap(_ -> applyWorkerDelta(entry,
-                                                                                                                              actual,
-                                                                                                                              epoch))
-                                                  : Promise.unitPromise())
+                               .flatMap(actual -> whileCurrent(epoch,
+                                                               WORKER_LISTING_CHAIN,
+                                                               entry,
+                                                               Promise::unitPromise,
+                                                               () -> recordWorkerPlacement(entry, actual, epoch).flatMap(_ -> applyWorkerDelta(entry,
+                                                                                                                                               actual,
+                                                                                                                                               epoch))))
                                .onFailure(cause -> log.warn("CTM: worker reconcile for {}/{} failed: {}",
                                                             entry.sourceName(),
                                                             entry.role(),
@@ -2105,7 +2111,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// provisioned-replacement line is stated again for it, source kept, tagged [#RE_DERIVED_STATEMENT], and the role intent is rebuilt as WORKER. The
     /// statement is made by the first pass of a tenure to record the node: [#recordedPlacements] is emptied at activation, and a provision of this tenure
     /// ([#rememberPlacementProvision]) records its own placement, so a node it stated is not stated twice. No new KV value.
-    private Promise<Unit> rememberPlacements(Map<NodeId, AetherValue.NodePlacementValue> observations, List<InstanceInfo> actual) {
+    private Promise<Unit> rememberPlacements(Map<NodeId, AetherValue.NodePlacementValue> observations,
+                                             List<InstanceInfo> actual) {
         recordedPlacements.putAll(observations);
         actual.forEach(instance -> restateProvision(instance, observations));
 
@@ -2117,7 +2124,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         instance.nodeId()
                 .flatMap(id -> NodeId.nodeId(id).option())
                 .filter(observations::containsKey)
-                .onPresent(node -> restateProvision(instance, node, observations.get(node)));
+                .onPresent(node -> restateProvision(instance,
+                                                    node,
+                                                    observations.get(node)));
     }
 
     @Contract
@@ -2136,7 +2145,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Contract
     private void restateRoleMismatch(NodeId node) {
         if (liveness.trackedMembers().get().contains(node)) {
-            checkAdvertisedRole(node, liveness.advertisedRole().apply(node), "activation replay");
+            checkAdvertisedRole(node,
+                                liveness.advertisedRole().apply(node),
+                                "activation replay");
         }
     }
 
@@ -2796,11 +2807,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             // reservation is a new incarnation of the id (an earlier one's was released), whatever [#confirmedReaps] remembers.
             return liveness.demonstrablyLive(node)
                    ? Causes.cause("external node " + node.id() + " has not left the membership yet").promise()
-                   : lifecycleManager.releaseExternal(node)
-                                     .flatMap(_ -> whileCurrent(e,
-                                                                REAP_CHAIN,
-                                                                node,
-                                                                () -> confirmedByIncarnation(node)));
+                   : releaseDeparted(e, node);
         }
 
         if (confirmedReaps.contains(node)) {
@@ -2824,6 +2831,19 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           node,
                                                           () -> confirmedIfSameIncarnation(node, generation)))
                                .mapError(cause -> Causes.cause("instance of " + node.id() + ": " + cause.message()));
+    }
+
+    /// Row 5 of the am1 facts (C-CTM4138-1.am2 (4), mechanism: REORDER). The departure from the membership IS the confirmation of an EXTERNAL node, so its
+    /// identity is retired BEFORE the release commit, in the step that read the departure: a release answered after the tenure was replaced leaves
+    /// nothing undone. The retirement is idempotent ("a node holding neither key writes nothing"), so a retry of the reap repeats it harmlessly.
+    private Promise<Unit> releaseDeparted(long e, NodeId node) {
+        retireConfirmedReap(node);
+
+        return lifecycleManager.releaseExternal(node)
+                               .flatMap(_ -> whileCurrent(e,
+                                                          REAP_CHAIN,
+                                                          node,
+                                                          () -> confirmedByIncarnation(node)));
     }
 
     /// The first listing of [#reapRetiredIn] answered under the tenure the chain began under: a node that joined again meanwhile is left alone;
@@ -2852,7 +2872,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     private Promise<Unit> confirmedIfSameIncarnation(NodeId node, long generation) {
         return sameIncarnation(node, generation)
-               ? confirmedByIncarnation(node)
+               ? retiredAndConfirmed(node)
                : Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was terminating").promise();
     }
 
@@ -2860,6 +2880,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String REAP_CHAIN = "reap of";
     private static final String PLACEMENT_RECORD_CHAIN = "worker placement record of";
     private static final String PLACEMENT_PROVISION_CHAIN = "placement provision of";
+    private static final String WORKER_LISTING_CHAIN = "worker listing of";
+    private static final String ABSENCE_CHAIN = "absence check of";
     private static final String CLEAR_CHAIN = "operator clear of";
 
     /// #4138: the one fence of a continuation that follows an async step (a provider call, a KV write or commit, a timer) of the chain `chain` of
@@ -2882,12 +2904,17 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                             subject,
                             () -> Causes.cause(chain
                                               + " " + subjectName(subject)
-                                              + " abandoned: the tenure was replaced while a step was in flight"),
+                                              + " answered after the tenure was replaced: what it committed stands, the rest is left to the new tenure").promise(),
                             continuation);
     }
 
-    /// The fence of [#whileCurrent] for a chain whose caller reads the answer: a stale continuation answers `dropped`, not the plain failure.
-    private <T> Promise<T> whileCurrent(long epoch, String chain, Object subject, Supplier<Cause> dropped, Supplier<Promise<T>> continuation) {
+    /// The fence of [#whileCurrent] for a chain whose caller reads the answer, or whose drop is not a failure (a pass that simply ends): a stale
+    /// continuation answers `dropped`, not the plain failure.
+    private <T> Promise<T> whileCurrent(long epoch,
+                                        String chain,
+                                        Object subject,
+                                        Supplier<Promise<T>> dropped,
+                                        Supplier<Promise<T>> continuation) {
         if (tenure.holds(epoch)) {
             return continuation.get();
         }
@@ -2896,14 +2923,21 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                   chain,
                   subject);
 
-        return dropped.get()
-                      .promise();
+        return dropped.get();
     }
 
     private static String subjectName(Object subject) {
         return subject instanceof NodeId node
                ? node.id()
                : String.valueOf(subject);
+    }
+
+    /// The confirmation of a provider reap (rows 7 and 10 of the am1 facts): retired here, with the confirmation, and not before it. The termination was
+    /// confirmed only by the listing AFTER the terminate, and a retirement ahead of it would retire the identity of an unconfirmed reap (nt98).
+    private Promise<Unit> retiredAndConfirmed(NodeId node) {
+        retireConfirmedReap(node);
+
+        return confirmedByIncarnation(node);
     }
 
     private Promise<Unit> confirmedByIncarnation(NodeId node) {
@@ -3148,6 +3182,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return unit();
     }
 
+    @Contract
     private void recheckAbsence(NodeId node,
                                 SourceName source,
                                 String reason,
@@ -3156,13 +3191,30 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 int absentListings,
                                 int failedLookups,
                                 Runnable start) {
-        if (!tenure.holds(epoch) || !sameIncarnation(node, generation)) {
-            log.debug("CTM: absence check of dropped replacement {} stopped — deactivated, re-activated or joined since",
-                      node);
+        whileCurrent(epoch,
+                     ABSENCE_CHAIN,
+                     node,
+                     () -> absenceCheckStopped(node),
+                     () -> sameIncarnation(node, generation)
+                           ? lookedUpAgain(node, source, reason, epoch, generation, absentListings, failedLookups, start)
+                           : absenceCheckStopped(node));
+    }
 
-            return;
-        }
+    private Promise<Unit> absenceCheckStopped(NodeId node) {
+        log.debug("CTM: absence check of dropped replacement {} stopped — deactivated, re-activated or joined since",
+                  node);
 
+        return Promise.unitPromise();
+    }
+
+    private Promise<Unit> lookedUpAgain(NodeId node,
+                                        SourceName source,
+                                        String reason,
+                                        long epoch,
+                                        long generation,
+                                        int absentListings,
+                                        int failedLookups,
+                                        Runnable start) {
         lookUpDropped(node,
                       source,
                       reason,
@@ -3172,6 +3224,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                       absentListings,
                       failedLookups,
                       start);
+
+        return Promise.unitPromise();
     }
 
     /// Idempotent per node INCARNATION: NodeRemoved and the drain-grace backstop both reap, and a reap confirmed once is not re-asked (and so cannot be
@@ -3182,6 +3236,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return Causes.cause("node " + node.id() + " shows life again after a confirmed reap: not confirmed gone").promise();
         }
 
+        retireConfirmedReap(node);
         reapConfirmed(node);
 
         return Promise.unitPromise();
@@ -3633,25 +3688,29 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     @Contract
     private void reapOf(NodeId nodeId, long epoch, long generation, int retriesLeft) {
-        lifecycleManager.sourceOf(nodeId)
-                        .fold(() -> lifecycleManager.terminateNode(nodeId),
-                              source -> reapRetiredIn(epoch, nodeId, source, false))
-                        // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two answers are
-                        // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
-                        // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
-                        .onResult(_ -> e4AfterReap(nodeId))
-                        .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId,
-                                                                             epoch,
-                                                                             generation,
-                                                                             retriesLeft,
-                                                                             cause),
-                                                    _ -> whileCurrent(epoch,
-                                                                      REAP_CHAIN,
-                                                                      nodeId,
-                                                                      () -> reapAnswered(nodeId))));
+        var source = lifecycleManager.sourceOf(nodeId);
+
+        source.fold(() -> lifecycleManager.terminateNode(nodeId),
+                    named -> reapRetiredIn(epoch, nodeId, named, false))
+              // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two answers are
+              // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
+              // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
+              .onResult(_ -> e4AfterReap(nodeId))
+              .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause),
+                                          _ -> whileCurrent(epoch,
+                                                            REAP_CHAIN,
+                                                            nodeId,
+                                                            () -> reapAnswered(nodeId,
+                                                                               source.isEmpty()))));
     }
 
-    private Promise<Unit> reapAnswered(NodeId nodeId) {
+    /// The answer of `reapOf`'s chain. With a source the confirmation (and the identity retirement) came with the chain's own steps; with none, the
+    /// terminate's answer is the confirmation and the first retirement ([#retireConfirmedReap]).
+    private Promise<Unit> reapAnswered(NodeId nodeId, boolean withoutSource) {
+        if (withoutSource) {
+            retireConfirmedReap(nodeId);
+        }
+
         reapConfirmed(nodeId);
 
         return Promise.unitPromise();
@@ -3790,16 +3849,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                           .or("never listed");
 
         return providerState(nodeId, attestedInstance, force, epoch).flatMap(seen -> clearMarkLast(epoch,
-                                                                                                    nodeId,
-                                                                                                    generation,
-                                                                                                    persisted,
-                                                                                                    new Cleared(operator,
-                                                                                                                attestedInstance,
-                                                                                                                force,
-                                                                                                                seen.state(),
-                                                                                                                known,
-                                                                                                                cause),
-                                                                                                    seen));
+                                                                                                   nodeId,
+                                                                                                   generation,
+                                                                                                   persisted,
+                                                                                                   new Cleared(operator,
+                                                                                                               attestedInstance,
+                                                                                                               force,
+                                                                                                               seen.state(),
+                                                                                                               known,
+                                                                                                               cause),
+                                                                                                   seen));
     }
 
     /// What a clear dropped by a replaced tenure answers, and what it had done by then (C-CTM4138-1.am2, shape B): the idempotent durable effects (the capacity
@@ -3809,8 +3868,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String CAPACITY_DONE = "capacity returned (where owed)";
     private static final String IDENTITY_DONE = "capacity returned (where owed) and identity retired";
 
-    private static Supplier<Cause> clearDropped(NodeId nodeId, String done) {
-        return () -> new UnconfirmedClearRefusal.TenureReplaced(nodeId, done);
+    private static <T> Supplier<Promise<T>> clearDropped(NodeId nodeId, String done) {
+        return () -> new UnconfirmedClearRefusal.TenureReplaced(nodeId, done).promise();
     }
 
     /// Shape B: capacity return, identity retirement (forced only), then the mark delete, then the audit. Each async step's continuation goes through
@@ -3823,21 +3882,21 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                         Cleared cleared,
                                         ProviderSeen seen) {
         return stillClearable(nodeId, generation).flatMap(_ -> returnCapacity(nodeId, generation, seen))
-                                                 .flatMap(_ -> whileCurrent(epoch,
-                                                                            CLEAR_CHAIN,
-                                                                            nodeId,
-                                                                            clearDropped(nodeId, CAPACITY_DONE),
-                                                                            () -> retireForcedClear(nodeId,
-                                                                                                    cleared.forced())))
-                                                 .flatMap(_ -> whileCurrent(epoch,
-                                                                            CLEAR_CHAIN,
-                                                                            nodeId,
-                                                                            clearDropped(nodeId,
-                                                                                         cleared.forced()
-                                                                                         ? IDENTITY_DONE
-                                                                                         : CAPACITY_DONE),
-                                                                            () -> deleteExactMark(nodeId, persisted)))
-                                                 .flatMap(_ -> afterClear(epoch, nodeId, generation, cleared));
+                             .flatMap(_ -> whileCurrent(epoch,
+                                                        CLEAR_CHAIN,
+                                                        nodeId,
+                                                        clearDropped(nodeId, CAPACITY_DONE),
+                                                        () -> retireForcedClear(nodeId,
+                                                                                cleared.forced())))
+                             .flatMap(_ -> whileCurrent(epoch,
+                                                        CLEAR_CHAIN,
+                                                        nodeId,
+                                                        clearDropped(nodeId,
+                                                                     cleared.forced()
+                                                                     ? IDENTITY_DONE
+                                                                     : CAPACITY_DONE),
+                                                        () -> deleteExactMark(nodeId, persisted)))
+                             .flatMap(_ -> afterClear(epoch, nodeId, generation, cleared));
     }
 
     /// A forced clear retires the node's identity (directive and departure record) before the mark delete; the retirement retries itself until it commits or
@@ -3846,7 +3905,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return forced
                ? forcedClearRetirement.get()
                                       .retire(nodeId)
-                                      .mapError(cause -> new UnconfirmedClearRefusal.StepFailed(nodeId, CAPACITY_DONE, cause.message()))
+                                      .mapError(cause -> new UnconfirmedClearRefusal.StepFailed(nodeId,
+                                                                                                CAPACITY_DONE,
+                                                                                                cause.message()))
                : Promise.unitPromise();
     }
 
@@ -4319,10 +4380,19 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// exception of [#whileCurrent]: one event, no write, no provider call); the memory remove is fenced, because the new tenure rebuilds
     /// `unconfirmedReaps` from the committed marks at its activation ([#adoptPersistedMarks]).
     private Promise<Unit> afterClear(long epoch, NodeId nodeId, long generation, Cleared cleared) {
-        if (tenure.holds(epoch) && sameIncarnation(nodeId, generation)) {
+        return whileCurrent(epoch, CLEAR_CHAIN, nodeId, Promise::unitPromise, () -> forgotten(nodeId, generation)).map(_ -> raiseCleared(nodeId,
+                                                                                                                                         cleared));
+    }
+
+    private Promise<Unit> forgotten(NodeId nodeId, long generation) {
+        if (sameIncarnation(nodeId, generation)) {
             unconfirmedReaps.remove(nodeId);
         }
 
+        return Promise.unitPromise();
+    }
+
+    private Unit raiseCleared(NodeId nodeId, Cleared cleared) {
         org.pragmatica.utility.warning.OperatorWarnings.raise(log,
                                                               warningSink.get(),
                                                               org.pragmatica.utility.warning.OperatorWarningCode.INSTANCE_TERMINATION_CLEARED,
@@ -4336,7 +4406,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               cleared.known(),
                                                               cleared.cause());
 
-        return Promise.unitPromise();
+        return unit();
     }
 
     /// The capacity return runs BEFORE the mark delete and only for what Aether itself reserved for the node: a node with a provider instance gets its
@@ -4478,9 +4548,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// closed now. The adoption REPLACES the in-memory unconfirmed set with the committed marks (C-CTM4138-1.am2): a node the replaced tenure kept in memory
     /// only (its mark write failed, or its clear's delete committed after the replacement) is not inherited.
     private void adoptPersistedMarks(long epoch) {
-        unconfirmedReaps.retainAll(persistedMarks.get()
-                                                 .get()
-                                                 .keySet());
+        unconfirmedReaps.retainAll(persistedMarks.get().get().keySet());
         persistedMarks.get()
                       .get()
                       .forEach((nodeId, mark) -> {
@@ -4679,7 +4747,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void reapConfirmed(NodeId nodeId) {
         reuseEvidence.remove(nodeId);
         closeHeldAsDeleted(nodeId);
-        retireIdentity(reapRetirement.get(), nodeId, "confirmed reap");
         replacementSources.remove(nodeId);
         failedReaps.remove(nodeId);
         var marked = unconfirmedReaps.remove(nodeId);
@@ -4697,6 +4764,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                   "Termination of the instance of retired node {} is now confirmed",
                                                                   nodeId.id());
         }
+    }
+
+    /// The confirmed reap's identity retirement, stated ONCE per reap, by the first step that holds the confirmation: [#releaseDeparted] (EXTERNAL node: the
+    /// departure), [#retiredAndConfirmed] (provider reap) or [#reapAnswered] (no source: the terminate's own answer). [#reapedAgain] repeats it for a node
+    /// already confirmed.
+    @Contract
+    private void retireConfirmedReap(NodeId nodeId) {
+        retireIdentity(reapRetirement.get(), nodeId, "confirmed reap");
     }
 
     /// 12 item 4b (B18, B19): the termination is confirmed, so the node's directive and departure record are retired together. The retirement

@@ -108,7 +108,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(world.hookRanOnTheChainUnderTest()).as("the replacement ran at the fence of another chain (a retry of the control's reap), not at the fence of the "
                                                          + "chain under test; the act then ran on a tenure nothing replaced (#4054)")
-                                                      .isTrue();
+                  .isTrue();
         assertThat(acts).as("the act ran on the tenure the fence checked (e) and found gone; it must not list or terminate under e+1")
                   .isZero();
     }
@@ -220,7 +220,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(terminations).as("the listing was issued under e and answered under e+1; the terminate after it must re-check the tenure and not run under e+1. "
                                    + "Control: an undisturbed confirmed reap of the same shape terminated the listed instance")
-                                .isZero();
+                  .isZero();
     }
 
     @Test
@@ -231,7 +231,7 @@ class CtmTenureInterleavingTest {
         assertThat(retirements).as("the listing after the terminate was issued under e and answered under e+1; the confirmation after it must re-check the "
                                   + "tenure and not retire the node's directive and departure record under e+1. "
                                   + "Control: an undisturbed confirmed reap of the same shape confirmed and retired")
-                               .isZero();
+                  .isZero();
     }
 
     @Test
@@ -240,9 +240,10 @@ class CtmTenureInterleavingTest {
         var retirements = world.retirementsAfterReplacementDuringRelease(PEER_D);
 
         assertThat(retirements).as("the release of the external node was issued under e and answered under e+1; the confirmation after it must re-check the "
-                                  + "tenure and not retire the node's directive and departure record under e+1. "
-                                  + "Control: an undisturbed external reap of the same shape confirmed and retired")
-                               .isZero();
+                                  + "tenure and retire nothing under e+1. The ONE retirement is the one made under e before the release was issued "
+                                  + "(am2 (4), row 5: the departure is the confirmation, so the identity is retired ahead of the release commit). "
+                                  + "Control: an undisturbed external reap of the same shape retires exactly once")
+                  .isEqualTo(1L);
     }
 
     @Test
@@ -253,7 +254,7 @@ class CtmTenureInterleavingTest {
         assertThat(marks).as("the last attempt's listing was issued under e and failed under e+1; the failure handler must re-check the tenure and not mark "
                             + "the termination unconfirmed (KV mark and operator event) under e+1. "
                             + "Control: an undisturbed reap of the same shape spent its retries and marked")
-                         .isZero();
+                  .isZero();
     }
 
     @Test
@@ -263,7 +264,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(listings).as("the termination was issued under e and answered under e+1; the listing after it must re-check the tenure and not ask the "
                                + "provider anything under e+1, a read included. Control: an undisturbed confirmed reap of the same shape listed again and confirmed")
-                            .isZero();
+                  .isZero();
     }
 
     @Test
@@ -274,7 +275,7 @@ class CtmTenureInterleavingTest {
         assertThat(events).as("the re-check's listing was issued under e and answered under e+1; its failure handler must re-check the tenure and not "
                              + "warn and rewrite the mark under e+1: the new tenure's own re-check warned once. "
                              + "Control: an undisturbed adopted mark of the same shape was warned")
-                          .isEqualTo(1L);
+                  .isEqualTo(1L);
     }
 
     @Test
@@ -285,7 +286,7 @@ class CtmTenureInterleavingTest {
         assertThat(retirements).as("the termination by node id was issued under e and answered under e+1; the confirmation after it must re-check the tenure "
                                   + "and not retire the node's directive and departure record under e+1. "
                                   + "Control: an undisturbed sourceless reap of the same shape confirmed and retired")
-                               .isZero();
+                  .isZero();
     }
 
     @Test
@@ -296,7 +297,7 @@ class CtmTenureInterleavingTest {
         assertThat(remembered).as("the placement commit was issued under e and answered under e+1; the continuation after it must re-check the tenure and not "
                                  + "remember the placement (recordedPlacements) under e+1, which would make the new tenure skip the commit it never made. "
                                  + "Control: an undisturbed worker pass of the same shape recorded the placement")
-                              .isZero();
+                  .isZero();
     }
 
     @Test
@@ -307,7 +308,7 @@ class CtmTenureInterleavingTest {
         assertThat(effects).as("the placement write was issued under e and answered under e+1; the continuation after it must re-check the tenure and not log the "
                               + "billable instance or remember the role intent under e+1. "
                               + "Control: an undisturbed placement provision of the same shape logged the instance and remembered the intent")
-                           .isZero();
+                  .isZero();
     }
 
     @Test
@@ -317,7 +318,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(effects).as("the lookup of the dropped replacement was issued under e and answered under e+1; its handler must re-check the tenure and neither "
                               + "start the reap nor warn under e+1. Control: an undisturbed lookup of the same shape warned and started the reap")
-                           .isZero();
+                  .isZero();
     }
 
     @Test
@@ -327,7 +328,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(reads).as("the labels read of the operator's clear was issued under e and answered under e+1; the read by id after it must re-check the tenure "
                             + "and not ask the provider anything under e+1. Control: an undisturbed clear of the same shape read the instance by id")
-                         .isZero();
+                  .isZero();
     }
 
     @Test
@@ -337,7 +338,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(deletes).as("the by-id read of the operator's clear was issued under e and answered under e+1; the judgement and the mark delete after it must "
                               + "re-check the tenure and not commit under e+1. Control: an undisturbed clear of the same shape deleted the mark")
-                           .isZero();
+                  .isZero();
     }
 
     @Test
@@ -348,7 +349,7 @@ class CtmTenureInterleavingTest {
         assertThat(events).as("the mark delete of the operator's clear was issued under e and committed under e+1; the delete is durable, so under W1 (am2 (2), the one "
                              + "named exception of the fence) the replaced tenure raises the CLEARED event once, with no write and no provider call. Control: an "
                              + "undisturbed clear of the same shape was audited")
-                          .isEqualTo(1L);
+                  .isEqualTo(1L);
     }
 
     /// C-CTM4138-1.am1 and .am2, the tenure-replaced clear and placement obligations (#4186 round 2): each row compares what the NEW tenure ends with against the
@@ -360,11 +361,11 @@ class CtmTenureInterleavingTest {
 
         assertThat(baseline).as("control: an undisturbed forced clear returned the capacity, retired the identity, raised CLEARED once and left the node "
                                + "out of the unconfirmed set")
-                            .isEqualTo(clearOutcome(1, 1, 1, false));
+                  .isEqualTo(clearOutcome(1, 1, 1, false));
         assertThat(replaced).as("the mark delete of the operator's clear was issued under e and committed under e+1; no effect the delete's commit left to "
                                + "the clear (capacity return, identity retirement, the one CLEARED event) may be lost with the replaced tenure, and e+1 must "
                                + "not keep the node as unconfirmed (its re-checks read that set)")
-                            .isEqualTo(baseline);
+                  .isEqualTo(baseline);
     }
 
     /// C-CTM4138-1.am2 (5): a failed capacity return STOPS the clear before the mark delete; going on would leave a half-done state nothing reconciles.
@@ -379,8 +380,7 @@ class CtmTenureInterleavingTest {
             softly.assertThat(run.failedAnswer())
                   .as("the answer of the stopped clear is a typed refusal (it maps to a conflict) naming what was done, not a success")
                   .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
-            softly.assertThat(run.retryAnswer()
-                                 .isSuccess())
+            softly.assertThat(run.retryAnswer().isSuccess())
                   .as("the operator's retry after the fault clears: " + run.retryAnswer())
                   .isTrue();
             softly.assertThat(run.capacityReturnsAfterRetry())
@@ -395,7 +395,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(answer).as("the labels read of the operator's clear was issued under e and answered under e+1; the REST-facing answer must be a typed refusal "
                              + "(it maps to a conflict), not a plain cause (a 500)")
-                          .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
     }
 
     @Test
@@ -404,7 +404,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(answer).as("the by-id read of the operator's clear was issued under e and answered under e+1; the REST-facing answer must be a typed refusal "
                              + "(it maps to a conflict), not a plain cause (a 500)")
-                          .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+                  .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
     }
 
     @Test
@@ -413,7 +413,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(answer.isSuccess()).as("every durable effect of the clear ran before its mark delete, which committed under e+1; the answer is a success "
                                          + "(a typed refusal is only for a drop before the delete: G4, G5), not " + answer)
-                                      .isTrue();
+                  .isTrue();
     }
 
     @Test
@@ -439,7 +439,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(puts).as("the create was issued under e and answered under e+1; `recordPlacementProvision` must re-check the tenure and not write the "
                            + "placement of the billable instance under e+1")
-                        .isZero();
+                  .isZero();
     }
 
     @Test
@@ -448,7 +448,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(commits).as("the worker listing was issued under e and answered under e+1; the continuation must re-check the tenure and not commit the "
                               + "placement it lists. Sentinel: a pass of e+1 over another node recorded its placement first")
-                           .isZero();
+                  .isZero();
     }
 
     @Test
@@ -457,7 +457,7 @@ class CtmTenureInterleavingTest {
 
         assertThat(listings).as("the absence re-check was scheduled under e and fired under e+1; `recheckAbsence` must re-check the tenure and not list the "
                                + "provider for it")
-                            .isZero();
+                  .isZero();
     }
 
     /// Identity retire (C-CTM4138-1.am2 (4), rows 5, 7/10 and 11 of the am1 facts): the directive and departure record of a node whose termination was
@@ -472,7 +472,7 @@ class CtmTenureInterleavingTest {
         assertThat(baseline).as("control: an undisturbed external reap retired the identity").isPositive();
         assertThat(retired).as("the release of an EXTERNAL node committed under e and was answered under e+1: the identity retirement of the confirmed reap must "
                               + "not be lost with the replaced tenure")
-                           .isEqualTo(baseline);
+                  .isEqualTo(baseline);
     }
 
     @Test
@@ -484,7 +484,7 @@ class CtmTenureInterleavingTest {
         assertThat(baseline).as("control: an undisturbed confirmed reap retired the identity").isPositive();
         assertThat(retired).as("the termination of an instance was accepted under e and answered under e+1: the identity retirement of the confirmed reap must "
                               + "not be lost with the replaced tenure")
-                           .isEqualTo(baseline);
+                  .isEqualTo(baseline);
     }
 
     @Test
@@ -496,6 +496,6 @@ class CtmTenureInterleavingTest {
         assertThat(baseline).as("control: an undisturbed sourceless reap retired the identity").isPositive();
         assertThat(retired).as("the termination by node id was accepted under e and answered under e+1: the identity retirement of the reap (the first one, in this "
                               + "branch) must not be lost with the replaced tenure")
-                           .isEqualTo(baseline);
+                  .isEqualTo(baseline);
     }
 }
