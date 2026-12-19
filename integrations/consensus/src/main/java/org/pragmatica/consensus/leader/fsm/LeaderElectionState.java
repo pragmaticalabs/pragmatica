@@ -76,14 +76,15 @@ import org.slf4j.LoggerFactory;
 ///   observer holds; local mode has no roster and stays on the stored eligible view for both. The stored view's
 ///   `isInStoredView` is read by the failure-detection predicate, by `leaderInRoster` in local mode, by the pre-vote
 ///   suspicion, local mode's election admission and entry, and warn-only logs; I2 is decided at two places only:
-///   the admission `admittedToView` and the post-change site `holdLeaderToView`, which every state's view arms run
+///   the admission `observeCommittedLeader` and the post-change site `holdLeaderToView`, which every state's view arms run
 ///   through `storeView` / `storeRemoval`, a local `Led` runs on entry (a leader adopted while a concurrent view dropped
 ///   it is caught after the transition), and `Passive` runs on every entry, whatever the predecessor, before its pull.
 ///   The admission splits by state (#3581):
 ///   - the VOTING states adopt a cluster commit even when absent from the roster (FIX 1: a consensus decision the node
 ///     took part in; the next view write checks it); only a local commit passes `admittedToView`.
 ///   - `Passive` is an observer: a committed leader, pushed or pulled, passes the ONE admission
-///     `observeCommittedLeader`, which includes `admittedToView`, and every sequenced `Passive` view write re-runs the
+///     `observeCommittedLeader` (cluster mode: its one eligibility check on the applied roster; local mode: also
+///     `admittedToView`, the stored view), and every sequenced `Passive` view write re-runs the
 ///     pull after `holdLeaderToView`, so `Passive` holds a leader iff it is committed AND in the applied roster (a
 ///     view-free removal only shrinks the view and re-pulls nothing).
 /// - I3: a leaderless electing state makes progress on its own ticks in local mode as in cluster mode: a local tick
@@ -751,8 +752,10 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     /// The one roster predicate of admitting or keeping a leader as an observer (C-RV-LE-1; #3092 I2): in cluster mode
     /// `node` is in the node's APPLIED voter roster (the committed authority `installVoters` records; before one is
     /// installed, the configured cluster, [LeaderElectionContext#isEligible]); in local mode there is no roster, so it
-    /// is in the stored view ([#isInStoredView]). Read by the admission [#admittedToView], the `Passive` arm of the hold
-    /// [#heldLeaderKept] and `Passive`'s entry hold [#dropLeaderOutOfViewOnEntry]; no `Led` use reads it.
+    /// is in the stored view ([#isInStoredView]). Read by the `Passive` arm of the hold [#heldLeaderKept] and `Passive`'s
+    /// entry hold [#dropLeaderOutOfViewOnEntry]; no `Led` use reads it. The admission does not read it: in cluster mode
+    /// the admission's roster check is the eligibility gate of [#observeCommittedLeader] (the same predicate), in local
+    /// mode [#admittedToView] reads the stored view.
     private static boolean leaderInRoster(LeaderElectionContext ctx, NodeId node) {
         return ctx.isLocalMode()
                ? isInStoredView(ctx, node)
@@ -761,7 +764,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
 
     /// `node` is in the stored eligible view (the transport's view, filtered to the eligible nodes). Not a cluster-mode
     /// admission or `Passive` input (C-RV-LE-1): its readers are the failure-detection predicate
-    /// [#leaderInTransportView], local mode's [#leaderInRoster], the pre-vote suspicion ([#isLeaderSuspected], liveness,
+    /// [#leaderInTransportView], local mode's [#leaderInRoster] and `Passive` admission ([#admittedToView]), the pre-vote suspicion ([#isLeaderSuspected], liveness,
     /// not membership), local mode's election admission ([#adoptsInElection]) and `Led` entry
     /// ([#leftTheViewOnLocalEntry]), and warn-only log reads.
     private static boolean isInStoredView(LeaderElectionContext ctx, NodeId node) {
@@ -1322,12 +1325,15 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     }
 
     /// Passive's one admission (#3581), for the commit `LeaderManager` pushes and the record the entry pulls alike: the
-    /// leader is eligible and not this node, the sequence is a real commit not older than the adopted one (an equal one
-    /// only for the leader adopted at it, [#isOlderThanAdopted]), and the leader is in the applied roster ([#admittedToView],
-    /// I2's admission).
+    /// leader is in the applied roster and not this node, the sequence is a real commit not older than the adopted one
+    /// (an equal one only for the leader adopted at it, [#isOlderThanAdopted]), and, in local mode only, the leader is in
+    /// the stored view ([#admittedToView]). ENFORCER of the cluster-mode roster membership (C-RV-LE-1, amendment 3): the
+    /// `!ctx.isEligible(...)` conjunct below, the ONE check, reading the applied roster; the push and the pull (which
+    /// reads the record unfiltered, [LeaderElectionContext#committedLeaderFromKv]) both pass it and nothing else decides
+    /// it (`LeaderManager`'s push gates are the transport boundary every state shares).
     ///
     /// ```tla LeaderAdmission:P_Check
-    /// \* Without "serial" (the code before #3605, #3587): the gate and admittedToView read the applied roster, then the
+    /// \* Without "serial" (the code before #3605, #3587): the gate reads the applied roster, then the
     /// \* writes follow; a PassiveDirectory entry on another thread (Fsm.dispatch ran on the caller thread) may install
     /// \* another roster in between.
     /// P_Check(r) == /\ ~Fix("serial")
@@ -1383,7 +1389,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     /// it adopts and announces nothing new on a repeat, never resurrects a leader the I2 site dropped while the view
     /// still lacks it, and admits the committed leader on the view write that brings it into view.
     private static void observeCommittedLeaderFromKv(LeaderElectionContext ctx) {
-        ctx.currentLeaderFromKvSupplier().get().onPresent(committed -> observeCommittedLeader(ctx, committed));
+        ctx.committedLeaderFromKv().onPresent(committed -> observeCommittedLeader(ctx, committed));
     }
 
     // --- Shared action helpers ---
@@ -1535,12 +1541,13 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
                  entryBaseline);
     }
 
-    /// I2's admission half, the one membership test a passive observation passes before it is adopted
-    /// ([#observeCommittedLeader], #3581; an electing node's local commit decides by [#adoptsInElection]): a leader
-    /// outside the applied roster is skipped (C-RV-LE-1), so a later re-read of the same commit cannot re-admit what the
-    /// post-change site [#holdLeaderToView] dropped. Returns `true` iff [#leaderInRoster].
+    /// I2's admission half in LOCAL mode, the one view test a local `Passive` observation passes after the eligibility
+    /// gate of [#observeCommittedLeader] ([#adoptsInElection] is an electing node's local half): a local leader outside
+    /// the stored view is skipped, so a later re-read of the same commit cannot re-admit what the post-change site
+    /// [#holdLeaderToView] dropped. Cluster mode has no check here: the roster (C-RV-LE-1, amendment 3) is decided by the
+    /// ONE check of [#observeCommittedLeader], which refuses first, so a cluster-mode copy of it would be unreachable.
     private static boolean admittedToView(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
-        if (leaderInRoster(ctx, event.leader())) {
+        if (!ctx.isLocalMode() || isInStoredView(ctx, event.leader())) {
             return true;
         }
 
@@ -1549,18 +1556,13 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
         return false;
     }
 
-    /// The skip log names the source that refused (C-RV-LE-1, as [#leaderInRoster] reads it): the stored view in local
-    /// mode, the applied roster (the installed voters, else the configured cluster) in cluster mode.
+    /// The local-mode skip log (C-RV-LE-1; cluster mode skips silently at the roster check of [#observeCommittedLeader]
+    /// and the sequence logs of [#logElectionSkip]): names the stored view that refused.
     private static void logAbsentFromView(LeaderElectionContext ctx, LeaderCommitted event, String stateLabel) {
-        log.info("{}: skipping LeaderCommitted({}) — absent from the applied {} {}",
+        log.info("{}: skipping LeaderCommitted({}) — absent from the applied view {}",
                  stateLabel,
                  event.leader(),
-                 ctx.isLocalMode()
-                 ? "view"
-                 : "roster",
-                 ctx.isLocalMode()
-                 ? ctx.currentTopology()
-                 : ctx.expectedCluster());
+                 ctx.currentTopology());
     }
 
     /// The one staleness rule of every sequenced adoption (#3588 finding A; `Passive`'s rule since #3581): a commit that
