@@ -16,8 +16,8 @@ import org.pragmatica.lang.Unit;
 import static org.pragmatica.lang.Unit.unit;
 
 
-/// The disk-full guard of one volume (#4197, C-STR-Q10): the write-ahead log and the local disk tier on the volume ask it
-/// before they write, and it refuses a write that would take the volume's usable space too low with the retryable
+/// The disk-full guard of one volume (#4197, C-STR-Q10): the write-ahead log's frame writes and the local disk tier's block
+/// and anchor puts on the volume ask it before they write, and it refuses a write that would take the volume's usable space too low with the retryable
 /// [StorageError.StorageFull], before any byte or file of the write exists.
 ///
 /// [#admit] is the one enforcer. It compares the last reading of the volume's usable space, minus the bytes of every
@@ -26,18 +26,21 @@ import static org.pragmatica.lang.Unit.unit;
 ///   - [#NORMAL] writes stop at the critical watermark;
 ///   - [ReclaimProgress] writes -- a seal's block put, the only writes that free space by letting the log truncate -- may
 ///     use the band between the critical watermark and the hard floor. The band is at least one maximum block plus one
-///     maximum anchor write, refused at construction otherwise, so one seal always fits once ordinary writes have
-///     stopped. A seal that does not fit is refused whole and retried; it is never torn.
+///     maximum anchor write, refused at construction otherwise, so one seal fits while nothing else has used the band since
+///     the reading (a second seal, an unadmitted AHSE write or a foreign writer may have). A seal that does not fit is
+///     refused whole and retried; it is never torn.
 ///
 /// Deletes need no admission. The usable space is read again at most once per second ([#REFRESH_NANOS]), at the first
 /// admission after the reading turned a second old, and a changed [Pressure] level is handed to the listener then. The
 /// cost of reading lazily (C-A3-1 (b)): a volume with no writes emits no pressure signal until the next write.
 ///
-/// What the guard provides, exactly (D2): AHSE's own admitted writes never take the volume below the hard floor minus
-/// what writers outside AHSE consumed within one refresh interval. Writes by other processes are not seen until the
-/// next reading, so ENOSPC is not prevented: when a foreign writer fills the volume, the write that meets it fails with
-/// the ordinary storage write error, and the block or record is not torn (the tier's partial-then-rename write and the
-/// log's fail-stop apply as before). Thread-safe: the ledger is one atomically replaced value.
+/// What the guard provides, exactly (D2): AHSE's own ADMITTED writes -- the log's frames, the tier's block puts and anchor
+/// puts -- never take the volume below the hard floor minus what writers outside AHSE consumed within one refresh
+/// interval. Two AHSE writes are not admitted and so are outside D2: the log compaction's temporary file of surviving
+/// records, and the rewrite of the epoch sidecar. Writes by other processes are not seen until the next reading, so
+/// ENOSPC is not prevented: when a foreign writer fills the volume, a tier write that meets it fails with the ordinary
+/// storage write error and the block is not torn (the partial-then-rename write applies as before), and a log write
+/// that meets it fail-stops the log. Thread-safe: the ledger is one atomically replaced value.
 public final class AhseDiskGuard {
     /// One second: the longest a reading is used before the volume is read again.
     static final long REFRESH_NANOS = TimeUnit.SECONDS.toNanos(1);
