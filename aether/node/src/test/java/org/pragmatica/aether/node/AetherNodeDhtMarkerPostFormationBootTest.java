@@ -258,8 +258,12 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                         .isFalse();
         seedBackupRemote(remote, check.dhtKeyPrefix());
 
-        node.start()
-            .await(RESTORE_START_BOUND)
+        var started = node.start();
+
+        // A lone node elects no leader of its own (LoneNodeGenesis): the leader the restore coordinator waits for is committed
+        // here, with no genesis, so the cluster state the node ends with is the restore's.
+        LoneNodeGenesis.electAsTheLeader(node);
+        started.await(RESTORE_START_BOUND)
             .onSuccess(_ -> fail("C-D6-1 (1): a marker present only in the restored backup must still refuse a keyless "
                                  + "node; start() admitted the namespace, so the read did not wait for the restore decision"))
             .onFailure(cause -> assertThat(cause).as("the refusal must come from the restored marker, not from a retry bound")
