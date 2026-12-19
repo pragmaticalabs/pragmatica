@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -147,6 +148,29 @@ class GlobalHolderUnknownOutcomeTest {
         assertThat(holder.state().live()).isEmpty();
         succeeded(holder.applyStorageMutation(putOf("y", 1, 1)));
         assertThat(holder.state().live().keySet()).isEqualTo(Set.of(block("y")));
+    }
+
+    /// C-D9-PORT-1, C-D9B-2: the disk guard's `StorageFull` is atomic as well; the holder stays up and a retry after space
+    /// frees succeeds.
+    @Test
+    void storageFullOnAPut_commitsNothingAndLeavesTheHolderUp_andARetrySucceeds() {
+        var full = new StorageError.StorageFull(1, 1, 1);
+        var refusing = new AtomicBoolean(true);
+        var tier = fakeTier();
+
+        tier.whenPut((id, content) -> refusing.get() && id.equals(block("x"))
+                                      ? full.promise()
+                                      : tier.applyPut(id, content));
+
+        var holder = holderOver(tier);
+
+        assertThat(refusal(holder.applyStorageMutation(putOf("x", 1, 1)))).isInstanceOf(StoreFailed.class);
+        assertThat(holder.isUp()).isTrue();
+        assertThat(holder.state().live()).isEmpty();
+
+        refusing.set(false);
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        assertThat(holder.state().live().keySet()).isEqualTo(Set.of(block("x")));
     }
 
     // --- the invariant: an unknown outcome of ANY store call, in ANY region, takes the holder down

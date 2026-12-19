@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.config.WorkerConfig.SwimSettings;
@@ -94,6 +95,8 @@ final class ClusterRig implements AutoCloseable {
     private volatile int failSinkAt;
     /// #3886: arms `failNextStep` when the step of this input has finished, so the step queued behind it is the one that throws.
     private volatile String failStepAfter = "";
+    /// Lane L6b: where a sunk `SendDrainCommand` goes besides `sunk` (nowhere by default, as in production until L7).
+    private volatile Consumer<ClusterEffect.SendDrainCommand> drainTransport = _ -> {};
 
     ClusterRig() {
         this(FsmRuntime.STOP_WAIT_MS);
@@ -163,6 +166,9 @@ final class ClusterRig implements AutoCloseable {
         }
 
         sunk.add(effect);
+        if (effect instanceof ClusterEffect.SendDrainCommand command) {
+            drainTransport.accept(command);
+        }
     }
 
     private Seams seams() {
@@ -360,6 +366,20 @@ final class ClusterRig implements AutoCloseable {
                        .filter(m -> m.name().equals(name))
                        .mapToLong(ClusterEffect.Metric::delta)
                        .sum();
+        }
+    }
+
+    /// Lane L6b: every sunk `SendDrainCommand` is handed to `transport` from now on, on the interpreter's thread.
+    ClusterRig onDrainCommand(Consumer<ClusterEffect.SendDrainCommand> transport) {
+        drainTransport = transport;
+
+        return this;
+    }
+
+    /// Lane L6b: the `SendDrainCommand` effects sunk so far, in order.
+    List<ClusterEffect.SendDrainCommand> drainCommands() {
+        synchronized (sunk) {
+            return sunk.stream().filter(ClusterEffect.SendDrainCommand.class::isInstance).map(ClusterEffect.SendDrainCommand.class::cast).toList();
         }
     }
 

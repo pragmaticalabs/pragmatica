@@ -147,10 +147,18 @@ public sealed interface Handlers {
                                                                                                                                v),
                                                                                                           ctx);
             case FsmWarningKey k when value instanceof FsmWarningValue v -> Warnings.onPut(m, ctx, k, v);
-            // Lane L5a: a committed membership record only updates the slice; nothing reacts to it until L7 arms the step.
-            case NodeRecordKey k when value instanceof NodeRecordValue v -> Indexer.indexNodeRecord(m, k.nodeId(), v);
-            // Lane L5b2: a committed per-ring state (A-6) only updates the slice, like the node record.
-            case RingStateKey k when value instanceof RingStateValue v -> Indexer.indexRingState(m, k, v);
+            // Lane L5a: a committed membership record updates the slice; the step does not react to it until L7 arms it. Lane L6b
+            // (C-L6B-1): the settled row may change the commanded set, so the leader sends the DrainCommands it now projects.
+            case NodeRecordKey k when value instanceof NodeRecordValue v -> DrainCommands.send(Indexer.indexNodeRecord(m,
+                                                                                                                       k.nodeId(),
+                                                                                                                       v),
+                                                                                               ctx);
+            // Lane L5b2: a committed per-ring state (A-6) updates the slice, like the node record; a cleared fence may command
+            // the ring's head again (lane L6b).
+            case RingStateKey k when value instanceof RingStateValue v -> DrainCommands.send(Indexer.indexRingState(m,
+                                                                                                                    k,
+                                                                                                                    v),
+                                                                                             ctx);
             default -> Judgments.onPut(m, ctx, key, value);
         };
     }

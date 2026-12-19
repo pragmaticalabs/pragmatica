@@ -41,8 +41,8 @@ public interface BlueprintArtifactParser {
     static Result<BlueprintArtifact> parse(byte[] jarBytes) {
         try (var zis = new ZipInputStream(new ByteArrayInputStream(jarBytes))) {
             return parseZipEntries(zis);
-        } catch (IOException e) {
-            return PARSE_ERROR.apply(e.getMessage()).result();
+        } catch (IOException _) {
+            return PARSE_ERROR.apply("the artifact is not a readable archive").result();
         }
     }
 

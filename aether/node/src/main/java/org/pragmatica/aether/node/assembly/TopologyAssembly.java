@@ -53,6 +53,7 @@ import org.pragmatica.aether.metrics.ClusterSyncScheduler;
 import org.pragmatica.aether.node.AdvertisedVersion;
 import org.pragmatica.aether.node.AetherNode.VoterBootstrapError;
 import org.pragmatica.aether.node.AetherNodeConfig;
+import org.pragmatica.aether.node.CommittedDeadVoters;
 import org.pragmatica.aether.node.CoreAdmission;
 import org.pragmatica.aether.node.FailedVoterEvidence;
 import org.pragmatica.aether.node.LeaderTerm;
@@ -116,6 +117,11 @@ import static org.pragmatica.aether.node.AetherNode.swimAliveForCoConfirmation;
 /// reconciler, the community placement reconciler and its drain routes, and the leader reconciler with the replacement
 /// and upgrade wiring. Moved out of `AetherNode` without change; the root calls the phases in the order it always ran them.
 public sealed interface TopologyAssembly {
+    /// C-RAB-R1 (2): the minimum voter count a committed-dead voter's removal without a ready replacement must not go below (the
+    /// ruling's default 3, itself a marked guess). Not the committed `coreMin`: that defaults to the cluster size (`TopologyConfig`),
+    /// so at a default 5-core cluster it would forbid the ruled 5-to-3 shrink. No configuration key carries a separate voter minimum.
+    int DEFAULT_VOTER_FLOOR = 3;
+
     /// What `sourceLifecycle` reads from the assembly built so far.
     record SourceLifecycleInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
@@ -344,6 +350,9 @@ public sealed interface TopologyAssembly {
                                                                                                                        .map(installed -> Set.copyOf(installed.members()))
                                                                                                                        .or(Set.of()),
                                                                                                       stuckSyncingVoters),
+                                                                          CommittedDeadVoters.committedDeadVoters(kvStore,
+                                                                                                                  () -> Option.option(membershipFsmRef.get())),
+                                                                          () -> DEFAULT_VOTER_FLOOR,
                                                                           clusterNode::reconfigure);
         var surplusRefusals = SurplusRefusals.surplusRefusals((node, cause) -> LOG.warn("Core voter reconciliation: surplus core {} not drained: {}",
                                                                                         node,

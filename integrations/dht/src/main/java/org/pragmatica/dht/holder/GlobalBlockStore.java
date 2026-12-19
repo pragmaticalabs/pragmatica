@@ -136,8 +136,11 @@ public final class GlobalBlockStore implements BlockStore {
     /// `ReadError`, which no path of it throws), while a `Result` failure passes through `Promise::resolved` unmapped, as the
     /// `FileOps` type. Evidence (read-only, Q5):
     ///
-    /// - `put`: [StorageError.TierFull], refused by the capacity reservation before any byte is written (LocalDiskTier
-    ///   `put` :227-230, `refuseFull` :252-264). Every other put failure may follow the rename that published the block.
+    /// - `put`: every other put failure may follow the rename that published the block; only these two refusals precede it:
+    ///   - [StorageError.TierFull], refused by the capacity reservation before any byte is written (LocalDiskTier
+    ///     `put` :227-230, `refuseFull` :252-264).
+    ///   - [StorageError.StorageFull], refused by the disk guard's `admit` (LocalDiskTier `put` :262-270, #4211) before the
+    ///     cap reservation and before any directory, partial or block file exists; it passes through `flatMap` unmapped.
     /// - `unlink` (`delete` :292-295 runs `deleteBlock` :658-666, `FileOps.size(path).flatMap(_ -> FileOps.delete(path))`):
     ///   - [FileError.SizeFailed] (FileOps :350-353, `Files.size`, a stat): the size read fails first, so `FileOps.delete`
     ///     never runs; the call removed nothing.
@@ -149,10 +152,9 @@ public final class GlobalBlockStore implements BlockStore {
     ///   did not remove it and, settled, removes nothing later; the record already says the block is gone.
     /// - `read`: [FileError.ReadFailed] (`get` :216-224, `readFailure` :594-598); a read has no effect.
     /// - `exists`: nothing; it never fails (`exists` :297-300).
-    ///
-    /// StorageFull is not on the `put` entry: D9b-2 left it out of scope (A3 still open).
     private static final Map<String, Set<Class<? extends Cause>>> KNOWN_FAILURES = Map.of(PUT,
-                                                                                          Set.of(StorageError.TierFull.class),
+                                                                                          Set.of(StorageError.TierFull.class,
+                                                                                                 StorageError.StorageFull.class),
                                                                                           UNLINK,
                                                                                           Set.of(FileError.SizeFailed.class,
                                                                                                  FileError.DeleteFailed.class),
