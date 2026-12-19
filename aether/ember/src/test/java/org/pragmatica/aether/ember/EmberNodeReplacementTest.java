@@ -72,6 +72,9 @@ class EmberNodeReplacementTest {
     private static final String TIMINGS_PROPERTY = NodeReplacementPlanner.Timings.OVERRIDE_PROPERTY;
     /// The roster invariant of a core replacement (rabia.md :303, C-RV-3), as an assertion description over (n, n+1).
     private static final String ROSTER_INVARIANT = "every installed roster: %d or %d voters, one voter per change, the removed original never returns";
+    /// O-1219-R: an original whose death membership committed is removed BEFORE its replacement is added, so its replacement may pass
+    /// through n-1; one that was added first (the death committed after the add) passes through n+1. Either way, one voter per change.
+    private static final String DEAD_ORIGINAL_ROSTER_INVARIANT = "every installed roster: %d, %d or %d voters (O-1219-R: a committed-dead original is removed before its replacement is added), one voter per change, the removed original never returns";
 
     private EmberCluster cluster;
     private String priorTimings;
@@ -186,7 +189,7 @@ class EmberNodeReplacementTest {
         var watch = new Watch[1];
         var victimId = crashOldNodeWhileTheReplacementIsJoining("rpk",
                                                                false,
-                                                               victim -> watch[0] = Watch.replacing(this, 3).watching(victim),
+                                                               victim -> watch[0] = Watch.replacingADeadOriginal(this, 3).watching(victim),
                                                                probe::begin);
         var result = watch[0].finish();
 
@@ -200,7 +203,8 @@ class EmberNodeReplacementTest {
         assertThat(probe.leaderLooks()).as("the safety sampler read a leader's view of the old node (a sampler that never ran proves nothing)").isGreaterThan(100);
         assertThat(result.voterSamples()).as("the electorate was sampled during the run").isGreaterThan(100);
         assertThat(probe.violations()).as("safety violations sampled during the run").isEmpty();
-        assertThat(result.voterViolations()).as(ROSTER_INVARIANT, 3, 4).isEmpty();
+        // Flipped by O-1219-R (was ROSTER_INVARIANT 3 or 4): the crashed original is committed dead, so its seat may be removed first.
+        assertThat(result.voterViolations()).as(DEAD_ORIGINAL_ROSTER_INVARIANT, 2, 3, 4).isEmpty();
         assertThat(result.voterSteps()).as("the sampler checked installed changes step by step").isGreaterThan(0);
 
         if (record.phase() == NodeReplacementPhase.FAILED_KEPT_BOTH) {
@@ -796,6 +800,13 @@ class EmberNodeReplacementTest {
         /// A core replacement at size n: every installed roster holds n or n+1 voters (add, then remove).
         static Watch replacing(EmberNodeReplacementTest test, int size) {
             return begin(new Watch(test, size, Set.of(size, size + 1)));
+        }
+
+        /// A core replacement at size n whose original crashed: every installed roster holds n-1, n or n+1 voters. O-1219-R: once
+        /// membership commits the original dead it is removed before the replacement is added (n-1); an add that came first (n+1) is
+        /// followed by that removal.
+        static Watch replacingADeadOriginal(EmberNodeReplacementTest test, int size) {
+            return begin(new Watch(test, size, Set.of(size - 1, size, size + 1)));
         }
 
         /// An electorate no command may touch: every installed roster holds exactly n voters.
