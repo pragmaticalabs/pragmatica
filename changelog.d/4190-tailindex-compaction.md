@@ -8,6 +8,9 @@
   compacted file once that file is synced and before the rename; a stop between the two leaves an index that recovery's
   exact-offset check rejects, so the open scans the whole log [mechanism: a hint is used only where its frame carries its
   offset; `AppendLogTailIndexTest`].
+- **`AhsePartitionStorage.bounds()` waits out an odd cut generation in a loop, not by recursion**: a cut or compaction can hold the
+  generation odd for as long as it runs, and the retry's stack depth no longer depends on that [mechanism: a `do`/`while` loop;
+  `AhsePartitionStorageBoundsWindowTest`; the compaction fence is pinned by `AppendLogCompactionFenceTest`].
 
 ### Added
 - **`AppendLog.openAsync`** returns `Promise<AppendLog>` and runs recovery on a bounded storage-owned executor (4 recovery
