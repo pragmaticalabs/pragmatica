@@ -19,17 +19,20 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.consensus.rabia.engine.EngineEvent.*;
+import org.pragmatica.consensus.rabia.engine.EngineFsmExpectedRows.Expected;
 import org.pragmatica.consensus.rabia.engine.EngineFsmFixtures.Knobs;
 import org.pragmatica.consensus.rabia.engine.EngineFsmFixtures.Sample;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.consensus.rabia.engine.EngineFsmExpectedRows.ENTRIES;
 import static org.pragmatica.consensus.rabia.engine.EngineFsmFixtures.*;
 import static org.pragmatica.consensus.rabia.engine.EngineFsmFixtures.Sample.sample;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,7 +46,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Valuations: every cell is enumerated under voters {absent, with self, without self} x quorumActive x inFlight, times
 /// the event samples below, which realise each predicate the event's rows read (orderings of qseq, slot, epoch and
 /// phase against the view; roster, history and core membership; digest match and the 100-slot conflict window; the
-/// eligibility window edges; the far-ahead and decision-gap edges; the precomputed sync-coordinator values).
+/// eligibility window edges; the far-ahead and decision-gap edges; the precomputed sync-coordinator values). Every
+/// numeric guard term is sampled at bound - 1, bound and bound + 1.
+///
+/// The partition check proves the guards cover each cell exactly once, not that they agree with the spec: a boundary
+/// shifted by one keeps the partition. [EngineFsmExpectedRows] is the spec-side oracle: every entry is a point of this
+/// domain, and [EngineFsm#step] at that point fires the entry's row into the entry's next state.
 class EngineFsmTotalityTest {
     static final List<String> SPEC_ROWS = List.of("T-01",
                                                   "T-02",
@@ -130,7 +138,15 @@ class EngineFsmTotalityTest {
                                                   "T-39b");
 
     static final int CELLS = 95;
-    static final int VALUATIONS = 15900;
+    static final int VALUATIONS = 19560;
+    static final int EXPECTED_ENTRIES = 197;
+
+    /// One point of the domain: the view knobs (after the sample's tweak) and the event.
+    record Point(Knobs knobs, EngineEvent event) {
+        static Point point(Knobs knobs, EngineEvent event) {
+            return new Point(knobs, event);
+        }
+    }
 
     @Test
     void theAlphabetIsTheNineteenPermittedEvents() {
@@ -161,23 +177,24 @@ class EngineFsmTotalityTest {
         for (var state : EngineState.values()) {
             for (var eventType : EngineEvent.ALPHABET) {
                 cells.add(state + "/" + eventType.getSimpleName());
-                for (var knobs : globalValuations(state)) {
-                    for (var sample : samples(eventType)) {
-                        valuations++;
-                        var view = sample.tweak().apply(knobs).view();
-                        var ids = EngineFsm.matchingRows(view, sample.event()).stream().map(EngineFsm.Row::id).toList();
+            }
+        }
 
-                        reached.addAll(ids);
-                        if (ids.size() != 1) {
-                            violations.add(state
-                                          + "/" + sample.label()
-                                          + " " + knobs.voters()
-                                          + " quorumActive=" + knobs.quorumActive()
-                                          + " inFlight=" + knobs.inFlight()
-                                          + " -> " + ids);
-                        }
-                    }
-                }
+        for (var point : domain()) {
+            valuations++;
+            var ids = EngineFsm.matchingRows(point.knobs().view(), point.event())
+                               .stream()
+                               .map(EngineFsm.Row::id)
+                               .toList();
+
+            reached.addAll(ids);
+            if (ids.size() != 1) {
+                violations.add(point.knobs().state()
+                              + "/" + point.event()
+                              + " " + point.knobs().voters()
+                              + " quorumActive=" + point.knobs().quorumActive()
+                              + " inFlight=" + point.knobs().inFlight()
+                              + " -> " + ids);
             }
         }
 
@@ -188,6 +205,58 @@ class EngineFsmTotalityTest {
                                   violations.stream().limit(5).toList())
                   .isEmpty();
         assertThat(reached).as("every spec row is reachable").containsExactlyInAnyOrderElementsOf(SPEC_ROWS);
+    }
+
+    @Test
+    void everyExpectedRowEntryIsADomainPointWhereStepFiresItsSpecRow() {
+        var domain = domain().stream().collect(Collectors.toSet());
+        var outside = ENTRIES.stream()
+                             .filter(entry -> !domain.contains(pointOf(entry)))
+                             .map(EngineFsmTotalityTest::describe)
+                             .toList();
+        var mismatches = ENTRIES.stream()
+                                .filter(entry -> !fired(entry).equals(entry.row() + " -> " + entry.next()))
+                                .map(entry -> describe(entry) + " but fired " + fired(entry))
+                                .toList();
+
+        assertThat(ENTRIES).hasSize(EXPECTED_ENTRIES);
+        assertThat(ENTRIES.stream().map(EngineFsmTotalityTest::pointOf).distinct()).as("one entry per point")
+                                                                                .hasSize(EXPECTED_ENTRIES);
+        assertThat(outside).as("entries that are not points of the totality domain").isEmpty();
+        assertThat(mismatches).as("entries where step fires another row or next state (%d)", mismatches.size())
+                              .isEmpty();
+        assertThat(ENTRIES.stream().map(Expected::row).collect(Collectors.toSet())).as("every spec row has an entry")
+                                                                                .containsExactlyInAnyOrderElementsOf(SPEC_ROWS);
+    }
+
+    /// Every (state, event) cell under every global valuation and every sample of the cell's event: the totality domain.
+    static List<Point> domain() {
+        var result = new ArrayList<Point>();
+
+        for (var state : EngineState.values()) {
+            for (var eventType : EngineEvent.ALPHABET) {
+                for (var knobs : globalValuations(state)) {
+                    for (var sample : samples(eventType)) {
+                        result.add(Point.point(sample.tweak().apply(knobs), sample.event()));
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static Point pointOf(Expected entry) {
+        return Point.point(entry.knobs(), entry.event());
+    }
+
+    private static String fired(Expected entry) {
+        return EngineFsm.step(entry.knobs().view(), entry.event())
+                        .fold(Cause::message, transition -> transition.row() + " -> " + transition.next());
+    }
+
+    private static String describe(Expected entry) {
+        return entry.knobs() + " / " + entry.event() + " expected " + entry.row() + " -> " + entry.next();
     }
 
     static List<Sample> samples(Class<? extends EngineEvent> type) {
@@ -213,8 +282,7 @@ class EngineFsmTotalityTest {
             case "RoundRequest" -> roundRequestSamples();
             case "Decision" -> decisionSamples();
             case "ApplySuccess" -> applySuccessSamples();
-            case "ApplyThrowable" -> List.of(sample("ApplyThrowable",
-                                                    ApplyThrowable.applyThrowable(PHASE, Causes.cause("apply failed"))));
+            case "ApplyThrowable" -> List.of(sample("ApplyThrowable", APPLY_THROWABLE));
             case "FarFutureOrGapTimeout" -> farFutureSamples();
             case "ClusterQuorumLost" -> Stream.of(QSEQ - 1, QSEQ, QSEQ + 1).map(qseq -> sample("ClusterQuorumLost(" + qseq
                                                                                               + ")",
@@ -228,7 +296,7 @@ class EngineFsmTotalityTest {
     static List<Sample> genesisSamples() {
         var result = new ArrayList<Sample>();
 
-        for (var epoch : List.of(0L, EPOCH)) {
+        for (var epoch : List.of(0L, 1L, EPOCH)) {
             for (var roster : List.of(WITH_SELF, WITHOUT_SELF)) {
                 for (var inc : List.of(LOCAL_INC, FOREIGN_INC)) {
                     result.add(sample("GenesisConfigCommitted(epoch=" + epoch + ", " + roster + ", " + inc + ")",
@@ -243,7 +311,7 @@ class EngineFsmTotalityTest {
     static List<Sample> syncMetaRespSamples() {
         var result = new ArrayList<Sample>();
 
-        for (var round : List.of(SYNC_ROUND, SYNC_ROUND - 1)) {
+        for (var round : List.of(SYNC_ROUND - 1, SYNC_ROUND, SYNC_ROUND + 1)) {
             for (var sender : List.of(PEER, STRANGER)) {
                 for (var epoch : epochs()) {
                     for (var confirmed : List.of(true, false)) {
@@ -299,7 +367,7 @@ class EngineFsmTotalityTest {
 
         for (var epoch : epochs()) {
             for (var sender : senders()) {
-                for (var slot : List.of(PHASE - 101, PHASE - 1, PHASE, PHASE + 1, PHASE + W, PHASE + W + 1)) {
+                for (var slot : List.of(PHASE - 101, PHASE - 1, PHASE, PHASE + 1, PHASE + W - 1, PHASE + W, PHASE + W + 1)) {
                     result.add(sample("BallotOrPropose(" + sender + ", epoch=" + epoch + ", slot=" + slot + ")",
                                       BallotOrPropose.ballotOrPropose(sender, epoch, slot)));
                 }
@@ -329,7 +397,9 @@ class EngineFsmTotalityTest {
                          Decision.decision(PHASE - 100, DIVERGENT),
                          Decision.decision(PHASE - 100,
                                            decided(PHASE - 100)),
+                         Decision.decision(PHASE - 99, DIVERGENT),
                          Decision.decision(PHASE - 50, DIVERGENT),
+                         Decision.decision(PHASE - 2, DIVERGENT),
                          Decision.decision(PHASE - 1, DIVERGENT),
                          Decision.decision(PHASE - 1,
                                            decided(PHASE - 1)),
@@ -352,13 +422,16 @@ class EngineFsmTotalityTest {
                      .toList();
     }
 
-    /// Each quorum-active sequence under the farAhead boundary: at, just inside and just beyond MAX_PHASE_AHEAD (T-33 vs
+    /// Each quorum-active sequence under the farAhead boundary: just inside, at and just beyond MAX_PHASE_AHEAD (T-33 vs
     /// T-34 in PAUSED).
     static List<Sample> quorumActiveSamples() {
         var result = new ArrayList<Sample>();
 
         for (var qseq : List.of(QSEQ - 1, QSEQ, QSEQ + 1)) {
-            for (var observed : List.of(PHASE, PHASE + EngineFsm.MAX_PHASE_AHEAD, PHASE + EngineFsm.MAX_PHASE_AHEAD + 1)) {
+            for (var observed : List.of(PHASE,
+                                    PHASE + EngineFsm.MAX_PHASE_AHEAD - 1,
+                                    PHASE + EngineFsm.MAX_PHASE_AHEAD,
+                                    PHASE + EngineFsm.MAX_PHASE_AHEAD + 1)) {
                 result.add(sample("ClusterQuorumActive(" + qseq + ", observed=" + observed + ")",
                                   knobs -> knobs.observedClusterPhase(observed),
                                   ClusterQuorumActive.clusterQuorumActive(qseq)));
@@ -375,7 +448,10 @@ class EngineFsmTotalityTest {
                                    Option.some(GAP),
                                    Option.some(GAP.plus(1)));
 
-        for (var observed : List.of(PHASE, PHASE + EngineFsm.MAX_PHASE_AHEAD, PHASE + EngineFsm.MAX_PHASE_AHEAD + 1)) {
+        for (var observed : List.of(PHASE,
+                                    PHASE + EngineFsm.MAX_PHASE_AHEAD - 1,
+                                    PHASE + EngineFsm.MAX_PHASE_AHEAD,
+                                    PHASE + EngineFsm.MAX_PHASE_AHEAD + 1)) {
             for (var stall : stalls) {
                 result.add(sample("FarFutureOrGapTimeout(observed=" + observed + ", stall=" + stall + ")",
                                   knobs -> knobs.observedClusterPhase(observed)

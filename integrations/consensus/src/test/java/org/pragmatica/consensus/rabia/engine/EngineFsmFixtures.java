@@ -21,9 +21,11 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
+import org.pragmatica.consensus.rabia.engine.EngineEvent.ApplyThrowable;
 import org.pragmatica.consensus.rabia.engine.EngineEvent.ValueDigest;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.consensus.rabia.engine.EngineEvent.ValueDigest.valueDigest;
 import static org.pragmatica.consensus.rabia.engine.IdentityFixtures.rosterOf;
@@ -227,6 +229,8 @@ sealed interface EngineFsmFixtures {
     }
 
     ValueDigest DIVERGENT = valueDigest("divergent");
+    /// The one ApplyThrowable event of the samples and the expected-row table (shared, so both name the same event).
+    ApplyThrowable APPLY_THROWABLE = ApplyThrowable.applyThrowable(PHASE, Causes.cause("apply failed"));
 
     /// The global knob valuations every (state, event) cell is enumerated under: voters x quorumActive x inFlight.
     static List<Knobs> globalValuations(EngineState state) {

@@ -16,94 +16,64 @@
 package org.pragmatica.consensus.rabia.engine;
 
 import java.util.List;
+import java.util.Set;
+import java.util.function.BiPredicate;
 
 import org.pragmatica.consensus.rabia.engine.EngineEffect.RejectSubmit;
 import org.pragmatica.consensus.rabia.engine.EngineEffect.Rejection;
-import org.pragmatica.consensus.rabia.engine.EngineEvent.BallotOrPropose;
-import org.pragmatica.consensus.rabia.engine.EngineEvent.ClusterQuorumActive;
-import org.pragmatica.consensus.rabia.engine.EngineEvent.ClusterQuorumLost;
-import org.pragmatica.consensus.rabia.engine.EngineEvent.FarFutureOrGapTimeout;
 import org.pragmatica.consensus.rabia.engine.EngineEvent.SubmitBatch;
+import org.pragmatica.consensus.rabia.engine.EngineFsm.Row;
+import org.pragmatica.consensus.rabia.engine.EngineFsm.TableError.AmbiguousRows;
+import org.pragmatica.consensus.rabia.engine.EngineFsm.TableError.NoMatchingRow;
 import org.pragmatica.consensus.rabia.engine.EngineFsm.Transition;
 import org.pragmatica.consensus.rabia.engine.EngineFsmFixtures.Knobs;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 
+import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import static org.pragmatica.consensus.rabia.engine.EngineFsmFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// The named failing inputs of the transition table: a gap, an overlap, the eligibility window edges (R-I1b), the
-/// newer-epoch deferral and the STOPPED rows.
+/// The named failing inputs of the transition table: a gap and an overlap in a test-built table (the run-time totality
+/// enforcer, [EngineTable#step]) and the STOPPED rows. Guard boundaries are pinned by [EngineFsmExpectedRows].
 class EngineFsmTest {
     @Test
-    void pausedFarFutureOrGapTimeoutMatchesExactlyOneRow() {
-        var view = Knobs.knobs(EngineState.PAUSED).observedClusterPhase(PHASE + EngineFsm.MAX_PHASE_AHEAD + 1).view();
+    void aTableWithTwoOverlappingRowsIsReportedAsAmbiguousNamingBoth() {
+        var rows = List.of(row("X-1", (view, event) -> true), row("X-2", (view, event) -> true));
+        var cause = EngineTable.step(rows,
+                                     Knobs.knobs(EngineState.VOTER).view(),
+                                     SubmitBatch.submitBatch())
+                               .fold(failure -> failure,
+                                     transition -> Assertions.<Cause> fail("overlap resolved to " + transition));
 
-        assertThat(rowIds(view, FarFutureOrGapTimeout.farFutureOrGapTimeout())).containsExactly("T-35d");
-        assertThat(transition(view, FarFutureOrGapTimeout.farFutureOrGapTimeout()).next()).isEqualTo(EngineState.PAUSED);
+        assertThat(cause).isInstanceOfSatisfying(AmbiguousRows.class,
+                                                 ambiguous -> assertThat(ambiguous.rows()).containsExactly("X-1", "X-2"));
     }
 
     @Test
-    void catchingUpFreshQuorumLostWithSelfInRosterMatchesOnlyT13a() {
-        var view = Knobs.knobs(EngineState.CATCHING_UP).inFlight(true).view();
-        var event = ClusterQuorumLost.clusterQuorumLost(QSEQ + 1);
+    void aTableWithNoMatchingRowIsReportedAsAGap() {
+        var rows = List.of(row("X-1", (view, event) -> false));
+        var cause = EngineTable.step(rows,
+                                     Knobs.knobs(EngineState.VOTER).view(),
+                                     SubmitBatch.submitBatch())
+                               .fold(failure -> failure,
+                                     transition -> Assertions.<Cause> fail("gap resolved to " + transition));
 
-        assertThat(rowIds(view, event)).containsExactly("T-13a");
-        assertThat(transition(view, event).next()).isEqualTo(EngineState.PAUSED);
+        assertThat(cause).isEqualTo(NoMatchingRow.FACTORY.apply(EngineState.VOTER, "SubmitBatch"));
     }
 
     @Test
-    void pausedFreshQuorumActiveResumesAtTheFarAheadBoundaryAndCatchesUpBeyondIt() {
-        var event = ClusterQuorumActive.clusterQuorumActive(QSEQ + 1);
-        var atBoundary = Knobs.knobs(EngineState.PAUSED).observedClusterPhase(PHASE + EngineFsm.MAX_PHASE_AHEAD).view();
-        var beyond = Knobs.knobs(EngineState.PAUSED).observedClusterPhase(PHASE + EngineFsm.MAX_PHASE_AHEAD + 1).view();
+    void aTableWithOneMatchingRowFiresIt() {
+        var rows = List.of(row("X-1", (view, event) -> true), row("X-2", (view, event) -> false));
+        var transition = EngineTable.step(rows,
+                                          Knobs.knobs(EngineState.VOTER).view(),
+                                          SubmitBatch.submitBatch())
+                                    .unwrap();
 
-        assertThat(rowIds(atBoundary, event)).containsExactly("T-33");
-        assertThat(transition(atBoundary, event).next()).isEqualTo(EngineState.VOTER);
-        assertThat(rowIds(beyond, event)).containsExactly("T-34");
-        assertThat(transition(beyond, event).next()).isEqualTo(EngineState.CATCHING_UP);
-    }
-
-    @Test
-    void eligibilityWindowIsCurrentPhaseThroughCurrentPhasePlusW() {
-        var view = Knobs.knobs(EngineState.VOTER).view();
-
-        assertThat(EngineFsm.eligibleBallot(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH, PHASE + W + 1))).isFalse();
-        assertThat(EngineFsm.eligibleBallot(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH, PHASE + W))).isTrue();
-        assertThat(EngineFsm.eligibleBallot(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH, PHASE))).isTrue();
-        assertThat(EngineFsm.eligibleBallot(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH, PHASE - 1))).isFalse();
-    }
-
-    @Test
-    void eligibilityNeedsTheExactEpochAndARosterSender() {
-        var view = Knobs.knobs(EngineState.VOTER).view();
-
-        assertThat(EngineFsm.eligibleBallot(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH - 1, PHASE))).isFalse();
-        assertThat(EngineFsm.eligibleBallot(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH + 1, PHASE))).isFalse();
-        assertThat(EngineFsm.eligibleBallot(view, BallotOrPropose.ballotOrPropose(HISTORY, EPOCH, PHASE))).isFalse();
-    }
-
-    @Test
-    void beyondWindowBallotIsDroppedByT16d() {
-        var view = Knobs.knobs(EngineState.VOTER).view();
-
-        assertThat(rowIds(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH, PHASE + W + 1))).containsExactly("T-16d");
-        assertThat(rowIds(view, BallotOrPropose.ballotOrPropose(PEER, EPOCH, PHASE + W))).containsExactly("T-16b");
-    }
-
-    @Test
-    void newerEpochBallotIsDeferredByT16eFromVoterPausedAndCatchingUp() {
-        for (var state : List.of(EngineState.VOTER, EngineState.PAUSED, EngineState.CATCHING_UP)) {
-            var view = Knobs.knobs(state).view();
-
-            for (var slot : List.of(PHASE - 1, PHASE, PHASE + 1, PHASE + W + 1)) {
-                var event = BallotOrPropose.ballotOrPropose(PEER, EPOCH + 1, slot);
-
-                assertThat(rowIds(view, event)).as("%s slot %d", state, slot).containsExactly("T-16e");
-                assertThat(transition(view, event).next()).isEqualTo(state);
-            }
-        }
+        assertThat(transition.row()).isEqualTo("X-1");
+        assertThat(transition.next()).isEqualTo(EngineState.STOPPED);
     }
 
     @Test
@@ -133,11 +103,14 @@ class EngineFsmTest {
         }
     }
 
-    private static List<String> rowIds(GuardView view, EngineEvent event) {
-        return EngineFsm.matchingRows(view, event)
-                        .stream()
-                        .map(EngineFsm.Row::id)
-                        .toList();
+    /// A test-built VOTER / SubmitBatch row into STOPPED with no effects.
+    private static Row row(String id, BiPredicate<GuardView, EngineEvent> guard) {
+        return Row.row(id,
+                       Set.of(EngineState.VOTER),
+                       Set.of(SubmitBatch.class),
+                       guard,
+                       Option.some(EngineState.STOPPED),
+                       (view, event) -> List.of());
     }
 
     private static Transition transition(GuardView view, EngineEvent event) {
