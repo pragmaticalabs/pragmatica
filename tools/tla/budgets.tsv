@@ -24,3 +24,5 @@ SharedPools	live	28800	20g	measured 13,348 s, 101,374,939 distinct, 20 GB (out o
 CommittedMembership	code_drain	3600	-	measured 1,688 s on cloudbb-tla (16,522,772 distinct states); a 1,800 s cap left 6% margin
 CommittedMembership	code_leader_fence	6000	-	BOUNDED, not exhaustive (C-L5B-4), NOT SCHEDULED (C-L5B-4/am2, models.tsv dropped): a hand run only; the cap of the Architect's run 20261218T190409Z-mem-ql5b2-fence (depth 26, 148M distinct, no violation, stopped at 6000 s); d1 is the scheduled check
 CommittedMembership	code_leader_fence_d1	3600	-	measured 1,100 s on 7 workers (arch-20261218T215249Z-mem-cl5b4-reduced, 7,063,752 distinct); about 2x at the 4-worker default [guess: the 4-worker time is not measured]
+DhtDataPlane	code_gc_roots	1502	-	CI run 50531231449 (full, hosted runner) 1001 s, 8,212,764 distinct; budget 1.5x the measured time
+DhtDataPlane	code_deep_inc	1446	-	CI run 50531231449 (full, hosted runner) 964 s, 28,944,838 distinct; budget 1.5x the measured time
