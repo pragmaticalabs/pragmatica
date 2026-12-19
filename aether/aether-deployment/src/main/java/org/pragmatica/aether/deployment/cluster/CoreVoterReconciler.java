@@ -182,7 +182,7 @@ public interface CoreVoterReconciler {
     ///
     /// Spec: rabia.md §4.2 Way 2 (md5 b0d9159c), "it first requests the removal of the old `VoterId` at `baseEpoch = e`,
     /// then the add of the new `VoterId` at `e + 1`"; model RabiaCore.tla (md5 22e3fb8e)
-    /// `MidRoster(leaverDead) == IF leaverDead /\ ~MutAddFirst THEN InitRoster \ {1} ELSE InitRoster \union {CloneProc}`.
+    /// `MidRoster(leaverDead) == IF leaverDead /\ ~MutAddFirst THEN InitRoster \ {1} ELSE ...` (the add-first branch elided).
     private static Option<NodeId> deadLeaver(VoterConfiguration current, Set<NodeId> ready, DeadVoters dead) {
         return lowestDead(current, dead.committed()).filter(_ -> floorKept(current, ready, dead.floor()));
     }
