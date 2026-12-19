@@ -42,6 +42,12 @@ import org.pragmatica.storage.BlockId;
 /// - a complete frame whose CRC fails: torn only when it ends exactly at the end of the file; otherwise damage (F-1);
 /// - a frame whose CRC holds but whose body does not decode: damage (it was written whole, so no crash explains it).
 ///
+/// **Limit (C-D9B-TAIL).** The guarantee is crash-stop: a record that was forced and acknowledged survives any crash, and
+/// damage anywhere before the tail with a valid frame after it is refused loudly ([HolderError.JournalDamaged], file
+/// untouched). Media corruption of the final frame's length field is NOT detected: that record reads as a torn write and is
+/// lost. At the true tail a length that runs past the end of the file is byte-for-byte a torn final write, so the length
+/// alone cannot separate them. Detection is #4200 (a CRC over each frame header, length included).
+///
 /// There is no reader for D9a's fixed 53-byte frames: D9a never ran in production and no compatibility is owed (G13).
 final class JournalCodec {
     /// The largest frame, header and CRC included. A record that would not fit is refused at [#frame].
