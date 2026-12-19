@@ -1049,7 +1049,7 @@ class StorageFactoryEncryptionTest {
     /// on the record: instance name AND key id) and the composite-cause shape readiness is withheld
     /// with, while `artifacts`/`content` admit alongside. Over a marked
     /// `stream-segments` namespace with `streams_encrypted = false`, readiness must be WITHHELD with
-    /// `EncryptedTierRequiresKeyring("streams", "key-1")` while the unmarked `artifacts`/`content`
+    /// `EncryptedTierRequiresKeyring("streams", KEY_ID_NOT_RECORDED)` while the unmarked `artifacts`/`content`
     /// namespaces in the same boot are admitted -- so the withheld readiness is streams' alone. Before
     /// #849 `streams` contributed no check and no gate, so both loops ran over `artifacts`/`content`
     /// only and the node reported ready; mutating the streams check back out of the setup reproduces
