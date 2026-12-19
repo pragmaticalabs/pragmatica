@@ -21,6 +21,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
+
 /// DHT Wave 1 D6 (U5): the node's Core KV as the encryption-marker check sees it. The marker of a DHT namespace is
 /// [EncryptionMarkerKey] -> [EncryptionMarkerValue] in Core KV, so it is backed up with the rest of cluster state.
 ///
@@ -57,9 +58,9 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     /// The retryable precondition: succeeds once a read of `key` on this node sees every marker committed before the call.
     public Promise<Unit> readable(EncryptionMarkerKey key) {
         return replicaReady.fold(() -> restoreDecided().async()
-                                                       .flatMap(_ -> barrier(key)),
+                                                     .flatMap(_ -> barrier(key)),
                                  ready -> replicaReadyNow(ready).flatMap(_ -> restoreDecided())
-                                                                .async());
+                                                         .async());
     }
 
     /// The marker as this node's KV holds it now; meaningful only after [#readable] succeeded.

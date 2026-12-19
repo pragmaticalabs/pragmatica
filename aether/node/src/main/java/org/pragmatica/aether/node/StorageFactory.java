@@ -130,7 +130,6 @@ public final class StorageFactory {
     /// #1052: the stop signal for callers that own no node lifecycle (tests, [#verifyKvMarker]'s
     /// two-argument entry point). `AetherNode` passes its `PeriodicTasks` cancellation instead.
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
-
     /// D6: the Core KV marker records that a namespace is encrypted, not under which key id (the DHT marker did).
     static final String KEY_ID_NOT_RECORDED = "<not recorded by the Core KV marker>";
     /// #1473: the node state directory holds the volume sentinels. It must be on the BOOT filesystem and
@@ -368,10 +367,10 @@ public final class StorageFactory {
     /// blocks `DhtStorageTier.get()` for this namespace until [#verifyKvMarker] resolves it. Present
     /// only for instances that actually carry a DHT tier -- see [#maybeEncryptDht].
     record EncryptionMarkerCheck(String instanceName,
-                          String dhtKeyPrefix,
-                          Option<EncryptionKeyring> effectiveKeyring,
-                          Promise<Unit> readGate,
-                          DegradeReporter degrade) {}
+                                 String dhtKeyPrefix,
+                                 Option<EncryptionKeyring> effectiveKeyring,
+                                 Promise<Unit> readGate,
+                                 DegradeReporter degrade) {}
 
     /// #858: the tier list plus the (possibly absent) DHT marker check that goes with it -- threaded
     /// from [#maybeEncryptDht] up through [#buildTierList]/[#handleDiskTierUnavailable]/[#buildTiers]
@@ -1799,8 +1798,14 @@ public final class StorageFactory {
                                                  EncryptionMarkerKey key,
                                                  org.pragmatica.lang.io.TimeSpan timeout) {
         return check.effectiveKeyring()
-                    .fold(() -> refuseIfMarkedWithoutKeyring(kv, key, check.instanceName(), timeout),
-                          _ -> writeKvMarker(kv, key, check.instanceName(), timeout));
+                    .fold(() -> refuseIfMarkedWithoutKeyring(kv,
+                                                             key,
+                                                             check.instanceName(),
+                                                             timeout),
+                          _ -> writeKvMarker(kv,
+                                             key,
+                                             check.instanceName(),
+                                             timeout));
     }
 
     /// #858: fans [#verifyKvMarker] across every check in `checks` -- called once, post-formation, from
@@ -1821,7 +1826,9 @@ public final class StorageFactory {
     /// back. BOUND: a write that itself fails terminally (the node stopping mid-way) can leave markers its earlier siblings
     /// wrote. The writes' gates are resolved with the refusal, so a caller racing them fails with the real cause instead of
     /// waiting out the admission timeout.
-    static Promise<Unit> verifyKvMarkers(EncryptionMarkerKv kv, List<EncryptionMarkerCheck> checks, BooleanSupplier stopped) {
+    static Promise<Unit> verifyKvMarkers(EncryptionMarkerKv kv,
+                                         List<EncryptionMarkerCheck> checks,
+                                         BooleanSupplier stopped) {
         var writes = checks.stream().filter(StorageFactory::writesMarker).toList();
         var guards = checks.stream().filter(check -> !writesMarker(check)).toList();
 
@@ -1835,7 +1842,9 @@ public final class StorageFactory {
                     .isPresent();
     }
 
-    private static Promise<Unit> verifyEach(EncryptionMarkerKv kv, List<EncryptionMarkerCheck> checks, BooleanSupplier stopped) {
+    private static Promise<Unit> verifyEach(EncryptionMarkerKv kv,
+                                            List<EncryptionMarkerCheck> checks,
+                                            BooleanSupplier stopped) {
         if (checks.isEmpty()) {
             return Promise.UNIT;
         }
@@ -1859,7 +1868,9 @@ public final class StorageFactory {
     /// BER, see [EncryptingStorageTier.ArmedLocalDisk#rollbackMarker] for what it removes and what it refuses to. The
     /// failure itself is returned unchanged -- a rollback that fails is logged, never substituted for the refusal the
     /// operator has to act on.
-    static Promise<Unit> admitKvMarkers(EncryptionMarkerKv kv, Map<String, StorageSetup> setups, BooleanSupplier stopped) {
+    static Promise<Unit> admitKvMarkers(EncryptionMarkerKv kv,
+                                        Map<String, StorageSetup> setups,
+                                        BooleanSupplier stopped) {
         return verifyKvMarkers(kv,
                                setups.values()
                                      .stream()
@@ -1916,7 +1927,8 @@ public final class StorageFactory {
                                                EncryptionMarkerKey key,
                                                String instanceName,
                                                org.pragmatica.lang.io.TimeSpan timeout) {
-        return kv.mark(key, EncryptionMarkerValue.encryptionMarkerValue(true))
+        return kv.mark(key,
+                       EncryptionMarkerValue.encryptionMarkerValue(true))
                  .timeout(timeout)
                  .mapError(cause -> remapMarkerTimeout(cause, instanceName, timeout));
     }
@@ -1951,7 +1963,8 @@ public final class StorageFactory {
         return kv.readable(key)
                  .timeout(timeout)
                  .mapError(cause -> remapMarkerTimeout(cause, instanceName, timeout))
-                 .flatMap(_ -> refuseIfEncrypted(kv.marker(key), instanceName).async());
+                 .flatMap(_ -> refuseIfEncrypted(kv.marker(key),
+                                                 instanceName).async());
     }
 
     private static Result<Unit> refuseIfEncrypted(Option<EncryptionMarkerValue> marker, String instanceName) {
