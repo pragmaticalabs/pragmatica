@@ -1082,10 +1082,10 @@ class StorageFactoryEncryptionTest {
                                                                             + "refusal itself, not by a timeout or an "
                                                                             + "unrelated gate")
                                                                         .containsExactly(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS,
-                                                                                                                                          "key-1")));
+                                                                                                                                          StorageFactory.KEY_ID_NOT_RECORDED)));
         verification.onSuccess(_ -> fail("the post-formation marker loop admitted a plain boot over a marked "
                                          + "stream-segments namespace"))
-                    .onFailure(cause -> assertThat(cause).isEqualTo(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, "key-1")));
+                    .onFailure(cause -> assertThat(cause).isEqualTo(new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, StorageFactory.KEY_ID_NOT_RECORDED)));
         assertThat(StorageFactory.pendingDhtAdmissions(plain)).as("a refused gate is resolved (with the refusal), not left "
                                                                   + "pending -- the readiness detail must not report streams "
                                                                   + "as still checking")
