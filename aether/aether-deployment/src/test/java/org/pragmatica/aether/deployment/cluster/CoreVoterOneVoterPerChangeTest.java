@@ -562,9 +562,10 @@ class CoreVoterOneVoterPerChangeTest {
         assertOneVoterPerChange(world);
     }
 
-    /// C-RAB-R1.am5 must-fail (vr1a M1): the swap's replacement d is committed dead but NOT in `failed` (a new leader whose
-    /// FailedVoterEvidence lags the committed ledger), so the swap step's `!down` guard does not hide it. The dead remove runs before the
-    /// swap's stand-in step: d leaves, the live original c is never removed, and the roster returns to {a,b,c}.
+    /// C-RAB-R1.am5 must-fail (vr1a M1): the swap's replacement d is committed dead but NOT in `failed`, so the swap step's `!down` guard
+    /// does not hide it. Reachable because the reconciler reads `failed` before `committedDead` (two reads): a death that membership
+    /// records between them is in the dead set and not yet in `failed`. The dead remove runs before the swap's stand-in step: d leaves,
+    /// the live original c is never removed, and the roster returns to {a,b,c}.
     @Test
     void swap_replacementCommittedDead_absentFromFailed_deadRemovePrecedesTheSwapStep() {
         var world = new World(A, List.of(A, B, C, D), 3, Set.of(A, B, C), Set.of(), Set.of(D), () -> Map.of(C, D), Set::of).drive();
@@ -572,6 +573,19 @@ class CoreVoterOneVoterPerChangeTest {
         assertThat(world.shapes()).as("O-1219-R: the committed-dead replacement leaves first, before any swap step")
                                   .containsExactly("e0->{a,b,c}");
         assertThat(world.finalRoster()).as("the live original c is never removed").containsExactlyInAnyOrder(A, B, C);
+        assertOneVoterPerChange(world);
+    }
+
+    /// C-RAB-R1.am5, the reconciler's own contract at the ready filter: a committed-dead voter is never seated, whatever the readiness
+    /// input says. Today's readiness input also drops membership-Dead nodes, and the reconciler reads `committedDead` before `ready`, so
+    /// c reaches both only across those two reads; the filter keeps the heal from re-adding c, which the next pass would remove again
+    /// (an add/remove flap). Here c, committed dead and absent from `failed`, is also in the ready input with d: c is removed, d is added.
+    @Test
+    void removeFirst_committedDeadVoterAlsoInTheReadyInput_isNotReseated() {
+        var world = new World(A, List.of(A, B, C), 3, Set.of(A, B, C, D), Set.of(), Set.of(C), Map::of, Set::of).drive();
+
+        assertNoAddWhileACommittedDeadVoterHoldsASeat(world);
+        assertThat(world.shapes()).as("remove c, then add d; c is not re-seated").containsExactly("e0->{a,b}", "e1->{a,b,d}");
         assertOneVoterPerChange(world);
     }
 
