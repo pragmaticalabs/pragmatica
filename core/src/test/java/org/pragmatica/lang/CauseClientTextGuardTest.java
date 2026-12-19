@@ -22,6 +22,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// backed by scanner controls: a violating synthetic type is flagged, a compliant one is not, and the real scan must have
 /// reached a minimum number of types, bodies and construction sites, or an empty result proves nothing.
 ///
+/// A Cause type that carries a Throwable (a component or field typed `Throwable`, an exception, or an `Option` of one) must
+/// implement `Cause.HoldsThrowable` or declare a client text of its own (#4081, O-1219-4081): the default `clientMessage()` is
+/// `message()`, which is where such a type formats the exception.
+///
 /// A type may stay off the failure list only through [#ALLOWED], and a call site or client writer only through [#SITE_ROWS];
 /// each carries a reason that opens with its class (OPERATOR-LOCAL, FOLLOW-UP #4081, FROZEN, NOT_A_CAUSE). Each entry must still be
 /// a real hit, so fixing a type obliges removing its entry.
@@ -42,19 +46,11 @@ class CauseClientTextGuardTest {
         List.of("PersistenceError.IoFailure", "PersistenceError.DeserializationFailed")
             .forEach(name -> allowed.put(name, FROZEN_RABIA));
         List.of("AetherCli.ArtifactCommand.PushArtifactCommand.ReadBlueprintFailed",
-                "ApplyLedger.SweepFailed",
-                "ApplyState.ParseError",
-                "ApplyState.PersistenceError",
-                "ApplyState.UnreadableFile",
-                "BootstrapPhaseSshKey.FingerprintFailed",
-                "BootstrapStateJson.ParseError",
-                "BootstrapStatePersistence.PersistenceError",
                 "ClusterRegistry.RegistryError.WriteError",
-                "ClusterTargetMixin.ClusterTargetError.ApiKeyReadFailed",
-                "SshKeyResolver.ReadFailed").forEach(name -> allowed.put(name, CLI));
+                "ClusterTargetMixin.ClusterTargetError.ApiKeyReadFailed").forEach(name -> allowed.put(name, CLI));
         List.of("CodegenError.IoError", "JooqXmlExportError.IoError", "JooqXmlExportError.MarshalFailed")
             .forEach(name -> allowed.put(name, CODEGEN));
-        List.of("FormattingError.IoFailed", "PackageSlicesMojo.SliceJarUnreadable", "SecurityError.UrlRejected")
+        List.of("PackageSlicesMojo.SliceJarUnreadable", "SecurityError.UrlRejected")
             .forEach(name -> allowed.put(name, JBCT));
 
         return allowed;
@@ -433,6 +429,68 @@ class CauseClientTextGuardTest {
                 public String message() { return "x: " + cause.getLocalizedMessage(); }
             }
             """)).containsExactly("T");
+    }
+
+    // ---- scanner controls: H-form (#4081), a type that carries a Throwable
+
+    @Test
+    void scanner_flagsAThrowableComponentWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            record Broken(String path, Throwable cause) implements Cause {
+                public String message() { return "failed at " + path; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_flagsAnOptionOfAThrowableComponentWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            record Broken(String path, Option<Throwable> cause) implements Cause {
+                public String message() { return "failed at " + path; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_flagsAnExceptionFieldWithoutTheMarker_control() {
+        assertThat(formsOf("""
+            final class Broken implements Cause {
+                private final java.io.IOException failure = null;
+                public String message() { return "failed"; }
+            }
+            """)).containsExactly("H");
+    }
+
+    @Test
+    void scanner_passesAThrowableComponentWithTheMarker_control() {
+        assertThat(formsOf("""
+            record Fine(String path, Throwable cause) implements Cause.HoldsThrowable {
+                public String message() { return "failed at " + path + ": " + cause.getMessage(); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesAThrowableComponentWithAClientTextOfItsOwn_control() {
+        assertThat(formsOf("""
+            record Fine(String path, Throwable cause) implements Cause {
+                public String message() { return "failed at " + path; }
+                public String clientMessage() { return "failed"; }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesAComponentTypedWithARepositoryErrorOrALocalVariable_control() {
+        assertThat(formsOf("""
+            sealed interface Outer extends Cause {
+                record Exception(String message) implements Outer {}
+                record Holder(Exception inner, ParseError parse) implements Outer {
+                    public String message() { Throwable local = null; return "x"; }
+                }
+            }
+            record ParseError(String message) implements Cause {}
+            """)).isEmpty();
     }
 
     @Test
