@@ -38,7 +38,8 @@ public interface BlockStore {
     Result<byte[]> read(BlockId blockId);
     /// Record `record` in order after every earlier record; a DELETE that covers a stored block drops it.
     Result<Unit> journal(StateRecord.Direct record);
-    /// The records the store's journal held when the store was opened, in order.
+    /// The records the store's journal held when the store was opened, in order, after the checkpoint's snapshot when
+    /// there is one ([#checkpoint]).
     List<StateRecord> replayed();
     /// Whether the payload of block `blockId` exists, judged by the payload itself and not by any record (replay's
     /// reach of an entry, C-D9-LAYOUT-1).

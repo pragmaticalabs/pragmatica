@@ -88,6 +88,13 @@ import static org.pragmatica.lang.Unit.unit;
 /// exception), the tier may still remove the file later, after a re-put of the same block, so the region ends
 /// [HolderError.OutcomeUnknown] and the holder awaits replay before it returns (C-D9B-UNLINK, am2). A listed unlink
 /// failure leaves an orphan file that no replay reads, and the holder stays up.
+///
+/// **Compaction and bounded state (D9b-2; C-D9B-2, C-D9B-MECH G10).** After a successful region, under the same monitor,
+/// the store compacts when its trigger says so ([BlockStore#compactionDue]): the state is written as the next
+/// generation's snapshot and committed by the partition's checkpoint anchor ([GlobalBlockStore]), and replay starts from
+/// the newest anchor and its snapshot. A compaction failure is of unknown outcome, so the holder awaits replay; the region
+/// that triggered it keeps its result, its record having been forced first. A view change keeps the peer prefixes of the
+/// write view and of this holder only, and a collection drops the delete stamps up to its floor (G7, [HolderState]).
 public final class GlobalHolder {
     private static final String APPLY_RING_VIEW = "HolderApplyRingView";
     private static final String APPLY_INCARNATION_CLOSE = "HolderApplyIncarnationClose";
@@ -122,10 +129,10 @@ public final class GlobalHolder {
         this.state = state;
     }
 
-    /// The holder `self` booted from `store`'s journal ([HolderReplay]): a journal with records is replayed and its views
-    /// win over `genesis`; an empty journal starts at `genesis`, recorded forced. Refused when the genesis view is refused
-    /// (D-I9, [RingViewStore#applyView]), when the journal is damaged, or when a live block's file is missing
-    /// ([HolderError.BlockFileMissing]).
+    /// The holder `self` booted from `store`'s checkpoint and journal ([HolderReplay]): a checkpoint or a journal with
+    /// records is replayed and its views win over `genesis`; an empty journal without a checkpoint starts at `genesis`,
+    /// recorded forced. Refused when the genesis view is refused (D-I9, [RingViewStore#applyView]), when the journal or
+    /// checkpoint is damaged, or when a live block's file is missing ([HolderError.BlockFileMissing]).
     public static Result<GlobalHolder> globalHolder(NodeId self, RingView genesis, BlockStore store) {
         return HolderReplay.replayed(self, some(genesis), store).map(replayed -> new GlobalHolder(self,
                                                                                                   store,

@@ -148,7 +148,7 @@ public final class GlobalBlockStore implements BlockStore {
     /// - `read`: [FileError.ReadFailed] (`get` :216-224, `readFailure` :594-598); a read has no effect.
     /// - `exists`: nothing; it never fails (`exists` :297-300).
     ///
-    /// StorageFull joins the `put` entry with D9b-2 (A3).
+    /// StorageFull is not on the `put` entry: D9b-2 left it out of scope (A3 still open).
     private static final Map<String, Set<Class<? extends Cause>>> KNOWN_FAILURES = Map.of(PUT,
                                                                                           Set.of(StorageError.TierFull.class),
                                                                                           UNLINK,
