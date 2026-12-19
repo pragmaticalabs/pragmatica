@@ -67,6 +67,11 @@ public final class ConsensusQuorumMonitor {
         return seeded(new ConsensusQuorumMonitor(configuration.roster(), self, true, Map.of(), Map.of(), 0, false));
     }
 
+    /// STUB (tests first): a configuration change stands in as a fresh monitor of the new configuration.
+    public Transition reconfigured(VoterConfiguration configuration) {
+        return Transition.transition(consensusQuorumMonitor(configuration, self), Option.none());
+    }
+
     /// A beat from a peer: counted only when it is above the latest beat received from that sender (and so
     /// above its expiry), the sender is a distinct current-roster voter and not self.
     public Transition beatReceived(VoterId sender, long beat) {

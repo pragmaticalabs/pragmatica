@@ -16,6 +16,7 @@
 package org.pragmatica.consensus.rabia.engine;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.rabia.engine.ConsensusQuorumMonitor.ClusterQuorumActive;
@@ -118,6 +119,84 @@ class ConsensusQuorumMonitorTest {
         }
     }
 
+    @Test
+    void latestBeat_isTheMaximumReceived_soADelayedBeatAfterExpiryNeverRecountsThePeer() {
+        var monitor = monitorOf(3, SELF).beatReceived(P2, 5)
+                                        .monitor()
+                                        .beatReceived(P2, 3)
+                                        .monitor()
+                                        .peerTimedOut(P2)
+                                        .monitor()
+                                        .beatReceived(P2, 4)
+                                        .monitor();
+
+        assertThat(monitor.liveCount()).as("delayed beat 4 after expiry at the maximum beat 5").isEqualTo(1);
+    }
+
+    @Test
+    void reconfigured_everySignalAfterAnEpochChange_passesTheFsmGuardOnTheLastQuorumSeq() {
+        var lastQuorumSeq = 3L;
+        var voter = monitorOf(3, SELF).beatReceived(P2, 1)
+                                      .monitor()
+                                      .peerTimedOut(P2)
+                                      .monitor()
+                                      .beatReceived(P2, 2)
+                                      .monitor();
+        assertThat(voter.qseq()).as("FSM saw Active(1), Lost(2), Active(3)").isEqualTo(lastQuorumSeq);
+
+        var changed = voter.reconfigured(configurationOf(1, 3));
+        var beat = changed.monitor().beatReceived(P2, 3);
+        var timedOut = beat.monitor().peerTimedOut(P2);
+        var signals = Stream.of(changed, beat, timedOut).map(Transition::signal).flatMap(Option::stream).toList();
+
+        assertThat(signals).as("P2 lost after the change is reported").isNotEmpty();
+        assertThat(signals).as("every signal passes the FSM guard qseq > lastQuorumSeq " + lastQuorumSeq)
+                           .allMatch(signal -> signal.qseq() > lastQuorumSeq);
+        assertThat(timedOut.signal()).isEqualTo(Option.some(ClusterQuorumLost.clusterQuorumLost(4)));
+    }
+
+    @Test
+    void reconfigured_peerCrashedBeforeTheChange_yieldsLostOnItsTimeout_withNoFurtherBeat() {
+        var changed = threeOfThreeHeard().reconfigured(configurationOf(1, 4)).monitor();
+        var crashed = changed.peerTimedOut(P3);
+
+        assertThat(crashed.signal()).as("P3 crashed after beat 1, expired after the change")
+                                    .isEqualTo(Option.some(ClusterQuorumLost.clusterQuorumLost(2)));
+        assertThat(crashed.monitor().quorumActive()).isFalse();
+    }
+
+    @Test
+    void reconfigured_activeClusterWhoseNewRosterKeepsQuorum_emitsNothing() {
+        var active = threeOfThreeHeard();
+        var changed = active.reconfigured(configurationOf(1, 4));
+
+        assertThat(changed.signal()).isEqualTo(Option.none());
+        assertThat(changed.monitor().quorumActive()).as("count 3, quorum 3 of four").isTrue();
+        assertThat(changed.monitor().qseq()).as("qseq carried across the change").isEqualTo(active.qseq());
+    }
+
+    @Test
+    void reconfigured_countBelowTheNewRostersQuorum_emitsLostAtTheChange() {
+        var active = monitorOf(3, SELF).beatReceived(P2, 1).monitor();
+        var changed = active.reconfigured(configurationOf(1, 5));
+
+        assertThat(changed.signal()).as("count 2, quorum 3 of five")
+                                    .isEqualTo(Option.some(ClusterQuorumLost.clusterQuorumLost(2)));
+    }
+
+    @Test
+    void reconfigured_voterRemovedThenReadded_isNotCountedFromItsBeatsBeforeTheRemoval() {
+        var heard = monitorOf(3, SELF).beatReceived(P2, 5).monitor().beatReceived(P3, 5).monitor();
+        var readded = heard.reconfigured(configurationOf(1, 2)).monitor().reconfigured(configurationOf(2, 3)).monitor();
+
+        assertThat(readded.liveCount()).as("P3's beat 5 predates its removal").isEqualTo(2);
+    }
+
+    /// Roster of three, P2 and P3 heard at beat 1: Active(1), count 3.
+    private static ConsensusQuorumMonitor threeOfThreeHeard() {
+        return monitorOf(3, SELF).beatReceived(P2, 1).monitor().beatReceived(P3, 1).monitor();
+    }
+
     private static ConsensusQuorumMonitor withPeers(ConsensusQuorumMonitor monitor, int peers) {
         var result = monitor;
         for (int i = 0; i < peers; i++) {
@@ -127,11 +206,14 @@ class ConsensusQuorumMonitorTest {
     }
 
     private static ConsensusQuorumMonitor monitorOf(int rosterSize, VoterId self) {
-        var configuration = VoterConfiguration.voterConfiguration(EngineIncarnationId.engineIncarnationId(1, 1),
-                                                                  0,
-                                                                  rosterOfSize(rosterSize).unwrap())
-                                              .unwrap();
-        return ConsensusQuorumMonitor.consensusQuorumMonitor(configuration, self);
+        return ConsensusQuorumMonitor.consensusQuorumMonitor(configurationOf(0, rosterSize), self);
+    }
+
+    private static VoterConfiguration configurationOf(long epoch, int rosterSize) {
+        return VoterConfiguration.voterConfiguration(EngineIncarnationId.engineIncarnationId(1, 1),
+                                                     epoch,
+                                                     rosterOfSize(rosterSize).unwrap())
+                                 .unwrap();
     }
 
     private static VoterId voter(String node, long token) {
