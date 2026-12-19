@@ -172,8 +172,16 @@ class AhseDiskGuardWiringTest {
             }
 
             assertThat(sites).hasSize(1);
-            assertThat(sites.getFirst()).startsWith("StorageInstance.java:")
-                                        .contains("storeDurably(block, new AhseDiskGuard.ReclaimProgress())");
+            assertThat(sites.getFirst()).startsWith("StorageInstance.java:");
+
+            var instance = Result.lift(() -> Files.readAllLines(SOURCES.resolve("StorageInstance.java"))).unwrap();
+            var siteLine = Integer.parseInt(sites.getFirst().split(":")[1]) - 1;
+            var sealLine = IntStream.range(0, instance.size())
+                                    .filter(i -> instance.get(i).contains("public Promise<BlockId> seal("))
+                                    .toArray();
+
+            assertThat(sealLine).as("DefaultStorageInstance#seal").hasSize(1);
+            assertThat(siteLine - sealLine[0]).as("the creation sits in the body of seal").isBetween(1, 6);
         }
 
         private static Stream<String> creationSites(Path file) {
