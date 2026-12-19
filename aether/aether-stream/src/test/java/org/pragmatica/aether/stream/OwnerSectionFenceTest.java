@@ -41,6 +41,7 @@ import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.storage.AppendLog;
 
+import static org.pragmatica.aether.stream.GateStampedPublish.publishAt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -75,7 +76,7 @@ class OwnerSectionFenceTest implements ReplicationManager {
         installHighWater();
         manager.ensureStreamMaterialized(StreamConfig.streamConfig(STREAM)).onFailure(cause -> fail(cause.message()));
 
-        var t0 = new Thread(() -> manager.publishLocal(STREAM, PARTITION, bytes("e1-first"), 1L, E1));
+        var t0 = new Thread(() -> publishAt(manager, STREAM, PARTITION, bytes("e1-first"), 1L, E1));
 
         t0.start();
         t0.join(TimeUnit.SECONDS.toMillis(30));
@@ -99,7 +100,7 @@ class OwnerSectionFenceTest implements ReplicationManager {
 
     @Contract
     private void moveOwnershipWhileStalePublisherWaits() {
-        var stale = new Thread(() -> stalled.set(manager.publishLocal(STREAM, PARTITION, bytes("e1-stale"), 2L, E1)));
+        var stale = new Thread(() -> stalled.set(publishAt(manager, STREAM, PARTITION, bytes("e1-stale"), 2L, E1)));
 
         staleThread.set(stale);
         stale.start();
