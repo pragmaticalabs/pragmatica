@@ -123,7 +123,10 @@ class SliceProjectInitializerTest {
         var sliceFile = projectDir.resolve("src/main/java/org/example/inventoryservice/inventoryservice/InventoryService.java");
         var content = Files.readString(sliceFile);
         assertThat(content)
-                  .contains("@Slice");
+                  .as("#2530: the generated slice is a use case, anchored by @UseCase as well as @Slice")
+                  .contains("@Slice")
+                  .contains("import org.pragmatica.lang.UseCase;")
+                  .contains("@UseCase\n@Slice\npublic interface InventoryService");
         assertThat(content)
                   .contains("public interface InventoryService");
         assertThat(content)
