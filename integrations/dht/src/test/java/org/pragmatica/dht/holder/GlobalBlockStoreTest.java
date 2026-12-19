@@ -366,7 +366,9 @@ class GlobalBlockStoreTest {
         var store = onDisk(disk);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
-        var parent = blockFileUnder(dir.resolve("disk")).getParent();
+        var parent = blockDirectoryUnder(dir.resolve("disk"), X);
+
+        assertThat(Files.isRegularFile(parent.resolve(X.hexString()))).as("the tier's documented layout").isTrue();
 
         Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("r-xr-xr-x"));
         Result<Unit> dropped;
@@ -382,12 +384,11 @@ class GlobalBlockStoreTest {
         assertThat(succeeded(disk.exists(X).await())).as("the orphan file").isTrue();
     }
 
-    private static Path blockFileUnder(Path root) throws Exception {
-        try (var paths = Files.walk(root)) {
-            return paths.filter(Files::isRegularFile)
-                        .findFirst()
-                        .orElseThrow();
-        }
+    /// LocalDiskTier's documented layout: `{basePath}/{hex[0:2]}/{hex[2:4]}/{fullHex}`.
+    private static Path blockDirectoryUnder(Path root, BlockId id) {
+        return root.resolve(id.hexString().substring(0, 2))
+                   .resolve(id.hexString().substring(2, 4));
+    }
     }
 
     /// C-D9B-UNLINK.am2: the real tier's read failure is on the tier contract's list (a read has no effect).
