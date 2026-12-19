@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DrainLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -28,12 +29,13 @@ import org.pragmatica.lang.Option;
 /// in the same PR; the compile reference to `DrainLedgerKey` here makes that deletion fail loudly until it does.
 public sealed interface CommittedDeadVoters {
     /// The reader over `store`'s committed drain ledger, read afresh on every call.
-    public static Supplier<Set<NodeId>> committedDeadVoters(KVStore<AetherKey, AetherValue> store) {
-        return () -> deadTargets(store.getTyped(DrainLedgerKey.INSTANCE, DrainLedger.class));
+    public static Supplier<Set<NodeId>> committedDeadVoters(KVStore<AetherKey, AetherValue> store,
+                                                           Supplier<Option<MembershipFsm>> membership) {
+        return () -> deadTargets(store.getTyped(DrainLedgerKey.INSTANCE, DrainLedger.class), membership.get());
     }
 
     /// Every target of the committed ledger's `deadLives`; empty while no ledger is committed.
-    static Set<NodeId> deadTargets(Option<DrainLedger> ledger) {
+    static Set<NodeId> deadTargets(Option<DrainLedger> ledger, Option<MembershipFsm> membership) {
         return ledger.map(CommittedDeadVoters::targetsOf)
                      .or(Set.of());
     }

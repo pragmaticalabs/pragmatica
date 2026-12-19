@@ -94,9 +94,11 @@ class CoreVoterOneVoterPerChangeTest {
         /// `committedDead` are voters whose death membership has committed (O-1219-R). Production's `failed` holds every one
         /// of them too (a membership Dead verdict is evidence of failure), so the world adds them to `failed` as well.
         World(NodeId self, List<NodeId> roster, int desired, Set<NodeId> ready, Set<NodeId> failed, Set<NodeId> committedDead) {
-            this(self, roster, desired, ready, failed, committedDead, Map::of, Set::of);
+            this(self, roster, desired, ready, union(failed, committedDead), committedDead, Map::of, Set::of);
         }
 
+        /// `failed` is the reconciler's failed set exactly as given: a row whose committed-dead voter is absent from it models a leader
+        /// whose `FailedVoterEvidence` lags the committed ledger.
         private World(NodeId self,
                       List<NodeId> roster,
                       int desired,
@@ -116,7 +118,7 @@ class CoreVoterOneVoterPerChangeTest {
                                                                  () -> ready,
                                                                  swaps,
                                                                  replacedOriginals,
-                                                                 () -> union(failed, committedDead),
+                                                                 () -> failed,
                                                                  () -> committedDead,
                                                                  () -> FLOOR,
                                                                  this::engine);
@@ -557,6 +559,19 @@ class CoreVoterOneVoterPerChangeTest {
         var world = new World(A, List.of(A, B, C, D), 3, Set.of(A, B, C), Set.of(D), Set.of(D), () -> Map.of(C, D), Set::of).drive();
 
         assertThat(world.shapes()).as("O-1219-R: the dead replacement leaves first").containsExactly("e0->{a,b,c}");
+        assertOneVoterPerChange(world);
+    }
+
+    /// C-RAB-R1.am5 must-fail (vr1a M1): the swap's replacement d is committed dead but NOT in `failed` (a new leader whose
+    /// FailedVoterEvidence lags the committed ledger), so the swap step's `!down` guard does not hide it. The dead remove runs before the
+    /// swap's stand-in step: d leaves, the live original c is never removed, and the roster returns to {a,b,c}.
+    @Test
+    void swap_replacementCommittedDead_absentFromFailed_deadRemovePrecedesTheSwapStep() {
+        var world = new World(A, List.of(A, B, C, D), 3, Set.of(A, B, C), Set.of(), Set.of(D), () -> Map.of(C, D), Set::of).drive();
+
+        assertThat(world.shapes()).as("O-1219-R: the committed-dead replacement leaves first, before any swap step")
+                                  .containsExactly("e0->{a,b,c}");
+        assertThat(world.finalRoster()).as("the live original c is never removed").containsExactlyInAnyOrder(A, B, C);
         assertOneVoterPerChange(world);
     }
 

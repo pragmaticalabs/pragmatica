@@ -350,7 +350,8 @@ public sealed interface TopologyAssembly {
                                                                                                                        .map(installed -> Set.copyOf(installed.members()))
                                                                                                                        .or(Set.of()),
                                                                                                       stuckSyncingVoters),
-                                                                          CommittedDeadVoters.committedDeadVoters(kvStore),
+                                                                          CommittedDeadVoters.committedDeadVoters(kvStore,
+                                                                                                              () -> Option.option(membershipFsmRef.get())),
                                                                           () -> DEFAULT_VOTER_FLOOR,
                                                                           clusterNode::reconfigure);
         var surplusRefusals = SurplusRefusals.surplusRefusals((node, cause) -> LOG.warn("Core voter reconciliation: surplus core {} not drained: {}",
