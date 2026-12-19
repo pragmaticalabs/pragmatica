@@ -91,6 +91,8 @@ public final class LocalDiskTier implements StorageTier {
     private final Fn1<Result<Unit>, Path> directoryForcer;
     /// Sees every path a [#scan] lists, after the listing and before any stat of it; a no-op outside tests.
     private final Fn1<Unit, Path> listingObserver;
+    /// Admits each block and anchor write before any byte or file of it exists (#4197); [AhseDiskGuard#unguarded] unless built with one.
+    private final AhseDiskGuard diskGuard;
     private final AtomicReference<Option<MountClaim>> claim = new AtomicReference<>(none());
     /// The smallest put refused for want of space in the current full episode; [#NO_REFUSAL] when none is open.
     private final AtomicLong smallestRefused = new AtomicLong(NO_REFUSAL);
@@ -103,7 +105,8 @@ public final class LocalDiskTier implements StorageTier {
                           Option<Fn1<Result<Option<byte[]>>, BlockId>> readerOverride,
                           Option<Fn2<Result<Unit>, Path, byte[]>> writerOverride,
                           Option<Fn1<Result<Unit>, Path>> directoryForcerOverride,
-                          Fn1<Unit, Path> listingObserver) {
+                          Fn1<Unit, Path> listingObserver,
+                          AhseDiskGuard diskGuard) {
         this.basePath = basePath;
         this.maxBytes = maxBytes;
         this.readTimeout = readTimeout;
@@ -111,10 +114,18 @@ public final class LocalDiskTier implements StorageTier {
         this.writer = writerOverride.or(FileOps::writeBytesForced);
         this.directoryForcer = directoryForcerOverride.or(FileOps::forceDirectory);
         this.listingObserver = listingObserver;
+        this.diskGuard = diskGuard;
     }
 
     public static Result<LocalDiskTier> localDiskTier(Path basePath, long maxBytes) {
         return localDiskTier(basePath, maxBytes, DEFAULT_READ_TIMEOUT, none());
+    }
+
+    /// Variant whose block and anchor writes are admitted by `diskGuard`, the guard of the volume under `basePath` (#4197,
+    /// C-STR-Q10): a write it refuses fails with the retryable [StorageError.StorageFull] before any byte or file of it
+    /// exists. [#put] is an ordinary write; only a seal's put has the band below the critical watermark.
+    public static Result<LocalDiskTier> localDiskTier(Path basePath, long maxBytes, AhseDiskGuard diskGuard) {
+        return localDiskTier(basePath, maxBytes, DEFAULT_READ_TIMEOUT, none(), none(), none(), _ -> unit(), diskGuard);
     }
 
     /// Variant with an explicit per-read deadline and an injectable read operation. Used by
@@ -166,13 +177,33 @@ public final class LocalDiskTier implements StorageTier {
                                                Option<Fn2<Result<Unit>, Path, byte[]>> writerOverride,
                                                Option<Fn1<Result<Unit>, Path>> directoryForcerOverride,
                                                Fn1<Unit, Path> listingObserver) {
+        return localDiskTier(basePath,
+                             maxBytes,
+                             readTimeout,
+                             readerOverride,
+                             writerOverride,
+                             directoryForcerOverride,
+                             listingObserver,
+                             AhseDiskGuard.unguarded());
+    }
+
+    /// Variant that also takes the disk guard, for tests that pair a guard with an injected write.
+    static Result<LocalDiskTier> localDiskTier(Path basePath,
+                                               long maxBytes,
+                                               TimeSpan readTimeout,
+                                               Option<Fn1<Result<Option<byte[]>>, BlockId>> readerOverride,
+                                               Option<Fn2<Result<Unit>, Path, byte[]>> writerOverride,
+                                               Option<Fn1<Result<Unit>, Path>> directoryForcerOverride,
+                                               Fn1<Unit, Path> listingObserver,
+                                               AhseDiskGuard diskGuard) {
         return Result.success(new LocalDiskTier(basePath,
                                                 maxBytes,
                                                 readTimeout,
                                                 readerOverride,
                                                 writerOverride,
                                                 directoryForcerOverride,
-                                                listingObserver)).onSuccess(LocalDiskTier::countUsedBytes);
+                                                listingObserver,
+                                                diskGuard)).onSuccess(LocalDiskTier::countUsedBytes);
     }
 
     /// Take the tier's directory into use: create the base directory durably if it is missing, remove the
@@ -223,8 +254,22 @@ public final class LocalDiskTier implements StorageTier {
                       .flatMap(Promise::resolved);
     }
 
+    /// An ordinary write ([AhseDiskGuard#NORMAL]).
     @Override
     public Promise<Unit> put(BlockId id, byte[] content) {
+        return put(id, content, AhseDiskGuard.NORMAL);
+    }
+
+    /// [#put] as a write of class `writeClass` (#4197): package-private, so only this package's seal path can pass
+    /// [AhseDiskGuard.ReclaimProgress] (through [TierWrites]). The guard's refusal comes before the cap reservation and
+    /// before any directory, partial or block file is created: a refused put committed nothing.
+    Promise<Unit> put(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
+        return diskGuard.admit(writeClass, content.length)
+                        .async()
+                        .flatMap(reservation -> reservation.settle(putWithinCap(id, content)));
+    }
+
+    private Promise<Unit> putWithinCap(BlockId id, byte[] content) {
         if (!reserveCapacity(content.length)) {
             return refuseFull(content.length);
         }
@@ -495,11 +540,18 @@ public final class LocalDiskTier implements StorageTier {
 
     /// Durable before it resolves, as [#put]: the frame is written to a partial file and forced, renamed over the
     /// version's key, and the anchor's directory is forced. A failure leaves the previous newest version in place.
+    /// An ordinary write for the disk guard: the guard's refusal comes before any file of the version exists.
     @Override
     public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
         return version < 0
                ? AnchorError.NegativeVersion.negativeVersion(name, version).promise()
-               : Promise.lift(WRITE_ERROR, () -> writeAnchor(name, version, value)).flatMap(Promise::resolved);
+               : diskGuard.admit(AhseDiskGuard.NORMAL, value.length)
+                          .async()
+                          .flatMap(reservation -> reservation.settle(writeAnchorAsync(name, version, value)));
+    }
+
+    private Promise<Unit> writeAnchorAsync(AnchorName name, long version, byte[] value) {
+        return Promise.lift(WRITE_ERROR, () -> writeAnchor(name, version, value)).flatMap(Promise::resolved);
     }
 
     @Override

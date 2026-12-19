@@ -117,4 +117,15 @@ class StorageErrorClientTextTest {
             assertThat(row.getValue().clientMessage()).as(row.getKey() + " clientMessage()").doesNotContain(MARKER);
         }
     }
+
+    /// #4197: the volume-full refusal names the volume's byte counts in its log text only, and says it is worth retrying.
+    @Test
+    void storageFull_keepsVolumeSizesOutOfItsClientMessageAndIsRetryable() {
+        var full = StorageError.StorageFull.storageFull(123_456L, 7_890L, 654_321L);
+
+        assertThat(full.message()).contains("123456").contains("7890").contains("654321");
+        assertThat(full.clientMessage()).doesNotContain("123456").doesNotContain("7890").doesNotContain("654321");
+        assertThat(full.isTransient()).isTrue();
+        assertThat(full.isTerminal()).isFalse();
+    }
 }
