@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node;
+
+import java.security.SecureRandom;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Retry.BackoffStrategy;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.FrameworkCodecs;
+import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.storage.BlockEncryptor;
+import org.pragmatica.storage.DegradeReporter;
+import org.pragmatica.storage.EncryptionError;
+import org.pragmatica.storage.EncryptionKeyring;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
+/// DHT Wave 1 D6 (C-D6-1, C-D6-1.am1): the U5 encryption marker lives in Core KV, and its ONE enforcer is the KV marker
+/// gate. Invariant pinned here: an encrypted namespace never opens without its keyring, including after a whole-cluster
+/// restart with backup. Each test drives [StorageFactory#verifyKvMarker] over a real [KVStore] whose state is installed
+/// the way a sync adoption or a restore installs it (a snapshot), and a scripted consensus `apply`.
+class StorageFactoryKvMarkerGateTest {
+    private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
+    private static final String INSTANCE = "vault";
+    private static final String PREFIX = "vault-blocks";
+    private static final EncryptionMarkerKey MARKER_KEY = EncryptionMarkerKey.forNamespace(PREFIX)
+                                                                             .unwrap();
+    private static final TimeSpan ATTEMPT_TIMEOUT = timeSpan(150).millis();
+    private static final BackoffStrategy FAST_BACKOFF = BackoffStrategy.fixed()
+                                                                       .interval(timeSpan(20).millis());
+    private static final TimeSpan SETTLE_BOUND = timeSpan(10).seconds();
+    /// Long enough for a dozen retries at [#FAST_BACKOFF]: a gate still pending after it is held, not merely slow.
+    private static final long HELD_MILLIS = 400;
+
+    private final List<KVCommand<AetherKey>> submitted = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean stopped = new AtomicBoolean();
+    private volatile Map<AetherKey, AetherValue> appliedByBarrier = Map.of();
+    private KVStore<AetherKey, AetherValue> kvStore;
+
+    @BeforeEach
+    void setUp() {
+        kvStore = new KVStore<>(MessageRouter.mutable(), NODE_CODEC, NODE_CODEC);
+    }
+
+    @AfterEach
+    void stopRetries() {
+        stopped.set(true);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_refusesKeylessNode_whenMarkerPresentInKv() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keylessCheck();
+
+        assertRefused(verify(core(false), check), check);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_refusesKeylessNode_whenKvRestoredFromBackupWithMarker() {
+        install(Map.of(BackupRestoreKey.backupRestoreKey(),
+                       BackupRestoreValue.decided(BackupRestoreOutcome.RESTORED),
+                       MARKER_KEY,
+                       EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keylessCheck();
+
+        assertRefused(verify(core(true), check), check);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_keepsKeylessNodeNotReady_untilRestoreGateOpens_thenRefuses() throws InterruptedException {
+        var check = keylessCheck();
+        var outcome = verify(core(true), check);
+
+        Thread.sleep(HELD_MILLIS);
+        assertThat(check.readGate()
+                        .isResolved()).as("C-D6-1 (1): before the restore decision is terminal a keyless node must stay not ready -- "
+                                          + "the KV does not yet hold the restored marker, so a read now would admit it")
+                                      .isFalse();
+
+        install(Map.of(BackupRestoreKey.backupRestoreKey(),
+                       BackupRestoreValue.decided(BackupRestoreOutcome.RESTORED),
+                       MARKER_KEY,
+                       EncryptionMarkerValue.encryptionMarkerValue(true)));
+
+        assertRefused(outcome, check);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_seesMarkerCommittedJustBeforeJoinersCheck() {
+        appliedByBarrier = Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true));
+        var check = keylessCheck();
+
+        assertRefused(verify(core(false), check), check);
+        assertThat(submitted).as("C-D6-1 (2): the read must follow a Noop barrier round")
+                             .anyMatch(KVCommand.Noop.class::isInstance);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_keepsWorkerWithEmptyReplicaNotReady_andDoesNotAdmitIt() throws InterruptedException {
+        var replicaReady = new AtomicBoolean(false);
+        var check = keylessCheck();
+        var outcome = verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, replicaReady::get, false), check);
+
+        Thread.sleep(HELD_MILLIS);
+        assertThat(check.readGate()
+                        .isResolved()).as("C-D6-1.am1: a worker whose replica is empty must stay not ready, never be let in")
+                                      .isFalse();
+
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        replicaReady.set(true);
+
+        assertRefused(outcome, check);
+        assertThat(submitted).as("C-D6-1.am1: a worker issues no Noop barrier")
+                             .noneMatch(KVCommand.Noop.class::isInstance);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_admitsKeylessNode_onFreshDecisionWithNoMarker() {
+        install(Map.of(BackupRestoreKey.backupRestoreKey(), BackupRestoreValue.decided(BackupRestoreOutcome.FRESH)));
+        var check = keylessCheck();
+
+        verify(core(true), check).await(SETTLE_BOUND)
+                                 .onFailure(cause -> fail("FRESH with no marker must open: " + cause.message()));
+        check.readGate()
+             .await(SETTLE_BOUND)
+             .onFailure(cause -> fail("FRESH with no marker must admit the tier: " + cause.message()));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_writesEncryptedMarker_whenNodeHasKeyring() {
+        var check = new StorageFactory.DhtMarkerCheck(INSTANCE,
+                                                      PREFIX,
+                                                      Option.some(keyring()),
+                                                      Promise.promise(),
+                                                      DegradeReporter.degradeReporter("test"));
+
+        verify(core(false), check).await(SETTLE_BOUND)
+                                  .onFailure(cause -> fail("a keyring node must write its marker: " + cause.message()));
+
+        assertThat(submitted).as("a keyring node commits EncryptionMarkerValue(true) under its namespace's key")
+                             .contains(new KVCommand.Put<AetherKey, AetherValue>(MARKER_KEY,
+                                                                                 EncryptionMarkerValue.encryptionMarkerValue(true)));
+    }
+
+    private Promise<Unit> verify(EncryptionMarkerKv kv, StorageFactory.DhtMarkerCheck check) {
+        return StorageFactory.verifyKvMarker(kv, check, ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get);
+    }
+
+    private EncryptionMarkerKv core(boolean backupEnabled) {
+        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, backupEnabled);
+    }
+
+    /// The scripted consensus `apply`: records each batch; a Noop round first installs [#appliedByBarrier] -- decisions
+    /// committed before the round, applied locally before it, as Rabia's total order applies them.
+    private Promise<List<Object>> apply(List<KVCommand<AetherKey>> commands) {
+        submitted.addAll(commands);
+        if (commands.stream()
+                    .anyMatch(KVCommand.Noop.class::isInstance) && !appliedByBarrier.isEmpty()) {
+            install(appliedByBarrier);
+        }
+
+        return Promise.success(List.of());
+    }
+
+    private void install(Map<AetherKey, AetherValue> state) {
+        assertThat(kvStore.restoreSnapshot(NODE_CODEC.canonical()
+                                                     .encode(state))
+                          .isSuccess()).isTrue();
+    }
+
+    private static StorageFactory.DhtMarkerCheck keylessCheck() {
+        return new StorageFactory.DhtMarkerCheck(INSTANCE,
+                                                 PREFIX,
+                                                 Option.none(),
+                                                 Promise.promise(),
+                                                 DegradeReporter.degradeReporter("test"));
+    }
+
+    private static void assertRefused(Promise<Unit> outcome, StorageFactory.DhtMarkerCheck check) {
+        outcome.await(SETTLE_BOUND)
+               .onSuccess(_ -> fail("a marker present in Core KV with no keyring must refuse the node"))
+               .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
+        check.readGate()
+             .await(SETTLE_BOUND)
+             .onSuccess(_ -> fail("#875: a refused check must resolve the gate to failure"))
+             .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
+    }
+
+    private static EncryptionKeyring keyring() {
+        var key = new byte[32];
+
+        new SecureRandom().nextBytes(key);
+
+        return EncryptionKeyring.encryptionKeyring(Map.of("key-1", BlockEncryptor.aesGcm(key, "key-1").unwrap()), "key-1")
+                                .unwrap();
+    }
+}

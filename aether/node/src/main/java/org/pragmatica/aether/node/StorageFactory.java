@@ -1725,6 +1725,15 @@ public final class StorageFactory {
                               check.readGate());
     }
 
+    /// D6 red-first seam: the Core KV marker check is not wired yet, so the Core KV marker is never consulted.
+    static Promise<Unit> verifyKvMarker(EncryptionMarkerKv kv,
+                                        DhtMarkerCheck check,
+                                        org.pragmatica.lang.io.TimeSpan attemptTimeout,
+                                        BackoffStrategy backoff,
+                                        BooleanSupplier stopped) {
+        return settleGateWith(Promise.UNIT, check.readGate());
+    }
+
     /// Settles `gate` with the outcome in chain order (`withResult`), before any dependent of `outcome` runs: a caller
     /// that continues past the check sees `dhtAdmissionPending()` already false. Returns `outcome` itself, not the
     /// derived promise `withResult` yields, because `verifyEach` cancels it (`allOfOrCancel`) and the cancellation must
