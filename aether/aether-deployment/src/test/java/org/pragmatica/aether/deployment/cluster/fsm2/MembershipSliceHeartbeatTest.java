@@ -7,7 +7,6 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.List;
 import java.util.Set;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
@@ -22,9 +21,12 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// Lane L9, leader side: the step's `Effect.Heartbeat` (`LeaderBroadcastHeartbeat`) is the ONE `QuorumHeartbeatKey` CAS
 /// of its transaction, carrying the next slot and the committed voters as both voters and ballots (A-3). Unreachable in
@@ -43,16 +45,16 @@ class MembershipSliceHeartbeatTest {
         var stepped = leaderSlice().step(Input.HeartbeatTick.heartbeatTick(), NOW, Timing.DEFAULT);
 
         assertThat(mutations(stepped)).containsExactly(heartbeatPut(none(), 1L));
-        assertThat(stepped.slice()
-                          .state()
-                          .committedSlot()).isEqualTo(1L);
+        assertThat(stepped.slice().state().committedSlot()).isEqualTo(1L);
     }
 
     @Test
     void heartbeatTick_afterACommittedHeartbeat_expectsItVerbatim_andAdvancesItsSlot() {
         var committed = heartbeat(57L);
         var stepped = leaderSlice().withCommittedHeartbeat(committed)
-                                   .step(Input.HeartbeatTick.heartbeatTick(), NOW, Timing.DEFAULT);
+                                 .step(Input.HeartbeatTick.heartbeatTick(),
+                                       NOW,
+                                       Timing.DEFAULT);
 
         assertThat(mutations(stepped)).containsExactly(heartbeatPut(some(committed), 58L));
     }
@@ -60,25 +62,28 @@ class MembershipSliceHeartbeatTest {
     @Test
     void heartbeatTick_withoutALeaderReady_commitsNothing() {
         var notReady = MembershipSlice.emptySlice()
-                                      .withCommitted(SELF, value(NodePhase.ACTIVE, 7L))
-                                      .withCommitted(N, value(NodePhase.ACTIVE, 8L));
+                                      .withCommitted(SELF,
+                                                     value(NodePhase.ACTIVE, 7L))
+                                      .withCommitted(N,
+                                                     value(NodePhase.ACTIVE, 8L));
         var stepped = notReady.step(Input.HeartbeatTick.heartbeatTick(), NOW, Timing.DEFAULT);
 
-        assertThat(notReady.state()
-                           .leaderReady()).isFalse();
+        assertThat(notReady.state().leaderReady()).isFalse();
         assertThat(stepped.drafts()).isEmpty();
     }
 
     /// The voters a heartbeat is issued over are the committed voters only: an ADMITTED joiner casts no ballot.
     private static MembershipSlice leaderSlice() {
         var slice = MembershipSlice.emptySlice()
-                                   .withCommitted(SELF, value(NodePhase.ACTIVE, 7L))
-                                   .withCommitted(N, value(NodePhase.ACTIVE, 8L))
-                                   .withCommitted(JOINER, value(NodePhase.ADMITTED, 9L))
+                                   .withCommitted(SELF,
+                                                  value(NodePhase.ACTIVE, 7L))
+                                   .withCommitted(N,
+                                                  value(NodePhase.ACTIVE, 8L))
+                                   .withCommitted(JOINER,
+                                                  value(NodePhase.ADMITTED, 9L))
                                    .withLeader(some(LEADER));
 
-        assertThat(slice.state()
-                        .leaderReady()).isTrue();
+        assertThat(slice.state().leaderReady()).isTrue();
 
         return slice;
     }

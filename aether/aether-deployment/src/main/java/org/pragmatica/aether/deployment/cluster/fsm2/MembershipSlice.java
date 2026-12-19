@@ -513,8 +513,7 @@ public record MembershipSlice(MembershipState state,
 
     private static long committedSlot(MembershipState state, Option<QuorumHeartbeatValue> committedHeartbeat) {
         return Math.max(state.committedSlot(),
-                        committedHeartbeat.map(QuorumHeartbeatValue::slot)
-                                          .or(0L));
+                        committedHeartbeat.map(QuorumHeartbeatValue::slot).or(0L));
     }
 
     /// `nextDrainSeq` of the rings core KV holds: GLOBAL's `lastDrainSeq + 1`; no entry (the model's `Init`, 1) with no
