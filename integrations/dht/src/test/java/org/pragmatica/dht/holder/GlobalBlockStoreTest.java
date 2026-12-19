@@ -389,7 +389,6 @@ class GlobalBlockStoreTest {
         return root.resolve(id.hexString().substring(0, 2))
                    .resolve(id.hexString().substring(2, 4));
     }
-    }
 
     /// C-D9B-UNLINK.am2: the real tier's read failure is on the tier contract's list (a read has no effect).
     @Test
