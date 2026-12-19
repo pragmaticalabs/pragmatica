@@ -2843,7 +2843,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                .flatMap(_ -> whileCurrent(e,
                                                           REAP_CHAIN,
                                                           node,
-                                                          () -> confirmedByIncarnation(node)));
+                                                          () -> departedConfirmed(node)));
     }
 
     /// The first listing of [#reapRetiredIn] answered under the tenure the chain began under: a node that joined again meanwhile is left alone;
@@ -2873,7 +2873,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private Promise<Unit> confirmedIfSameIncarnation(NodeId node, long generation) {
         // residual: identity retire left to #4226 (C-CTM4138-1.am3): a drop around this confirmation (row 7) leaves the retire to a retry of the reap's caller, which may not come.
         return sameIncarnation(node, generation)
-               ? retiredAndConfirmed(node)
+               ? confirmedByIncarnation(node)
                : Causes.cause("reap of " + node.id() + " abandoned: the node joined again while it was terminating").promise();
     }
 
@@ -2933,17 +2933,17 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                : String.valueOf(subject);
     }
 
-    /// The confirmation of a provider reap (rows 7 and 10 of the am1 facts): retired here, with the confirmation, and not before it. The termination was
-    /// confirmed only by the listing AFTER the terminate, and a retirement ahead of it would retire the identity of an unconfirmed reap (nt98).
-    private Promise<Unit> retiredAndConfirmed(NodeId node) {
-        retireConfirmedReap(node);
-
-        return confirmedByIncarnation(node);
-    }
-
     private Promise<Unit> confirmedByIncarnation(NodeId node) {
         confirmedReaps.add(node);
         reapConfirmed(node);
+
+        return Promise.unitPromise();
+    }
+
+    /// The confirmation of an EXTERNAL node, whose identity [#releaseDeparted] retired ahead of the release: closed without a second retirement.
+    private Promise<Unit> departedConfirmed(NodeId node) {
+        confirmedReaps.add(node);
+        reapClosed(node);
 
         return Promise.unitPromise();
     }
@@ -3237,7 +3237,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return Causes.cause("node " + node.id() + " shows life again after a confirmed reap: not confirmed gone").promise();
         }
 
-        retireConfirmedReap(node);
         reapConfirmed(node);
 
         return Promise.unitPromise();
@@ -3702,18 +3701,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                           _ -> whileCurrent(epoch,
                                                             REAP_CHAIN,
                                                             nodeId,
-                                                            () -> reapAnswered(nodeId,
-                                                                               source.isEmpty()))));
+                                                            () -> reapAnswered(nodeId))));
     }
 
-    /// The answer of `reapOf`'s chain. With a source the confirmation (and the identity retirement) came with the chain's own steps; with none, the
-    /// terminate's answer is the confirmation and the first retirement ([#retireConfirmedReap]).
-    private Promise<Unit> reapAnswered(NodeId nodeId, boolean withoutSource) {
+    /// The answer of `reapOf`'s chain: the confirmation, with the identity retirement of [#reapConfirmed], after the E4 hook.
+    private Promise<Unit> reapAnswered(NodeId nodeId) {
         // residual: identity retire left to #4226 (C-CTM4138-1.am3): a sourceless reap answered under a replaced tenure (row 11) never reaches this retire.
-        if (withoutSource) {
-            retireConfirmedReap(nodeId);
-        }
-
         reapConfirmed(nodeId);
 
         return Promise.unitPromise();
@@ -4748,6 +4741,11 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private void reapConfirmed(NodeId nodeId) {
+        retireConfirmedReap(nodeId);
+        reapClosed(nodeId);
+    }
+
+    private void reapClosed(NodeId nodeId) {
         reuseEvidence.remove(nodeId);
         closeHeldAsDeleted(nodeId);
         replacementSources.remove(nodeId);
@@ -4769,9 +4767,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
-    /// The confirmed reap's identity retirement, stated ONCE per reap, by the first step that holds the confirmation: [#releaseDeparted] (EXTERNAL node: the
-    /// departure), [#retiredAndConfirmed] (provider reap) or [#reapAnswered] (no source: the terminate's own answer). [#reapedAgain] repeats it for a node
-    /// already confirmed.
+    /// The confirmed reap's identity retirement, stated ONCE per reap: by [#releaseDeparted] ahead of the release for an EXTERNAL node (the departure is the
+    /// confirmation, row 5), and by [#reapConfirmed] for every other reap, in the terminal handler after the E4 hook (the read of the reap is issued before
+    /// the identity is retired; rows 7, 10 and 11 stay as they were, the documented residual of C-CTM4138-1.am3).
     @Contract
     private void retireConfirmedReap(NodeId nodeId) {
         retireIdentity(reapRetirement.get(), nodeId, "confirmed reap");
