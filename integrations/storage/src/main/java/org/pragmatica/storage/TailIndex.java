@@ -181,9 +181,9 @@ final class TailIndex {
                              .or(unit());
     }
 
-    /// Compaction rewrites file positions, so before the rewritten file replaces the log no entry of the old layout may remain
-    /// (C-A2-1 enforcer 3; a later change rebuilds the index in the same step). Runs under `writeLock`. A sidecar that cannot be
-    /// emptied is dropped from use; what it still holds is rejected at the next open by the exact-offset check of recovery.
+    /// Empties the sidecar, under `writeLock`: a compaction whose rename failed after [#rebuild] keeps the old file, so no entry of
+    /// the new layout may remain. A sidecar that cannot be emptied is dropped from use; what it still holds is rejected at the next
+    /// open by the exact-offset check of recovery.
     synchronized Unit clear() {
         staged.clear();
 
@@ -192,6 +192,27 @@ final class TailIndex {
                : currentBytes().flatMap(raw -> cutTo(raw, 0))
                              .onFailure(this::disable)
                              .or(unit());
+    }
+
+    /// C-A2-1 enforcer 3, under `writeLock` once the compacted file is written and synced and BEFORE it replaces the log: the
+    /// sidecar becomes `layout`, the entries of the compacted file ([#addSpanStart]), and nothing staged for the old layout
+    /// remains. Every frame of the compacted file is already forced, so the whole layout is written at once. The channel is closed
+    /// first, so the next entry is written to the file that now holds the layout. A sidecar that cannot be written is dropped from
+    /// use; what it still holds is rejected at the next open by the exact-offset check of recovery.
+    synchronized Unit rebuild(List<Entry> layout) {
+        staged.clear();
+
+        return disabled
+               ? unit()
+               : replaceWith(layout);
+    }
+
+    /// The writer's span rule ([#stage]) for a file written in one pass: records the frame at `position` in `layout` when it is the
+    /// first to start in a new 64 KiB span.
+    static Unit addSpanStart(List<Entry> layout, long offset, long position) {
+        return spanOf(position) > lastSpanOf(layout)
+               ? addEntry(layout, Entry.entry(offset, position))
+               : unit();
     }
 
     /// After this no entry is written; the log's close.
@@ -216,6 +237,27 @@ final class TailIndex {
         return staged.isEmpty()
                ? indexedSpan
                : spanOf(staged.peekLast().filePos());
+    }
+
+    private Unit replaceWith(List<Entry> layout) {
+        channel.fold(() -> unit(), this::closeChannel);
+        size = (long) layout.size() * ENTRY_BYTES;
+        indexedSpan = lastSpanOf(layout);
+        rewrite(encodeAll(layout));
+
+        return unit();
+    }
+
+    private static long lastSpanOf(List<Entry> layout) {
+        return layout.isEmpty()
+               ? 0
+               : spanOf(layout.getLast().filePos());
+    }
+
+    private static Unit addEntry(List<Entry> layout, Entry entry) {
+        layout.add(entry);
+
+        return unit();
     }
 
     private Unit stageEntry(Entry entry) {

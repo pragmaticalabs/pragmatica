@@ -1692,16 +1692,23 @@ public final class AppendLog implements AutoCloseable {
     }
 
     private Result<Unit> rewriteSurvivors(long uptoOffset) {
-        return survivorBytes(uptoOffset).flatMap(survivors -> swapIn(survivors, uptoOffset));
+        var layout = new ArrayList<TailIndex.Entry>();
+
+        return survivorBytes(uptoOffset, layout).flatMap(survivors -> swapIn(survivors, layout, uptoOffset));
     }
 
-    private Result<byte[]> survivorBytes(long uptoOffset) {
-        return readRegion().flatMap(buf -> collectSurvivors(buf, uptoOffset));
+    private Result<byte[]> survivorBytes(long uptoOffset, List<TailIndex.Entry> layout) {
+        return readRegion().flatMap(buf -> collectSurvivors(buf, uptoOffset, layout));
     }
 
-    private Result<Unit> swapIn(byte[] survivors, long uptoOffset) {
-        return writeTempSynced(survivors).onSuccess(_ -> tailIndex.clear())
-                              .flatMap(_ -> renameTempOverFile())
+    /// C-A2-1 enforcer 3: the sidecar becomes the index of the compacted file once that file is synced and BEFORE the rename makes
+    /// it the log. A stop between the two leaves the new index beside the old file; recovery's exact-offset check ([#hintHolds])
+    /// rejects it there and scans the whole log: a survivor keeps its position only when nothing below it was dropped, and then
+    /// both layouts agree at it. A failed rename keeps the old file, so the index of the new layout is cleared at once (BER: the inverse of the
+    /// rebuild, back to an index that names no frame of the wrong file; the compaction still fails with the rename's cause).
+    private Result<Unit> swapIn(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
+        return writeTempSynced(survivors).onSuccess(_ -> tailIndex.rebuild(layout))
+                              .flatMap(_ -> renameTempOverFile().onFailure(_ -> tailIndex.clear()))
                               .flatMap(_ -> reopenAfterCompaction(survivors.length, uptoOffset));
     }
 
@@ -1950,15 +1957,20 @@ public final class AppendLog implements AutoCloseable {
 
     /// Runs under `writeLock`. As [#keptPrefix]: a file with damage left below the tail-index hint (E2) is not compacted, because
     /// the survivors would end at the damage and the rewrite would silently drop every record above it.
-    private Result<byte[]> collectSurvivors(ByteBuffer buf, long uptoOffset) {
+    /// Each survivor's frame lands at the compacted file's current length, which is where `layout` records it when it is the first
+    /// to start in a new 64 KiB span (the writer's own rule, [TailIndex#stage]).
+    private Result<byte[]> collectSurvivors(ByteBuffer buf, long uptoOffset, List<TailIndex.Entry> layout) {
         var out = new ByteArrayOutputStream();
-        var scanned = scan(buf,
-                           uptoOffset,
-                           record -> out.writeBytes(frameBytes(record.offset(),
-                                                               record.payload(),
-                                                               record.timestampMillis())));
+        var scanned = scan(buf, uptoOffset, record -> copySurvivor(out, layout, record));
 
         return endedAt(buf, scanned).map(_ -> out.toByteArray());
+    }
+
+    private static Unit copySurvivor(ByteArrayOutputStream out, List<TailIndex.Entry> layout, WalRecord record) {
+        TailIndex.addSpanStart(layout, record.offset(), out.size());
+        out.writeBytes(frameBytes(record.offset(), record.payload(), record.timestampMillis()));
+
+        return unit();
     }
 
     private static byte[] frameBytes(long offset, byte[] payload, long timestampMillis) {
