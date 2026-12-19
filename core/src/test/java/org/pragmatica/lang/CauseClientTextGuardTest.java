@@ -513,6 +513,137 @@ class CauseClientTextGuardTest {
             """)).isEmpty();
     }
 
+    // ---- one hop (#4081): text passed through a Fn field, a helper parameter or a message() helper
+
+    @Test
+    void scanner_flagsACauseMessageHandedToACausesFnField_control() {
+        assertThat(formsOf("""
+            final class Use {
+                private static final Fn2<Cause, String, String> MALFORMED = Causes.forTwoValues("%s for slice %s");
+                static Result<String> one(Result<String> read, String id) {
+                    return read.mapError(cause -> MALFORMED.apply(cause.message(), id));
+                }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToACausesFnField_control() {
+        assertThat(formsOf("""
+            final class Use {
+                Fn1<Cause, String> LOCATION = Causes.forOneValue("Failed for %s");
+                static Cause one(Exception e, String artifact) { return LOCATION.apply(artifact + ": " + e.getMessage()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_passesFixedAndClientTextHandedToACausesFnField_control() {
+        assertThat(formsOf("""
+            final class Use {
+                private static final Fn2<Cause, String, String> MALFORMED = Causes.forTwoValues("%s for slice %s");
+                static Cause one(Cause held, String id) { return MALFORMED.apply(held.clientMessage(), id); }
+                static Cause two(String id) { return MALFORMED.apply("value", id); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesATypedFnFieldWhoseTypeDecidesTheClientText_control() {
+        assertThat(formsOf("""
+            record Fine(String message) implements Cause {
+                public String clientMessage() { return "x failed"; }
+            }
+            final class Use {
+                private static final Fn1<Fine, String> FINE = Causes.forOneValue("x: %s", Fine::new);
+                static Cause one(Exception e) { return FINE.apply(e.getMessage()); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToAHelperThatBuildsACause_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause failed(String reason) { return Causes.cause("failed: " + reason); }
+                static Cause one(Exception e) { return failed(e.getMessage()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_flagsACauseMessageHandedToAHelperOfASecondParameter_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause failed(String code, String reason) { return Causes.cause(code + ": " + reason); }
+                static Cause one(Cause held) { return failed("x", held.message()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_passesFixedAndClientTextHandedToAHelperThatBuildsACause_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause failed(String reason) { return Causes.cause("failed: " + reason); }
+                static Cause one(Cause held) { return failed(held.clientMessage()); }
+                static Cause two() { return failed("fixed"); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesThrowableTextHandedToAHelperParameterThatNeverReachesACause_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause failed(String code, String reason) { LOG.info(reason); return Causes.cause(code); }
+                static Cause one(Exception e) { return failed("x", e.getMessage()); }
+                static Cause two(Exception e) { return failed(e.getMessage(), "y"); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_flagsAMessageThatFormatsThrowableTextThroughAHelper_control() {
+        assertThat(formsOf("""
+            record Broken(String id, Option<Throwable> cause) implements Cause {
+                public String message() { return "x: " + id + cause.fold(() -> "", Broken::format); }
+                private static String format(Throwable c) { return " - " + c.getMessage(); }
+            }
+            """)).containsExactly("T");
+    }
+
+    @Test
+    void scanner_flagsAMessageThatCallsAHelperFormattingThrowableText_control() {
+        assertThat(formsOf("""
+            record Broken(Throwable cause) implements Cause {
+                public String message() { return "x: " + detail(cause); }
+                private static String detail(Throwable c) { return c.getLocalizedMessage(); }
+            }
+            """)).containsExactly("T");
+    }
+
+    @Test
+    void scanner_passesAMessageHelperThatFormatsNoThrowableText_control() {
+        assertThat(formsOf("""
+            record Fine(String id, Option<String> note) implements Cause {
+                public String message() { return "x: " + id + note.fold(() -> "", Fine::format); }
+                private static String format(String n) { return " - " + n; }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesAMessageHelperFormattingThrowableTextInATypeWithAClientText_control() {
+        assertThat(formsOf("""
+            record Fine(String id, Option<Throwable> cause) implements Cause {
+                public String message() { return "x: " + id + cause.fold(() -> "", Fine::format); }
+                public String clientMessage() { return "x failed: " + id; }
+                private static String format(Throwable c) { return " - " + c.getMessage(); }
+            }
+            """)).isEmpty();
+    }
+
     @Test
     void scanner_flagsACauseMessageWrittenByAnHttpClass_control() {
         assertThat(formsAt("demo/src/main/java/demo/routes/Route.java", """
