@@ -942,6 +942,8 @@ public interface SystemTags {
         pin(table, 3147, "org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey");
         pin(table, 3148, "org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue");
         pin(table, 3149, "org.pragmatica.aether.slice.kvstore.RingFence");
+        // Membership Wave 1 lane L6b (C-L6B-1): the leader's DrainCommand direct message, inside the same reservation; 3151..3169 are later membership types.
+        pin(table, 3150, "org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage");
         // DHT Wave 1 D1 (C-DHT-1 Q1, C-SEAM-2): integrations/dht-api's ring types, inside the dht-w1 reservation 3240..3299 of
         // wire-tag-ranges.txt. RingId and CommunityId moved here from aether.slice.kvstore (their old tags 3131, 3137, 3138 are retired).
         pin(table, 3240, "org.pragmatica.dht.api.RingId.Global");

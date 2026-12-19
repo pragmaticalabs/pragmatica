@@ -47,7 +47,8 @@ import static org.pragmatica.lang.Option.some;
 /// constructors of the nine drain `Input`s: 0 (they are built only in tests until L6b/L7). Lane L6b extends it to the node half of
 /// the drain (ruling C-L5B-1 am.2): no production source constructs or names `NodeDrainRunner`, so no `NodeDrainGate`-driven push
 /// runs in production; and no production source implements, binds or reads the GLOBAL-epoch port `AppliedGlobalEpoch` beyond the
-/// drain types that declare it as a dependency (CTO 12-19: DHT W2a binds it and flips that check).
+/// drain types that declare it as a dependency (CTO 12-19: DHT W2a binds it and flips that check). The leader half (C-L6B-1):
+/// no production source constructs `DrainCommandSender` or `DrainCommandMessage`, so no core `DrainCommand` is sent.
 class MembershipStepUnarmedTripwireTest {
     private static final NodeId JOINER = NodeId.nodeId("member-7").unwrap();
     private static final AetherValue.ProcessIncarnation JOINER_PROCESS = new AetherValue.ProcessIncarnation(3L, 0x0BL);
@@ -90,6 +91,8 @@ class MembershipStepUnarmedTripwireTest {
                                        .filter(value -> value.phase() == NodePhase.DRAINING)
                                        .toList()).as("no DRAINING record: the drain is unarmed until L7")
                                                 .isEmpty();
+            assertThat(rig.drainCommands()).as("no DrainCommand projected (C-L6B-1): nothing is commanded without a DRAINING record, until L7")
+                                           .isEmpty();
         }
     }
 
@@ -118,7 +121,12 @@ class MembershipStepUnarmedTripwireTest {
     /// A binding (an implementation, a lambda or method reference handed to them) lives in an assembly file, and there is none
     /// until DHT W2a binds `GlobalRingAuthority`'s applied view.
     private static final Set<String> GLOBAL_EPOCH_PORT_DECLARATIONS = Set.of("AppliedGlobalEpoch.java",
-                                                                             "NodeDrainRunner.java");
+                                                                             "NodeDrainRunner.java",
+                                                                             "DrainCommandSender.java");
+
+    /// The production sources that may name the leader's DrainCommand transport: the sender and the message it builds.
+    /// Every other production mention is a sender or a route, and there is none until lane L7 arms the transport.
+    private static final Set<String> SENDER_DECLARATIONS = Set.of("DrainCommandSender.java", "DrainCommandMessage.java");
 
     /// ENABLED tripwire (C-L5B-1 am.2): no production path reaches the node half of the drain. When it fails, a production
     /// assembly constructs `NodeDrainRunner`: flip it in L7 with the node drain sender.
@@ -136,11 +144,22 @@ class MembershipStepUnarmedTripwireTest {
                   .isEmpty();
     }
 
+    /// ENABLED tripwire (C-L6B-1): no production path sends a core DrainCommand. When it fails, a production assembly
+    /// constructs the DrainCommand transport or routes its message: flip it in L7 with the leader's drain sender.
+    @Test
+    void productionSources_constructNoDrainCommandSender() {
+        assertThat(productionFilesNaming("DrainCommandSender", SENDER_DECLARATIONS)).as("flip in L7 with the DrainCommand transport")
+                  .isEmpty();
+        assertThat(productionFilesNaming("DrainCommandMessage", SENDER_DECLARATIONS)).as("flip in L7 with the DrainCommand route")
+                  .isEmpty();
+    }
+
     /// The scan is live: it finds the declarations it exempts, so an empty result is not a scan of nothing.
     @Test
     void productionScan_findsTheExemptDeclarations() {
         assertThat(productionFilesNaming("NodeDrainRunner", Set.of())).containsAll(NODE_HALF_DECLARATIONS);
         assertThat(productionFilesNaming("AppliedGlobalEpoch", Set.of())).containsAll(GLOBAL_EPOCH_PORT_DECLARATIONS);
+        assertThat(productionFilesNaming("DrainCommandMessage", Set.of())).containsAll(SENDER_DECLARATIONS);
     }
 
     private static List<String> productionFilesNaming(String symbol, Set<String> exempt) {

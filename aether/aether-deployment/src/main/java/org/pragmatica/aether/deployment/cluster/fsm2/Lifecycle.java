@@ -251,7 +251,8 @@ public sealed interface Lifecycle {
                                            node -> MembershipSlice.onInput(m, ctx, Input.JoinTimeout.joinTimeout(node)));
     }
 
-    /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues.
+    /// The 30 s tick: sample-driven work (completion repair, record GC, pending joins) rides the reconcile it queues; the
+    /// commanded drains are sent again ([DrainCommands]).
     private static ClusterModel tick(ClusterModel m, Ctx ctx) {
         m.tickCount = m.tickCount + 1;
         m.joinWarningsDue = true;
@@ -261,8 +262,8 @@ public sealed interface Lifecycle {
                  ctx,
                  TimerId.timerId(Kind.TICK),
                  ctx.settings().timing().tick());
-
-        return Reconcile.request(m, ctx);
+        // Lane L6b (C-L6B-1): the tick is the DrainCommand retry interval; a dropped send is repeated here.
+        return Reconcile.request(DrainCommands.send(m, ctx), ctx);
     }
 
     record unused() implements Lifecycle {}
