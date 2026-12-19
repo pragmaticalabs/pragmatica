@@ -80,6 +80,28 @@ class OwnerAppendGateEpochTest implements ReplicationManager {
         assertThat(stamped).as("nothing was appended or replicated").isEmpty();
     }
 
+    /// C-4110-1.am5: a presented epoch that is not stale but differs from the gate's is refused with
+    /// [StreamError.PresentedEpochNotAdmitted] and nothing is appended. Mutation: the claim check removed (the append stamps the
+    /// gate's epoch under a claim of another) -> RED.
+    @Test
+    void presentedEpochOtherThanTheGates_isRefused_andStampsNothing() {
+        manager.publishLocal(STREAM, PARTITION, bytes("claimed"), 1L, SOURCE_EPOCH)
+               .onSuccess(offset -> fail("a claim of another epoch than the gate's must be refused, but appended at " + offset))
+               .onFailure(cause -> assertThat(cause).isEqualTo(new StreamError.PresentedEpochNotAdmitted(STREAM,
+                                                                                                         PARTITION,
+                                                                                                         SOURCE_EPOCH,
+                                                                                                         GATE_EPOCH)));
+        assertThat(stamped).as("nothing was appended or replicated").isEmpty();
+    }
+
+    /// C-4110-1.am5: a presented epoch equal to the gate's is appended, stamped with that one epoch.
+    @Test
+    void presentedEpochEqualToTheGates_isStampedWithIt() {
+        manager.publishLocal(STREAM, PARTITION, bytes("claimed"), 1L, GATE_EPOCH).onFailure(cause -> fail(cause.message()));
+
+        assertStampedWithTheGatesEpoch();
+    }
+
     private static void assertRefusedUnactivated(Result<?> outcome) {
         outcome.onSuccess(value -> fail("a wired gate's none must refuse the append, but it was admitted: " + value))
                .onFailure(cause -> assertThat(cause).isInstanceOf(StreamError.OwnerNotActivated.class));
