@@ -42,13 +42,15 @@ class ArtifactStoreTest {
 
     private ConcurrentHashMap<String, byte[]> dhtStorage;
     private ArtifactStore store;
+    private ArtifactVersionIndex versionIndex;
 
     @BeforeEach
     void setup() {
         dhtStorage = new ConcurrentHashMap<>();
         var storageInstance = StorageInstance.storageInstance("test-artifacts",
                                                              List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-        store = ArtifactStore.artifactStore(testDht(), storageInstance);
+        versionIndex = ArtifactVersionIndex.inMemory();
+        store = ArtifactStore.artifactStore(testDht(), storageInstance, ArtifactStore.ArchivePolicy.DEFAULT, versionIndex);
     }
 
     @Nested
@@ -193,8 +195,8 @@ class ArtifactStoreTest {
         }
     }
 
-    /// #281 — the metadata key is a STORAGE FORMAT: one key per file, the primary jar included, and
-    /// the pre-#281 GAV-only key is never written or read. A renamed segment must redden this.
+    /// #281, restated by D7 (U2 artifact pointers): the storage format is one committed POINTER per file, keyed by the EXACT file
+    /// name, the primary jar included; the DHT holds no artifact key, and a pre-#281 or pre-D7 DHT key is never read.
     @Nested
     class KeyShapeTests {
         @Test
@@ -206,24 +208,21 @@ class ArtifactStoreTest {
             store.deploy(ArtifactFile.artifactFile(artifact, "", "pom"), content).await().onFailureRun(Assertions::fail);
             store.deploy(ArtifactFile.artifactFile(artifact, "sources", "jar"), content).await().onFailureRun(Assertions::fail);
 
-            assertThat(dhtStorage.keySet()).containsExactlyInAnyOrder(
-                "artifacts/org.example/keyed/1.0.0-rc4/keyed-1.0.0-rc4.jar/meta",
-                "artifacts/org.example/keyed/1.0.0-rc4/keyed-1.0.0-rc4.pom/meta",
-                "artifacts/org.example/keyed/1.0.0-rc4/keyed-1.0.0-rc4-sources.jar/meta",
-                "artifacts/org.example/keyed/1.0.0-rc4/files");
-            assertThat(new String(dhtStorage.get("artifacts/org.example/keyed/1.0.0-rc4/files"), StandardCharsets.UTF_8))
-                .isEqualTo("keyed-1.0.0-rc4-sources.jar,keyed-1.0.0-rc4.jar,keyed-1.0.0-rc4.pom");
+            assertThat(versionIndex.pointers(artifact).await().unwrap().keySet()).containsExactlyInAnyOrder(
+                "keyed-1.0.0-rc4.jar",
+                "keyed-1.0.0-rc4.pom",
+                "keyed-1.0.0-rc4-sources.jar");
+            assertThat(dhtStorage.keySet()).as("no artifact key in the DHT").noneMatch(key -> key.startsWith("artifacts/"));
         }
 
         @Test
         void legacyGavOnlyKey_isNotRead() {
             var artifact = Artifact.artifact("org.example:legacy:1.0.0").unwrap();
-            var content = "bytes".getBytes(StandardCharsets.UTF_8);
+            var bytes = "bytes".getBytes(StandardCharsets.UTF_8);
 
-            store.deploy(artifact, content).await().onFailureRun(Assertions::fail);
-            // Move the primary's metadata to the pre-#281 key: the store must not find it there.
-            var meta = dhtStorage.remove("artifacts/org.example/legacy/1.0.0/legacy-1.0.0.jar/meta");
-            dhtStorage.put("artifacts/org.example/legacy/1.0.0/meta", meta);
+            // The pre-#281 GAV-only key and the pre-D7 per-file key: neither names a deployed file any more.
+            dhtStorage.put("artifacts/org.example/legacy/1.0.0/meta", bytes);
+            dhtStorage.put("artifacts/org.example/legacy/1.0.0/legacy-1.0.0.jar/meta", bytes);
 
             store.exists(artifact)
                  .await()
