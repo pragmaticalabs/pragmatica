@@ -375,9 +375,8 @@ class CtmTenureInterleavingTest {
             softly.assertThat(run.markKeptAfterFailure())
                   .as("the capacity return failed before the mark delete: the mark stays (and the node stays unconfirmed) for the operator's retry")
                   .isTrue();
-            softly.assertThat(run.failedAnswer()
-                                 .fold(cause -> cause, _ -> null))
-                  .as("the answer of the stopped clear is a typed refusal (it maps to a conflict) naming what was done, not a success: " + run.failedAnswer())
+            softly.assertThat(run.failedAnswer())
+                  .as("the answer of the stopped clear is a typed refusal (it maps to a conflict) naming what was done, not a success")
                   .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
             softly.assertThat(run.retryAnswer()
                                  .isSuccess())

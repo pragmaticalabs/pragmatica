@@ -896,9 +896,10 @@ final class CtmTenureWorld implements AutoCloseable {
         return clearOutcomeOf(node);
     }
 
-    /// What an operator's forced clear answered and left when its capacity return failed once, and then when the operator retried (am2 (5)).
-    record FailedReturnThenRetry(Result<Unit> failedAnswer, boolean markKeptAfterFailure, Result<Unit> retryAnswer, long capacityReturnsAfterRetry) {
-        static FailedReturnThenRetry failedReturnThenRetry(Result<Unit> failedAnswer,
+    /// What an operator's forced clear answered (its failure, or a stand-in cause saying it succeeded) and left when its capacity return failed once, and
+    /// then when the operator retried (am2 (5)).
+    record FailedReturnThenRetry(Cause failedAnswer, boolean markKeptAfterFailure, Result<Unit> retryAnswer, long capacityReturnsAfterRetry) {
+        static FailedReturnThenRetry failedReturnThenRetry(Cause failedAnswer,
                                                            boolean markKeptAfterFailure,
                                                            Result<Unit> retryAnswer,
                                                            long capacityReturnsAfterRetry) {
@@ -914,7 +915,9 @@ final class CtmTenureWorld implements AutoCloseable {
 
         markedForAForcedClear(node);
         capacityReturnFailsOnce.set(true);
-        var failed = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+        var failed = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
+                         .await()
+                         .fold(cause -> cause, _ -> Causes.cause("the clear answered with success"));
         var kept = commitsOf(mark) == 0 && ctm.unconfirmedReaps().contains(node);
 
         providerShowsNoInstance(node);
