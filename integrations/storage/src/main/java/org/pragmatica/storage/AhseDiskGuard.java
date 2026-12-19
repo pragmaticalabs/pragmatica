@@ -41,6 +41,11 @@ public final class AhseDiskGuard {
     /// One second: the longest a reading is used before the volume is read again.
     static final long REFRESH_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final long UNBOUNDED = Long.MAX_VALUE / 4;
+    private static final long GIB = 1L << 30;
+    private static final long LOW_PERCENT = 10;
+    private static final long LOW_BYTES = 2 * GIB;
+    private static final long CRITICAL_PERCENT = 5;
+    private static final long CRITICAL_BYTES = GIB;
 
     /// The class of a write, which picks its floor in [#admit].
     public sealed interface WriteClass permits Normal, ReclaimProgress {}
@@ -91,6 +96,19 @@ public final class AhseDiskGuard {
         /// 1 GiB critical watermark.
         public static Result<Watermarks> watermarks(long lowBytes, long criticalBytes) {
             return watermarks(lowBytes, criticalBytes, criticalBytes / 2);
+        }
+
+        /// The spec defaults for a volume of `volumeBytes` (d-04/Q10, ruling C-A3-1 (c)): low at 10% or 2 GiB free,
+        /// critical at 5% or 1 GiB free, hard floor at half the critical watermark. "Or" means either condition crosses
+        /// the threshold, so the threshold is the larger of the two: a large volume is decided by the percentage, a small
+        /// one by the bytes. The percentage is taken of whole hundredths of the volume (at most 99 bytes lost).
+        public static Result<Watermarks> defaults(long volumeBytes) {
+            return watermarks(either(volumeBytes, LOW_PERCENT, LOW_BYTES),
+                              either(volumeBytes, CRITICAL_PERCENT, CRITICAL_BYTES));
+        }
+
+        private static long either(long volumeBytes, long percent, long bytes) {
+            return Math.max(volumeBytes / 100 * percent, bytes);
         }
 
         long band() {

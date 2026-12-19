@@ -8,15 +8,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.lang.Unit.unit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.pragmatica.lang.Unit.unit;
+
 
 /// #4197, C-STR-Q10: the guard's floors per write class, the ledger of in-flight writes, the startup refusal of a band
 /// too small for one seal, and the pressure signal.
@@ -75,7 +77,6 @@ class AhseDiskGuardTest {
         @Test
         void admit_belowCritical_refusesNormalAndAdmitsReclaimProgress() {
             var guard = new Volume(CRITICAL + 10).guard();
-
             var refused = failureOf(guard.admit(AhseDiskGuard.NORMAL, BLOCK));
 
             assertThat(refused).isInstanceOf(StorageError.StorageFull.class);
@@ -114,12 +115,9 @@ class AhseDiskGuardTest {
             start.countDown();
             assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
             pool.shutdown();
-
             assertThat(admitted.get()).isEqualTo(1);
             assertThat(lowest.get()).isGreaterThanOrEqualTo(HARD_FLOOR);
-
             volume.change(BLOCK * sealers);
-
             for (int i = 1; i < sealers; i++) {
                 var reservation = guard.admit(new AhseDiskGuard.ReclaimProgress(), BLOCK).unwrap();
 
@@ -135,12 +133,16 @@ class AhseDiskGuardTest {
                               AtomicLong admitted,
                               AtomicLong lowest) {
             awaitStart(start);
-            guard.admit(new AhseDiskGuard.ReclaimProgress(), BLOCK)
+            guard.admit(new AhseDiskGuard.ReclaimProgress(),
+                        BLOCK)
                  .onSuccess(reservation -> write(reservation, volume, admitted, lowest));
             done.countDown();
         }
 
-        private void write(AhseDiskGuard.Reservation reservation, Volume volume, AtomicLong admitted, AtomicLong lowest) {
+        private void write(AhseDiskGuard.Reservation reservation,
+                           Volume volume,
+                           AtomicLong admitted,
+                           AtomicLong lowest) {
             admitted.incrementAndGet();
             lowest.accumulateAndGet(volume.usable.addAndGet(-BLOCK), Math::min);
             reservation.settle(Result.success(unit()));
@@ -162,9 +164,7 @@ class AhseDiskGuardTest {
             var first = guard.admit(AhseDiskGuard.NORMAL, BLOCK).unwrap();
 
             assertThat(failureOf(guard.admit(AhseDiskGuard.NORMAL, BLOCK))).isInstanceOf(StorageError.StorageFull.class);
-
             first.settle(StorageError.WriteError.writeError("injected").result());
-
             assertThat(guard.admit(AhseDiskGuard.NORMAL, BLOCK).isSuccess()).isTrue();
         }
 
@@ -175,11 +175,8 @@ class AhseDiskGuardTest {
             var guard = volume.guard();
 
             guard.admit(AhseDiskGuard.NORMAL, BLOCK).unwrap().settle(Result.success(unit()));
-
             assertThat(failureOf(guard.admit(AhseDiskGuard.NORMAL, BLOCK))).isInstanceOf(StorageError.StorageFull.class);
-
             volume.change(0);
-
             assertThat(guard.admit(AhseDiskGuard.NORMAL, BLOCK).isSuccess()).isTrue();
         }
     }
@@ -190,7 +187,12 @@ class AhseDiskGuardTest {
         @Test
         void ahseDiskGuard_bandSmallerThanOneSeal_isRefused() {
             var tooNarrow = AhseDiskGuard.Watermarks.watermarks(LOW, HARD_FLOOR + BLOCK + ANCHOR - 1, HARD_FLOOR).unwrap();
-            var refused = AhseDiskGuard.ahseDiskGuard(() -> Result.success(LOW * 2), () -> 0L, tooNarrow, BLOCK, ANCHOR, (_, _) -> unit());
+            var refused = AhseDiskGuard.ahseDiskGuard(() -> Result.success(LOW * 2),
+                                                      () -> 0L,
+                                                      tooNarrow,
+                                                      BLOCK,
+                                                      ANCHOR,
+                                                      (_, _) -> unit());
 
             assertThat(failureOf(refused)).isInstanceOf(AhseDiskGuard.GuardError.BandTooSmall.class);
         }
@@ -204,6 +206,65 @@ class AhseDiskGuardTest {
         @Test
         void watermarks_withoutHardFloor_defaultToHalfTheCriticalWatermark() {
             assertThat(AhseDiskGuard.Watermarks.watermarks(LOW, CRITICAL).unwrap().hardFloorBytes()).isEqualTo(CRITICAL / 2);
+        }
+    }
+
+    /// Ruling C-A3-1 (c): "or" means either condition crosses a threshold, so the threshold is the larger of the
+    /// percentage and the bytes. One volume size per deciding arm.
+    @Nested
+    class Defaults {
+        private static final long GIB = 1L << 30;
+
+        @Test
+        void defaults_largeVolume_arePercentageDecided() {
+            var volume = 1000 * GIB;
+            var marks = AhseDiskGuard.Watermarks.defaults(volume).unwrap();
+
+            assertThat(marks.lowBytes()).isEqualTo(volume / 100 * 10).isGreaterThan(2 * GIB);
+            assertThat(marks.criticalBytes()).isEqualTo(volume / 100 * 5).isGreaterThan(GIB);
+            assertThat(marks.hardFloorBytes()).isEqualTo(marks.criticalBytes() / 2);
+        }
+
+        @Test
+        void defaults_smallVolume_areByteDecided() {
+            var marks = AhseDiskGuard.Watermarks.defaults(8 * GIB).unwrap();
+
+            assertThat(marks.lowBytes()).isEqualTo(2 * GIB).isGreaterThan(8 * GIB / 100 * 10);
+            assertThat(marks.criticalBytes()).isEqualTo(GIB).isGreaterThan(8 * GIB / 100 * 5);
+            assertThat(marks.hardFloorBytes()).isEqualTo(GIB / 2);
+        }
+
+        /// 100 GiB: 3 GiB free is above the bytes arm of low (2 GiB) but below its percentage arm (10 GiB), and above
+        /// critical's bytes arm (1 GiB) but below its percentage arm (5 GiB): the percentage arm alone refuses an ordinary
+        /// write.
+        @Test
+        void admit_largeVolumeAbovePercentArm_isRefusedByPercentageOnly() {
+            var volume = new Volume(3 * GIB);
+            var guard = guardWith(volume, 100 * GIB);
+
+            assertThat(failureOf(guard.admit(AhseDiskGuard.NORMAL, 1))).isInstanceOf(StorageError.StorageFull.class);
+            assertThat(volume.signals).containsExactly(AhseDiskGuard.Pressure.CRITICAL);
+        }
+
+        /// 8 GiB: 1.5 GiB free is above both percentage arms (0.8 and 0.4 GiB) but below the low bytes arm (2 GiB): low
+        /// pressure by the bytes arm, and the ordinary write is still admitted (critical is 1 GiB).
+        @Test
+        void admit_smallVolumeBelowBytesArm_isLowPressureByBytesOnly() {
+            var volume = new Volume(GIB + GIB / 2);
+            var guard = guardWith(volume, 8 * GIB);
+
+            assertThat(guard.admit(AhseDiskGuard.NORMAL, 1).isSuccess()).isTrue();
+            assertThat(volume.signals).containsExactly(AhseDiskGuard.Pressure.LOW);
+        }
+
+        private AhseDiskGuard guardWith(Volume volume, long volumeBytes) {
+            return AhseDiskGuard.ahseDiskGuard(() -> Result.success(volume.usable.get()),
+                                               volume.nanos::get,
+                                               AhseDiskGuard.Watermarks.defaults(volumeBytes).unwrap(),
+                                               BLOCK,
+                                               ANCHOR,
+                                               volume::signal)
+                                .unwrap();
         }
     }
 
@@ -221,7 +282,6 @@ class AhseDiskGuardTest {
             guard.admit(AhseDiskGuard.NORMAL, 1);
             volume.change(LOW);
             guard.admit(AhseDiskGuard.NORMAL, 1);
-
             assertThat(volume.signals).containsExactly(AhseDiskGuard.Pressure.LOW,
                                                        AhseDiskGuard.Pressure.CRITICAL,
                                                        AhseDiskGuard.Pressure.CLEAR);
@@ -232,7 +292,6 @@ class AhseDiskGuardTest {
             var volume = new Volume(CRITICAL - 1);
 
             volume.guard();
-
             assertThat(volume.signals).containsExactly(AhseDiskGuard.Pressure.CRITICAL);
         }
     }
