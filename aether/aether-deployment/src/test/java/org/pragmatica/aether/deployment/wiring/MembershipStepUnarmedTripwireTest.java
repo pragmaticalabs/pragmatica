@@ -24,6 +24,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.testlogging.SourceWalk;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -143,14 +144,15 @@ class MembershipStepUnarmedTripwireTest {
     }
 
     private static List<String> productionFilesNaming(String symbol, Set<String> exempt) {
-        try (var files = Files.walk(repoRoot())) {
-            return files.filter(MembershipStepUnarmedTripwireTest::isMainSource)
-                        .filter(path -> !exempt.contains(path.getFileName().toString()))
-                        .filter(path -> code(path).contains(symbol))
-                        .map(path -> path.getFileName()
-                                         .toString())
-                        .sorted()
-                        .toList();
+        try {
+            return SourceWalk.files(repoRoot())
+                             .stream()
+                             .filter(MembershipStepUnarmedTripwireTest::isMainSource)
+                             .filter(path -> !exempt.contains(path.getFileName().toString()))
+                             .filter(path -> code(path).contains(symbol))
+                             .map(path -> path.getFileName().toString())
+                             .sorted()
+                             .toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
