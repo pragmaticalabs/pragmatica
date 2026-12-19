@@ -244,7 +244,7 @@ class AhseDiskGuardWiringTest {
         }
 
         @Test
-        void walWrite_whoseFrameWriteFails_givesItsReservationBack() throws ReflectiveOperationException {
+        void walWrite_whoseFrameWriteFails_givesItsReservationBack() throws Exception {
             var guard = guardWithRoomFor(WAL_PAYLOAD.length + 24);
             var wal = AppendLog.open(dir.resolve("p.log")).unwrap().withDiskGuard(guard);
 
@@ -257,7 +257,7 @@ class AhseDiskGuardWiringTest {
         }
 
         @Test
-        void walAttributedWrite_whoseFrameWriteFails_givesItsReservationBack() throws ReflectiveOperationException {
+        void walAttributedWrite_whoseFrameWriteFails_givesItsReservationBack() throws Exception {
             var guard = guardWithRoomFor(WAL_PAYLOAD.length + 24);
             var wal = AppendLog.open(dir.resolve("p.log")).unwrap().withDiskGuard(guard);
             var key = AppendLog.EpochKey.epochKey("1").unwrap();
