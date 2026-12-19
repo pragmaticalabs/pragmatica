@@ -20,6 +20,7 @@ import org.pragmatica.dht.holder.HolderError.StoreFailed;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
@@ -257,7 +258,7 @@ class GlobalHolderUnknownOutcomeTest {
         var holder = holderOver(tier);
 
         succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
-        tier.whenDelete(_ -> new StorageError.WriteError("unlink failed").promise());
+        tier.whenDelete(_ -> new FileError.DeleteFailed(Path.of("x"), "unlink failed").promise());
 
         succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
 
@@ -276,7 +277,7 @@ class GlobalHolderUnknownOutcomeTest {
         tier.whenPut((id, content) -> id.equals(block("y"))
                                       ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
                                       : tier.applyPut(id, content));
-        tier.whenDelete(_ -> new StorageError.WriteError("unlink failed").promise());
+        tier.whenDelete(_ -> new FileError.DeleteFailed(Path.of("x"), "unlink failed").promise());
         var holder = holderOver(tier);
 
         assertThat(refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY()))).message()).contains("tier full");
@@ -427,6 +428,29 @@ class GlobalHolderUnknownOutcomeTest {
         assertThat(rePut.isFailure()).as("re-put accepted after an interrupted unlink: delete " + deleted + ", re-put " + rePut)
                                      .isTrue();
         assertThat(bootOver(tier).isSuccess()).as("boot after the late unlink").isTrue();
+    }
+
+    /// F2 (v4193d p4): a tier put that throws on the calling thread is an unknown outcome, not a throw to the caller: the
+    /// holder awaits replay and refuses a put, the store's marker is released, so restart quiesces, replays and comes UP.
+    @Test
+    void put_whoseTierCallThrowsSynchronously_awaitsReplay_andRestartComesUp() {
+        var tier = fakeTier();
+        var holder = holderOver(tier);
+
+        tier.whenPut(GlobalHolderUnknownOutcomeTest::thrownOnTheCallingThread);
+
+        assertThat(refusal(holder.applyStorageMutation(putOf("x", 1, 1)))).isInstanceOf(OutcomeUnknown.class);
+        assertRefused(holder.applyStorageMutation(putOf("y", 1, 1)), HOLDER_DOWN);
+
+        tier.whenPut(tier::applyPut);
+        succeeded(holder.restart());
+
+        assertThat(holder.isUp()).as("restart quiesced the store and replayed").isTrue();
+        succeeded(holder.applyStorageMutation(putOf("y", 1, 1)));
+    }
+
+    private static Promise<Unit> thrownOnTheCallingThread(BlockId id, byte[] payload) {
+        throw new IllegalStateException("thrown before a promise for " + id);
     }
 
     /// A cancelled unlink is not on the list: unknown.

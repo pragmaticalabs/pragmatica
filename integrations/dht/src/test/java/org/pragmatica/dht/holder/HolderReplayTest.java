@@ -28,6 +28,7 @@ import org.pragmatica.dht.holder.HolderError.RepairChangedNothing;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.StorageError;
@@ -192,7 +193,7 @@ class HolderReplayTest {
         var holder = booted(tier);
 
         succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
-        tier.whenDelete(_ -> new StorageError.WriteError("crash before the unlink").promise());
+        tier.whenDelete(_ -> new FileError.DeleteFailed(Path.of("x"), "crash before the unlink").promise());
 
         succeeded(holder.applyStorageMutation(deleteOf(1, "x", 3)));
         var reopened = booted(tier);
@@ -209,7 +210,7 @@ class HolderReplayTest {
         tier.whenPut((id, content) -> id.equals(block("y"))
                                       ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
                                       : tier.applyPut(id, content));
-        tier.whenDelete(_ -> new StorageError.WriteError("crash before the unlink").promise());
+        tier.whenDelete(_ -> new FileError.DeleteFailed(Path.of("x"), "crash before the unlink").promise());
         var holder = booted(tier);
         var digest = new HashMap<>(liveOf("x", 1));
 

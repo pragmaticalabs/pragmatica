@@ -6,6 +6,7 @@ package org.pragmatica.dht.holder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -24,6 +25,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.AnchorName;
@@ -35,6 +37,7 @@ import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.pragmatica.dht.holder.FakeTier.fakeTier;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.bytes;
@@ -332,7 +335,7 @@ class GlobalBlockStoreTest {
         var store = storeOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
-        tier.whenDelete(_ -> new StorageError.WriteError("unlink failed").promise());
+        tier.whenDelete(_ -> new FileError.DeleteFailed(Path.of("x"), "unlink failed").promise());
 
         succeeded(store.drop(X));
         assertThat(store.stampOf(X)).isEqualTo(Option.none());
@@ -340,14 +343,61 @@ class GlobalBlockStoreTest {
         assertThat(refusal(storeOver(tier).read(X))).isInstanceOf(BlockMissing.class);
     }
 
-    /// C-D9B-UNLINK.am2: a read error is on the tier contract's list (a read has no effect).
+    /// F1 (v4193d): the size read before the unlink failed, so the unlink was never issued; on the list, an orphan.
+    @Test
+    void drop_succeedsAndLeavesAnOrphan_whenTheSizeBeforeTheUnlinkFails() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(_ -> new FileError.SizeFailed(Path.of("x"), "stat failed").promise());
+
+        succeeded(store.drop(X));
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(tier.holds(X).await())).as("the orphan file").isTrue();
+    }
+
+    /// F1 (v4193d p5), the real tier: an unlink the disk refuses (a read-only block directory) is `FileError.DeleteFailed`,
+    /// on the list, so the drop succeeds, the entry is gone and the file stays as an orphan. Skipped where the directory
+    /// mode does not stop the unlink (a privileged user).
+    @Test
+    void drop_onTheRealDiskTier_whoseUnlinkIsRefused_succeedsAndLeavesAnOrphan() throws Exception {
+        var disk = disk();
+        var store = onDisk(disk);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        var parent = blockFileUnder(dir.resolve("disk")).getParent();
+
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("r-xr-xr-x"));
+        Result<Unit> dropped;
+        try {
+            assumeFalse(Files.isWritable(parent), "the block directory is still writable (privileged user)");
+            dropped = store.drop(X);
+        } finally {
+            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+
+        succeeded(dropped);
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(disk.exists(X).await())).as("the orphan file").isTrue();
+    }
+
+    private static Path blockFileUnder(Path root) throws Exception {
+        try (var paths = Files.walk(root)) {
+            return paths.filter(Files::isRegularFile)
+                        .findFirst()
+                        .orElseThrow();
+        }
+    }
+
+    /// C-D9B-UNLINK.am2: the real tier's read failure is on the tier contract's list (a read has no effect).
     @Test
     void read_isFailed_whenTheTierReportsAReadError() {
         var tier = fakeTier();
         var store = storeOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
-        tier.whenGet(_ -> new StorageError.ReadError("read failed").promise());
+        tier.whenGet(_ -> new FileError.ReadFailed(Path.of("x"), "read failed").promise());
 
         assertThat(refusal(store.read(X))).isInstanceOf(StoreFailed.class);
     }
@@ -383,6 +433,21 @@ class GlobalBlockStoreTest {
         Thread.currentThread().interrupt();
 
         return pending;
+    }
+
+    /// F2 (v4193d p4): a tier call that throws on the calling thread, instead of returning a failed promise, is an unknown
+    /// outcome, never a throw to the caller; its in-flight marker is released, so a later quiesce succeeds.
+    @Test
+    void put_whoseTierCallThrowsSynchronously_isOutcomeUnknown_andTheStoreStillQuiesces() {
+        var tier = fakeTier().whenPut(GlobalBlockStoreTest::thrownOnTheCallingThread);
+        var store = storeOver(tier);
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(OutcomeUnknown.class);
+        succeeded(store.quiesced());
+    }
+
+    private static Promise<Unit> thrownOnTheCallingThread(BlockId id, byte[] payload) {
+        throw new IllegalStateException("thrown before a promise for " + id);
     }
 
     /// NIT-1 (FINAL): a tier call is registered BEFORE it is issued, so a quiesce that runs while the call is being issued
