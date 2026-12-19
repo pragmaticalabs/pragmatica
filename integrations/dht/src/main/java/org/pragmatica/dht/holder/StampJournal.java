@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.dht.holder;
+
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.List;
+
+import org.pragmatica.dht.holder.JournalCodec.Ending;
+import org.pragmatica.dht.holder.JournalCodec.Scan;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileOps;
+import org.pragmatica.lang.utils.Causes;
+
+import static org.pragmatica.dht.holder.HolderError.JournalDamaged.journalDamaged;
+import static org.pragmatica.lang.Unit.unit;
+
+
+/// The durable journal of one partition's holder (dht.md section 5; D9b-1, ruling G1): one append-only file of
+/// [StateRecord] frames ([JournalCodec]), the one total order of every change to the partition's holder state. [#append]
+/// of a forced record returns only after the frame was written and forced, so an acknowledged change survives a crash;
+/// an unforced record (PEER, G4 (b)) becomes durable with the next forced one. A record whose force failed may still be
+/// on the disk: the caller treats such an append as of unknown outcome.
+///
+/// A failed append ends this journal: every later append is refused, and the position it would have written at is never
+/// reused. The holder goes down on that outcome, and only a replay over a newly opened journal ([#reopened]) writes
+/// again, after the frame that may have landed (G11; map section 2 step 6).
+///
+/// Opening cuts a torn tail and refuses damage ([HolderError.JournalDamaged]), leaving a damaged file as it is, so no
+/// later acknowledged record is cut. The file name carries the partition (C-D9-LAYOUT-1). Compaction is D9b-2's.
+final class StampJournal {
+    /// Makes what was written to the journal file durable: `FileChannel.force(true)` in production, a test seam otherwise.
+    interface Forcer extends Fn1<Result<Unit>, FileChannel> {}
+
+    private static final Cause JOURNAL_ENDED = Causes.cause("Journal refuses appends after a failed append; replay reopens it");
+
+    private final Path file;
+    private final FileChannel channel;
+    private final Forcer forcer;
+    private final List<StateRecord> replayed;
+    private long end;
+    private boolean ended;
+
+    private StampJournal(Path file, FileChannel channel, Forcer forcer, List<StateRecord> replayed, long end) {
+        this.file = file;
+        this.channel = channel;
+        this.forcer = forcer;
+        this.replayed = replayed;
+        this.end = end;
+    }
+
+    /// The production forcer: the file's bytes and metadata to the device.
+    static Forcer forcing() {
+        return channel -> Result.lift(Causes::fromThrowable, () -> channel.force(true));
+    }
+
+    /// The journal at `file`: created durably when missing, replayed otherwise, a torn tail cut off, damage refused.
+    static Result<StampJournal> open(Path file, Forcer forcer) {
+        return FileOps.createDirectoriesDurable(file.toAbsolutePath().getParent())
+                      .flatMap(_ -> openChannel(file))
+                      .flatMap(channel -> replayed(file, channel, forcer))
+                      .flatMap(journal -> withDirectoryForced(file, journal));
+    }
+
+    private static Result<StampJournal> withDirectoryForced(Path file, StampJournal journal) {
+        return FileOps.forceDirectory(file.toAbsolutePath().getParent()).map(_ -> journal);
+    }
+
+    private static Result<FileChannel> openChannel(Path file) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> FileChannel.open(file,
+                                                  StandardOpenOption.CREATE,
+                                                  StandardOpenOption.READ,
+                                                  StandardOpenOption.WRITE));
+    }
+
+    private static Result<StampJournal> replayed(Path file, FileChannel channel, Forcer forcer) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> Channels.newInputStream(channel).readAllBytes())
+                     .map(JournalCodec::scan)
+                     .flatMap(scan -> intact(file, channel, scan))
+                     .flatMap(scan -> cutTail(channel, forcer, scan))
+                     .map(scan -> new StampJournal(file,
+                                                   channel,
+                                                   forcer,
+                                                   scan.records(),
+                                                   scan.validEnd()));
+    }
+
+    /// Damage is refused before anything is written. The channel is then abandoned; a failed close is absorbed (design-out:
+    /// nothing reads the channel again, and the refusal is the outcome whatever the close does).
+    private static Result<Scan> intact(Path file, FileChannel channel, Scan scan) {
+        return scan.ending() == Ending.DAMAGED
+               ? journalDamaged(file.toString(),
+                                scan.validEnd(),
+                                scan.size()).<Scan> result()
+                               .onFailure(_ -> abandoned(channel))
+               : Result.success(scan);
+    }
+
+    private static Unit abandoned(FileChannel channel) {
+        return Result.lift(Causes::fromThrowable, channel::close).fold(_ -> unit(), _ -> unit());
+    }
+
+    /// Only a journal with a torn tail is written at open: a clean one is left byte-identical.
+    private static Result<Scan> cutTail(FileChannel channel, Forcer forcer, Scan scan) {
+        return scan.ending() == Ending.TORN_TAIL
+               ? truncated(channel, forcer, scan.validEnd()).map(_ -> scan)
+               : Result.success(scan);
+    }
+
+    private static Result<Unit> truncated(FileChannel channel, Forcer forcer, long validEnd) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> channel.truncate(validEnd))
+                     .flatMap(_ -> forcer.apply(channel));
+    }
+
+    /// The records the journal held when it was opened, in order.
+    List<StateRecord> replayed() {
+        return replayed;
+    }
+
+    /// Append the record, forced when `forced`. The position advances only when every step succeeded; any failure ends
+    /// the journal ([#JOURNAL_ENDED] for every later append), because a frame whose force failed may be on the disk.
+    synchronized Result<Unit> append(StateRecord record, boolean forced) {
+        return ended
+               ? JOURNAL_ENDED.result()
+               : JournalCodec.frame(record)
+                             .flatMap(frame -> appended(frame, forced))
+                             .onFailure(_ -> endJournal());
+    }
+
+    private Result<Unit> appended(byte[] frame, boolean forced) {
+        return written(frame).flatMap(_ -> forcedWhen(forced))
+                      .map(_ -> advanced(frame.length));
+    }
+
+    private Result<Unit> forcedWhen(boolean forced) {
+        return forced
+               ? forcer.apply(channel)
+               : Result.unitResult();
+    }
+
+    private Result<Unit> written(byte[] frame) {
+        var position = end;
+
+        return Result.lift(Causes::fromThrowable,
+                           () -> channel.position(position))
+                     .flatMap(_ -> Result.lift(Causes::fromThrowable,
+                                               () -> Channels.newOutputStream(channel).write(frame)));
+    }
+
+    private Unit advanced(int length) {
+        end += length;
+
+        return unit();
+    }
+
+    private Unit endJournal() {
+        ended = true;
+
+        return unit();
+    }
+
+    /// This journal closed and the same file opened again: a new journal at the end of what the file holds, never at this
+    /// one's position. A failed close is absorbed (design-out: this journal is ended first, so nothing writes the old
+    /// channel again, and the new channel is what every later append uses).
+    synchronized Result<StampJournal> reopened() {
+        endJournal();
+        abandoned(channel);
+
+        return open(file, forcer);
+    }
+}

@@ -154,6 +154,11 @@ class StatementCacheParameterTypesTest {
         }
 
         @Override
+        public void unsubscribe(String channel, Consumer<String> onNotification) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public boolean isConnected() {
             return true;
         }

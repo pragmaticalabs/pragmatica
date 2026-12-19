@@ -38,10 +38,29 @@ public final class TypeRef {
         return name.equals(qualifiedName);
     }
 
-    /// True when this type's name starts with `prefix`, a package prefix such as `java.util.`. Site:
-    /// `CodecOverrideGenerator#isFrameworkOrJdkType`, which skips the types `FrameworkCodecs` already registers.
-    public boolean startsWith(String prefix) {
-        return name.startsWith(prefix);
+    /// True when this is an array type. Site: `CodecOverrideGenerator#hasOnlyProvidedVariants`, which looks a class up
+    /// by name, and an array's name names no class.
+    public boolean isArray() {
+        return name.endsWith("[]");
+    }
+
+    /// This type without its type arguments: `java.util.List<java.lang.String>[]` becomes `java.util.List[]`. Site:
+    /// `CodecOverrideGenerator`'s sweep, which judges and names a class, and a class literal takes no arguments.
+    public TypeRef erasure() {
+        var erased = new StringBuilder();
+        var depth = 0;
+
+        for (var ch : name.toCharArray()) {
+            if (ch == '<') {
+                depth++;
+            } else if (ch == '>') {
+                depth--;
+            } else if (depth == 0) {
+                erased.append(ch);
+            }
+        }
+
+        return new TypeRef(erased.toString());
     }
 
     /// True when this is `raw<...>`, a parameterization of the generic type `raw`.

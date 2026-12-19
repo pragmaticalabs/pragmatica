@@ -1,0 +1,3 @@
+### Changed (2026-12-19 — #4194: one roster check admits a committed leader)
+- **A Passive node decides a committed leader's roster membership at one check, the eligibility gate of its admission, which reads the applied voter roster.** Its KV pull now reads the record unfiltered, so the push, the entry pull and the view-write re-pull all pass that one check; the voting states keep their filtered read. No admission outcome changes.
+- **The unreachable cluster-mode copy of the check and its "absent from the applied roster" skip log are removed.** Cluster mode never printed that line (the earlier check refused first); the local-mode skip log is unchanged.

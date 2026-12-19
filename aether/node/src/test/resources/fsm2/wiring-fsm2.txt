@@ -43,6 +43,8 @@ B1.cluster.NodeRecordKey.put -> fsm2:Fsm2Routes
 B1.cluster.NodeRecordKey.remove -> fsm2:Fsm2Routes
 B1.cluster.NodeRoutesKey.put -> fsm2:Fsm2Routes
 B1.cluster.NodeRoutesKey.remove -> fsm2:Fsm2Routes
+B1.cluster.RingStateKey.put -> fsm2:Fsm2Routes
+B1.cluster.RingStateKey.remove -> fsm2:Fsm2Routes
 B1.cluster.SchemaMigrationLockKey.put -> fsm2:Fsm2Routes
 B1.cluster.SchemaMigrationLockKey.remove -> fsm2:Fsm2Routes
 B1.cluster.SchemaVersionKey.put -> fsm2:Fsm2Routes

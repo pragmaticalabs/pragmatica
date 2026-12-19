@@ -35,10 +35,12 @@ import static org.pragmatica.lang.Option.some;
 
 /// Lane L5a item 1 (brief w1l5a1b P3/P4): the boundary pair `MembershipSlice.toRecord` / `toValue` loses nothing. A wire value
 /// projected to the membership record and written back over itself is the same value, for every phase and every option field
-/// present and absent; a field the step does not own is carried, never defaulted.
+/// present and absent; a field the step does not own is carried, never defaulted. Lane L5b2 item 1: the drain is the step's own,
+/// present exactly in `DRAINING` (the model zeroes `drainSeq` on every exit from it).
 class MembershipSliceRoundTripTest {
     private static final long NOW = 1_760_000_123_000L;
     private static final long ENTERED = 1_760_000_000_000L;
+    private static final long DRAIN_TIMEOUT = Timing.DEFAULT.drainTimeout();
     private static final NodeId REPLACEMENT = NodeId.nodeId("core-9").unwrap();
 
     @Test
@@ -53,8 +55,11 @@ class MembershipSliceRoundTripTest {
                 var record = MembershipSlice.toRecord(value)
                                             .unwrap();
 
-                assertThat(MembershipSlice.toValue(record, some(value), NOW)).as("round trip of %s", value)
-                                                                             .isEqualTo(value);
+                assertThat(MembershipSlice.toValue(record,
+                                                   some(value),
+                                                   NOW,
+                                                   DRAIN_TIMEOUT)).as("round trip of %s", value)
+                          .isEqualTo(value);
                 checked++;
             }
         }
@@ -75,7 +80,14 @@ class MembershipSliceRoundTripTest {
         assertThat(record.term()).isZero();
         assertThat(record.boot()).isEqualTo(41L);
         assertThat(record.ring()).isEqualTo(MembershipSlice.GLOBAL_RING);
-        assertThat(record.drainSeq()).isEqualTo(7L);
+        assertThat(record.drainSeq()).as("a drain outside DRAINING projects no drainSeq").isZero();
+        assertThat(MembershipSlice.toRecord(base(NodePhase.DRAINING).withDrain(some(DrainSpec.drainSpec(new RingId.Global(),
+                                                                                                        7,
+                                                                                                        99,
+                                                                                                        DrainCause.COMMANDED)))
+                                                .build())
+                                  .unwrap()
+                                  .drainSeq()).isEqualTo(7L);
         assertThat(record.drainOutcome()).isEqualTo(DrainOutcome.NONE_UNPLANNED_FAILURE);
         assertThat(record.atRiskLives()).isEqualTo(Set.of(41L));
         assertThat(MembershipSlice.toRecord(base(NodePhase.ACTIVE).build())
@@ -88,44 +100,37 @@ class MembershipSliceRoundTripTest {
         assertThat(MembershipSlice.toRecord(base(NodePhase.UNKNOWN).build())
                                   .isFailure()).isTrue();
         assertThat(MembershipSlice.toRecord(base(NodePhase.ACTIVE).withCommunity(some(CommunityId.communityId("c1")))
-                                                                  .build())
-                                  .isFailure()).isTrue();
-        assertThat(MembershipSlice.toRecord(base(NodePhase.ADMITTED).withBoot(none())
-                                                                    .build())
-                                  .isFailure()).isTrue();
-        assertThat(MembershipSlice.toRecord(base(NodePhase.FREED).withBoot(none())
-                                                                 .build())
-                                  .unwrap()
-                                  .boot()).isZero();
+                                                .build()).isFailure()).isTrue();
+        assertThat(MembershipSlice.toRecord(base(NodePhase.ADMITTED).withBoot(none()).build()).isFailure()).isTrue();
+        assertThat(MembershipSlice.toRecord(base(NodePhase.DRAINING).withDrain(none()).build()).isFailure()).as("a DRAINING value with no drain has no place in the drain order")
+                  .isTrue();
+        assertThat(MembershipSlice.toRecord(base(NodePhase.FREED).withBoot(none()).build()).unwrap().boot()).isZero();
     }
 
     @Test
     void toValue_ofAFreshRecord_isACoreRecordStampedNow() {
         var admitted = NodeRecord.admitted(41L, MembershipSlice.GLOBAL_RING, 3L);
 
-        assertThat(MembershipSlice.toValue(admitted, none(), NOW)).isEqualTo(nodeRecordValue(1L,
-                                                                                            NodePhase.ADMITTED,
-                                                                                            NodeRecordRole.CORE,
-                                                                                            none(),
-                                                                                            none(),
-                                                                                            none(),
-                                                                                            some(BootToken.bootToken(41L)),
-                                                                                            none(),
-                                                                                            none(),
-                                                                                            none(),
-                                                                                            NOW,
-                                                                                            0,
-                                                                                            none()));
+        assertThat(MembershipSlice.toValue(admitted, none(), NOW, DRAIN_TIMEOUT)).isEqualTo(nodeRecordValue(1L,
+                                                                                                            NodePhase.ADMITTED,
+                                                                                                            NodeRecordRole.CORE,
+                                                                                                            none(),
+                                                                                                            none(),
+                                                                                                            none(),
+                                                                                                            some(BootToken.bootToken(41L)),
+                                                                                                            none(),
+                                                                                                            none(),
+                                                                                                            none(),
+                                                                                                            NOW,
+                                                                                                            0,
+                                                                                                            none()));
     }
 
     @Test
     void toValue_onAPhaseChange_stampsNowAndCarriesTheRest() {
-        var prior = full(NodePhase.ADMITTED).withOutcome(none())
-                                            .build();
-        var active = MembershipSlice.toRecord(prior)
-                                    .unwrap()
-                                    .activated(3L);
-        var written = MembershipSlice.toValue(active, some(prior), NOW);
+        var prior = full(NodePhase.ADMITTED).withOutcome(none()).build();
+        var active = MembershipSlice.toRecord(prior).unwrap().activated(3L);
+        var written = MembershipSlice.toValue(active, some(prior), NOW, DRAIN_TIMEOUT);
 
         assertThat(written.phase()).isEqualTo(NodePhase.ACTIVE);
         assertThat(written.recordEpoch()).isEqualTo(prior.recordEpoch() + 1);
@@ -145,32 +150,71 @@ class MembershipSliceRoundTripTest {
                                                       prior.freedAtMs()));
     }
 
-    /// The all-none value, every option field present alone, every drain outcome, and every option present together.
+    /// Item 1: `ACTIVE -> DRAINING` writes the drain: the GLOBAL ring, the record's `drainSeq`, a deadline `drain_timeout` after the
+    /// write, and the cause the record implies (`REPLACE` with a replacement, `COMMANDED` without).
+    @Test
+    void toValue_ofADrainEntry_writesTheDrainWithItsDeadlineAndCause() {
+        var prior = base(NodePhase.ACTIVE).build();
+        var draining = MembershipSlice.toRecord(prior).unwrap().drainQueued(3L, 4L);
+        var replacing = MembershipSlice.toRecord(base(NodePhase.ACTIVE).withReplacedBy(some(REPLACEMENT)).build())
+                                       .unwrap()
+                                       .drainQueued(3L, 4L);
+
+        assertThat(MembershipSlice.toValue(draining, some(prior), NOW, DRAIN_TIMEOUT).drain()).isEqualTo(some(DrainSpec.drainSpec(new RingId.Global(),
+                                                                                                                                  4L,
+                                                                                                                                  NOW + DRAIN_TIMEOUT,
+                                                                                                                                  DrainCause.COMMANDED)));
+        assertThat(MembershipSlice.toValue(replacing, some(prior), NOW, DRAIN_TIMEOUT).drain().map(DrainSpec::cause)).isEqualTo(some(DrainCause.REPLACE));
+    }
+
+    /// A promotion to the ring's head (same phase, epoch + 1) restarts the head's `drain_timeout`; the `drainSeq` is kept.
+    @Test
+    void toValue_ofAPromotion_resetsTheDeadline() {
+        var prior = base(NodePhase.DRAINING).withDrain(some(drain())).build();
+        var promoted = MembershipSlice.toRecord(prior).unwrap().promoted(3L);
+
+        assertThat(MembershipSlice.toValue(promoted, some(prior), NOW, DRAIN_TIMEOUT).drain()).isEqualTo(some(DrainSpec.drainSpec(new RingId.Global(),
+                                                                                                                                  3L,
+                                                                                                                                  NOW + DRAIN_TIMEOUT,
+                                                                                                                                  DrainCause.COMMANDED)));
+    }
+
+    /// Every exit from `DRAINING` drops the drain; an `AT_RISK` end carries the drain's own reason, never the placeholder.
+    @Test
+    void toValue_ofADrainExit_dropsTheDrainAndNamesItInTheAtRiskReason() {
+        var prior = base(NodePhase.DRAINING).withDrain(some(drain())).build();
+        var atRisk = MembershipSlice.toRecord(prior).unwrap().drainEnded(3L, DrainOutcome.AT_RISK);
+        var written = MembershipSlice.toValue(atRisk, some(prior), NOW, DRAIN_TIMEOUT);
+
+        assertThat(written.drain()).isEqualTo(none());
+        assertThat(written.drainOutcome()).isEqualTo(some(atRisk("COMMANDED drain, drainSeq 3")));
+    }
+
+    /// A drain outside `DRAINING` (not written by the step) projects no `drainSeq`, and the next write drops it.
+    @Test
+    void toValue_overAStrayDrainOutsideDraining_dropsIt() {
+        var stray = base(NodePhase.ACTIVE).withDrain(some(drain())).build();
+        var record = MembershipSlice.toRecord(stray).unwrap();
+
+        assertThat(MembershipSlice.toValue(record, some(stray), NOW, DRAIN_TIMEOUT)).isEqualTo(base(NodePhase.ACTIVE).build());
+    }
+
+    /// The all-none value (a `DRAINING` one holds its drain), every option field present alone, every drain outcome, and every
+    /// option present together.
     private static List<NodeRecordValue> variants(NodePhase phase) {
         var variants = new ArrayList<NodeRecordValue>();
         var live = phase.holdsLife();
 
         variants.add(base(phase).build());
-        variants.add(base(phase).withStorage(some(storage()))
-                                .build());
-        variants.add(base(phase).withPlacement(some(placement()))
-                                .build());
-        variants.add(base(phase).withDrain(some(drain()))
-                                .build());
-        variants.add(base(phase).withReplacedBy(some(REPLACEMENT))
-                                .build());
-        variants.add(base(phase).withFreedAt(some(NOW))
-                                .build());
-        variants.add(base(phase).withOutcome(some(noneNeverJoined()))
-                                .build());
-        variants.add(base(phase).withOutcome(some(noneUnplannedFailure()))
-                                .build());
-        variants.add(base(phase).withOutcome(some(safeHalt()))
-                                .build());
-        variants.add(base(phase).withOutcome(some(atRisk("replica lost")))
-                                .build());
-        variants.add(base(phase).withRole(NodeRecordRole.WORKER)
-                                .build());
+        variants.add(base(phase).withStorage(some(storage())).build());
+        variants.add(base(phase).withPlacement(some(placement())).build());
+        variants.add(base(phase).withReplacedBy(some(REPLACEMENT)).build());
+        variants.add(base(phase).withFreedAt(some(NOW)).build());
+        variants.add(base(phase).withOutcome(some(noneNeverJoined())).build());
+        variants.add(base(phase).withOutcome(some(noneUnplannedFailure())).build());
+        variants.add(base(phase).withOutcome(some(safeHalt())).build());
+        variants.add(base(phase).withOutcome(some(atRisk("replica lost"))).build());
+        variants.add(base(phase).withRole(NodeRecordRole.WORKER).build());
         variants.add(live
                      ? base(phase).withBoot(some(BootToken.bootToken(0L)))
                                   .build()
@@ -189,7 +233,7 @@ class MembershipSliceRoundTripTest {
                            none(),
                            none(),
                            some(BootToken.bootToken(41L)),
-                           none(),
+                           drainIn(phase),
                            none(),
                            none(),
                            ENTERED,
@@ -205,7 +249,7 @@ class MembershipSliceRoundTripTest {
                            some(storage()),
                            some(placement()),
                            some(BootToken.bootToken(41L)),
-                           some(drain()),
+                           drainIn(phase),
                            some(atRisk("replica lost")),
                            some(REPLACEMENT),
                            ENTERED,
@@ -220,6 +264,13 @@ class MembershipSliceRoundTripTest {
 
     private static NodePlacement placement() {
         return NodePlacement.nodePlacement("hetzner", some("fsn1"), "i-1");
+    }
+
+    /// The drain a value in `phase` holds when written by the step: present exactly in `DRAINING`.
+    private static Option<DrainSpec> drainIn(NodePhase phase) {
+        return phase == NodePhase.DRAINING
+               ? some(drain())
+               : none();
     }
 
     private static DrainSpec drain() {

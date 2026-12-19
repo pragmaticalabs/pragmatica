@@ -259,6 +259,28 @@ class ReplicaFilterTripwireTest {
         assertThat(filter.foreignKeyExclusions()).as("and counted").isEqualTo(before + 1);
     }
 
+    /// DHT Wave 1 D3: the sweep stamp, the delete log, the encryption marker and the artifact pointer are INCLUDED. GLOBAL_STORAGE workers read the
+    /// delete log and the sweep stamp from their replica, and the pointer and marker are cluster-wide facts a worker's storage reads. None enters a
+    /// projection scope, as `NodeRecordKey` does not.
+    @Test
+    void dhtCoreKeys_areIncluded_andEnterNoWorkerScope() {
+        var index = WorkerMetadataIndex.workerMetadataIndex();
+        var control = new AetherKey.LogLevelKey("org.example");
+
+        index.put(control, OPAQUE);
+        var before = index.revision();
+        var keys = List.<AetherKey>of(AetherKey.GlobalGcSweepKey.globalGcSweepKey(),
+                                      AetherKey.GlobalDeleteLogKey.globalDeleteLogKey(7).unwrap(),
+                                      AetherKey.EncryptionMarkerKey.forNamespace("orders-ns").unwrap(),
+                                      AetherKey.ArtifactPointerKey.artifactPointerKey(ARTIFACT_BASE, "1.0.0", "slice.jar").unwrap());
+
+        keys.forEach(key -> index.put(key, OPAQUE));
+
+        assertThat(workerView(index)).as("control: a scoped key reaches the worker").contains(control);
+        assertThat(index.revision()).as("none of the four moves a scope revision").isEqualTo(before);
+        assertThat(keys).as("each is replicated to workers").noneMatch(key -> ReplicaFilter.replicaFilter().excludes(key));
+    }
+
     /// Every concrete `AetherKey` class, found by walking the sealed hierarchy from `AetherKey.getPermittedSubclasses()`.
     private static List<Class<?>> everyAetherKeyClass() {
         var classes = new java.util.ArrayList<Class<?>>();
@@ -295,7 +317,7 @@ class ReplicaFilterTripwireTest {
     }
 
     /// TW-O15, the full classification: every `AetherKey` class in the sealed hierarchy, not a sample, is classified, and the EXCLUDE set is
-    /// exactly the stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (P3-D, F3; #2834; the directive receipt, #3828), the drain ledger (#3413) and the core-only quorum heartbeat row (membership L2). Mutation: move
+    /// exactly the stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (P3-D, F3; #2834; the directive receipt, #3828), the drain ledger (#3413), the core-only quorum heartbeat row (membership L2) and the core-only ring state rows (membership L5b1, A-6). Mutation: move
     /// any other class (say `SliceTargetKey`) to EXCLUDE, and the set has an extra member.
     @Test
     void everyAetherKeyClass_isIncluded_exceptTheCheckpointsTheConfigurationAndTheClusterFsmKeys() {
@@ -309,7 +331,7 @@ class ReplicaFilterTripwireTest {
                            .hasSizeGreaterThan(60)
                            .extracting(Class::getSimpleName)
                            .containsAll(unscopedKeys().keySet());
-        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey");
+        assertThat(excluded).as("the EXCLUDE set, over every AetherKey class").containsExactlyInAnyOrder("StreamCursorCheckpointKey", "ClusterConfigKey", "DeploymentApplyKey", "ArtifactJudgmentKey", "FsmWarningKey", "DirectiveReceiptKey", "DrainLedgerKey", "QuorumHeartbeatKey", "RingStateKey");
     }
 
     /// The ring's byte measure sizes a key by `asString()` (R-07). `StructuredKey` gives a default for key families with no canonical text;

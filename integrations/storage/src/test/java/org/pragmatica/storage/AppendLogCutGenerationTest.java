@@ -39,7 +39,7 @@ class AppendLogCutGenerationTest {
         var ran = new AtomicBoolean();
 
         wal.readWindowProbe(() -> once(ran, () -> wal.truncateSuffix(CUT)));
-        var read = wal.readRange(0, 100, 0L);
+        var read = wal.readRange(0, 100, 0L, AppendLog.NO_HELD_BOUND);
 
         assertThat(ran).as("control: the cut ran inside the window").isTrue();
         assertCutRaced(read);
@@ -56,7 +56,7 @@ class AppendLogCutGenerationTest {
         var ran = new AtomicBoolean();
 
         wal.readWindowProbe(() -> once(ran, () -> cutAndReAppend(wal)));
-        var read = wal.readRange(0, 100, 0L);
+        var read = wal.readRange(0, 100, 0L, AppendLog.NO_HELD_BOUND);
 
         assertThat(ran).as("control: the cut and the re-append ran inside the window").isTrue();
         assertCutRaced(read);
@@ -83,12 +83,12 @@ class AppendLogCutGenerationTest {
     @Test
     void withoutACut_theInstanceReadEqualsTheStaticRead() {
         var wal = filled(10);
-        var instance = wal.readRange(2, 4, 0L).unwrap();
-        var expected = AppendLog.readRange(file(), 2, 4, 0L).unwrap();
+        var instance = wal.readRange(2, 4, 0L, AppendLog.NO_HELD_BOUND).unwrap();
+        var expected = AppendLog.readRange(file(), 2, 4, 0L, AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(instance).usingRecursiveComparison().isEqualTo(expected);
-        var nextInstance = wal.readRange(2, 100, instance.endPosition()).unwrap();
-        var nextExpected = AppendLog.readRange(file(), 2, 100, expected.endPosition()).unwrap();
+        var nextInstance = wal.readRange(2, 100, instance.endPosition(), AppendLog.NO_HELD_BOUND).unwrap();
+        var nextExpected = AppendLog.readRange(file(), 2, 100, expected.endPosition(), AppendLog.NO_HELD_BOUND).unwrap();
 
         assertThat(nextInstance).usingRecursiveComparison().isEqualTo(nextExpected);
         assertThat(offsets(nextInstance)).containsExactly(6L, 7L, 8L, 9L);
@@ -123,7 +123,7 @@ class AppendLogCutGenerationTest {
         wal.truncateSuffix(CUT).onSuccess(_ -> fail("control: the probe interrupts the cut"));
         assertThat(wal.cutGeneration()).as("a failed cut is over: reads are not refused forever").isGreaterThan(before);
         assertThat(wal.cutGeneration() % 2).isZero();
-        assertThat(wal.readRange(0, 100, 0L).isSuccess()).isTrue();
+        assertThat(wal.readRange(0, 100, 0L, AppendLog.NO_HELD_BOUND).isSuccess()).isTrue();
         wal.close();
     }
 
@@ -190,7 +190,7 @@ class AppendLogCutGenerationTest {
                                   AtomicInteger successes,
                                   CountDownLatch served) {
         while (!stop.get()) {
-            wal.readRange(0, 100, 0L).onSuccess(page -> checkOneCycle(page, mixed, successes, served));
+            wal.readRange(0, 100, 0L, AppendLog.NO_HELD_BOUND).onSuccess(page -> checkOneCycle(page, mixed, successes, served));
         }
     }
 
@@ -260,7 +260,7 @@ class AppendLogCutGenerationTest {
     }
 
     private static Result<Unit> readInside(AppendLog wal, AtomicReference<Result<RangePage>> inside) {
-        inside.set(wal.readRange(0, 100, 0L));
+        inside.set(wal.readRange(0, 100, 0L, AppendLog.NO_HELD_BOUND));
 
         return Result.unitResult();
     }
@@ -271,7 +271,7 @@ class AppendLogCutGenerationTest {
     }
 
     private static RangePage retried(AppendLog wal) {
-        return wal.readRange(0, 100, 0L)
+        return wal.readRange(0, 100, 0L, AppendLog.NO_HELD_BOUND)
                   .unwrap();
     }
 

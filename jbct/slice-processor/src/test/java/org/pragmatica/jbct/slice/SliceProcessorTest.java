@@ -11,23 +11,37 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.serialization.FrameworkCodecs;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.lang.model.type.TypeKind;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
 import java.io.IOException;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.testing.compile.Compiler.javac;
@@ -1174,7 +1188,7 @@ class SliceProcessorTest {
     }
 
     /// #767 / C-4029-2: a platform class is provided by the runtime, so the manifest never declares it as a request
-    /// or response class; `isStandardType` shares the one platform predicate with the closure gate instead of keeping
+    /// or response class; `ProvidedTypes` shares the one platform predicate with the closure gate instead of keeping
     /// a java.lang / java.util list. A module class beside it is still declared.
     @Test
     void should_not_declare_platform_request_and_response_classes_in_the_manifest() throws Exception {
@@ -1213,6 +1227,151 @@ class SliceProcessorTest {
 
         assertThat(manifest.getProperty("request.classes")).isEmpty();
         assertThat(manifest.getProperty("response.classes")).isEmpty();
+    }
+
+    /// #4120 / C-4029-5b: the codec sweep skips a type iff the runtime registers a codec for it, and it reads that set
+    /// from `FrameworkCodecs` itself. The slice takes one parameter per registered type, plus the platform types the
+    /// runtime does not register. A type is skipped when the factory has neither a generated entry nor a startup
+    /// checklist entry for it, and the skipped set must equal the registered set. A type added to `FrameworkCodecs`
+    /// and not skipped, or skipped and not registered, fails here. Instant and BigDecimal are in the domain on purpose:
+    /// they flip sides when #4140 registers them, and the equality still holds.
+    @Test
+    void codecSweep_skipsExactlyTheTypesFrameworkCodecsRegisters() throws Exception {
+        var registered = registeredTypeNames();
+        var unregistered = List.<Class<?>>of(DayOfWeek.class, ChronoUnit.class, RoundingMode.class, UUID.class,
+                                             ArrayList.class, Instant.class, BigDecimal.class);
+        var candidates = new LinkedHashSet<Class<?>>(FrameworkCodecs.frameworkCodecs().registeredTypes().keySet());
+
+        candidates.addAll(unregistered);
+
+        var sweep = sweepOf(candidates.stream().map(SliceProcessorTest::parameterSource).map(SliceProcessorTest::single).toList());
+        var skipped = candidates.stream()
+                                .map(Class::getCanonicalName)
+                                .filter(name -> !sweep.entries().contains(name) && !sweep.required().contains(name))
+                                .collect(Collectors.toSet());
+
+        assertThat(skipped).containsExactlyElementsIn(registered);
+    }
+
+    /// C-4029-5b: a sealed framework type is provided through its registered variants (`Option` through `Some` and
+    /// `None`, `Result` through `Success` and `Failure`), and a primitive through its box, so neither gets an entry.
+    /// A primitive reaches the sweep as one of several parameters (a lone primitive parameter is not a slice request
+    /// type the generator accepts), so the one entry is the request record of that method.
+    @Test
+    void codecSweep_skipsSealedFrameworkTypesAndPrimitives() throws Exception {
+        var sweep = sweepOf(List.of(single("org.pragmatica.lang.Option<String>"),
+                                    single("org.pragmatica.lang.Result<String>"),
+                                    "long count, boolean flag"));
+
+        assertThat(sweep.entries()).containsExactly("test.SweepServiceFactory.M2Request");
+        assertThat(sweep.required()).isEmpty();
+    }
+
+    /// A primitive is skipped from javac's `TypeKind`, not from the registry, on the ground that it boxes at runtime.
+    /// This row ties that ground to `FrameworkCodecs`: every primitive's box must be registered.
+    @Test
+    void frameworkCodecs_registersTheBoxOfEveryPrimitive() {
+        var boxes = Arrays.stream(TypeKind.values())
+                          .filter(TypeKind::isPrimitive)
+                          .map(kind -> Class.forPrimitiveName(kind.name().toLowerCase(Locale.ROOT)))
+                          .map(primitive -> MethodType.methodType(primitive).wrap().returnType().getCanonicalName())
+                          .toList();
+
+        assertThat(registeredTypeNames()).containsAtLeastElementsIn(boxes);
+    }
+
+    /// C-4029-5b: platform enums keep their generated ENUM codecs. C-4029-6: a concrete class that is neither a record
+    /// nor an enum goes on the startup checklist, never an OPAQUE entry, whose body dispatches back to itself. The load
+    /// check then resolves `ArrayList` through the `List` codec and refuses `UUID` by name.
+    @Test
+    void codecSweep_generatesPlatformEnumsAndListsConcreteClassesForTheLoadCheck() throws Exception {
+        var sweep = sweepOf(Stream.of("java.time.DayOfWeek", "java.time.temporal.ChronoUnit", "java.math.RoundingMode",
+                                      "java.util.UUID", "java.util.ArrayList<String>")
+                                  .map(SliceProcessorTest::single)
+                                  .toList());
+
+        assertThat(sweep.entries()).containsExactly("java.time.DayOfWeek", "java.time.temporal.ChronoUnit",
+                                                    "java.math.RoundingMode");
+        assertThat(sweep.required()).containsExactly("java.util.UUID", "java.util.ArrayList");
+    }
+
+    private record Sweep(List<String> entries, List<String> required) {
+        static Sweep sweep(List<String> entries, List<String> required) {
+            return new Sweep(entries, required);
+        }
+    }
+
+    private static Set<String> registeredTypeNames() {
+        return FrameworkCodecs.frameworkCodecs()
+                              .registeredTypes()
+                              .keySet()
+                              .stream()
+                              .map(Class::getCanonicalName)
+                              .collect(Collectors.toSet());
+    }
+
+    private static String parameterSource(Class<?> type) {
+        var arity = type.getTypeParameters().length;
+
+        return arity == 0
+               ? type.getCanonicalName()
+               : type.getCanonicalName() + "<" + String.join(", ", Collections.nCopies(arity, "String")) + ">";
+    }
+
+    private static String single(String parameterType) {
+        return parameterType + " value";
+    }
+
+    /// Compile a slice with one method `m<i>` per parameter list and read the factory's codec sweep: the types it
+    /// generates an entry for, and the types it puts on the startup checklist.
+    private Sweep sweepOf(List<String> parameterLists) throws Exception {
+        var methods = new StringBuilder();
+
+        for (int i = 0; i < parameterLists.size(); i++) {
+            methods.append("    Promise<String> m").append(i).append("(").append(parameterLists.get(i)).append(");\n");
+        }
+
+        var slice = JavaFileObjects.forSourceString("test.SweepService",
+                                                    """
+            package test;
+
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface SweepService {
+            %s
+                static SweepService sweepService() {
+                    return null;
+                }
+            }
+            """.formatted(methods));
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        Compilation compilation = javac().withProcessors(new SliceProcessor())
+                                         .compile(sources);
+
+        assertCompilation(compilation).succeeded();
+
+        var factory = compilation.generatedSourceFile("test.SweepServiceFactory")
+                                 .get()
+                                 .getCharContent(false)
+                                 .toString();
+        var entries = Pattern.compile("new SliceCodec\\.TypeCodec<([^>(]+)>\\(")
+                             .matcher(factory)
+                             .results()
+                             .map(match -> match.group(1))
+                             .toList();
+        var required = Pattern.compile("Set\\.of\\(([^;]*)\\)\\);")
+                              .matcher(factory)
+                              .results()
+                              .flatMap(match -> Pattern.compile("([\\w.\\[\\]]+)\\.class").matcher(match.group(1)).results())
+                              .map(match -> match.group(1))
+                              .toList();
+
+        return Sweep.sweep(entries, required);
     }
 
     /// A cross-slice dependency coordinate must be keyed on the MODULE, never on package adjacency.

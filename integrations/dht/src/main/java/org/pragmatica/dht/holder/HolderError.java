@@ -23,7 +23,8 @@ import org.pragmatica.storage.BlockId;
 public sealed interface HolderError extends Cause {
     enum General implements HolderError {
         HOLDER_DOWN("Holder is down"),
-        HOLDER_UP("Holder is already up");
+        HOLDER_UP("Holder is already up"),
+        JOURNAL_WITHOUT_VIEW("Holder journal does not begin with a VIEW record, so there is no state to replay");
         private final String message;
         General(String message) {
             this.message = message;
@@ -143,6 +144,85 @@ public sealed interface HolderError extends Cause {
 
         public static BlockMissing blockMissing(BlockId blockId) {
             return FACTORY.apply(blockId);
+        }
+    }
+
+    /// A block store call that may or may not have taken effect: its failure is not on the tier contract's list of
+    /// all-or-nothing failures (C-D9B-UNLINK.am2): a timeout, an interrupt, a cancellation, an executor rejection or any
+    /// unlisted exception. The holder goes DOWN and leaves it only through a replay from the disk (C-D9-PORT-1).
+    /// `subject` is the block, or the journal record, the call was about.
+    record OutcomeUnknown(String operation, String subject, String reason, String message) implements HolderError {
+        public static final Fn3<OutcomeUnknown, String, String, String> FACTORY = Causes.forThreeValues("Store %s of %s has an unknown outcome: %s",
+                                                                                                        OutcomeUnknown::new);
+
+        public static OutcomeUnknown outcomeUnknown(String operation, String subject, String reason) {
+            return FACTORY.apply(operation, subject, reason);
+        }
+    }
+
+    /// A holder journal with an invalid frame that is not a crash's torn tail (an invalid frame ending at the end of the
+    /// file within the largest frame, C-D9B-MECH): opening it is refused and the file is left as it is, with every record
+    /// after the damage.
+    record JournalDamaged(String journal, long validEnd, long size, String message) implements HolderError {
+        public static final Fn3<JournalDamaged, String, Long, Long> FACTORY = Causes.forThreeValues("Stamp journal %s is damaged: its records are valid up to byte %s, but the file has %s bytes",
+                                                                                                    JournalDamaged::new);
+
+        public static JournalDamaged journalDamaged(String journal, long validEnd, long size) {
+            return FACTORY.apply(journal, validEnd, size);
+        }
+    }
+
+    /// A block store call that failed on an all-or-nothing operation: it committed nothing, and the holder stays up.
+    record StoreFailed(String operation, String subject, String reason, String message) implements HolderError {
+        public static final Fn3<StoreFailed, String, String, String> FACTORY = Causes.forThreeValues("Store %s of %s failed and changed nothing: %s",
+                                                                                                     StoreFailed::new);
+
+        public static StoreFailed storeFailed(String operation, String subject, String reason) {
+            return FACTORY.apply(operation, subject, reason);
+        }
+    }
+
+    /// Replay found a journal entry whose block file is missing (C-D9-LAYOUT-1): the partition is damaged and the holder
+    /// stays down. Never dropped silently: a journal-first drop (#4188) never leaves an entry without its file.
+    record BlockFileMissing(BlockId blockId, String message) implements HolderError {
+        public static final Fn1<BlockFileMissing, BlockId> FACTORY = Causes.forOneValue("Journal lists block %s, but its file is missing",
+                                                                                        BlockFileMissing::new);
+
+        public static BlockFileMissing blockFileMissing(BlockId blockId) {
+            return FACTORY.apply(blockId);
+        }
+    }
+
+    /// C-D9B-UNLINK.am1: a restart found tier calls of the old store still in flight after the restart bound, so it did not
+    /// replay (a late unlink could remove a re-put's file after the replay). Retryable: the holder stays awaiting replay
+    /// and a later restart replays once the calls settled.
+    record StoreNotQuiesced(Integer inFlight, String message) implements HolderError, Cause.Transient {
+        public static final Fn1<StoreNotQuiesced, Integer> FACTORY = Causes.forOneValue("Store still has %s tier call(s) in flight after the restart bound; restart again later",
+                                                                                        StoreNotQuiesced::new);
+
+        public static StoreNotQuiesced storeNotQuiesced(int inFlight) {
+            return FACTORY.apply(inFlight);
+        }
+    }
+
+    /// A block store call issued from the tier's own executor: refused, because awaiting the tier there can deadlock.
+    record StoreCalledOnTierExecutor(String operation, String message) implements HolderError {
+        public static final Fn1<StoreCalledOnTierExecutor, String> FACTORY = Causes.forOneValue("Store %s was called on the tier's executor and is refused",
+                                                                                                StoreCalledOnTierExecutor::new);
+
+        public static StoreCalledOnTierExecutor storeCalledOnTierExecutor(String operation) {
+            return FACTORY.apply(operation);
+        }
+    }
+
+    /// The tier list of a `dht-global` store is not the allowed one: only [org.pragmatica.storage.MemoryTier],
+    /// [org.pragmatica.storage.LocalDiskTier] and [org.pragmatica.storage.RemoteTier], with exactly one disk tier.
+    record TierListRefused(String reason, String message) implements HolderError {
+        public static final Fn1<TierListRefused, String> FACTORY = Causes.forOneValue("Tier list refused: %s",
+                                                                                      TierListRefused::new);
+
+        public static TierListRefused tierListRefused(String reason) {
+            return FACTORY.apply(reason);
         }
     }
 }

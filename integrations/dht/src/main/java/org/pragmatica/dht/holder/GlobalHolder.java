@@ -5,15 +5,18 @@ package org.pragmatica.dht.holder;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.DelSeq;
 import org.pragmatica.dht.api.GcStamp;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.dht.api.RingView;
 import org.pragmatica.dht.api.RingViewStore;
 import org.pragmatica.dht.holder.Digest.LiveBlock;
+import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.dht.holder.HolderError.PutStaleGcEpoch;
 import org.pragmatica.dht.holder.StorageMutation.Collect;
 import org.pragmatica.dht.holder.StorageMutation.Delete;
@@ -61,12 +64,30 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// A region runs its guards, then its block store effects, then replaces the [HolderState] whole. Invariant, after every
 /// region returns (success, refusal or failure): the block store holds a payload for block b iff the committed state
-/// lists b live, at the same stamp. A refused or failed region leaves state and store as they were. Each [BlockStore]
+/// lists b live, at the same stamp. A refused or failed region leaves state and store as they were, except after an unknown outcome (below). Each [BlockStore]
 /// call is taken as atomic per block (a failed call leaves its block as before), so a region with one store call needs
 /// no repair of the store; the one region with several, a repair, undoes its earlier writes when a later one fails
 /// ([#storeAdopted]).
 ///
-/// A crash keeps the state: the model's crash keeps the durable volume (DP:497-505), and D9 makes this state durable.
+/// That per-call atomicity is D9's to provide, in [GlobalBlockStore], not an assumption about any [BlockStore]: a call
+/// that may or may not have taken effect (a timeout, or a failure of an operation the tier does not document as
+/// all-or-nothing) fails with [HolderError.OutcomeUnknown] (C-D9-PORT-1). Invariant: if any [BlockStore] call in a
+/// region returns [HolderError.OutcomeUnknown], the holder is AWAITING_REPLAY before that region returns, whatever the
+/// shape of the failure the region returns. One seam enforces it: the holder holds its store only as [WatchedStore], which
+/// sets AWAITING_REPLAY at the moment a call returns that outcome, so no region inspects a cause and no store call can
+/// bypass it. Every action is then refused until [#restart], which replays the state from the disk.
+///
+/// **Durability (D9b-1).** Every region whose result is visible writes its [StateRecord] to the partition's one ordered
+/// journal and forces it before it returns success (G1, G11): PUT, BUMP, DELETE, INC_CLOSE, COLLECT, VIEW and the repair
+/// undo's DROP; a repair's PEER rides unforced on the next forced record (G4 (b)). A crash keeps the durable state, as the
+/// model's crash keeps every `h*` variable (DP:497-515): not by keeping this object's memory, but because the journal
+/// holds every acknowledged change. Boot ([#globalHolder]) and every [#restart], from DOWN and from AWAITING_REPLAY alike,
+/// re-derive the state from the journal ([HolderReplay]) over a newly opened store; the in-memory state is never resumed.
+/// A DELETE or DROP removes the block file only after its record is forced (#4188). When that unlink fails in a way the
+/// tier contract does not list as all-or-nothing (timeout, interrupt, cancellation, executor rejection, any unlisted
+/// exception), the tier may still remove the file later, after a re-put of the same block, so the region ends
+/// [HolderError.OutcomeUnknown] and the holder awaits replay before it returns (C-D9B-UNLINK, am2). A listed unlink
+/// failure leaves an orphan file that no replay reads, and the holder stays up.
 public final class GlobalHolder {
     private static final String APPLY_RING_VIEW = "HolderApplyRingView";
     private static final String APPLY_INCARNATION_CLOSE = "HolderApplyIncarnationClose";
@@ -78,30 +99,38 @@ public final class GlobalHolder {
     private static final String CRASH = "HolderCrash";
     private static final String RESTART = "HolderRestart";
 
+    /// Whether the holder takes actions. DOWN is the model's crash (DP:497-505); AWAITING_REPLAY is the down after a block
+    /// store call of unknown outcome, or after a replay that failed. Both are left only by a replay from the disk
+    /// ([#restart]).
+    private enum Liveness {
+        UP,
+        DOWN,
+        AWAITING_REPLAY
+    }
+
     private final NodeId self;
-    private final BlockStore store;
-    private final RingViewStore views;
+    private BlockStore store;
+    private RingViewStore views;
     private HolderState state;
-    private boolean up = true;
+    private Liveness liveness = Liveness.UP;
     private volatile Option<TraceSink> trace = none();
 
     private GlobalHolder(NodeId self, BlockStore store, RingViewStore views, HolderState state) {
         this.self = self;
-        this.store = store;
+        this.store = new WatchedStore(store);
         this.views = views;
         this.state = state;
     }
 
-    /// The holder `self` at the ring's genesis view, writing through `store`. Refused when the view itself is refused
-    /// (D-I9, [RingViewStore#applyView]).
+    /// The holder `self` booted from `store`'s journal ([HolderReplay]): a journal with records is replayed and its views
+    /// win over `genesis`; an empty journal starts at `genesis`, recorded forced. Refused when the genesis view is refused
+    /// (D-I9, [RingViewStore#applyView]), when the journal is damaged, or when a live block's file is missing
+    /// ([HolderError.BlockFileMissing]).
     public static Result<GlobalHolder> globalHolder(NodeId self, RingView genesis, BlockStore store) {
-        var views = RingViewStore.ringViewStore();
-
-        return views.applyView(genesis)
-                    .map(view -> new GlobalHolder(self,
-                                                  store,
-                                                  views,
-                                                  HolderState.genesis(view)));
+        return HolderReplay.replayed(self, some(genesis), store).map(replayed -> new GlobalHolder(self,
+                                                                                                  store,
+                                                                                                  replayed.views(),
+                                                                                                  replayed.state()));
     }
 
     /// Test-only trace hook for TLA+ trace validation (`tools/tla/trace.py`, spec `DhtDataPlane`): absent in production,
@@ -124,7 +153,7 @@ public final class GlobalHolder {
     }
 
     public synchronized boolean isUp() {
-        return up;
+        return liveness == Liveness.UP;
     }
 
     /// The one entry point for changes to stored data: a put, a delete, an incarnation close, a repair from a peer's
@@ -155,7 +184,10 @@ public final class GlobalHolder {
         return region(CRASH, this::crashStep, Result::isSuccess);
     }
 
-    /// The holder comes back up with the state it had (DP:508-515).
+    /// The holder comes back up (DP:508-515) with the state its journal holds: the store is closed and opened again, and
+    /// the state replayed from it ([HolderReplay]), from DOWN and from AWAITING_REPLAY alike (G11). The replay runs only
+    /// after the old store's tier calls settled (C-D9B-UNLINK.am1). A failed replay, or calls still in flight after the
+    /// bound (retryable), leaves the holder down, AWAITING_REPLAY.
     public Result<Unit> restart() {
         return region(RESTART, this::restartStep, Result::isSuccess);
     }
@@ -268,15 +300,11 @@ public final class GlobalHolder {
                : deleteOutOfOrder(applied, delete.delSeq()).result();
     }
 
+    /// The DELETE record is forced before the region commits; it drops a block it covers (journal-first, #4188).
     private Result<StorageOutcome> recordDelete(Delete delete) {
-        return dropCovered(delete).map(_ -> commit(state.withDelete(self, delete)))
-                          .map(_ -> deleteApplied(delete.delSeq()));
-    }
-
-    private Result<Unit> dropCovered(Delete delete) {
-        return state.coveredBy(delete)
-               ? store.drop(delete.blockId())
-               : unitResult();
+        return store.journal(StateRecord.Delete.delete(delete))
+                    .map(_ -> commit(state.withDelete(self, delete)))
+                    .map(_ -> deleteApplied(delete.delSeq()));
     }
 
     // --- HolderApplyIncarnationClose (DP:353-366)
@@ -286,6 +314,7 @@ public final class GlobalHolder {
 
     private Result<StorageOutcome> incarnationCloseStep(IncarnationClose close) {
         return ensureUp().flatMap(_ -> closable(close))
+                       .flatMap(_ -> store.journal(StateRecord.IncarnationClose.incarnationClose(close.nextInc())))
                        .map(_ -> commit(state.withIncarnation(self,
                                                               close.nextInc())))
                        .map(_ -> incarnationCrossed(close.nextInc()));
@@ -302,10 +331,27 @@ public final class GlobalHolder {
     }
 
     // --- HolderApplyRingView (DP:336-351)
+    /// The fence is asked first on a copy, the VIEW is forced, and only then the fence and the state move: a failed
+    /// append never leaves the fence ahead of the state.
     private Result<RingView> ringViewStep(RingView view) {
         return ensureUp().flatMap(_ -> sameRing(view))
-                       .flatMap(views::applyView)
+                       .flatMap(this::admittedByFence)
+                       .flatMap(admitted -> store.journal(StateRecord.View.view(admitted)))
+                       .flatMap(_ -> views.applyView(view))
                        .map(this::adoptView);
+    }
+
+    /// The D-I9 verdict on `view` without installing it: the same rule over a copy of the current view of its ring.
+    private Result<RingView> admittedByFence(RingView view) {
+        return trialFence(view).applyView(view);
+    }
+
+    private RingViewStore trialFence(RingView view) {
+        var copy = new ConcurrentHashMap<RingId, RingView>();
+
+        views.current(view.ringId()).onPresent(current -> copy.put(current.ringId(), current));
+
+        return RingViewStore.ringViewStore(copy);
     }
 
     private Result<RingView> sameRing(RingView view) {
@@ -405,12 +451,19 @@ public final class GlobalHolder {
                    .equals(state.peerPrefix(plan.from())) && plan.adopted()
                                                                  .isEmpty()
                ? repairChangedNothing(plan.from()).result()
-               : storeAdopted(plan).map(_ -> commit(state.withPeerPrefix(plan.from(),
-                                                                         plan.peerPrefix())
-                                                         .withLive(plan.stamps())))
+               : storeAdopted(plan).flatMap(_ -> journaledPeer(plan))
+                             .map(_ -> commit(state.withPeerPrefix(plan.from(),
+                                                                   plan.peerPrefix())
+                                                   .withLive(plan.stamps())))
                              .map(_ -> repaired(plan.from(),
                                                 plan.peerPrefix(),
                                                 plan.adopted().keySet()));
+    }
+
+    /// The peer's applied prefix, appended unforced (G4 b): a later forced record of this partition carries it to the
+    /// disk, and a crash before one loses only a prefix the peer's next digest reports again.
+    private Result<Unit> journaledPeer(RepairPlan plan) {
+        return store.journal(StateRecord.Peer.peer(plan.from(), plan.peerPrefix()));
     }
 
     /// Every adopted block is stored, or none is: the state lists none of them live before the region, so a failed put
@@ -460,6 +513,7 @@ public final class GlobalHolder {
     private Result<StorageOutcome> collectStep(DelSeq target) {
         return ensureUp().flatMap(_ -> ensureInWriteView())
                        .flatMap(_ -> collectable(target))
+                       .flatMap(_ -> store.journal(StateRecord.Collect.collect(target)))
                        .map(_ -> commit(state.withCollected(target)))
                        .map(_ -> collected(target));
     }
@@ -500,18 +554,47 @@ public final class GlobalHolder {
 
     // --- HolderCrash (DP:497-505), HolderRestart (DP:508-515)
     private Result<Unit> crashStep() {
-        return ensureUp().map(_ -> setUp(false));
+        return ensureUp().map(_ -> setLiveness(Liveness.DOWN));
     }
 
     private Result<Unit> restartStep() {
-        return up
-               ? HOLDER_UP.result()
-               : success(setUp(true));
+        return switch (liveness) {
+            case UP -> HOLDER_UP.result();
+            case DOWN, AWAITING_REPLAY -> replayFromDisk();
+        };
+    }
+
+    /// G11: never the memory. The old store is closed and a new one opened over the same files; the new store is kept even
+    /// when its replay fails, so the next restart reopens the files again rather than a closed store. C-D9B-UNLINK.am1:
+    /// the old store first quiesces, so no late tier call of it (a timed-out unlink) lands after the replay; when one is
+    /// still in flight after the bound, restart fails retryable ([HolderError.StoreNotQuiesced]) and the old store stays.
+    private Result<Unit> replayFromDisk() {
+        return store.quiesced()
+                    .flatMap(_ -> store.reopened())
+                    .map(this::useStore)
+                    .flatMap(fresh -> HolderReplay.replayed(self,
+                                                            none(),
+                                                            fresh))
+                    .map(this::resumed)
+                    .onFailure(_ -> setLiveness(Liveness.AWAITING_REPLAY));
+    }
+
+    private BlockStore useStore(BlockStore fresh) {
+        store = new WatchedStore(fresh);
+
+        return fresh;
+    }
+
+    private Unit resumed(HolderReplay.Replayed replayed) {
+        views = replayed.views();
+        commit(replayed.state());
+
+        return setLiveness(Liveness.UP);
     }
 
     // --- shared guards and the region
     private Result<Unit> ensureUp() {
-        return up
+        return liveness == Liveness.UP
                ? unitResult()
                : HOLDER_DOWN.result();
     }
@@ -529,14 +612,86 @@ public final class GlobalHolder {
         return unit();
     }
 
-    private Unit setUp(boolean value) {
-        up = value;
+    private Unit setLiveness(Liveness next) {
+        liveness = next;
 
         return unit();
     }
 
+    /// The one seam for every block store call (C-D9-PORT-1): each call's result passes through [#watched] as the call
+    /// returns, so a call of unknown outcome has taken the holder down before any region code sees the failure. The state
+    /// and the store may differ then, so only a replay from the disk ([#restart]) brings the holder up. Calls run inside a
+    /// region, under the holder's monitor, which is what guards the liveness write.
+    private final class WatchedStore implements BlockStore {
+        private final BlockStore delegate;
+
+        private WatchedStore(BlockStore delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Result<Unit> put(BlockId blockId, byte[] payload, GcStamp stamp) {
+            return watched(delegate.put(blockId, payload, stamp));
+        }
+
+        @Override
+        public Result<Unit> bump(BlockId blockId, GcStamp stamp) {
+            return watched(delegate.bump(blockId, stamp));
+        }
+
+        @Override
+        public Result<Unit> drop(BlockId blockId) {
+            return watched(delegate.drop(blockId));
+        }
+
+        @Override
+        public Result<byte[]> read(BlockId blockId) {
+            return watched(delegate.read(blockId));
+        }
+
+        @Override
+        public Result<Unit> journal(StateRecord.Direct record) {
+            return watched(delegate.journal(record));
+        }
+
+        @Override
+        public List<StateRecord> replayed() {
+            return delegate.replayed();
+        }
+
+        @Override
+        public Result<Boolean> exists(BlockId blockId) {
+            return watched(delegate.exists(blockId));
+        }
+
+        /// Opens the delegate again: the caller wraps the new store in a new seam.
+        @Override
+        public Result<BlockStore> reopened() {
+            return delegate.reopened();
+        }
+
+        @Override
+        public Result<Unit> quiesced() {
+            return delegate.quiesced();
+        }
+    }
+
+    private <T> Result<T> watched(Result<T> result) {
+        return result.onFailure(this::awaitReplayWhenUnknown);
+    }
+
+    private Unit awaitReplayWhenUnknown(Cause cause) {
+        return cause instanceof OutcomeUnknown
+               ? setLiveness(Liveness.AWAITING_REPLAY)
+               : unit();
+    }
+
     /// One atomic region under this holder's monitor; recorded as `action` when `fired` says the model takes it as a step.
     private synchronized <R> Result<R> region(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
+        return inRegion(action, body, fired);
+    }
+
+    private <R> Result<R> inRegion(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
         return trace.fold(body::apply, sink -> recorded(sink, action, body, fired));
     }
 

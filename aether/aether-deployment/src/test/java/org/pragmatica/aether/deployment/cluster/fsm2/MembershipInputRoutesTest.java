@@ -12,16 +12,19 @@ import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.config.WorkerConfig.SwimSettings;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.RingStateValue;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.swim.SwimConfig;
@@ -76,6 +79,31 @@ class MembershipInputRoutesTest {
         assertThat(handled(slice(none()), timer)).isEmpty();
     }
 
+    /// Lane L5b2 (A-6): a drain step's record and `RingStateKey(GLOBAL)` writes leave the outbox as ONE `MEMBERSHIP` transaction,
+    /// the ring state's CAS expecting the committed value the slice mirrors. The drain inputs have no `ClusterInput` arm until L7,
+    /// so the step is entered through `onInput`. Failing input: the outbox's mirror missing the ring state, so the draft reads as
+    /// moved, or the ring state split into its own transaction.
+    @Test
+    void requestDrain_ofAnActiveNode_submitsRecordAndRingStateAsOneTransaction() {
+        var committedRing = RingStateValue.ringStateValue(RingId.Global.global(), none(), 4L, none()).unwrap();
+        var m = model(slice(some(value(NodePhase.ACTIVE, 41L))).withCommittedRing(MembershipSlice.GLOBAL_RING_STATE,
+                                                                                  committedRing));
+        var ctx = ctx();
+
+        MembershipSlice.onInput(m, ctx, Input.RequestDrain.requestDrain(N));
+        Outbox.flush(m, ctx, false);
+        var submits = membershipSubmits(ctx);
+
+        assertThat(submits).hasSize(1);
+        var mutations = submits.getFirst().transaction().mutations();
+
+        assertThat(mutations).extracting(KVCommand.Mutation::key)
+                  .containsExactly(NodeRecordKey.nodeRecordKey(N),
+                                   MembershipSlice.GLOBAL_RING_STATE);
+        assertThat(mutations.getLast().expected()).isEqualTo(some(committedRing));
+        assertThat(mutations.getLast().replacement().map(RingStateValue.class::cast).map(RingStateValue::lastDrainSeq)).isEqualTo(some(5L));
+    }
+
     private static List<ClusterEffect.Submit> handled(MembershipSlice slice, ClusterInput input) {
         var m = model(slice);
         var ctx = ctx();
@@ -83,6 +111,10 @@ class MembershipInputRoutesTest {
         Handlers.handle(m, ctx, input);
         Outbox.flush(m, ctx, false);
 
+        return membershipSubmits(ctx);
+    }
+
+    private static List<ClusterEffect.Submit> membershipSubmits(Ctx ctx) {
         return ctx.effects()
                   .stream()
                   .filter(ClusterEffect.Submit.class::isInstance)

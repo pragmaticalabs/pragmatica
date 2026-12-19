@@ -67,9 +67,9 @@ class StreamLifeAuthorityTest {
         var cluster = new RecordingClusterNode();
         var refuseOnce = new AtomicBoolean(true);
         var directory = AppendLog.Opener.directory(walDir);
-        AppendLog.Opener flaky = name -> refuseOnce.getAndSet(false)
+        AppendLog.Opener flaky = (name, promise) -> refuseOnce.getAndSet(false)
                                          ? Result.failure(() -> "WAL refused once")
-                                         : directory.open(name);
+                                         : directory.open(name, promise);
         var node = manager(cluster, flaky);
 
         node.onStreamConfigPut(committed(config().withIncarnation(COMMITTED_LIFE)));
@@ -227,7 +227,7 @@ class StreamLifeAuthorityTest {
     /// the retention seam falls back to ITS partition count; with an entry the life's count answers.
     @Test
     void committedRetention_withoutAnEntry_followsTheAppliedConfigsPartitionCount() {
-        var node = manager(new RecordingClusterNode(), name -> Causes.cause("open refused").result());
+        var node = manager(new RecordingClusterNode(), (name, _) -> Causes.cause("open refused").result());
         var declared = StreamConfig.streamConfig(STREAM, 4, RetentionPolicy.retentionPolicy(1000, 1024 * 1024, 600_000), "earliest");
 
         node.onStreamConfigPut(committed(declared));
