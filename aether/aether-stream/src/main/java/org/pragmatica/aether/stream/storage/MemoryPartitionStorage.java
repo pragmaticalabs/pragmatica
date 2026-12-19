@@ -424,12 +424,12 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                                                                                  reading.from())));
     }
 
-    /// A block the index lists but the instance no longer holds was released by the cap after the read took its
-    /// snapshot: the cap is its only deleter, so the answer is an expiry at the offset the log starts at now.
+    /// A block the index lists but the instance no longer holds was released after the read took its snapshot, by
+    /// the cap or by `close`, the only two deleters. The cap answers an expiry at the offset the log starts at now;
+    /// `close` answers [PartitionStorageError.Closed], so `CursorExpired` from a read means only "the cap released it".
     private Promise<List<StoredRecord>> fetch(BlockIndexEntry entry, long fromOffset) {
         return instance.get(entry.blockId())
-                       .flatMap(found -> found.fold(() -> cursorExpired(fromOffset,
-                                                                        log.low()).promise(),
+                       .flatMap(found -> found.fold(() -> releasedBlock(fromOffset),
                                                     this::decoded));
     }
 
@@ -447,6 +447,14 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     }
 
     private static boolean allMemory(StorageInstance instance) {
+    private Promise<List<StoredRecord>> releasedBlock(long fromOffset) {
+        var current = log;
+
+        return current.closed()
+               ? closed(StreamNames.uidText(streamUid), partition).promise()
+               : cursorExpired(fromOffset, current.low()).promise();
+    }
+
         var tiers = instance.tierInfo();
 
         return ! tiers.isEmpty() && tiers.stream()
