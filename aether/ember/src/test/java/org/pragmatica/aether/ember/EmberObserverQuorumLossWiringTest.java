@@ -39,8 +39,9 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 ///     survivor raises one. C-RV-4: the heal moves one voter per command (rabia.md 4.2 Way 2, C-RPLAN-2), so it first
 ///     ADDS the observer: 6 voters with 2 of them dead, 4 alive against a quorum of 4. A survivor may honestly report
 ///     that transient wedge (R3-01). The wedge ends when the heal removes a dead voter (5 voters, the observer among
-///     them); the test waits for that settled roster, asserts no survivor reports a loss after it, and that a commit
-///     succeeds.
+///     them); the test waits for that settled roster, asserts that a commit succeeds, and then asserts that no survivor's
+///     event view holds a survivor's `QUORUM_LOST` stamped between the settle and the commit's return (at least one
+///     consensus round). A loss published after that commit is not pinned.
 @PortBudget
 class EmberObserverQuorumLossWiringTest {
     private static final int CLUSTER_SIZE = 5;
@@ -117,9 +118,6 @@ class EmberObserverQuorumLossWiringTest {
                        120_000L,
                        () -> survivors.stream().allMatch(n -> healed(n, observerId)));
         var settledAt = System.currentTimeMillis();
-
-        assertThat(quorumLossObservers(survivors.getFirst(), settledAt)).as("a voter majority survives: no survivor reports a quorum loss after the heal settles")
-                                                                        .doesNotContainAnyElementsOf(survivorIds);
         var committed = survivors.stream()
                                  .filter(AetherNode::isLeader)
                                  .findFirst()
@@ -128,7 +126,12 @@ class EmberObserverQuorumLossWiringTest {
                                                                                                                                                        0))))
                                  .await(TimeSpan.timeSpan(30).seconds());
 
-        assertThat(committed.isSuccess()).as("3 of 5 voters alive plus the observer: consensus still commits; " + committed).isTrue();
+        assertThat(committed.isSuccess()).as("4 of 5 voters alive (the observer among them): consensus still commits; " + committed).isTrue();
+        // Read after the commit returns: the window since the settle spans at least one consensus round, and every survivor's
+        // own events are read, not only the first's.
+        survivors.forEach(node -> assertThat(quorumLossObservers(node, settledAt)).as("a voter majority survives: %s's view holds no survivor's quorum loss between the heal settling and the commit returning",
+                                                                                      node.self().id())
+                                                                                  .doesNotContainAnyElementsOf(survivorIds));
     }
 
     /// The mirror case (#2306), end to end: five voters plus a live observer outside the roster; the leader and two more
