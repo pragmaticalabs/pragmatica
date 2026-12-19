@@ -836,8 +836,12 @@ public final class OwnerActivation {
     /// (owner, epoch, term, transfer stamp) — an ISR change moves no ownership, and re-running the whole gate on every
     /// ISR shrink or expansion would refuse the partition's writes each time for nothing.
     public boolean isActivated(String stream, int partition) {
-        var current = records.committed(stream, partition);
+        return isActivated(stream, partition, records.committed(stream, partition));
+    }
 
+    /// As above, judged against `current`, the committed record the caller read once (C-4110-1, #4110): the caller's snapshot is
+    /// the record judged, never a second read.
+    public boolean isActivated(String stream, int partition, Option<StreamPartitionOwnershipValue> current) {
         return consensusActive.getAsBoolean()
                && claimsOwnership(stream, partition, current)
                && Option.option(activated.get(PartitionKey.partitionKey(stream, partition)))
@@ -871,6 +875,9 @@ public final class OwnerActivation {
     /// The gate every owner action passes: admitted when activated; otherwise an activation is started and the
     /// action is refused with the transient [StreamError.OwnerNotActivated].
     ///
+    /// C-4110-1 (#4110): the committed record is read ONCE; the admission carries that record's `ownerEpoch`, the epoch an owner
+    /// append stamps, or `none` when no record exists (a placement-only first owner), which an append refuses.
+    ///
     /// #2981 step 2 (design §2.2 check 1, F-1a-5, F-1a-8): FIRST, a stream with confirmation factor 2 or more whose node lease is
     /// not valid now is refused with the transient [StreamError.OwnerLeaseLapsed], with NO activation side effect: no gate is
     /// started (a lapse must not send consensus rounds and probes at the quorum whose slowness caused it) and `activated` is left
@@ -881,13 +888,15 @@ public final class OwnerActivation {
     /// the ownership its applied record names, or the action is refused. It skips the node lease only, so nothing bounds by
     /// time how long a partitioned deposed owner stays activated: it loses the activation on a PASSIVE quorum notification
     /// ([#onQuorumStateChange]) or when it applies the new record.
-    public Result<Unit> admit(String stream, int partition) {
+    public Result<Option<Epoch>> admit(String stream, int partition) {
         if (leaseLapsed(stream)) {
             return new StreamError.OwnerLeaseLapsed(stream, partition).result();
         }
 
-        if (isActivated(stream, partition)) {
-            return Result.unitResult();
+        var current = records.committed(stream, partition);
+
+        if (isActivated(stream, partition, current)) {
+            return Result.success(current.map(StreamPartitionOwnershipValue::ownerEpoch));
         }
 
         attempt(stream, partition, REDRIVE_INITIAL_BACKOFF);

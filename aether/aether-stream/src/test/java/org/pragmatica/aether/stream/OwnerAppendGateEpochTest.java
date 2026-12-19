@@ -12,6 +12,7 @@ import org.pragmatica.aether.stream.replication.ReplicaRegistry;
 import org.pragmatica.aether.stream.replication.ReplicationManager;
 import org.pragmatica.aether.stream.replication.ReplicationMessage;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -66,6 +67,24 @@ class OwnerAppendGateEpochTest implements ReplicationManager {
         assertStampedWithTheGatesEpoch();
     }
 
+    /// C-4110-1.am3: a WIRED gate that admits with no committed record (`none`) is not an admission of an append. Each append is
+    /// refused with the transient [StreamError.OwnerNotActivated] and nothing is stamped, never [Epoch#ZERO]; only the unwired
+    /// default admits, with its one epoch-source read.
+    @Test
+    void wiredGateAnsweringNone_refusesEveryAppend_andStampsNothing() {
+        manager.ownerServeGate((_, _) -> Result.success(Option.none()));
+
+        assertRefusedUnactivated(manager.publishLocal(STREAM, PARTITION, bytes("single"), 1L));
+        assertRefusedUnactivated(manager.publishLocalBatchAtFloor(STREAM, PARTITION, List.of(bytes("b1")), 1L, 0, false));
+        assertRefusedUnactivated(manager.appendControlRun(STREAM, PARTITION, List.of(bytes("c1")), 1L));
+        assertThat(stamped).as("nothing was appended or replicated").isEmpty();
+    }
+
+    private static void assertRefusedUnactivated(Result<?> outcome) {
+        outcome.onSuccess(value -> fail("a wired gate's none must refuse the append, but it was admitted: " + value))
+               .onFailure(cause -> assertThat(cause).isInstanceOf(StreamError.OwnerNotActivated.class));
+    }
+
     private void assertStampedWithTheGatesEpoch() {
         assertThat(stamped).as("the append replicated what it stamped").isNotEmpty();
         assertThat(stamped).as("every stamped epoch is the one the gate admitted, never the source's later read")
@@ -74,7 +93,7 @@ class OwnerAppendGateEpochTest implements ReplicationManager {
 
     /// The owner gate under test: admits, its one committed read having seen `epoch`.
     private static OwnerServeGate gateAdmitting(Epoch epoch) {
-        return (_, _) -> Result.unitResult();
+        return (_, _) -> Result.success(Option.some(epoch));
     }
 
     private static StreamConfig singleCopy() {
