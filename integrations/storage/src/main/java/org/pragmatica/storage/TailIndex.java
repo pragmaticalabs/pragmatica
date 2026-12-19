@@ -197,8 +197,8 @@ final class TailIndex {
     /// C-A2-1 enforcer 3, under `writeLock` once the compacted file is written and synced and BEFORE it replaces the log: the
     /// sidecar becomes `layout`, the entries of the compacted file ([#addSpanStart]), and nothing staged for the old layout
     /// remains. Every frame of the compacted file is already forced, so the whole layout is written at once. The channel is closed
-    /// first, so the next entry is written to the file that now holds the layout. A sidecar that cannot be written is dropped from
-    /// use; what it still holds is rejected at the next open by the exact-offset check of recovery.
+    /// first, so the next entry is written to the file that now holds the layout. A sidecar that cannot be written, or was dropped
+    /// from use earlier, keeps what it holds; the next open's exact-offset check rejects it and that open's full scan empties it.
     synchronized Unit rebuild(List<Entry> layout) {
         staged.clear();
 
