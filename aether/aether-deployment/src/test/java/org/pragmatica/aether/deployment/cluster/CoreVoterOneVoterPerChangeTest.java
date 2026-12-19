@@ -30,8 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Invariant OneVoterPerChange (lane rab-rv1, ruling C-RPLAN-2 and its addendum; spec rabia.md:303 `validReconfigRequest`,
 /// T-24a/b): every `ClusterConfig` the reconciler hands to `reconfigure` differs from the installed roster by exactly one
 /// NodeId, retains the target majority over the installed roster, and is issued only while `settled` equals `installed`.
-/// A swap and a heal are add-then-remove (the add first, the remove only after the add's epoch is installed); growth and
-/// trim move one voter per command.
+/// A swap and the heal of a live leaver are add-then-remove (the add first, the remove only after the add's epoch is
+/// installed); the heal of a committed-dead voter is remove-then-add (O-1219-R); growth and trim move one voter per command.
 ///
 /// Every test drives the real `reconcile()` through the real factory. The fake engine installs the successor of a command at
 /// the epoch the command named (the real `ReconfigurationCommand#successorOf`), so each step runs in production order.
@@ -44,6 +44,8 @@ class CoreVoterOneVoterPerChangeTest {
     private static final NodeId F = new NodeId("f");
     private static final NodeId G = new NodeId("g");
     private static final int TICK_CAP = 10;
+    /// The configured minimum voter count (C-RAB-R1 (2); production: the committed `ClusterConfigValue.coreMin`).
+    private static final int FLOOR = 3;
 
     /// One command as the engine saw it: the roster installed when it was issued and the target it carried.
     private record Issued(VoterConfiguration installedThen, Set<NodeId> target) {
@@ -115,6 +117,8 @@ class CoreVoterOneVoterPerChangeTest {
                                                                  swaps,
                                                                  replacedOriginals,
                                                                  () -> union(failed, committedDead),
+                                                                 () -> committedDead,
+                                                                 () -> FLOOR,
                                                                  this::engine);
         }
 
@@ -238,17 +242,18 @@ class CoreVoterOneVoterPerChangeTest {
         assertThat(world.issued).as("one command, then nothing until settled == installed: %s", world.shapes()).hasSize(1);
     }
 
-    // ---- F2 heal: {a,b,c}, c failed, d ready -----------------------------------------------------------------------------
+    // ---- F2 heal: {a,b,c}, c dead (committed), d ready --------------------------------------------------------------------
 
     private static World healCWithD() {
-        return new World(A, List.of(A, B, C), 3, Set.of(A, B, D), Set.of(C), Map.of());
+        return new World(A, List.of(A, B, C), 3, Set.of(A, B, D), Set.of(C), Set.of(C));
     }
 
+    /// Flipped by O-1219-R (was add-then-remove, C-RPLAN-2 addendum): the dead c is removed first, then d is added.
     @Test
-    void heal_isAddThenRemove_endingAtTheHealedRoster() {
+    void heal_isRemoveThenAdd_endingAtTheHealedRoster() {
         var world = healCWithD().drive();
 
-        assertThat(world.shapes()).containsExactly("e0->{a,b,c,d}", "e1->{a,b,d}");
+        assertThat(world.shapes()).as("O-1219-R").containsExactly("e0->{a,b}", "e1->{a,b,d}");
         assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, D);
     }
 
@@ -257,10 +262,10 @@ class CoreVoterOneVoterPerChangeTest {
         assertOneVoterPerChange(healCWithD().drive());
     }
 
-    /// N=3 dead-voter heal (addendum): the intermediate roster {a,b,c,d} keeps a quorum without the dead c, and c's removal is
-    /// issued only after the add is installed.
+    /// N=3 dead-voter heal (addendum, flipped by O-1219-R and the corrected count): the intermediate roster {a,b} is two
+    /// voters, both alive, quorum 2 of 2, and d's add is issued only after the remove is installed and settled.
     @Test
-    void heal_deadVoterAtThree_intermediateRosterKeepsQuorum_andTheRemovalFollowsTheInstalledAdd() {
+    void heal_deadVoterAtThree_intermediateRosterKeepsQuorumTwoOfTwo_andTheAddFollowsTheInstalledRemove() {
         var world = healCWithD();
 
         world.autoSettle = false;
@@ -269,19 +274,20 @@ class CoreVoterOneVoterPerChangeTest {
         var intermediate = world.installed.get();
         var live = intermediate.members().stream().filter(node -> !Set.of(C).contains(node)).toList();
 
-        assertThat(ids(world.finalRoster())).as("the first command is the add of d, c still seated").isEqualTo("{a,b,c,d}");
+        assertThat(ids(world.finalRoster())).as("O-1219-R: the first command is the remove of the dead c").isEqualTo("{a,b}");
         assertThat(live.size()).as("live voters %s of intermediate %s", live, intermediate.members())
                                .isGreaterThanOrEqualTo(intermediate.quorumSize());
+        assertThat(intermediate.quorumSize()).as("quorum 2 of 2").isEqualTo(2);
 
         world.tick();
-        assertThat(world.issued).as("the removal waits while the add is not settled").hasSize(1);
+        assertThat(world.issued).as("the add waits while the remove is not settled").hasSize(1);
 
         world.settled.set(Option.some(world.installed.get()));
         world.tick();
 
         assertThat(world.issued).hasSize(2);
-        assertThat(world.issued.get(1).installedThen().members()).as("the remove is issued on the roster that already holds d")
-                                                                 .containsExactlyInAnyOrder(A, B, C, D);
+        assertThat(world.issued.get(1).installedThen().members()).as("the add is issued on the roster that no longer holds c")
+                                                                 .containsExactlyInAnyOrder(A, B);
         assertThat(world.issued.get(1).target()).containsExactlyInAnyOrder(A, B, D);
     }
 
@@ -515,6 +521,32 @@ class CoreVoterOneVoterPerChangeTest {
             assertThat(world.shapes()).as(phase.name()).containsExactly("e0->{a,b,d,e}", "e1->{a,b,e}");
             assertThat(world.finalRoster()).as(phase.name()).containsExactlyInAnyOrder(A, B, E);
         }
+    }
+
+    /// O-1219-R with a swap whose ORIGINAL is committed dead before the add: c leaves first, then the replacement d is added,
+    /// and the pairing's own state (c out, d in) is what ends the swap (C-RV-1, C-RV-3). c, once out, is never re-added.
+    @Test
+    void swap_originalCommittedDeadBeforeTheAdd_isRemovedFirst_thenTheReplacementIsAdded() {
+        var index = NodeReplacementIndex.nodeReplacementIndex();
+
+        index.put(new NodeReplacementKey(C), new NodeReplacementValue(D, "core", NodeReplacementPhase.SWAPPING, 0L));
+
+        var world = new World(A, List.of(A, B, C), 3, Set.of(A, B, D), Set.of(C), Set.of(C), index::voterSwaps, index::replacedOriginals).drive();
+
+        assertNoAddWhileACommittedDeadVoterHoldsASeat(world);
+        assertThat(world.shapes()).as("O-1219-R: remove c, then add d").containsExactly("e0->{a,b}", "e1->{a,b,d}");
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, D);
+        assertOneVoterPerChange(world);
+    }
+
+    /// O-1219-R with a swap whose REPLACEMENT dies after the add (C-RV-2: healed from N+1): d, committed dead, is removed
+    /// directly; the roster returns to {a,b,c}.
+    @Test
+    void swap_replacementCommittedDeadAfterTheAdd_isRemovedFirst_fromNPlus1() {
+        var world = new World(A, List.of(A, B, C, D), 3, Set.of(A, B, C), Set.of(D), Set.of(D), () -> Map.of(C, D), Set::of).drive();
+
+        assertThat(world.shapes()).as("O-1219-R: the dead replacement leaves first").containsExactly("e0->{a,b,c}");
+        assertOneVoterPerChange(world);
     }
 
     /// The revert requested after the remove with the replacement healthy: nothing to heal, and c is not swapped back in.
