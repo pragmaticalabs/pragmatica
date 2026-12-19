@@ -361,15 +361,17 @@ truncated read.
 **Reverse-direction refusal.** The legacy-plaintext checks above guard *enabling* encryption over
 existing plaintext; boot also refuses the opposite move — *disabling* encryption (or omitting
 `[storage.encryption]` entirely) over a tier that already holds ciphertext. Both local-disk and DHT
-tiers write a `.encryption-enabled` marker the first time encryption is enabled over them (a file at
-the disk directory's root; a key under the DHT tier's `<name>-blocks` namespace). If that marker is
-present and no keyring resolves for the instance, boot fails with `EncryptedTierRequiresKeyring`
-naming the instance and the key id blocks were last written under, instead of silently handing back
+tiers record a marker the first time encryption is enabled over them: a `.encryption-enabled` file at
+the disk directory's root, and for the DHT tier's `<name>-blocks` namespace an encryption-marker entry in
+Core KV (so it is part of the cluster state `[backup]` saves and restores). If that marker is present
+and no keyring resolves for the instance, boot fails with `EncryptedTierRequiresKeyring` naming the
+instance and, for the disk marker, the key id blocks were last written under (the Core KV marker records
+that the namespace is encrypted, not the key id), instead of silently handing back
 framed `AEC1...` bytes as if they were plaintext content on every read. Recovery: restore
 `[storage.encryption]` with that key id still resolvable in `[storage.encryption.keys]`, or migrate
 to a fresh, unmarked directory or DHT namespace (`#831`). This marker/refusal pair covers the
 per-instance disk/DHT path above and, since `#849`, both sides of the built-in `streams` segment
-tiers: the `stream-segments` DHT namespace is stamped at `stream-segments/.encryption-enabled` on
+tiers: the `stream-segments` DHT namespace carries the same Core KV marker, written and checked on
 the same post-formation admission as every `<name>-blocks` namespace, and refuses the same way.
 **A refused boot leaves no disk marker behind (`#852`).** Storage construction is two-phase: the
 guards of every configured instance *and* of the built-in `streams` segment tiers all run first, and
@@ -380,13 +382,18 @@ refusals — stamps no directory at all, and backing the others out to `encrypte
 starts, because there is no marker for their reverse guard to trip on. Two windows stay outside this
 guarantee, and both open only AFTER the boot has been admitted: an I/O error on a marker file, or a
 crash part-way through writing the set, leaves the markers already written (re-running the same
-config completes them; a back-out to `encrypted = false` does not), and the DHT marker is checked
-post-formation (see next paragraph), so its refusal follows disk markers an admitted construction
+config completes them; a back-out to `encrypted = false` does not), and the DHT namespace's Core KV marker is
+checked post-formation (see next paragraph), so its refusal follows disk markers an admitted construction
 already wrote.
 **Timing differs by tier (`#858`/`#874`):** the local-disk marker is checked synchronously during
-storage construction, before the node object exists — a disk read needs no cluster. The DHT marker
-cannot be: its `DHTClient` can only route once cluster formation resolves, so that check runs from
-`start()`, after formation resolves. It does **not** run before the node's HTTP surfaces come up —
+storage construction, before the node object exists — a disk read needs no cluster. The DHT
+namespace's marker cannot be: it lives in Core KV, which this node can read only once cluster formation
+resolves, so that check runs from `start()`, after formation resolves. It reads the marker only once
+the read is current: on a core node, after the `[backup]` restore decision is final (when `[backup]` is
+on) and a consensus barrier round has applied on this node; on a worker, after its replica reports ready
+(re-checked on every attempt) and, with `[backup]` on, the restore decision is final. Until then the
+check answers "pending" and retries, below. [mechanism: `EncryptionMarkerKv#readable` is the only
+precondition of the read, and its unmet branches return non-terminal causes.] It does **not** run before the node's HTTP surfaces come up —
 `managementServer`/`appHttpServer` start earlier in the same `start()` chain and can already accept
 traffic, including the Maven protocol handler's writes, while this check is in flight. What actually
 blocks during that window is every DHT-tier operation on the pending namespace — `get`, `put`,
@@ -397,7 +404,8 @@ already encrypted.
 configured, it fails with `EncryptedTierRequiresKeyring`. That stops the node the same way any other
 `start()` failure does: exit code `1`, the generic "fatal startup failure" path (`Main#exitWithError`).
 See [`node-operations.md`](node-operations.md#exit-codes) for the full table. If the check cannot
-complete (a marker get/put timing out after 30 s, or no DHT quorum while the ring is still converging),
+complete (a marker read or write timing out after 30 s, the restore decision still pending, or no
+consensus quorum yet),
 that is not an answer. The node stays in the cluster and retries with exponential backoff: 1 s,
 doubling to a 30 s cap, jittered, with no give-up bound. Each attempt that fails logs one WARN line
 naming the instance and the attempt number (`DHT encryption-marker check attempt 3 for instance
@@ -542,8 +550,8 @@ guards follow the local disk, during storage construction (an object store needs
   that read "no marker" can then list the first ciphertext block another node has just written and refuse with
   `EnablingOverExistingPlaintext`. Nothing is lost and nothing is stamped by the refused node; restarting it
   boots cleanly, because the marker is then present. To avoid the refusal, enable encryption on one node first.
-- **A boot refused after formation keeps the bucket's marker.** When the post-formation DHT marker check refuses a
-  boot (#2268), the node rolls back the disk markers that boot stamped, but never `<prefix>.encryption-enabled`:
+- **A boot refused after formation keeps the bucket's marker.** When the post-formation encryption-marker check of a DHT
+  namespace refuses a boot (#2268), the node rolls back the disk markers that boot stamped, but never `<prefix>.encryption-enabled`:
   the bucket is shared by the cluster, and other nodes may already rely on it. Backing the keyring out after such a
   refusal therefore still meets the marker on the bucket (`EncryptedTierRequiresKeyring`); use a fresh prefix for
   an unencrypted boot.
