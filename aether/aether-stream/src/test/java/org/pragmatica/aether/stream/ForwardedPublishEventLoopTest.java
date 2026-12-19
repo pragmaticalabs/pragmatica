@@ -68,6 +68,8 @@ class ForwardedPublishEventLoopTest {
                                                                             1);
 
     private final Map<String, CompletableFuture<PublishForwardResponse>> responses = new ConcurrentHashMap<>();
+    /// The thread each answer was sent on, recorded before the answer completes: the transport send is post-wait work.
+    private final Map<String, Thread> answeredOn = new ConcurrentHashMap<>();
     private GatedClusterNode node;
     private StreamPartitionManager owner;
     private StreamForwardHandler handler;
@@ -177,17 +179,20 @@ class ForwardedPublishEventLoopTest {
         assertThat(seen).as("not the timeout scheduler").noneMatch(ForwardedPublishEventLoopTest::isTimeoutScheduler);
     }
 
+    /// The post-wait work observed here is the transport send of the refusal: with no commit the accept gate refuses before
+    /// the owner gate runs (C-4110-1, #4110: the epoch source is read only by that gate), so the send is the work that runs.
     @Test
     void continuationThread_isNotTheTimeoutScheduler_whenTheWaitElapses() {
-        var seen = new ConcurrentLinkedQueue<Thread>();
-        owner.ownerEpochSource((_, _) -> recordThread(seen));
         forwardOnTheLoop("first", LAGGING);
         node.awaitPut();
         var answered = response("first", BOUNDED_MS);
+        var sentOn = Option.option(answeredOn.get("first"));
 
         assertThat(answered.retryable()).as("fixture: the wait elapsed without a commit: %s", answered).isTrue();
-        assertThat(seen).as("control: the post-wait work ran").isNotEmpty();
-        assertThat(seen).as("not the timeout scheduler that fired the wait").noneMatch(ForwardedPublishEventLoopTest::isTimeoutScheduler);
+        assertThat(sentOn.isPresent()).as("control: the post-wait work ran").isTrue();
+        assertThat(sentOn.filter(ForwardedPublishEventLoopTest::isTimeoutScheduler)
+                         .isEmpty()).as("not the timeout scheduler that fired the wait: %s", sentOn)
+                                    .isTrue();
     }
 
     /// #2997: the hop is a guarantee of the wait itself, not of a lucky interleaving. A continuation attached before the lane
@@ -334,6 +339,7 @@ class ForwardedPublishEventLoopTest {
 
     private void record(StreamForwardMessage message) {
         if (message instanceof PublishForwardResponse response) {
+            answeredOn.put(response.correlationId(), Thread.currentThread());
             responses.computeIfAbsent(response.correlationId(), _ -> new CompletableFuture<>()).complete(response);
         }
     }
