@@ -327,6 +327,17 @@ class CoreVoterOneVoterPerChangeTest {
         assertOneVoterPerChange(world);
     }
 
+    /// O-1219-R, the even roster: N=5 with only c committed dead and no spare core. Removing c leaves 4 voters; the even-roster
+    /// branch of the removal step must not then trim a live voter to reach 3. The next step would be an add, and with no
+    /// candidate nothing is issued.
+    @Test
+    void removeFirst_oneDeadVoterAtFive_withoutACandidate_leavesFourLiveVoters_andTrimsNoLiveVoter() {
+        var world = new World(A, List.of(A, B, C, D, E), 5, Set.of(A, B, D, E), Set.of(), Set.of(C)).drive();
+
+        assertThat(world.shapes()).as("O-1219-R: one removal, no live trim").containsExactly("e0->{a,b,d,e}");
+        assertThat(world.finalRoster()).containsExactlyInAnyOrder(A, B, D, E);
+    }
+
     /// C-RAB-R1 (2), the floor: N=3 with c committed dead and no candidate. Removing c would leave 2 voters below the floor
     /// of 3 with no replacement, so c keeps its seat and nothing is issued.
     @Test
