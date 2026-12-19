@@ -770,6 +770,20 @@ public sealed interface StreamError extends Cause {
         }
     }
 
+    /// Presented-epoch refusal (C-4110-1.am5, #4110): a writer presented owner epoch `presented`, which is not stale against the
+    /// partition high-water, but the owner gate admitted this node under the different epoch `admitted`. An append stamps only
+    /// the gate's epoch, and stamping one the writer did not claim would carry an owner life the writer never held, so nothing is
+    /// appended. Like [StaleEpochAppend], the caller re-resolves the owner and its epoch and retries.
+    record PresentedEpochNotAdmitted(String streamName, int partition, Epoch presented, Epoch admitted) implements StreamError {
+        @Override
+        public String message() {
+            return "Stream append refused for %s[%d]: presented owner epoch %s is not the epoch %s this node's owner gate admitted under".formatted(streamName,
+                                                                                                                                                    partition,
+                                                                                                                                                    presented,
+                                                                                                                                                    admitted);
+        }
+    }
+
     /// Ownership-not-applied refusal (#2755): the append was stamped with the unfenced floor ([Epoch#ZERO]) because this node's
     /// store holds no ownership record for `(streamName, partition)` yet, while the partition high-water has already observed
     /// the committed epoch `current`. The writer is NOT deposed: it has simply not applied the record it owns the arc by, so

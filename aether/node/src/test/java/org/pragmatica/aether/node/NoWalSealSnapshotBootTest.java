@@ -92,7 +92,7 @@ class NoWalSealSnapshotBootTest {
         node.periodicTasks().cancel();
         var manager = node.streamPartitionManager();
         // #1555: this single-node harness never forms consensus, so the owner is admitted directly.
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         var snapshots = streamsSnapshotManager();
 
         createStream(manager);

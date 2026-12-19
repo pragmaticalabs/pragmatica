@@ -104,7 +104,7 @@ class OwnerGateSnapshotTest {
     @Test
     void emptyLogMark_gatedUnderTheOldRecord_isNotAnnouncedUnderTheNewEpoch() {
         wire();
-        manager.ownerActivated((_, _) -> activatedThenReplaceOnce());
+        manager.ownerActivated((_, _, _) -> activatedThenReplaceOnce());
         manager.placementRoleSupplier((_, _) -> ReplicaSetController.Role.OWNER);
         createStream();
         assertThat(manager.partitionBuffer(STREAM, PARTITION).map(OffHeapRingBuffer::durableOffset)
@@ -146,7 +146,7 @@ class OwnerGateSnapshotTest {
         manager.ownerLease(() -> true);
         manager.ownershipRecords((_, _) -> record.get());
         manager.ownerWriteAdmission((_, _) -> Option.none());
-        manager.ownerActivated((_, _) -> true);
+        manager.ownerActivated((_, _, _) -> true);
         manager.ownerEpochSource((_, _) -> committedEpoch.get());
     }
 
