@@ -1782,14 +1782,14 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                                                                                                          config.executionMode()))
                                                                    .mapError(cause -> INVALID_SCHEDULE_STRING.apply(taskName,
                                                                                                                     config.cron(),
-                                                                                                                    cause.message()))
+                                                                                                                    cause.clientMessage()))
                                                    : ScheduledTaskManager.IntervalParser.parse(config.interval())
                                                                                         .map(_ -> ScheduledTaskValue.intervalTask(ctx.self(),
                                                                                                                                   config.interval(),
                                                                                                                                   config.executionMode()))
                                                                                         .mapError(cause -> INVALID_SCHEDULE_STRING.apply(taskName,
                                                                                                                                          config.interval(),
-                                                                                                                                         cause.message()));
+                                                                                                                                         cause.clientMessage()));
 
             return validated.map(value -> new KVCommand.Put<>(key, value));
         }
@@ -2786,7 +2786,7 @@ public sealed interface NodeDeploymentState extends FsmState<NodeDeploymentState
                       cause.message());
             unregisterSliceFromInvocation(sliceKey);
             transitionToFailed(sliceKey,
-                               REACTIVATION_FAILED.apply(cause.message()),
+                               REACTIVATION_FAILED.apply(cause.clientMessage()),
                                Unrecognised.RETRY);
             unpublishTopicSubscriptions(sliceKey).flatMap(this::unpublishScheduledTasks)
                                        .flatMap(this::unpublishHttpRoutes);

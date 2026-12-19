@@ -513,6 +513,159 @@ class CauseClientTextGuardTest {
             """)).isEmpty();
     }
 
+    // ---- one hop (#4081): text passed through a Fn field, a helper parameter or a message() helper
+
+    @Test
+    void scanner_flagsACauseMessageHandedToACausesFnField_control() {
+        assertThat(formsOf("""
+            final class Use {
+                private static final Fn2<Cause, String, String> MALFORMED = Causes.forTwoValues("%s for slice %s");
+                static Result<String> one(Result<String> read, String id) {
+                    return read.mapError(cause -> MALFORMED.apply(cause.message(), id));
+                }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToACausesFnField_control() {
+        assertThat(formsOf("""
+            final class Use {
+                Fn1<Cause, String> LOCATION = Causes.forOneValue("Failed for %s");
+                static Cause one(Exception e, String artifact) { return LOCATION.apply(artifact + ": " + e.getMessage()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_passesFixedAndClientTextHandedToACausesFnField_control() {
+        assertThat(formsOf("""
+            final class Use {
+                private static final Fn2<Cause, String, String> MALFORMED = Causes.forTwoValues("%s for slice %s");
+                static Cause one(Cause held, String id) { return MALFORMED.apply(held.clientMessage(), id); }
+                static Cause two(String id) { return MALFORMED.apply("value", id); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesATypedFnFieldWhoseTypeDecidesTheClientText_control() {
+        assertThat(formsOf("""
+            record Fine(String message) implements Cause {
+                public String clientMessage() { return "x failed"; }
+            }
+            final class Use {
+                private static final Fn1<Fine, String> FINE = Causes.forOneValue("x: %s", Fine::new);
+                static Cause one(Exception e) { return FINE.apply(e.getMessage()); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToAHelperThatBuildsACause_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause failed(String reason) { return Causes.cause("failed: " + reason); }
+                static Cause one(Exception e) { return failed(e.getMessage()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_flagsACauseMessageHandedToAHelperOfASecondParameter_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause failed(String code, String reason) { return Causes.cause(code + ": " + reason); }
+                static Cause one(Cause held) { return failed("x", held.message()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_passesFixedAndClientTextHandedToAHelperThatBuildsACause_control() {
+        assertThat(formsOf("""
+            final class Use {
+                static Cause failed(String reason) { return Causes.cause("failed: " + reason); }
+                static Cause one(Cause held) { return failed(held.clientMessage()); }
+                static Cause two() { return failed("fixed"); }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_judgesOnlyTheHelperParameterThatReachesACause_control() {
+        var source = """
+            final class Use {
+                static Cause failed(String code, String reason) { LOG.info(reason); return Causes.cause(code); }
+                static Cause one(Exception e) { return failed("x", e.getMessage()); }
+                static Cause two(Exception e) { return failed(e.getMessage(), "y"); }
+            }
+            """;
+        var twoLine = HEADER.lines().count() + 1 + source.lines().takeWhile(line -> !line.contains("Cause two(")).count();
+        var hits = CauseClientTextScanner.scan(Map.of("demo/src/main/java/demo/Source.java", HEADER + source)).hits();
+
+        // `one` hands Throwable text to the parameter that only reaches a log (no hit); `two` hands it to the one that reaches the cause (the hit)
+        assertThat(hits).hasSize(1);
+        assertThat(hits.getFirst().evidence()).startsWith(twoLine + ": failed");
+    }
+
+    @Test
+    void scanner_flagsThrowableTextHandedToAFactoryThatDelegatesToATypeNamedFactory_control() {
+        assertThat(formsOf("""
+            record Inner(String reason) implements Cause {
+                static Inner inner(String reason) { return new Inner(reason); }
+                public String message() { return "inner: " + reason; }
+            }
+            interface Outer {
+                static Cause inner(String reason) { return Inner.inner(reason); }
+            }
+            final class Use {
+                static Cause one(Exception e) { return Outer.inner(e.getMessage()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
+    void scanner_flagsAMessageThatFormatsThrowableTextThroughAHelper_control() {
+        assertThat(formsOf("""
+            record Broken(String id, Option<Throwable> cause) implements Cause {
+                public String message() { return "x: " + id + cause.fold(() -> "", Broken::format); }
+                private static String format(Throwable c) { return " - " + c.getMessage(); }
+            }
+            """)).containsExactly("T");
+    }
+
+    @Test
+    void scanner_flagsAMessageThatCallsAHelperFormattingThrowableText_control() {
+        assertThat(formsOf("""
+            record Broken(Throwable cause) implements Cause {
+                public String message() { return "x: " + detail(cause); }
+                private static String detail(Throwable c) { return c.getLocalizedMessage(); }
+            }
+            """)).containsExactly("T");
+    }
+
+    @Test
+    void scanner_passesAMessageHelperThatFormatsNoThrowableText_control() {
+        assertThat(formsOf("""
+            record Fine(String id, Option<String> note) implements Cause {
+                public String message() { return "x: " + id + note.fold(() -> "", Fine::format); }
+                private static String format(String n) { return " - " + n; }
+            }
+            """)).isEmpty();
+    }
+
+    @Test
+    void scanner_passesAMessageHelperFormattingThrowableTextInATypeWithAClientText_control() {
+        assertThat(formsOf("""
+            record Fine(String id, Option<Throwable> cause) implements Cause {
+                public String message() { return "x: " + id + cause.fold(() -> "", Fine::format); }
+                public String clientMessage() { return "x failed: " + id; }
+                private static String format(Throwable c) { return " - " + c.getMessage(); }
+            }
+            """)).isEmpty();
+    }
+
     @Test
     void scanner_flagsACauseMessageWrittenByAnHttpClass_control() {
         assertThat(formsAt("demo/src/main/java/demo/routes/Route.java", """
@@ -579,6 +732,7 @@ class CauseClientTextGuardTest {
         assertThat(result.constructionSiteCount()).as("construction sites of Cause types").isGreaterThan(1_500);
         assertThat(result.causeCallCount()).as("Causes.cause(..) calls").isGreaterThan(400);
         assertThat(result.writerFileCount()).as("files in client-response packages").isGreaterThan(150);
+        assertThat(result.oneHopSiteCount()).as("Fn field applications and helper calls judged one hop out").isGreaterThan(100);
     }
 
     @Test
@@ -639,6 +793,10 @@ class CauseClientTextGuardTest {
                  "OPERATOR-LOCAL: aether CLI docker port probe; the failure prints on the operator's own terminal, no server returns it");
         rows.put("aether/pg-tools/pg-parser/src/main/java/org/pragmatica/aether/pg/parser/PostgresGrammar.java",
                  "OPERATOR-LOCAL: PostgreSQL grammar loaded by the build-time codegen tool; the failure reaches the build log, no server returns it");
+        rows.put("aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/BootstrapPhaseDeploy.java#classifyStartFailure: cause.message()",
+                 "OPERATOR-LOCAL: aether CLI cluster bootstrap; the SSH start failure is classified and printed on the operator's own terminal, no server returns it");
+        rows.put("jbct/jbct-maven-plugin/src/main/java/org/pragmatica/jbct/maven/PackageSlicesMojo.java#thrown.getMessage()",
+                 "OPERATOR-LOCAL: jbct Maven plugin; an unreadable dependency jar is reported in the developer's build log, the module has no server");
         rows.put(node + "api/AlertForwarder.java",
                  "OPERATOR-LOCAL: outbound alert webhook transport failure; the text goes to the operator log and the forward promise, which no client response carries");
         rows.put(node + "api/AlertManager.java#injection.message()",
@@ -689,10 +847,14 @@ class CauseClientTextGuardTest {
     void everySiteRow_isStillAHitAndStatesAReason() throws IOException {
         var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
 
-        SITE_ROWS.forEach((row, reason) -> {
-            assertThat(reason).as(row).hasSizeGreaterThan(40).matches(REASON_PREFIX);
-            assertThat(result.hits()).as("row " + row + " no longer matches a hit: remove it")
-                                     .anyMatch(hit -> matchesRow(row, hit));
-        });
+        SITE_ROWS.forEach((row, reason) -> assertThat(reason).as(row).hasSizeGreaterThan(40).matches(REASON_PREFIX));
+
+        var stale = SITE_ROWS.keySet()
+                             .stream()
+                             .filter(row -> result.hits().stream().noneMatch(hit -> matchesRow(row, hit)))
+                             .toList();
+
+        assertThat(stale).as("rows that no longer match a hit: remove them")
+                         .isEmpty();
     }
 }
