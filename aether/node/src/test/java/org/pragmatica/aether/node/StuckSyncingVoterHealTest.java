@@ -89,6 +89,8 @@ class StuckSyncingVoterHealTest {
                                                                                                () -> Set.copyOf(installed.get()
                                                                                                                          .members()),
                                                                                                stuck),
+                                                       Set::of,
+                                                       () -> 3,
                                                        this::install);
     }
 
