@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -109,7 +110,7 @@ class GlobalHolderUnknownOutcomeTest {
         var tier = fakeTier().whenPut((_, _) -> late);
         var holder = holderOver(tier);
 
-        holder.applyStorageMutation(putOf("x", 1, 1));
+        assertThat(refusal(holder.applyStorageMutation(putOf("x", 1, 1)))).isInstanceOf(OutcomeUnknown.class);
         succeeded(tier.applyPut(block("x"), bytes("x")).await());
         late.resolve(Result.success(unit()));
         succeeded(holder.restart());
@@ -256,7 +257,7 @@ class GlobalHolderUnknownOutcomeTest {
         var holder = holderOver(tier);
 
         succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
-        tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
+        tier.whenDelete(_ -> new StorageError.WriteError("unlink failed").promise());
 
         succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
 
@@ -275,7 +276,7 @@ class GlobalHolderUnknownOutcomeTest {
         tier.whenPut((id, content) -> id.equals(block("y"))
                                       ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
                                       : tier.applyPut(id, content));
-        tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
+        tier.whenDelete(_ -> new StorageError.WriteError("unlink failed").promise());
         var holder = holderOver(tier);
 
         assertThat(refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY()))).message()).contains("tier full");
@@ -335,6 +336,123 @@ class GlobalHolderUnknownOutcomeTest {
         succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
 
         assertThat(tier.holds(block("x")).await().unwrap()).isTrue();
+    }
+
+    // --- C-D9B-UNLINK.am2: a tier call's failure is known only when it is on the tier contract's list; every other
+    // failure (interrupt, cancellation, timeout, executor rejection, any unlisted exception) is unknown.
+
+    /// The tier call raises the interrupt on the calling thread and never answers: the store's await ends by interrupt.
+    private static Promise<Unit> interruptedThen(Promise<Unit> pending) {
+        Thread.currentThread().interrupt();
+
+        return pending;
+    }
+
+    private static Promise<Unit> unlinkOfX(FakeTier tier, BlockId id, Promise<Unit> pending) {
+        return id.equals(block("x"))
+               ? interruptedThen(pending)
+               : tier.applyDelete(id);
+    }
+
+    private Result<GlobalHolder> bootOver(FakeTier tier) {
+        return GlobalBlockStore.globalBlockStore(Partition.partition(7).unwrap(),
+                                                 dir.resolve("journal"),
+                                                 tier,
+                                                 CALL_TIMEOUT,
+                                                 StampJournal.forcing())
+                               .flatMap(store -> GlobalHolder.globalHolder(A, view(1, 1, Set.of(A, B, C)), store));
+    }
+
+    /// v4193a: the undo's unlink wait is interrupted; the tier never answered, so the holder must not stay up.
+    @Test
+    void repair_withAnInterruptedUnlinkWhileUndoing_takesTheHolderDown() {
+        var pending = Promise.<Unit> promise();
+        var tier = undoTier();
+
+        tier.whenDelete(id -> unlinkOfX(tier, id, pending));
+        var holder = holderOver(tier);
+
+        refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY())));
+        Thread.interrupted();
+
+        var upAfterUndo = holder.isUp();
+        var rePut = holder.applyStorageMutation(putOf("x", 1, 1));
+
+        succeeded(tier.applyDelete(block("x")).await());
+        pending.resolve(Result.success(unit()));
+
+        assertThat(upAfterUndo).as("holder UP after an interrupted undo unlink; re-put " + rePut).isFalse();
+        assertRefused(rePut, HOLDER_DOWN);
+    }
+
+    /// v4193a: a covering DELETE's unlink wait is interrupted; the holder must not stay up.
+    @Test
+    void delete_withAnInterruptedUnlink_takesTheHolderDown() {
+        var pending = Promise.<Unit> promise();
+        var tier = fakeTier();
+        var holder = holderOver(tier);
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        tier.whenDelete(_ -> interruptedThen(pending));
+
+        var outcome = holder.applyStorageMutation(deleteOf(1, "x", 1));
+
+        Thread.interrupted();
+
+        assertThat(holder.isUp()).as("holder UP after an interrupted unlink wait; delete returned " + outcome).isFalse();
+        assertThat(refusal(outcome)).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    /// v4193a, the full C-D9B-UNLINK.am2 failing input: an interrupted unlink, a re-put of the same block, the late unlink
+    /// lands, then boot. The re-put must be refused until replay, so boot finds no entry without its file.
+    @Test
+    void delete_withAnInterruptedUnlink_refusesTheRePut_soBootAfterTheLateUnlinkIsClean() {
+        var pending = Promise.<Unit> promise();
+        var tier = fakeTier();
+        var holder = holderOver(tier);
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        tier.whenDelete(_ -> interruptedThen(pending));
+
+        var deleted = holder.applyStorageMutation(deleteOf(1, "x", 1));
+
+        Thread.interrupted();
+        tier.whenDelete(tier::applyDelete);
+
+        var rePut = holder.applyStorageMutation(putOf("x", 1, 2));
+
+        succeeded(tier.applyDelete(block("x")).await());
+        pending.resolve(Result.success(unit()));
+
+        assertThat(rePut.isFailure()).as("re-put accepted after an interrupted unlink: delete " + deleted + ", re-put " + rePut)
+                                     .isTrue();
+        assertThat(bootOver(tier).isSuccess()).as("boot after the late unlink").isTrue();
+    }
+
+    /// A cancelled unlink is not on the list: unknown.
+    @Test
+    void delete_whoseUnlinkIsCancelled_takesTheHolderDown() {
+        var tier = fakeTier();
+        var holder = holderOver(tier);
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        tier.whenDelete(_ -> Promise.<Unit> promise().cancel());
+
+        assertThat(refusal(holder.applyStorageMutation(deleteOf(1, "x", 1)))).isInstanceOf(OutcomeUnknown.class);
+        assertThat(holder.isUp()).isFalse();
+    }
+
+    /// An executor rejection, like any exception the tier contract does not list, is unknown.
+    @Test
+    void delete_whoseUnlinkFailsWithAnUnlistedException_takesTheHolderDown() {
+        var tier = fakeTier();
+        var holder = holderOver(tier);
+
+        succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
+        tier.whenDelete(_ -> Causes.fromThrowable(new RejectedExecutionException("executor shut down")).<Unit> promise());
+
+        assertThat(refusal(holder.applyStorageMutation(deleteOf(1, "x", 1)))).isInstanceOf(OutcomeUnknown.class);
+        assertThat(holder.isUp()).isFalse();
     }
 
     /// A tier whose put of y is refused for capacity, so a repair adopting x and y undoes x.

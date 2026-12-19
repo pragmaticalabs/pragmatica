@@ -4,6 +4,7 @@
 package org.pragmatica.dht.holder;
 
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,6 +23,8 @@ import org.pragmatica.dht.api.RingViewError.StaleView;
 import org.pragmatica.dht.holder.HolderError.BlockFileMissing;
 import org.pragmatica.dht.holder.HolderError.JournalDamaged;
 import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
+import org.pragmatica.dht.holder.HolderError.PutStaleGcEpoch;
+import org.pragmatica.dht.holder.HolderError.RepairChangedNothing;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -188,7 +192,7 @@ class HolderReplayTest {
         var holder = booted(tier);
 
         succeeded(holder.applyStorageMutation(putOf("x", 1, 1)));
-        tier.whenDelete(_ -> Causes.cause("crash before the unlink").promise());
+        tier.whenDelete(_ -> new StorageError.WriteError("crash before the unlink").promise());
 
         succeeded(holder.applyStorageMutation(deleteOf(1, "x", 3)));
         var reopened = booted(tier);
@@ -205,7 +209,7 @@ class HolderReplayTest {
         tier.whenPut((id, content) -> id.equals(block("y"))
                                       ? new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1).promise()
                                       : tier.applyPut(id, content));
-        tier.whenDelete(_ -> Causes.cause("crash before the unlink").promise());
+        tier.whenDelete(_ -> new StorageError.WriteError("crash before the unlink").promise());
         var holder = booted(tier);
         var digest = new HashMap<>(liveOf("x", 1));
 
@@ -385,5 +389,98 @@ class HolderReplayTest {
         assertThat(reopened.isSuccess()).as("a frame of 200 declared bytes, 100 present at EOF, is a torn tail: "
                                             + reopened).isTrue();
         assertThat(reopened.unwrap().state().live().keySet()).isEqualTo(Set.of(block("x")));
+    }
+
+    // --- B1 (G11): a region is acknowledged only after its record is forced; counted like GlobalBlockStoreTest's bump
+
+    private GlobalHolder bootedCounting(FakeTier tier, AtomicInteger forces) {
+        return GlobalHolder.globalHolder(A, view(1, 3, ABC), storeOver(tier, channel -> counted(forces, channel))).unwrap();
+    }
+
+    private static Result<Unit> counted(AtomicInteger forces, FileChannel channel) {
+        forces.incrementAndGet();
+
+        return StampJournal.forcing().apply(channel);
+    }
+
+    @Test
+    void incarnationClose_isAcknowledgedOnlyAfterItsRecordIsForced() {
+        var forces = new AtomicInteger();
+        var holder = bootedCounting(fakeTier(), forces);
+
+        succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
+        var before = forces.get();
+
+        succeeded(holder.applyStorageMutation(incarnationClose(1, 1, 2)));
+
+        assertThat(forces.get()).as("INC_CLOSE acknowledged without a forced record").isGreaterThan(before);
+    }
+
+    @Test
+    void collect_isAcknowledgedOnlyAfterItsRecordIsForced() {
+        var forces = new AtomicInteger();
+        var holder = bootedCounting(fakeTier(), forces);
+
+        succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
+        succeeded(holder.applyStorageMutation(deleteOf(2, "y", 2)));
+        peersReport(holder, 2);
+        var before = forces.get();
+
+        succeeded(holder.applyStorageMutation(collect(ds(1))));
+
+        assertThat(forces.get()).as("COLLECT acknowledged without a forced record").isGreaterThan(before);
+    }
+
+    @Test
+    void delete_isAcknowledgedOnlyAfterItsRecordIsForced() {
+        var forces = new AtomicInteger();
+        var holder = bootedCounting(fakeTier(), forces);
+        var before = forces.get();
+
+        succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
+
+        assertThat(forces.get()).as("DELETE acknowledged without a forced record").isGreaterThan(before);
+    }
+
+    // --- the D-I2b enforcers read the REPLAYED floor (DP:451) and collected stamp (DP:377); adopted from v4193c
+
+    /// x deleted at sweep 1, every write-view peer at (1,1), then collected to (1,1): floor (1,1), collected stamp gs(1),
+    /// x's tombstone dropped. Then crash and restart, so the state comes from the journal replay.
+    private GlobalHolder collectedThenReplayed() {
+        var holder = booted(fakeTier());
+
+        succeeded(holder.applyStorageMutation(deleteOf(1, "x", 1)));
+        succeeded(holder.applyStorageMutation(digestFrom(B, 1, 1, Map.of())));
+        succeeded(holder.applyStorageMutation(digestFrom(C, 1, 1, Map.of())));
+        succeeded(holder.applyStorageMutation(collect(ds(1))));
+        succeeded(holder.crash());
+        succeeded(holder.restart());
+        assertThat(holder.isUp()).as("restart replayed").isTrue();
+        assertThat(holder.state().tombstone(block("x")).isEmpty()).as("x's tombstone was collected").isTrue();
+
+        return holder;
+    }
+
+    /// DP:451 after replay: a digest whose block is at or below the replayed floor adopts nothing.
+    @Test
+    void afterReplay_digestBelowFloor_adoptsNothing() {
+        var holder = collectedThenReplayed();
+
+        assertRefused(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOf("x", 1))), RepairChangedNothing.class);
+        assertThat(holder.state().live()).doesNotContainKey(block("x"));
+    }
+
+    /// DP:377 after replay: a put at the replayed collected stamp, of a block with no tombstone, is answered stale; a put
+    /// above it is stored. Reached through a view of a higher ring version at a lower sweep (accepted by the D-I9 fence).
+    @Test
+    void afterReplay_putAtCollectedStamp_isAnsweredStale() {
+        var holder = collectedThenReplayed();
+
+        succeeded(holder.applyRingView(view(2, 1, ABC)));
+
+        assertRefused(holder.applyStorageMutation(putOf("y", 2, 1)), PutStaleGcEpoch.class);
+        assertThat(holder.state().live()).doesNotContainKey(block("y"));
+        succeeded(holder.applyStorageMutation(putOf("z", 2, 2)));
+        assertThat(holder.state().live()).containsKey(block("z"));
     }
 }

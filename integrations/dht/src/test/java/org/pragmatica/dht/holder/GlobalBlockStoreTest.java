@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +18,7 @@ import org.pragmatica.dht.holder.HolderError.BlockMissing;
 import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.dht.holder.HolderError.StoreCalledOnTierExecutor;
 import org.pragmatica.dht.holder.HolderError.StoreFailed;
+import org.pragmatica.dht.holder.HolderError.StoreNotQuiesced;
 import org.pragmatica.dht.holder.HolderError.TierListRefused;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -330,7 +332,7 @@ class GlobalBlockStoreTest {
         var store = storeOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
-        tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
+        tier.whenDelete(_ -> new StorageError.WriteError("unlink failed").promise());
 
         succeeded(store.drop(X));
         assertThat(store.stampOf(X)).isEqualTo(Option.none());
@@ -338,15 +340,75 @@ class GlobalBlockStoreTest {
         assertThat(refusal(storeOver(tier).read(X))).isInstanceOf(BlockMissing.class);
     }
 
+    /// C-D9B-UNLINK.am2: a read error is on the tier contract's list (a read has no effect).
     @Test
-    void read_isFailed_whenTheTierReadFails() {
+    void read_isFailed_whenTheTierReportsAReadError() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenGet(_ -> new StorageError.ReadError("read failed").promise());
+
+        assertThat(refusal(store.read(X))).isInstanceOf(StoreFailed.class);
+    }
+
+    /// C-D9B-UNLINK.am2: a read failure the tier contract does not list is unknown, like every unlisted failure.
+    @Test
+    void read_isOutcomeUnknown_whenTheReadFailsOutsideTheList() {
         var tier = fakeTier();
         var store = storeOver(tier);
 
         succeeded(store.put(X, bytes("x"), gs(1)));
         tier.whenGet(_ -> Causes.cause("read failed").promise());
 
-        assertThat(refusal(store.read(X))).isInstanceOf(StoreFailed.class);
+        assertThat(refusal(store.read(X))).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    /// C-D9B-UNLINK.am2: an interrupted unlink wait never answered, so a drop whose unlink is interrupted is unknown.
+    @Test
+    void drop_isOutcomeUnknown_whenTheUnlinkWaitIsInterrupted() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(_ -> interruptedThen(Promise.promise()));
+
+        var dropped = store.drop(X);
+
+        Thread.interrupted();
+        assertThat(refusal(dropped)).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    private static Promise<Unit> interruptedThen(Promise<Unit> pending) {
+        Thread.currentThread().interrupt();
+
+        return pending;
+    }
+
+    /// NIT-1 (FINAL): a tier call is registered BEFORE it is issued, so a quiesce that runs while the call is being issued
+    /// (here from inside the tier's own call, with no holder monitor) never reports the store quiesced.
+    @Test
+    void quiesce_whileATierCallIsBeingIssued_isNotQuiesced() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+        var seen = new AtomicReference<Result<Unit>>();
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(id -> quiescedWhileIssuing(store, seen, tier, id));
+
+        succeeded(store.drop(X));
+
+        assertThat(seen.get()).as("the tier call ran").isNotNull();
+        assertThat(refusal(seen.get())).as("quiesced while a call was being issued").isInstanceOf(StoreNotQuiesced.class);
+    }
+
+    private static Promise<Unit> quiescedWhileIssuing(GlobalBlockStore store,
+                                                      AtomicReference<Result<Unit>> seen,
+                                                      FakeTier tier,
+                                                      BlockId id) {
+        seen.set(store.quiesced());
+
+        return tier.applyDelete(id);
     }
 
     @Test

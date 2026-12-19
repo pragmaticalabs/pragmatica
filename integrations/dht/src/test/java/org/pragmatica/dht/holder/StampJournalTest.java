@@ -228,4 +228,64 @@ class StampJournalTest {
         assertThat(refusal(refused)).as("a journal damaged before its last frame must be refused").isInstanceOf(JournalDamaged.class);
         assertThat(Files.readAllBytes(journalFile())).as("the damaged file is left untouched").isEqualTo(content);
     }
+
+    // --- B2 (C-D9B-MECH): only a frame at the very end may be cut; damage anywhere else is corruption
+
+    private byte[] threeIncCloses() throws Exception {
+        var journal = journal();
+
+        succeeded(journal.append(StateRecord.IncarnationClose.incarnationClose(2), true));
+        succeeded(journal.append(StateRecord.IncarnationClose.incarnationClose(3), true));
+        succeeded(journal.append(StateRecord.IncarnationClose.incarnationClose(4), true));
+
+        return Files.readAllBytes(journalFile());
+    }
+
+    /// A corrupt LENGTH in the middle frame runs past the end of the file, and the bytes after it hold a valid frame: damage,
+    /// never a tear, and nothing is truncated.
+    @Test
+    void corruptLengthRunningPastEof_followedByAValidFrame_isDamage_andTheFileIsUnchanged() throws Exception {
+        var content = threeIncCloses();
+        var frame = content.length / 3;
+
+        ByteBuffer.wrap(content).putInt(frame, frame + 1000);
+        Files.write(journalFile(), content);
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing())))
+            .as("a corrupt length followed by a valid frame read as a torn tail").isInstanceOf(JournalDamaged.class);
+        assertThat(Files.readAllBytes(journalFile())).as("the damaged file is left untouched").isEqualTo(content);
+    }
+
+    /// Control: a zero length followed by a valid frame is damage.
+    @Test
+    void zeroLength_followedByAValidFrame_isDamage() throws Exception {
+        var content = threeIncCloses();
+
+        ByteBuffer.wrap(content).putInt(content.length / 3, 0);
+        Files.write(journalFile(), content);
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing()))).isInstanceOf(JournalDamaged.class);
+        assertThat(Files.readAllBytes(journalFile())).isEqualTo(content);
+    }
+
+    /// Control: a length above the largest frame at the end of the file is damage.
+    @Test
+    void lengthAboveTheLargestFrame_atEof_isDamage() throws Exception {
+        twoRecords();
+        Files.write(journalFile(), ByteBuffer.allocate(8).putInt(JournalCodec.MAX_FRAME + 1).array(), StandardOpenOption.APPEND);
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing()))).isInstanceOf(JournalDamaged.class);
+    }
+
+    /// A genuine torn last frame: a valid length, the body short at the end of the file, nothing after it. Cut.
+    @Test
+    void genuineTornLastFrame_validLengthBodyShortAtEof_isCut() throws Exception {
+        var content = threeIncCloses();
+        var frame = content.length / 3;
+
+        Files.write(journalFile(), Arrays.copyOf(content, 2 * frame + 7));
+
+        assertThat(journal().replayed()).hasSize(2);
+        assertThat(Files.size(journalFile())).isEqualTo(2L * frame);
+    }
 }
