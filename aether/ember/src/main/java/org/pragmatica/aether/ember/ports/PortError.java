@@ -67,6 +67,11 @@ public sealed interface PortError extends Cause {
     record BindCollisionsExhausted(int attempts, String lastFailure, String message) implements PortError {
         static final Fn2<BindCollisionsExhausted, Integer, String> FACTORY = Causes.forTwoValues("Every one of %s cluster starts lost a port between probe and bind; last: %s",
                                                                                                  BindCollisionsExhausted::new);
+
+        @Override
+        public String clientMessage() {
+            return "Every cluster start lost a port between probe and bind";
+        }
     }
 
     /// A start failed for a reason other than a bind collision: not retried.

@@ -26,7 +26,8 @@ class FixedClientTextEmberTest {
     Stream<DynamicTest> fixedClientText_neverCarriesStoredCauseText() {
         return stream(Stream.of(named("EmberAppNotPackaged", EmberAppNotPackaged.emberAppNotPackaged("org.example:app:1.0", true, SENTINEL, List.of())),
                                 named("PortError.CleanupFailed", PortError.CleanupFailed.FACTORY.apply(7000, SENTINEL, SENTINEL)),
-                                named("PortError.StartFailed", PortError.StartFailed.FACTORY.apply(7000, SENTINEL))),
+                                named("PortError.StartFailed", PortError.StartFailed.FACTORY.apply(7000, SENTINEL)),
+                                named("PortError.BindCollisionsExhausted", PortError.BindCollisionsExhausted.FACTORY.apply(3, SENTINEL))),
                       FixedClientTextEmberTest::assertHidesSentinel);
     }
 

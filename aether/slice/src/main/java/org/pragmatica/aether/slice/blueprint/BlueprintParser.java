@@ -46,7 +46,7 @@ public interface BlueprintParser {
     }
 
     static Result<Blueprint> parseFile(Path path) {
-        return readString(path).mapError(e -> FILE_ERROR.apply(e.message()))
+        return readString(path).mapError(e -> FILE_ERROR.apply(e.clientMessage()))
                          .flatMap(BlueprintParser::parse);
     }
 

@@ -787,6 +787,14 @@ class CauseClientTextGuardTest {
                  "OPERATOR-LOCAL: aether CLI docker port probe; the failure prints on the operator's own terminal, no server returns it");
         rows.put("aether/pg-tools/pg-parser/src/main/java/org/pragmatica/aether/pg/parser/PostgresGrammar.java",
                  "OPERATOR-LOCAL: PostgreSQL grammar loaded by the build-time codegen tool; the failure reaches the build log, no server returns it");
+        rows.put("aether/aether-config/src/main/java/org/pragmatica/aether/config/ConfigLoader.java#invalidConfig: e.getMessage()",
+                 "OPERATOR-LOCAL: the node start-up and the aether CLI read the operator's own config file; the parse failure goes to the start-up log or the console, no server returns it");
+        rows.put("aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/BootstrapPhaseDeploy.java#classifyStartFailure: cause.message()",
+                 "OPERATOR-LOCAL: aether CLI cluster bootstrap; the SSH start failure is classified and printed on the operator's own terminal, no server returns it");
+        rows.put("jbct/jbct-cli/src/main/java/org/pragmatica/jbct/cli/skeleton/SourceNotParsed.java",
+                 "NOT_A_CAUSE: `first` is a Java25Parser diagnostic (a value record of the parser), not a Cause; the text is a CLI skeleton failure line on the developer's console");
+        rows.put("jbct/jbct-maven-plugin/src/main/java/org/pragmatica/jbct/maven/PackageSlicesMojo.java#sliceJarUnreadable: thrown.getMessage()",
+                 "OPERATOR-LOCAL: jbct Maven plugin; an unreadable dependency jar is reported in the developer's build log, the module has no server");
         rows.put(node + "api/AlertForwarder.java",
                  "OPERATOR-LOCAL: outbound alert webhook transport failure; the text goes to the operator log and the forward promise, which no client response carries");
         rows.put(node + "api/AlertManager.java#injection.message()",

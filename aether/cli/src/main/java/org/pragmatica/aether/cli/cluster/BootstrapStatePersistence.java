@@ -117,7 +117,7 @@ sealed interface BootstrapStatePersistence {
     Fn1<Cause, String> LEDGER_WRITE_FAILED = Causes.forOneValue("the ledger write failed: %s");
 
     private static Cause unreadable(Cause cause) {
-        return LEDGER_UNREADABLE.apply(cause.message());
+        return LEDGER_UNREADABLE.apply(cause.clientMessage());
     }
 
     private static Result<Unit> saveAppended(BootstrapState state) {
@@ -125,7 +125,7 @@ sealed interface BootstrapStatePersistence {
     }
 
     private static Cause writeFailed(Cause cause) {
-        return LEDGER_WRITE_FAILED.apply(cause.message());
+        return LEDGER_WRITE_FAILED.apply(cause.clientMessage());
     }
 
     static Result<Unit> delete(ClusterName clusterName) {
