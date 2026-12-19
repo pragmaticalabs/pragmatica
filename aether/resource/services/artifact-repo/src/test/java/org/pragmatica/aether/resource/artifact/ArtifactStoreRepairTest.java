@@ -50,8 +50,8 @@ class ArtifactStoreRepairTest {
         var resolved = af.store2.resolve(af.v1).await();
 
         assertThat(again.isSuccess())
-            .as("T1 TRIPWIRE (rc6 behaviour: the re-PUT does not write the block back; store 1 still reads its own copy of the pointer's"
-                + " manifest, so the re-PUT is an identical no-op and commits no pointer). PR-2 flips it: delete this test, enable T1_real;"
+            .as("T1 TRIPWIRE (rc6 behaviour: the re-PUT does not write the block back; store 1 still reads the pointer's"
+                + " manifest from its own memory tier, so the re-PUT is an identical no-op and commits no pointer). PR-2 flips it: delete this test, enable T1_real;"
                 + " the write-back must cover the manifest block, not only chunks. Got: " + again)
             .isTrue();
         assertThat(failureName(resolved))
