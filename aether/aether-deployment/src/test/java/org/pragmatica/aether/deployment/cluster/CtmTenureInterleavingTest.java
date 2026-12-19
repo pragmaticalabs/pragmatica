@@ -472,8 +472,9 @@ class CtmTenureInterleavingTest {
 
         assertThat(baseline).as("control: an undisturbed external reap retired the identity").isPositive();
         assertThat(retired).as("the release of an EXTERNAL node committed under e and was answered under e+1: the identity retirement of the confirmed reap must "
-                              + "not be lost with the replaced tenure")
-                  .isEqualTo(baseline);
+                              + "not be lost with the replaced tenure (am2 (4), row 5). The retirement is idempotent, so the undisturbed run may state it again in the "
+                              + "terminal handler: the invariant is that it was stated, not how many times")
+                  .isPositive();
     }
 
     /// The residual of am3 (option (b), pragmatica #4226): rows 7, 10 and 11 of the am1 facts (a reap whose own chain is replaced after the terminate

@@ -4767,8 +4767,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
-    /// The confirmed reap's identity retirement, stated ONCE per reap: by [#releaseDeparted] ahead of the release for an EXTERNAL node (the departure is the
-    /// confirmation, row 5), and by [#reapConfirmed] for every other reap, in the terminal handler after the E4 hook (the read of the reap is issued before
+    /// The confirmed reap's identity retirement (idempotent, so a reap may state it more than once): by [#releaseDeparted] ahead of the release for an EXTERNAL node (the departure is the
+    /// confirmation, row 5), and by [#reapConfirmed] for every reap, in the terminal handler after the E4 hook (the read of the reap is issued before
     /// the identity is retired; rows 7, 10 and 11 stay as they were, the documented residual of C-CTM4138-1.am3).
     @Contract
     private void retireConfirmedReap(NodeId nodeId) {
