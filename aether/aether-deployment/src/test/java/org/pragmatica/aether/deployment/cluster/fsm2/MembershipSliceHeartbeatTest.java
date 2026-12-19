@@ -102,6 +102,18 @@ class MembershipSliceHeartbeatTest {
                                                 58L));
     }
 
+    /// The slice mirrors the KV: a removed heartbeat leaves the next CAS expecting no value, and the slot never goes back.
+    @Test
+    void withoutCommittedHeartbeat_nextHeartbeatExpectsNoValue_andTheSlotStaysMonotone() {
+        var stepped = leaderSlice().withCommittedHeartbeat(heartbeat(57L))
+                                 .withoutCommittedHeartbeat()
+                                 .step(Input.HeartbeatTick.heartbeatTick(),
+                                       NOW,
+                                       Timing.DEFAULT);
+
+        assertThat(mutations(stepped)).containsExactly(heartbeatPut(none(), 58L));
+    }
+
     @Test
     void heartbeatTick_withoutALeaderReady_commitsNothing() {
         var notReady = MembershipSlice.emptySlice()

@@ -190,6 +190,7 @@ public sealed interface Handlers {
                                                             ctx);
             case NodeRecordKey k -> Indexer.removeNodeRecord(m, k.nodeId());
             case RingStateKey k -> Indexer.removeRingState(m, k);
+            case QuorumHeartbeatKey _ -> Indexer.removeHeartbeat(m);
             default -> Judgments.onRemove(m, ctx, key);
         };
     }

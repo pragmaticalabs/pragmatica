@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodePlacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.RingStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaMigrationLockKey;
@@ -102,6 +103,7 @@ public final class Fsm2Routes {
                                                                                         NodeDepartureKey.class,
                                                                                         NodeRecordKey.class,
                                                                                         RingStateKey.class,
+                                                                                        QuorumHeartbeatKey.class,
                                                                                         DirectiveReceiptKey.class,
                                                                                         ArtifactJudgmentKey.class,
                                                                                         DeploymentApplyKey.class,

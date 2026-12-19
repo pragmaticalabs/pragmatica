@@ -488,6 +488,12 @@ public record MembershipSlice(MembershipState state,
         return projectedFrom(state, committed, committedRings, some(value));
     }
 
+    /// The slice after the quorum heartbeat was removed from the KV (membership never removes it; the slice mirrors what the KV
+    /// holds, so the next heartbeat's CAS expects no value).
+    MembershipSlice withoutCommittedHeartbeat() {
+        return projectedFrom(state, committed, committedRings, none());
+    }
+
     /// `state` over the committed rows: `records` from `committed`, `nextDrainSeq` and `ringFenceHolder` from
     /// `committedRings` (A-6: never from the previous in-process state); `committedSlot` at least the committed heartbeat's
     /// slot, so a new leader's heartbeats advance the sequence nodes already observed (A-3); every other field is the

@@ -167,6 +167,7 @@ public sealed interface Indexer {
             case DirectiveReceiptKey k -> removeReceipt(m, k.nodeId());
             case AetherKey.NodeRecordKey k -> removeNodeRecord(m, k.nodeId());
             case AetherKey.RingStateKey k -> removeRingState(m, k);
+            case AetherKey.QuorumHeartbeatKey _ -> removeHeartbeat(m);
             case ArtifactJudgmentKey k -> removeJudgment(m, ctx, k.artifact());
             case DeploymentApplyKey k -> removeApply(m, k.blueprintId());
             case DeploymentOutcomeKey k -> removeOutcome(m, k.blueprintId());
@@ -520,6 +521,12 @@ public sealed interface Indexer {
     /// Lane L9: the committed quorum heartbeat (A-3), kept verbatim in the slice; the leader's next heartbeat is a CAS on it.
     static ClusterModel indexHeartbeat(ClusterModel m, AetherValue.QuorumHeartbeatValue value) {
         m.membership = m.membership.withCommittedHeartbeat(value);
+
+        return m;
+    }
+
+    static ClusterModel removeHeartbeat(ClusterModel m) {
+        m.membership = m.membership.withoutCommittedHeartbeat();
 
         return m;
     }
