@@ -1,1 +1,0 @@
-{"mutants":[{"id":"m1","file":"aether/node/src/main/java/org/pragmatica/aether/node/AetherNode.java","old_text":"return stopClaimed.compareAndSet(false, true)","new_text":"return stopClaimed.getAndSet(true) || true","expect":["AetherNodeStopJoinTest#stop_secondCallBackToBack_joinsTheStopInFlight"]}]}
