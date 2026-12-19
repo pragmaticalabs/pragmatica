@@ -1,5 +1,6 @@
 package org.pragmatica.jbct.format;
 
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.shared.SourceFile;
 
 import java.nio.file.Path;
@@ -8,10 +9,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.jbct.format.JbctFormatter.jbctFormatter;
+import static org.pragmatica.jbct.format.flow.FlowFormatter.flowFormatter;
 
-class JbctFormatterTest {
-    private final JbctFormatter formatter = jbctFormatter();
+class FlowFormatterEntryPointTest {
+    private final FlowFormatter formatter = flowFormatter();
 
     @Test
     void format_producesValidOutput_forSimpleClass() {

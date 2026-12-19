@@ -10,15 +10,15 @@ import org.junit.jupiter.api.io.TempDir;
 
 import org.pragmatica.jbct.config.ConfigLoader;
 import org.pragmatica.jbct.config.JbctConfig;
-import org.pragmatica.jbct.format.JbctFormatter;
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.init.EventAdder;
 import org.pragmatica.jbct.init.PersistenceAdder;
 import org.pragmatica.jbct.init.SliceAdder;
 import org.pragmatica.jbct.init.SliceProjectInitializer;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
-import org.pragmatica.jbct.lint.JbctLinter;
 import org.pragmatica.jbct.lint.LintContext;
+import org.pragmatica.jbct.lint.cst.CstLinter;
 import org.pragmatica.jbct.shared.SourceFile;
 import org.pragmatica.lang.Option;
 
@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// The scaffold's own `pom.xml` binds `jbct:format-check` + `jbct:lint` to the build, so the very
 /// first `./run-forge.sh` a cold user runs will FAIL if the generated sources drift from the current
 /// formatter/linter. This test runs `jbct init` into a temp dir and drives the generated Java through
-/// the SAME rc3 [JbctFormatter#isFormatted] and [JbctLinter#lint] the build gate uses — so any future
+/// the SAME rc3 [FlowFormatter#isFormatted] and [CstLinter#lint] the build gate uses — so any future
 /// template↔tool drift breaks this fast test instead of the cold user. It is the same one-source-of-
 /// truth doctrine as the codec-registry and retry-divergence gates.
 ///
@@ -191,7 +191,7 @@ class GeneratedSliceComplianceTest {
     }
 
     private boolean isFormatted(Path file) {
-        var formatter = JbctFormatter.jbctFormatter(config().formatter());
+        var formatter = FlowFormatter.flowFormatter(config().formatter());
 
         return SourceFile.sourceFile(file)
                          .flatMap(formatter::isFormatted)
@@ -200,7 +200,7 @@ class GeneratedSliceComplianceTest {
     }
 
     private List<Diagnostic> lintDiagnostics(Path file, DiagnosticSeverity severity) {
-        var linter = JbctLinter.jbctLinter(context(config()));
+        var linter = CstLinter.cstLinter(LintContext.fromConfig(config()));
 
         return SourceFile.sourceFile(file)
                          .flatMap(linter::lint)
@@ -213,12 +213,5 @@ class GeneratedSliceComplianceTest {
 
     private JbctConfig config() {
         return ConfigLoader.load(Option.some(tempDir.resolve("hello").resolve("jbct.toml")), Option.none()).unwrap();
-    }
-
-    private LintContext context(JbctConfig jbctConfig) {
-        return LintContext.defaultContext()
-                          .withConfig(jbctConfig.lint())
-                          .withExcludePackages(jbctConfig.excludePackages())
-                          .withLayers(jbctConfig.layers());
     }
 }
