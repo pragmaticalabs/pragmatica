@@ -2,24 +2,31 @@ package org.pragmatica.storage;
 
 import java.io.IOException;
 import java.lang.reflect.Modifier;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Unit.unit;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.storage.AhseDiskGuardTest.CRITICAL;
 import static org.pragmatica.storage.AhseDiskGuardTest.HARD_FLOOR;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,6 +39,8 @@ class AhseDiskGuardWiringTest {
     private static final String REF = "streams/orders/0/0-2";
 
     private static final byte[] BLOCK = "sealed block bytes, sixty-four of them at most, for the guard..".getBytes(StandardCharsets.UTF_8);
+
+    private static final byte[] WAL_PAYLOAD = new byte[500];
 
     @TempDir
     Path dir;
@@ -121,6 +130,19 @@ class AhseDiskGuardWiringTest {
             assertThat(filesUnder(dir.resolve("blocks"))).as("the seal's block").isNotEmpty();
         }
 
+        /// The private (cursor-commit) put is an ordinary write: below critical it is refused retryably, as the public put is,
+        /// and writes no file -- it must not be handed the seal's capability (#4211 F3).
+        @Test
+        void privatePut_belowCritical_isStorageFullWithNoFile() throws IOException {
+            var guard = new AhseDiskGuardTest.Volume(CRITICAL + 10).guard();
+            var storage = storageOn(guardedDisk(guard));
+            var refused = failureOf(storage.putRef("cursors/g/orders/0", BLOCK, TierScope.PRIVATE).await());
+
+            assertThat(isStorageFull(refused)).as(refused.message()).isTrue();
+            assertThat(refused.isTransient()).isTrue();
+            assertThat(filesUnder(dir.resolve("blocks"))).as("files under the tier").isEmpty();
+        }
+
         /// Must-fail (iii): a seal that would go below the hard floor is refused whole -- no block file and no partial
         /// file under the tier, and the log's seal bound does not move.
         @Test
@@ -154,6 +176,108 @@ class AhseDiskGuardWiringTest {
         }
     }
 
+    /// #4211 F2: a write that fails after the guard admitted it gives its bytes back, at every write site. The volume has
+    /// room for one write above the critical watermark and not for two, so a leaked reservation refuses the next write of
+    /// the same size with no new reading (the clock does not move).
+    @Nested
+    class ReleaseOnFailure {
+        private static final long ROOM = 10;
+
+        private final AtomicBoolean writerFails = new AtomicBoolean(true);
+
+        private AhseDiskGuard guardWithRoomFor(long bytes) {
+            return new AhseDiskGuardTest.Volume(CRITICAL + bytes + ROOM).guard();
+        }
+
+        private LocalDiskTier tierWithInjectedWriter(AhseDiskGuard guard, long capBytes) {
+            return LocalDiskTier.localDiskTier(dir.resolve("blocks"),
+                                               capBytes,
+                                               timeSpan(30).seconds(),
+                                               none(),
+                                               some(this::injectedWrite),
+                                               none(),
+                                               _ -> unit(),
+                                               guard)
+                                .unwrap();
+        }
+
+        private Result<Unit> injectedWrite(Path partial, byte[] bytes) {
+            return writerFails.get()
+                   ? StorageError.WriteError.writeError("injected").result()
+                   : FileOps.writeBytesForced(partial, bytes);
+        }
+
+        private static void assertNextAdmitted(AhseDiskGuard guard, long bytes) {
+            assertThat(guard.admit(AhseDiskGuard.NORMAL, bytes).isSuccess()).as("the next write of the same size is admitted").isTrue();
+        }
+
+        @Test
+        void tierPut_whoseWriteFails_givesItsReservationBack() {
+            var guard = guardWithRoomFor(BLOCK.length);
+            var tier = tierWithInjectedWriter(guard, 1 << 20);
+            var id = BlockId.blockId(BLOCK).unwrap();
+
+            assertThat(failureOf(tier.put(id, BLOCK).await())).isInstanceOf(StorageError.WriteError.class);
+            writerFails.set(false);
+            assertThat(tier.put(id, BLOCK).await().isSuccess()).as("the next put is admitted and written").isTrue();
+        }
+
+        @Test
+        void tierPut_refusedByTheCapAfterAdmission_givesItsReservationBack() {
+            var guard = guardWithRoomFor(BLOCK.length);
+            var tier = tierWithInjectedWriter(guard, BLOCK.length - 1L);
+            var id = BlockId.blockId(BLOCK).unwrap();
+
+            assertThat(failureOf(tier.put(id, BLOCK).await())).isInstanceOf(StorageError.TierFull.class);
+            assertNextAdmitted(guard, BLOCK.length);
+        }
+
+        @Test
+        void putAnchor_whoseWriteFails_givesItsReservationBack() {
+            var guard = guardWithRoomFor(BLOCK.length);
+            var tier = tierWithInjectedWriter(guard, 1 << 20);
+            var name = AnchorName.anchorName("main").unwrap();
+
+            assertThat(failureOf(tier.putAnchor(name, 0, BLOCK).await())).isInstanceOf(StorageError.WriteError.class);
+            writerFails.set(false);
+            assertThat(tier.putAnchor(name, 0, BLOCK).await().isSuccess()).as("the next anchor put is admitted and written").isTrue();
+        }
+
+        @Test
+        void walWrite_whoseFrameWriteFails_givesItsReservationBack() throws ReflectiveOperationException {
+            var guard = guardWithRoomFor(WAL_PAYLOAD.length + 24);
+            var wal = AppendLog.open(dir.resolve("p.log")).unwrap().withDiskGuard(guard);
+
+            channelOf(wal).close();
+            var failed = failureOf(wal.write(0, WAL_PAYLOAD, 1L));
+
+            assertThat(failed).as("the frame write was attempted: not a refusal").isNotInstanceOf(StorageError.StorageFull.class);
+            assertThat(wal.failStopped()).as("control: the frame write failed after admission").isTrue();
+            assertNextAdmitted(guard, WAL_PAYLOAD.length + 24L);
+        }
+
+        @Test
+        void walAttributedWrite_whoseFrameWriteFails_givesItsReservationBack() throws ReflectiveOperationException {
+            var guard = guardWithRoomFor(WAL_PAYLOAD.length + 24);
+            var wal = AppendLog.open(dir.resolve("p.log")).unwrap().withDiskGuard(guard);
+            var key = AppendLog.EpochKey.epochKey("1").unwrap();
+
+            channelOf(wal).close();
+            var failed = failureOf(wal.write(0, WAL_PAYLOAD, 1L, key, (later, earlier) -> true));
+
+            assertThat(failed).as("the frame write was attempted: not a refusal").isNotInstanceOf(StorageError.StorageFull.class);
+            assertThat(wal.failStopped()).as("control: the frame write failed after admission").isTrue();
+            assertNextAdmitted(guard, WAL_PAYLOAD.length + 24L);
+        }
+
+        private static FileChannel channelOf(AppendLog wal) throws ReflectiveOperationException {
+            var field = AppendLog.class.getDeclaredField("channel");
+
+            field.setAccessible(true);
+            return (FileChannel) field.get(wal);
+        }
+    }
+
     @Nested
     class Wal {
         /// The plan's failing input: a guard below critical, then a write. It is refused retryably, the log is NOT
@@ -178,12 +302,33 @@ class AhseDiskGuardWiringTest {
 
     @Nested
     class Capability {
-        private static final Pattern CREATION = Pattern.compile("new\\s+(AhseDiskGuard\\s*\\.\\s*)?ReclaimProgress\\s*\\(");
+        /// A creation of the capability: a `new` (the name possibly qualified, the pieces possibly on separate lines), a
+        /// constructor reference, or a class literal (the way a reflective creation names it).
+        private static final Pattern CREATION = Pattern.compile("new\\s+(\\w+\\s*\\.\\s*)*ReclaimProgress\\s*\\(|ReclaimProgress\\s*::\\s*new|ReclaimProgress\\s*\\.\\s*class");
 
-        private static final Path SOURCES = Path.of("src/main/java/org/pragmatica/storage");
+        /// The module's root is two levels above the module directory the tests run in.
+        private static final Path REPOSITORY = Path.of("../..");
+
+        private static final Path INSTANCE = Path.of("src/main/java/org/pragmatica/storage/StorageInstance.java");
+
+        /// The detector sees every form of creation the enforcer must catch, and nothing it must not.
+        @Test
+        void creationPattern_seesNewReferenceSplitAndQualifiedForms_andNothingElse() {
+            assertThat(CREATION.matcher("new AhseDiskGuard.ReclaimProgress()").find()).isTrue();
+            assertThat(CREATION.matcher("new ReclaimProgress ()").find()).isTrue();
+            assertThat(CREATION.matcher("new AhseDiskGuard\n        .ReclaimProgress()").find()).as("split across lines").isTrue();
+            assertThat(CREATION.matcher("new\n  org.pragmatica.storage.AhseDiskGuard.ReclaimProgress()").find()).as("qualified").isTrue();
+            assertThat(CREATION.matcher("Supplier<WriteClass> s = AhseDiskGuard.ReclaimProgress::new;").find()).as("reference").isTrue();
+            assertThat(CREATION.matcher("ReclaimProgress\n   ::new").find()).as("reference, split").isTrue();
+            assertThat(CREATION.matcher("var c = AhseDiskGuard.ReclaimProgress.class;").find()).as("class literal").isTrue();
+            assertThat(CREATION.matcher("case ReclaimProgress _ -> watermarks.hardFloorBytes();").find()).isFalse();
+            assertThat(CREATION.matcher("ReclaimProgress() {}").find()).isFalse();
+        }
 
         /// C-STR-Q10 enforcer: the seal's capability has one package-private constructor and is created in exactly one
-        /// place, the seal in StorageInstance.java. Grep-based, because storage has no ArchUnit.
+        /// place, the seal in StorageInstance.java. Grep-based, because storage has no ArchUnit: the whole text of every
+        /// main source of the repository is matched (not line by line), so a split `new`, a constructor reference and
+        /// same-package code in another module's main sources are all seen.
         @Test
         void reclaimProgress_isCreatedOnlyBySeal() throws IOException {
             var constructors = AhseDiskGuard.ReclaimProgress.class.getDeclaredConstructors();
@@ -191,37 +336,38 @@ class AhseDiskGuardWiringTest {
             assertThat(constructors).hasSize(1);
             assertThat(constructors[0].getModifiers() & (Modifier.PUBLIC | Modifier.PROTECTED | Modifier.PRIVATE)).as("package-private")
                       .isZero();
-            List<String> sites;
+            assertThat(REPOSITORY.resolve("integrations/storage")).as("the repository root is found").isDirectory();
+            var mainSources = SourceWalk.files(REPOSITORY)
+                                        .stream()
+                                        .filter(path -> path.toString().endsWith(".java"))
+                                        .filter(path -> path.toString().replace('\\', '/').contains("/src/main/java/"))
+                                        .toList();
 
-            try (Stream<Path> files = Files.list(SOURCES)) {
-                sites = files.filter(path -> path.toString()
-                                                 .endsWith(".java"))
-                             .flatMap(AhseDiskGuardWiringTest.Capability::creationSites)
-                             .toList();
-            }
+            assertThat(mainSources).as("main sources walked").hasSizeGreaterThan(100);
+            var sites = mainSources.stream().flatMap(Capability::creationSites).toList();
 
             assertThat(sites).hasSize(1);
             assertThat(sites.getFirst()).startsWith("StorageInstance.java:");
-            var instance = Result.lift(() -> Files.readAllLines(SOURCES.resolve("StorageInstance.java"))).unwrap();
-            var siteLine = Integer.parseInt(sites.getFirst().split(":") [1]) - 1;
-            var sealLine = IntStream.range(0,
-                                           instance.size())
-                                    .filter(i -> instance.get(i)
-                                                         .contains("public Promise<BlockId> seal("))
-                                    .toArray();
+            var instance = Result.lift(() -> Files.readString(INSTANCE)).unwrap();
+            var siteOffset = Integer.parseInt(sites.getFirst().split(":") [2]);
+            var sealOffset = instance.indexOf("public Promise<BlockId> seal(");
 
-            assertThat(sealLine).as("DefaultStorageInstance#seal").hasSize(1);
-            assertThat(siteLine - sealLine[0]).as("the creation sits in the body of seal").isBetween(1, 6);
+            assertThat(sealOffset).as("DefaultStorageInstance#seal").isNotNegative();
+            assertThat(instance.indexOf("public Promise<BlockId> seal(", sealOffset + 1)).as("one seal").isNegative();
+            assertThat(linesBetween(instance, sealOffset, siteOffset)).as("the creation sits in the body of seal").isBetween(1L, 6L);
         }
 
-        private static Stream<String> creationSites(Path file) {
-            var lines = Result.lift(() -> Files.readAllLines(file)).unwrap();
+        private static long linesBetween(String text, int from, int to) {
+            return text.substring(from, to).chars().filter(c -> c == '\n').count();
+        }
 
-            return IntStream.range(0,
-                                   lines.size())
-                            .filter(i -> CREATION.matcher(lines.get(i)).find())
-                            .mapToObj(i -> file.getFileName() + ":" + (i + 1) + ":" + lines.get(i)
-                                                                                           .strip());
+        /// `file:line:offset` of every creation in `file`.
+        private static Stream<String> creationSites(Path file) {
+            var text = Result.lift(() -> new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).unwrap();
+
+            return CREATION.matcher(text)
+                           .results()
+                           .map(match -> file.getFileName() + ":" + (linesBetween(text, 0, match.start()) + 1) + ":" + match.start());
         }
     }
 }
