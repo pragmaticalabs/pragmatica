@@ -258,23 +258,100 @@ class AppendLogTailIndexTest {
         assertThat(withIndex.torn().getFirst().lastValidOffset()).isEqualTo(withoutIndex.torn().getFirst().lastValidOffset());
     }
 
-    // === item 3: compaction leaves no entry the next open could accept wrongly ===
+    // === compaction rebuilds the index for the compacted file (C-A2-1 enforcer 3) ===
 
+    /// Compact, then reopen with no full scan: every entry on disk names a frame of the CURRENT file with its offset, every
+    /// survivor reads, and the reopen starts from the hint (damage below it is not read, so nothing is cut).
     @Test
-    void compaction_leavesNoIndexEntry_andAReopenRecoversTheSurvivors() throws IOException {
+    void compaction_rebuildsTheIndex_andAReopenStartsFromItsHint() {
+        compactedLog();
+
+        var positions = framePositions(file());
+        var entries = decodeValid(readIdx(file()));
+
+        assertThat(entries).as("the compacted file is indexed").isNotEmpty();
+        for (var entry : entries) {
+            assertThat(positions).as("entry %s names a frame of the compacted file", entry).contains(entry.filePos());
+            assertThat(entry.offset()).as("entry %s carries the offset of its frame", entry).isEqualTo(100L + positions.indexOf(entry.filePos()));
+        }
+        assertThat(recoverAll(file()).offsets()).hasSize(100).startsWith(100L).endsWith(199L);
+
+        corruptFrame(file(), positions.get(1));
+        var hinted = recoverAll(file());
+
+        assertThat(hinted.torn()).as("open recovered from the hint: nothing below it was read or cut").isEmpty();
+        assertThat(hinted.lastOffset()).isEqualTo(199L);
+    }
+
+    /// Crash after the index step, before the rename: the pre-compaction file with the index of the compacted layout. The open
+    /// recovers what a full scan recovers and accepts no hint (damage below the foreign hint is cut exactly as with no index).
+    @Test
+    void crashAfterTheIndexStep_beforeTheRename_recoversTheFullScanSet() {
+        var pre = compactedLog();
+        var crash = crashState("index-then-crash", pre.resolve("p.wal"), idxOf(file()));
+
+        assertThat(decodeValid(readIdx(crash))).as("control: the foreign index is present").isNotEmpty();
+        assertRecoversAsTheFullScan(crash);
+    }
+
+    /// Crash after the rename, before the index step: the compacted file with the index of the pre-compaction layout.
+    @Test
+    void crashAfterTheRename_beforeTheIndexStep_recoversTheFullScanSet() {
+        var pre = compactedLog();
+        var crash = crashState("rename-then-crash", file(), idxOf(pre.resolve("p.wal")));
+
+        assertThat(decodeValid(readIdx(crash))).as("control: the foreign index is present").isNotEmpty();
+        assertRecoversAsTheFullScan(crash);
+    }
+
+    /// Writes 200 frames of 64 KiB (12.5 MiB, past the compaction threshold), copies the log and its sidecar to `pre/`, then
+    /// seals and truncates through 99 so the log compacts to 100 survivors. Returns the `pre/` directory.
+    private Path compactedLog() {
         var wal = AppendLog.open(file()).unwrap();
 
         append(wal, 0, 200, 64 * 1024, (byte) 3);
         assertThat(decodeValid(readIdx(file()))).as("a 12.5 MiB log is indexed").isNotEmpty();
+        var pre = dir.resolve("pre");
+
+        copy(file(), pre.resolve("p.wal"));
+        copy(idxOf(file()), pre.resolve("p.idx"));
         wal.markSealed(99L);
         wal.truncate(99L).onFailure(c -> fail(c.message()));
         assertThat(sizeOf(file())).as("the truncate compacted").isLessThan(200L * (HEADER_BYTES + 64 * 1024));
-        assertThat(decodeValid(readIdx(file()))).as("no entry of the old layout survives the compaction").isEmpty();
         wal.close();
 
-        var recovered = recoverAll(file());
+        return pre;
+    }
 
-        assertThat(recovered.offsets()).hasSize(100).startsWith(100L).endsWith(199L);
+    private Path crashState(String name, Path walSource, Path idxSource) {
+        var wal = dir.resolve(name).resolve("p.wal");
+
+        copy(walSource, wal);
+        copy(idxSource, idxOf(wal));
+
+        return wal;
+    }
+
+    /// Corrupts the second frame (below any hint), then compares the open of `crash` with the open of the same bytes with no
+    /// sidecar; afterwards every entry left on disk names a frame of `crash` with its offset.
+    private void assertRecoversAsTheFullScan(Path crash) {
+        corruptFrame(crash, framePositions(crash).get(1));
+        var bare = dir.resolve("bare-" + crash.getParent().getFileName()).resolve("p.wal");
+
+        copy(crash, bare);
+        var recovered = recoverAll(crash);
+        var fullScan = recoverAll(bare);
+
+        assertThat(recovered.offsets()).isEqualTo(fullScan.offsets());
+        assertThat(recovered.lastOffset()).isEqualTo(fullScan.lastOffset());
+        assertThat(recovered.torn()).extracting(TornTail::validEnd).as("no hint was accepted: the damage was cut as with no index")
+                                    .isEqualTo(fullScan.torn().stream().map(TornTail::validEnd).toList())
+                                    .isNotEmpty();
+        var positions = framePositions(crash);
+
+        for (var entry : decodeValid(readIdx(crash))) {
+            assertThat(positions).as("entry %s left on disk names a frame of the current file", entry).contains(entry.filePos());
+        }
     }
 
     // === the index is a hint: an unusable sidecar costs speed, never the log ===
@@ -387,6 +464,15 @@ class AppendLogTailIndexTest {
             var flipped = ByteBuffer.wrap(new byte[]{(byte) (one.get() ^ 0x7F)});
 
             channel.write(flipped, at);
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void copy(Path from, Path to) {
+        try {
+            Files.createDirectories(to.getParent());
+            Files.copy(from, to);
         } catch (IOException e) {
             throw new AssertionError(e);
         }
