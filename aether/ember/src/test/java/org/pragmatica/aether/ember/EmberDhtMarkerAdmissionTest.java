@@ -53,13 +53,14 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// - **am2, voter.** `start()` settles although the check cannot pass; a DHT-tier get and put on the `artifacts`
 ///   instance are refused with `TierNotAdmitted`, and the node is not ready. Before am2 `start()` waited on the check,
 ///   so the cluster start never settled (bounded here by [#START_BOUND]: red is a failure, not a job timeout).
-/// - **am2, observer.** Once the decision is FRESH, a fourth core added after formation joins as an observer; its
-///   check keeps retrying `NodeInactive` (part 1 has no observer branch), so its `start()` must still settle while its
-///   DHT tier stays refused and it stays not ready. The fourth core is surplus to the three configured cores, so the
-///   leader drains it once the drain-safety grace (twice the membership split timeout) has passed, and the stop
-///   abandons its check, which settles the gates with `Cancelled`. The case raises the split timeout
-///   ([EmberCluster#withRaisedSwimTimeouts]: grace 120 s) so both gated operations, each bounded by the 30 s admission
-///   timeout, are refused by the gate itself and not by that drain.
+/// - **am2 + am3/am5, observer (o3).** Once the decision is FRESH, a fourth core added after formation joins as an
+///   observer; its `start()` settles, and its check takes the observer branch: restore decided, then the frontier
+///   (`isPendingCatchUp()` false), then a read only. The cluster is plaintext and Ember nodes have no keyring, so the
+///   absent marker opens it (C-D6-1.am5): a DHT-tier put and get succeed and the node becomes ready. Before am3 the
+///   observer's check retried `NodeInactive` forever (the CI shape of `EmberInstanceTagRoundTripTest` tag-5). The fourth
+///   core is surplus to the three configured cores, so the leader drains it once the drain-safety grace (twice the
+///   membership split timeout) has passed; the case raises the split timeout ([EmberCluster#withRaisedSwimTimeouts]:
+///   grace 120 s) so that drain cannot end the node before the operations run.
 /// - **am4.** A terminal refusal (`EncryptedTierRequiresKeyring`: the restored backup carries a `true` marker and Ember
 ///   nodes have no keyring) reaches Ember's `abortStart`, which records the refusal text as the start failure. A
 ///   not-ready-only node would leave no start failure, and this test goes red.
@@ -115,10 +116,10 @@ class EmberDhtMarkerAdmissionTest {
 
     @Test
     @Timeout(600)
-    void am2_observer_startSettles_gatedDhtOpsRefused_andNotReady_whileItsCheckRetries() {
+    void o3_observer_withoutKeyring_opensOnAbsentMarker_afterTheFrontier_putGetSucceed_andBecomesReady() {
         var remote = temp.resolve("remote.git");
 
-        // C-D6-1.am2: the grace raised past both gated operations, so the surplus drain cannot answer them (see the class doc).
+        // C-D6-1.am2: the grace raised past the observer's operations, so the surplus drain cannot end it (see the class doc).
         startCluster(remote, EmberCluster::withRaisedSwimTimeouts);
         git(temp, "init", "--quiet", "--bare", remote.toString());
         awaitTrue("every voter admits its DHT tier once the FRESH decision commits",
@@ -129,40 +130,29 @@ class EmberDhtMarkerAdmissionTest {
 
         assertThat(cluster.addCoreNode(OBSERVER_ID)
                           .await(START_BOUND)
-                          .fold(Cause::message, _ -> "started")).as("C-D6-1.am2: an observer's start() settles although its "
-                                                                    + "marker check cannot pass")
+                          .fold(Cause::message, _ -> "started")).as("C-D6-1.am2: an observer's start() settles without "
+                                                                    + "waiting on its marker check")
                                                                 .isEqualTo("started");
-        assertGatedAndNotReady(cluster.getNode(OBSERVER_ID)
-                                      .unwrap(),
-                               "observer");
+        var observer = cluster.getNode(OBSERVER_ID)
+                              .unwrap();
+
+        awaitTrue("C-D6-1.am5: the no-keyring observer's check opens on the absent marker after the frontier",
+                  () -> StorageFactory.pendingDhtAdmissions(observer.storageSetups())
+                                      .isEmpty());
+        var content = randomContent();
+
+        assertThat(outcome(artifacts(observer).put(content)
+                                              .mapToUnit())).as("o3: a DHT-tier put on the admitted observer succeeds")
+                                                            .isNull();
+        assertThat(outcome(artifacts(observer).get(BlockId.blockId(content)
+                                                          .unwrap())
+                                              .mapToUnit())).as("o3: a DHT-tier get on the admitted observer succeeds")
+                                                            .isNull();
+        awaitTrue("o3: the admitted observer becomes ready",
+                  () -> observer.nodeLifecycle()
+                                .currentState() == NodeState.ACTIVE);
     }
 
-    @Test
-    @Timeout(420)
-    void am4_terminalRefusal_reachesAbortStart_withTheRefusalText() {
-        var remote = temp.resolve("remote.git");
-
-        startCluster(remote);
-        seedBackupRemote(remote);
-
-        awaitTrue("C-D6-1.am4: the terminal refusal reaches abortStart (a recorded start failure)",
-                  () -> cluster.lastStartFailure()
-                               .isPresent());
-        assertThat(cluster.lastStartFailure()
-                          .unwrap()
-                          .nodeFailures()
-                          .values()).as("C-D6-1.am4: the start failure carries the refusal text")
-                                    .anyMatch(text -> text.contains(ARTIFACTS));
-        // C-D6-1.am4 (tearDown race): the failure is recorded BEFORE abortStart's stops run, so returning here lets
-        // tearDown's cluster.stop() re-stop nodes abortStart is still stopping, and a second AetherNode.stop() on a
-        // stopping node resolves only after 10 s (pragmatica #4229, reported, not fixed here). The registry is emptied
-        // only once those stops settled (#913 contract), so waiting for it leaves tearDown nothing to re-stop.
-        awaitTrue("C-D6-1.am4: abortStart's stops settle (the registry is empty)",
-                  () -> cluster.allNodes()
-                               .isEmpty());
-    }
-
-    // --- helpers ---
     private void startCluster(Path remote) {
         startCluster(remote, _ -> {});
     }

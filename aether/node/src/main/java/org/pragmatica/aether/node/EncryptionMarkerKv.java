@@ -39,12 +39,17 @@ import org.pragmatica.lang.Unit;
 public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                  boolean backupEnabled,
-                                 Option<BooleanSupplier> replicaReady) {
-    /// A core (voter or observer) node: restore decision, then the Noop barrier.
+                                 Option<BooleanSupplier> replicaReady,
+                                 BooleanSupplier observing,
+                                 BooleanSupplier pendingCatchUp) {
+    /// A core node. `observing` and `pendingCatchUp` are the engine's `isObserving()` and `isPendingCatchUp()`, re-polled
+    /// on every attempt, never cached: the branch (voter or observer, C-D6-1.am3) is chosen per attempt.
     public static EncryptionMarkerKv coreMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                                                   Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
-                                                  boolean backupEnabled) {
-        return new EncryptionMarkerKv(kvStore, applier, backupEnabled, Option.none());
+                                                  boolean backupEnabled,
+                                                  BooleanSupplier observing,
+                                                  BooleanSupplier pendingCatchUp) {
+        return new EncryptionMarkerKv(kvStore, applier, backupEnabled, Option.none(), observing, pendingCatchUp);
     }
 
     /// A worker (passive client): replica readiness, re-polled through `replicaReady`, then the restore decision.
@@ -52,7 +57,7 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                     BooleanSupplier replicaReady,
                                                     boolean backupEnabled) {
-        return new EncryptionMarkerKv(kvStore, applier, backupEnabled, Option.some(replicaReady));
+        return new EncryptionMarkerKv(kvStore, applier, backupEnabled, Option.some(replicaReady), () -> false, () -> false);
     }
 
     /// The retryable precondition: succeeds once a read of `key` on this node sees every marker committed before the call.

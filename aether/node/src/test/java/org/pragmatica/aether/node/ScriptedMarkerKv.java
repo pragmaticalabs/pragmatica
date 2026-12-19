@@ -53,13 +53,13 @@ final class ScriptedMarkerKv {
 
     /// A core node without `[backup]`: its restore decision is final at once, so the barrier is the only precondition.
     EncryptionMarkerKv core() {
-        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, false);
+        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, false, () -> false, () -> false);
     }
 
     /// As [#core], with every consensus round answered from another thread (a thread hop, no sleep): the answer is
     /// asynchronous to the submitter.
     EncryptionMarkerKv late() {
-        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::applyLater, false);
+        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::applyLater, false, () -> false, () -> false);
     }
 
     /// Commits `EncryptionMarkerValue(true)` for `dhtKeyPrefix`'s namespace, as a keyring node's earlier boot did.

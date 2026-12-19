@@ -62,6 +62,8 @@ class StorageFactoryKvMarkerGateTest {
 
     private final List<KVCommand<AetherKey>> submitted = new CopyOnWriteArrayList<>();
     private final AtomicBoolean stopped = new AtomicBoolean();
+    private final AtomicBoolean observing = new AtomicBoolean();
+    private final AtomicBoolean pendingCatchUp = new AtomicBoolean();
     private volatile Map<AetherKey, AetherValue> appliedByBarrier = Map.of();
     private KVStore<AetherKey, AetherValue> kvStore;
 
@@ -177,6 +179,108 @@ class StorageFactoryKvMarkerGateTest {
                                                                                  EncryptionMarkerValue.encryptionMarkerValue(true)));
     }
 
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_withoutKeyring_opensOnAbsentMarker_afterTheFrontier_andSubmitsNothing() {
+        var check = keylessCheck();
+
+        verify(observer(), check).await(SETTLE_BOUND)
+                                 .onFailure(cause -> fail("C-D6-1.am5: a no-keyring observer opens on an absent marker: "
+                                                          + cause.message()));
+        assertAdmitted(check);
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_withoutKeyring_refusesTerminally_onEncryptedMarker_andSubmitsNothing() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keylessCheck();
+
+        assertRefused(verify(observer(), check), check);
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_withKeyring_opensOnEncryptedMarker_andSubmitsNothing() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keyringCheck();
+
+        verify(observer(), check).await(SETTLE_BOUND)
+                                 .onFailure(cause -> fail("a keyring observer opens on a committed encrypted marker: "
+                                                          + cause.message()));
+        assertAdmitted(check);
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_withKeyring_staysGated_onAbsentMarker_andWritesNothing() {
+        var check = keyringCheck();
+
+        verify(observer(), check);
+
+        awaitFirstFailedAttempt(check);
+        assertThat(check.readGate()
+                        .isResolved()).as("C-D6-1.am3: an observer cannot write the marker; absent keeps it gated (retryable)")
+                                      .isFalse();
+        assertThat(submitted).as("C-D6-1.am3: an observer never writes the marker")
+                             .isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_pendingCatchUp_staysGated_readsNothing_untilTheFrontierIsReached() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        pendingCatchUp.set(true);
+        var check = keylessCheck();
+        var outcome = verify(observer(), check);
+
+        awaitFirstFailedAttempt(check);
+        assertThat(check.readGate()
+                        .isResolved()).as("F1: applied < observed frontier keeps the observer gated; a read would refuse")
+                                      .isFalse();
+
+        pendingCatchUp.set(false);
+
+        assertRefused(outcome, check);
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_frontierResetByEngineStopDuringTheAttempt_neverOpensOnThePostResetCaughtUp() {
+        var check = keylessCheck();
+        var outcome = verify(observerStoppedDuringFrontierRead(), check).await(SETTLE_BOUND);
+
+        assertThat(outcome.isSuccess()).as("F2: a frontier reset by the engine stop must not open the check on the "
+                                           + "post-reset 'caught up'")
+                                       .isFalse();
+        outcome.onFailure(cause -> assertThat(cause).as("F2: the stopping node abandons its check")
+                                                    .isInstanceOf(EncryptionError.DhtMarkerCheckAbandoned.class));
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+    }
+
+    private static void assertAdmitted(StorageFactory.EncryptionMarkerCheck check) {
+        check.readGate()
+             .await(SETTLE_BOUND)
+             .onFailure(cause -> fail("the completed check must admit the tier: " + cause.message()));
+    }
+
+    private static StorageFactory.EncryptionMarkerCheck keyringCheck() {
+        return new StorageFactory.EncryptionMarkerCheck(INSTANCE,
+                                                 PREFIX,
+                                                 Option.some(keyring()),
+                                                 Promise.promise(),
+                                                 DegradeReporter.degradeReporter("test"));
+    }
+
     /// The gate has been evaluated and withheld readiness at least once: the first failed attempt degrades the instance
     /// (`STORAGE_DHT_MARKER_UNVERIFIED`), so a still-unresolved gate after it is held by the gate, not merely not yet run.
     private static void awaitFirstFailedAttempt(StorageFactory.EncryptionMarkerCheck check) {
@@ -192,7 +296,30 @@ class StorageFactoryKvMarkerGateTest {
     }
 
     private EncryptionMarkerKv core(boolean backupEnabled) {
-        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, backupEnabled);
+        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, backupEnabled, observing::get, pendingCatchUp::get);
+    }
+
+    /// An observer core node (`isObserving()` true) whose engine frontier is `pendingCatchUp`.
+    private EncryptionMarkerKv observer() {
+        observing.set(true);
+
+        return core(false);
+    }
+
+    /// The production order of `AetherNode.stop()` racing an observer's attempt: the check's stop signal is cancelled
+    /// first (`periodicTasks.cancel()`), then the engine leaves Observing (`performStop` sets Stopped) and only then resets
+    /// its frontier to ZERO (`shutdownAndReset`), so the attempt's frontier read sees the post-reset "caught up".
+    private EncryptionMarkerKv observerStoppedDuringFrontierRead() {
+        observing.set(true);
+
+        return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, false, observing::get, this::stopThenResetFrontier);
+    }
+
+    private boolean stopThenResetFrontier() {
+        stopped.set(true);
+        observing.set(false);
+
+        return false;
     }
 
     /// The scripted consensus `apply`: records each batch; a Noop round first installs [#appliedByBarrier] -- decisions

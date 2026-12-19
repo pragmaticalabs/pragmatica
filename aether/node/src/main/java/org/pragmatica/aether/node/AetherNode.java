@@ -1972,7 +1972,9 @@ public interface AetherNode extends ManageableNode {
                                                                                          enabledBackup(config).isPresent())
                                                      : EncryptionMarkerKv.coreMarkerKv(kvStore,
                                                                                        clusterNode::apply,
-                                                                                       enabledBackup(config).isPresent()),
+                                                                                       enabledBackup(config).isPresent(),
+                                                                                       clusterNode::isObserving,
+                                                                                       clusterNode::isPendingCatchUp),
                                                      storageSetups,
                                                      periodicTasks::isCancelled);
             }
