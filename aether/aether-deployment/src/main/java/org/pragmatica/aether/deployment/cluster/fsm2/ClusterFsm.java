@@ -128,7 +128,9 @@ public final class ClusterFsm {
 
     /// C1: build the indexes from the snapshot, apply the removals C17r synthesises from the DEAD set, then replay what arrived
     /// while rebuilding, in order, and only what is newer than the snapshot read at `revision`: a held input the snapshot already contains is not
-    /// applied over it (R5, invariant S, #3886: after a recovery the model is the snapshot plus the inputs newer than THAT snapshot).
+    /// applied over it (R5, invariant S, #3886: after a recovery the model is the snapshot plus the inputs newer than THAT snapshot). The
+    /// activated leader then sends the DrainCommands the committed records project (lane L6b, C-L6B-1: a predecessor may have committed
+    /// them and crashed before it sent).
     private ClusterState rebuilt(Rebuilding rebuilding, Rebuild rebuild, long revision, Ctx ctx) {
         counted(ctx, rebuild, "applied");
         var model = withDeadRemoved(freshlyBuilt(Lifecycle.rebuild(ctx, rebuilding.incarnation(), rebuild.snapshot()),
@@ -140,7 +142,7 @@ public final class ClusterFsm {
             model = replayed(model, held, revision, ctx);
         }
 
-        return new Active(model);
+        return new Active(DrainCommands.send(model, ctx));
     }
 
     private ClusterModel replayed(ClusterModel model, Held held, long snapshotRevision, Ctx ctx) {
@@ -204,7 +206,7 @@ public final class ClusterFsm {
     /// A `Rebuild` while Active starts a fresh incarnation: the old model's timers are cancelled and a tick that already fired is
     /// dropped by the incarnation check, so one tick chain runs. The correlation sequence and the generation counter continue
     /// (R-1.6.1: monotone), so a generation allocated but not yet committed is never issued again. The C17r removals follow, as
-    /// after any `Rebuild`.
+    /// after any `Rebuild`, and then the DrainCommands the committed records project (lane L6b).
     private ClusterModel rebuiltAgain(ClusterModel model, Rebuild rebuild, Ctx ctx) {
         cancelTimers(model, ctx);
         var fresh = freshlyBuilt(Lifecycle.rebuild(ctx, model.incarnation() + 1, rebuild.snapshot()),
@@ -213,7 +215,7 @@ public final class ClusterFsm {
         fresh.txSeq = model.txSeq;
         fresh.genCounter = Math.max(fresh.genCounter, model.genCounter);
 
-        return withDeadRemoved(fresh, rebuild, ctx);
+        return DrainCommands.send(withDeadRemoved(fresh, rebuild, ctx), ctx);
     }
 
     /// C17r (#2937): the removal inputs synthesised from the snapshot's DEAD set, each applied as an ordinary input.

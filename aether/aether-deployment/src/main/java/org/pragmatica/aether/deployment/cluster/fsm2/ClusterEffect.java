@@ -10,6 +10,7 @@ import java.util.Map;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.NodeId;
 
 
 /// What a transition asks of the outside world (spec R-3.1.2). Effects are data: the pure transition returns them,
@@ -64,4 +65,13 @@ public sealed interface ClusterEffect {
 
     /// Ask the schema orchestrator to (re-)dispatch the migration of `datasource` (`migrateIfNeeded`, C12).
     record DispatchMigration(String datasource) implements ClusterEffect {}
+
+    /// Lane L6b (C-L6B-1): command `node` (the life `boot`) to push its drain, at record epoch `ep` and drain sequence
+    /// `drainSeq`, as projected from the committed records ([DrainCommands]). The transport stamps the GLOBAL ring epoch at
+    /// issue (C-L5B-3 am.2) and sends it as a direct message; lane L7 arms that transport, so production sends none yet.
+    record SendDrainCommand(NodeId node, long boot, long ep, long drainSeq) implements ClusterEffect {
+        public static SendDrainCommand sendDrainCommand(NodeId node, long boot, long ep, long drainSeq) {
+            return new SendDrainCommand(node, boot, ep, drainSeq);
+        }
+    }
 }
