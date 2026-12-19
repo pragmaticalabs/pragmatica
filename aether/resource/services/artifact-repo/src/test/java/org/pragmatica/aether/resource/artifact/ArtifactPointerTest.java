@@ -115,10 +115,10 @@ class ArtifactPointerTest {
         var live = ArtifactLiveSet.liveBlocks(restored, manifestsOf(storage, restored)).unwrap();
 
         assertThat(restored.keySet()).as("the backup carries the pointer").hasSize(1);
-        assertThat(live.toOptional()).as("the restored pointer keeps its manifest and every chunk alive")
+        assertThat(live).as("the restored pointer keeps its manifest and every chunk alive")
                         .containsAll(chunkIds(jarBytes))
                         .containsAll(manifestIds(restored));
-        assertThat(live.toOptional()).as("a block no pointer names is collected").doesNotContain(orphan);
+        assertThat(live).as("a block no pointer names is collected").doesNotContain(orphan);
     }
 
     @Test
@@ -133,7 +133,7 @@ class ArtifactPointerTest {
         var live = ArtifactLiveSet.liveBlocks(restored, manifestsOf(storage, restored)).unwrap();
 
         assertThat(manifestIds(restored)).as("each file is named by its own restored pointer").hasSize(2);
-        assertThat(live.toOptional()).as("both files' blocks survive the restore")
+        assertThat(live).as("both files' blocks survive the restore")
                         .containsAll(chunkIds(jarBytes))
                         .containsAll(chunkIds(pomBytes))
                         .containsAll(manifestIds(restored));
