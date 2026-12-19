@@ -50,6 +50,7 @@ import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -83,9 +84,10 @@ import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 ///      class-level note on why no new production surface was needed) and is absent before formation,
 ///      present with the active key id as its value after `start()` resolves.
 ///   3. #1052: a definite refusal stays fatal. A marker seeded into the node's own DHT before formation,
-///      with no keyring configured, fails `start()` with `EncryptedTierRequiresKeyring`. That failure is
-///      what `Main#exitWithError` turns into exit code 1, and `Main` is unchanged. The same test pins that
-///      periodic work arms without waiting on the check.
+///      with no keyring configured, fails the marker check with `EncryptedTierRequiresKeyring`. C-D6-1.am2:
+///      `start()` launches the check and does not await it, so the refusal is read from
+///      `AetherNode#dhtMarkerCheck`, the promise `Main#exitWithError` fail-stops on (C-D6-1.am4). The same test
+///      pins that periodic work arms without waiting on the check.
 ///   4. #1052: readiness waits on admission. A node whose DHT tier is not admitted never reaches
 ///      lifecycle `ACTIVE`, even though `start()` resolved. A control node in the same test, admitted
 ///      normally, does reach it.
@@ -200,7 +202,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                 + "construction")
                                              .isFalse();
 
-        node.start().await(START_BOUND)
+        startAndCheck(node).await(START_BOUND)
             .onFailure(cause -> fail("start() must succeed and write the DHT marker post-formation - " + cause.message()));
 
         assertThat(kvMarked(node, check.dhtKeyPrefix())).as("start() must have written the DHT marker for the encrypted "
@@ -221,10 +223,10 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                         .unwrap();
         seedKvMarker(node, check.dhtKeyPrefix());
 
-        node.start()
+        startAndCheck(node)
             .await(START_BOUND)
-            .onSuccess(_ -> fail("a DHT marker present with no keyring must still fail start() -- #858's safety "
-                                 + "property, which #1052 keeps; Main#exitWithError turns this failure into exit 1"))
+            .onSuccess(_ -> fail("a DHT marker present with no keyring must still fail the marker check -- #858's safety "
+                                 + "property, which #1052 keeps; C-D6-1.am4: Main#exitWithError fail-stops on it (exit 1)"))
             .onFailure(cause -> assertThat(cause).as("the refusal must end start() with its own cause; a CoreError.Timeout "
                                                      + "here means the definite mismatch was being retried")
                                                  .isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
@@ -269,20 +271,33 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         // A lone node elects no leader of its own (LoneNodeGenesis): the leader the restore coordinator waits for is committed
         // here, with no genesis, so the cluster state the node ends with is the restore's.
         LoneNodeGenesis.electAsTheLeader(node);
-        // Deterministic hold: the gate is closed and no decision is committed while the remote is absent, so a start() that
-        // resolves in that state has not waited for the restore decision.
-        started.await(HOLD_WHILE_BLOCKED);
+        // Deterministic hold: the gate is closed and no decision is committed while the remote is absent, so a check that
+        // ends in that state has not waited for the restore decision. C-D6-1.am2: start() itself resolves, it does not
+        // await the check.
+        assertThat(started.await(HOLD_WHILE_BLOCKED)
+                          .fold(Cause::message, _ -> "started")).as("C-D6-1.am2: start() settles while the restore decision is held")
+                                                                .isEqualTo("started");
+        node.dhtMarkerCheck()
+            .await(HOLD_WHILE_BLOCKED);
         assertThat(RestoreGate.isOpen(node.kvStore())).as("the restore gate stays closed while the backup remote is absent")
                                                       .isFalse();
         assertThat(RestoreGate.decision(node.kvStore())).as("no restore decision is committed while the remote is absent")
                                                         .isEqualTo(Option.none());
-        assertThat(started.isResolved()).as("C-D6-1 (1): start() resolved before the restore decision; "
-                                            + "the read did not wait for the restore decision")
-                                        .isFalse();
+        assertThat(node.dhtMarkerCheck()
+                       .isResolved()).as("C-D6-1 (1): the marker check ended before the restore decision; "
+                                         + "the read did not wait for the restore decision")
+                                     .isFalse();
+        assertThat(StorageFactory.pendingDhtAdmissions(node.storageSetups())).as("C-D6-1.am2: the read gate stays pending while "
+                                                                                 + "the check waits")
+                                                                             .contains("artifacts");
+        assertThat(node.nodeLifecycle()
+                       .currentState()).as("C-D6-1.am2: not ready while the check waits")
+                                       .isNotEqualTo(NodeState.ACTIVE);
         seedBackupRemote(remote, check.dhtKeyPrefix());
-        started.await(RESTORE_START_BOUND)
+        node.dhtMarkerCheck()
+            .await(RESTORE_START_BOUND)
             .onSuccess(_ -> fail("C-D6-1 (1): a marker present only in the restored backup must still refuse a keyless "
-                                 + "node; start() admitted the namespace, so the read did not wait for the restore decision"))
+                                 + "node; the check admitted the namespace, so the read did not wait for the restore decision"))
             .onFailure(cause -> assertThat(cause).as("the refusal must come from the restored marker, not from a retry bound")
                                                  .isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
 
@@ -308,7 +323,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
 
         seedKvMarker(node, STREAMS_PREFIX);
 
-        node.start()
+        startAndCheck(node)
             .await(START_BOUND)
             .onSuccess(_ -> fail("a stream-segments marker present with no keyring must fail start() -- if this "
                                  + "passes, the streams check is constructed but never reached by start()"))
@@ -354,7 +369,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
 
         seedKvMarker(node, STREAMS_PREFIX);
 
-        node.start()
+        startAndCheck(node)
             .await(START_BOUND)
             .onSuccess(_ -> fail("a stream-segments marker present with streams_encrypted off must fail start()"))
             .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
@@ -382,7 +397,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         assertThat(kvMarked(node, STREAMS_PREFIX)).as("no streams marker before start()")
                                                                                                  .isFalse();
 
-        node.start().await(START_BOUND)
+        startAndCheck(node).await(START_BOUND)
             .onFailure(cause -> fail("start() must succeed and write the streams DHT marker - " + cause.message()));
 
         assertThat(kvMarked(node, STREAMS_PREFIX)).as("start() must have stamped stream-segments once formation resolved").isTrue();
@@ -399,7 +414,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                           .onFailure(cause -> fail("construction must succeed - " + cause.message()))
                           .unwrap();
 
-        node.start().await(START_BOUND).onFailure(cause -> fail("plain start() must succeed - " + cause.message()));
+        startAndCheck(node).await(START_BOUND).onFailure(cause -> fail("plain start() must succeed - " + cause.message()));
 
         awaitActive(node);
         assertThat(kvMarked(node, STREAMS_PREFIX)).as("a plain boot stamps nothing")
@@ -413,7 +428,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         controlNode = AetherNode.aetherNode(minimalConfig(Option.none(), Option.none(), tempDir), () -> {})
                                  .onFailure(cause -> fail("control construction must succeed - " + cause.message()))
                                  .unwrap();
-        controlNode.start()
+        startAndCheck(controlNode)
                    .await(START_BOUND)
                    .onFailure(cause -> fail("control start() must succeed - " + cause.message()));
 
@@ -435,7 +450,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
             .readGate()
             .resolve(NOT_ADMITTED.result());
 
-        node.start()
+        startAndCheck(node)
             .await(START_BOUND)
             .onFailure(cause -> fail("start() itself must succeed: this node's DHT holds no marker - " + cause.message()));
         // The control's genesis, here too: only the unadmitted tier may keep this node from ACTIVE.
@@ -473,7 +488,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         assertThat(before.detail()).as("the component must name the instance holding the node not-ready")
                                    .contains("artifacts");
 
-        node.start()
+        startAndCheck(node)
             .await(START_BOUND)
             .onFailure(cause -> fail("start() must succeed: this node's DHT holds no marker - " + cause.message()));
 
@@ -498,6 +513,13 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                         .getTyped(markerKey(dhtKeyPrefix), EncryptionMarkerValue.class)
                         .filter(EncryptionMarkerValue::encrypted)
                         .isPresent();
+    }
+
+    /// C-D6-1.am2: `start()` no longer awaits the marker check, so a test that asserts the check's outcome (a written
+    /// marker, a refusal, an admitted tier) waits for `start()` and then for [AetherNode#dhtMarkerCheck].
+    private static Promise<Unit> startAndCheck(AetherNode candidate) {
+        return candidate.start()
+                        .flatMap(_ -> candidate.dhtMarkerCheck());
     }
 
     /// D6: installs the encrypted marker for `dhtKeyPrefix`'s namespace into the node's own Core KV before `start()`, beside

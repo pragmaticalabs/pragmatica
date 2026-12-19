@@ -1808,10 +1808,11 @@ public final class StorageFactory {
                                              timeout));
     }
 
-    /// #858: fans [#verifyKvMarker] across every check in `checks` -- called once, post-formation, from
-    /// `AetherNode.start()`, generic over `storageSetups`' CONTENTS (no hardcoded instance names), so an instance that
-    /// starts carrying a DHT tier later (#783: `content` routed through `createAll`) is covered automatically. Cancels the
-    /// remaining in-flight checks on the first failure (`allOfOrCancel`) since one failure aborts `start()` and stops the
+    /// #858: fans [#verifyKvMarker] across every check in `checks` -- launched once, post-formation, by
+    /// `AetherNode.start()` (not awaited by it, C-D6-1.am2), generic over `storageSetups`' CONTENTS (no hardcoded instance
+    /// names), so an instance that starts carrying a DHT tier later (#783: `content` routed through `createAll`) is
+    /// covered automatically. Cancels the
+    /// remaining in-flight checks on the first failure (`allOfOrCancel`) since one failure fail-stops the
     /// node regardless of the others' outcome.
     ///
     /// #1052: every check retries until it completes, so the only failure that reaches `allOfOrCancel` is a terminal one.

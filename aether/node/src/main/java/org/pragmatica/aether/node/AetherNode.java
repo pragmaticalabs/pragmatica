@@ -354,6 +354,11 @@ public interface AetherNode extends ManageableNode {
     UpgradeRunService upgradeRunService();
     Fn1<Result<NodeId>, TaskGroup> taskGroupOwnerResolver();
     Map<String, StorageFactory.StorageSetup> storageSetups();
+    /// #4216, C-D6-1.am2: the post-formation DHT encryption-marker check that [#start] launches and does not await.
+    /// Pending until the check ends: it succeeds once every DHT-backed instance is admitted, and fails only with a
+    /// terminal cause, a refusal (C-D6-1.am4: the owner fail-stops on it) or `DhtMarkerCheckAbandoned` after a stop.
+    /// Retryable causes never resolve it.
+    Promise<Unit> dhtMarkerCheck();
     Option<CertificateRenewalScheduler> certRenewalScheduler();
     int connectedNodeCount();
     Map<String, Number> transportMetrics();
@@ -1815,7 +1820,9 @@ public interface AetherNode extends ManageableNode {
                           // Phase-3 design 8.3: the one place the engine-dependent hooks are bound; stopped with the node.
                           DeploymentWiring deploymentWiring,
                           NodeReactors reactors,
-                          LeaderDeactivation leaderDeactivation) implements AetherNode {
+                          LeaderDeactivation leaderDeactivation,
+                          // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
+                          Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
 
             @Override
@@ -1907,18 +1914,37 @@ public interface AetherNode extends ManageableNode {
                                        // not precede the check is enforced elsewhere, not by this order:
                                        // every DHT-tier get/put/delete/exists waits on the instance's
                                        // readGate (#874), and the node reports not-ready until every gate
-                                       // admits (markSubsystemsReadyOnceDhtAdmitted). Only
-                                       // EncryptionError.EncryptedTierRequiresKeyring (a marker present
-                                       // with no keyring) fails start() — and Main#exitWithError still
-                                       // stops the node on it; a timeout or an unreachable quorum is
-                                       // retried and never exits.
-                                       .flatMap(_ -> verifyDhtMarkers())
+                                       // admits (markSubsystemsReadyOnceDhtAdmitted).
+                                       //
+                                       // #4216, C-D6-1.am2: LAUNCHED here, not awaited. start() resolves
+                                       // once formation has resolved and periodic work is armed; the
+                                       // check's outcome is [#dhtMarkerCheck]. Awaiting it held start()
+                                       // through the whole restore window and forever on an observer
+                                       // (it cannot submit the barrier). The guarantee is the read gate
+                                       // plus not-ready readiness above. C-D6-1.am4: a terminal refusal
+                                       // (EncryptedTierRequiresKeyring, or any other terminal cause but
+                                       // a stop) fail-stops through the owner (Main#exitWithError,
+                                       // Ember's abortStart), which reads dhtMarkerCheck(); a timeout,
+                                       // a pending restore or an unreachable quorum is retried, never
+                                       // exits, and keeps the node not ready.
+                                       .map(this::launchDhtMarkerCheck)
                                        .onSuccess(_ -> log.info("Aether node {} started, cluster forming...",
                                                                 self()));
             }
 
-            /// #858: post-formation DHT encryption-marker check/write, run once from [#start] after
-            /// `startClusterAsync()` and `armPeriodicTasks`. Generic over `storageSetups`' CONTENTS —
+            /// #4216, C-D6-1.am2: the stage of [#start]'s chain that launches [#verifyDhtMarkers] and settles
+            /// [#dhtMarkerCheck] with its outcome. Returns at once, so `start()` never waits on the check. The
+            /// promise `onResult` hands back is not a step of `start()` by design: the check's outcome reaches
+            /// its readers through `dhtMarkerCheck` (fail-stop) and the instances' read gates (gated tier,
+            /// not-ready readiness).
+            private Unit launchDhtMarkerCheck(Unit unit) {
+                verifyDhtMarkers().onResult(dhtMarkerCheck::resolve);
+
+                return unit;
+            }
+
+            /// #858: post-formation DHT encryption-marker check/write, launched once from [#start] after
+            /// `startClusterAsync()` and `armPeriodicTasks`, and not awaited by it (C-D6-1.am2). Generic over `storageSetups`' CONTENTS —
             /// iterates whatever [StorageFactory.StorageSetup#dhtMarkerCheck] entries are present, no
             /// hardcoded instance list — so an instance that starts carrying a DHT tier later (#783:
             /// `content` routed through `createAll`) is covered automatically without touching this
@@ -1933,8 +1959,8 @@ public interface AetherNode extends ManageableNode {
             /// that signal is `stop()` alone: the other canceller, the failed-boot guard
             /// (`cancelArmedWork`, from `verifyRoutedTypesEncodable`), runs at construction, before
             /// [#start] and therefore before this loop exists. Consequence: a refusal leaves periodic
-            /// work armed until whoever owns the node stops it (`Main#exitWithError`, Ember's
-            /// `abortStart`, a test's tear-down).
+            /// work armed until whoever owns the node stops it on [#dhtMarkerCheck]'s failure
+            /// (`Main#exitWithError`, Ember's `abortStart`, a test's tear-down; C-D6-1.am4).
             ///
             /// #1170: a refusal also takes back the disk markers `createAll` committed for this boot
             /// (`StorageFactory#admitKvMarkers`), so backing out to `encrypted = false` is bootable.
@@ -3717,6 +3743,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                            managementServerRef));
         var startTimeMs = System.currentTimeMillis();
         var nodeLifecycle = NodeLifecycle.nodeLifecycle();
+        var dhtMarkerCheck = Promise.<Unit> promise();
         var node = new aetherNode(workerMetadataChannel,
                                   replicaClient,
                                   config,
@@ -3811,7 +3838,8 @@ public interface AetherNode extends ManageableNode {
                                   prefetchChannel,
                                   deploymentWiring,
                                   reactors,
-                                  leaderDeactivation);
+                                  leaderDeactivation,
+                                  dhtMarkerCheck);
 
         nodeDeploymentManager.setShutdownCallback(node::stop);
         StreamAssembly.retentionWatch(new StreamAssembly.RetentionWatchInputs(kvStore,
@@ -4032,7 +4060,8 @@ public interface AetherNode extends ManageableNode {
                                                                             prefetchChannel,
                                                                             deploymentWiring,
                                                                             reactors,
-                                                                            leaderDeactivation);
+                                                                            leaderDeactivation,
+                                                                            dhtMarkerCheck);
                                                   }
 
                                                   return node;
@@ -4170,7 +4199,7 @@ public interface AetherNode extends ManageableNode {
     /// storage instance admitted by its post-formation encryption-marker check. Already admitted (or no
     /// DHT tier at all: an empty set resolves at once), it runs synchronously, exactly as before. Still
     /// pending, it runs when the last gate admits. A refusal never runs it: the node stays `JOINING`
-    /// while `start()` fails on the same cause.
+    /// until its owner fail-stops on `dhtMarkerCheck()`'s failure (C-D6-1.am4; `start()` no longer carries it, C-D6-1.am2).
     @Contract
     private static void markSubsystemsReadyOnceDhtAdmitted(Promise<Unit> dhtAdmission,
                                                            Runnable signalReady,
