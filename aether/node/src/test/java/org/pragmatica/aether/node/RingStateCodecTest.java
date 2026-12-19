@@ -71,20 +71,22 @@ class RingStateCodecTest {
         roundTrip(RingStateValue.ringStateValue(GLOBAL, Option.none(), 4L, Option.some(FENCE)).unwrap());
     }
 
+    /// The wire still carries an epoch-bearing value (Wave 4's governor-side ring state). The factory refuses every community ring in core
+    /// KV (C-L5B-5), so these values are built with the canonical constructor: the codec layout is under test, not the writer.
     @Test
-    void communityValue_withoutFence_roundTrips() {
-        roundTrip(RingStateValue.ringStateValue(COMMUNITY, Option.some(9L), 4L, Option.none()).unwrap());
+    void epochBearingValue_withoutFence_roundTrips() {
+        roundTrip(new RingStateValue(Option.some(9L), 4L, Option.none()));
     }
 
     @Test
-    void communityValue_withFence_roundTrips() {
-        roundTrip(RingStateValue.ringStateValue(COMMUNITY, Option.some(9L), 4L, Option.some(FENCE)).unwrap());
+    void epochBearingValue_withFence_roundTrips() {
+        roundTrip(new RingStateValue(Option.some(9L), 4L, Option.some(FENCE)));
     }
 
     @Test
     void globalValue_absentRingEpoch_isShorterOnTheWireThanAnyPresentOne() {
         var absent = encode(RingStateValue.ringStateValue(GLOBAL, Option.none(), 4L, Option.none()).unwrap());
-        var zero = encode(RingStateValue.ringStateValue(COMMUNITY, Option.some(0L), 4L, Option.none()).unwrap());
+        var zero = encode(new RingStateValue(Option.some(0L), 4L, Option.none()));
 
         assertThat(absent).as("absent is not zero on the wire").isNotEqualTo(zero);
         assertThat(absent.length).isLessThan(zero.length);

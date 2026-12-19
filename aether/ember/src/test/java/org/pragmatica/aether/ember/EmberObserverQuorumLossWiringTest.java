@@ -35,7 +35,13 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 ///   - A lagging observer that is then promoted (ACTIVE) closes the warning with the same recovery.
 ///   - Two voters are killed: a voter majority remains, so a commit still succeeds (the observer in the cluster does
 ///     not turn a surviving majority into a loss); a killed voter's own shutdown is still published as CRITICAL
-///     `QUORUM_LOST` (a node wired as an observer would publish the warning instead), and no survivor raises one.
+///     `QUORUM_LOST` (a node wired as an observer would publish the warning instead), and once the heal has settled no
+///     survivor raises one. C-RV-4: the heal moves one voter per command (rabia.md 4.2 Way 2, C-RPLAN-2), so it first
+///     ADDS the observer: 6 voters with 2 of them dead, 4 alive against a quorum of 4. A survivor may honestly report
+///     that transient wedge (R3-01). The wedge ends when the heal removes a dead voter (5 voters, the observer among
+///     them); the test waits for that settled roster, asserts that a commit succeeds, and then asserts that no survivor's
+///     event view holds a survivor's `QUORUM_LOST` stamped between the settle and the commit's return (at least one
+///     consensus round). A loss published after that commit is not pinned.
 @PortBudget
 class EmberObserverQuorumLossWiringTest {
     private static final int CLUSTER_SIZE = 5;
@@ -105,8 +111,13 @@ class EmberObserverQuorumLossWiringTest {
                        () -> quorumLossObservers(survivors.getFirst()).stream().anyMatch(killed::contains));
         var survivorIds = survivors.stream().map(n -> n.self().id()).toList();
 
-        assertThat(quorumLossObservers(survivors.getFirst())).as("a voter majority survives: no survivor reports a quorum loss")
-                                                             .doesNotContainAnyElementsOf(survivorIds);
+        // C-RV-4: the add-then-remove heal passes through 6 voters / 4 alive (quorum 4); a survivor's QUORUM_LOST inside that
+        // window is the spec's honest wedge, not a defect. Wait for the settled roster, then pin that no survivor reports a loss.
+        awaitCondition(() -> "the heal settles: every survivor installs " + CLUSTER_SIZE + " voters holding " + observerId + "; rosters "
+                             + survivors.stream().map(n -> n.self().id() + "=" + EmberNodeReplacementTest.installedVoters(n)).toList(),
+                       120_000L,
+                       () -> survivors.stream().allMatch(n -> healed(n, observerId)));
+        var settledAt = System.currentTimeMillis();
         var committed = survivors.stream()
                                  .filter(AetherNode::isLeader)
                                  .findFirst()
@@ -115,7 +126,12 @@ class EmberObserverQuorumLossWiringTest {
                                                                                                                                                        0))))
                                  .await(TimeSpan.timeSpan(30).seconds());
 
-        assertThat(committed.isSuccess()).as("3 of 5 voters alive plus the observer: consensus still commits; " + committed).isTrue();
+        assertThat(committed.isSuccess()).as("4 of 5 voters alive (the observer among them): consensus still commits; " + committed).isTrue();
+        // Read after the commit returns: the window since the settle spans at least one consensus round, and every survivor's
+        // own events are read, not only the first's.
+        survivors.forEach(node -> assertThat(quorumLossObservers(node, settledAt)).as("a voter majority survives: %s's view holds no survivor's quorum loss between the heal settling and the commit returning",
+                                                                                      node.self().id())
+                                                                                  .doesNotContainAnyElementsOf(survivorIds));
     }
 
     /// The mirror case (#2306), end to end: five voters plus a live observer outside the roster; the leader and two more
@@ -196,11 +212,24 @@ class EmberObserverQuorumLossWiringTest {
     }
 
     private static List<String> quorumLossObservers(AetherNode node) {
+        return quorumLossObservers(node, 0L);
+    }
+
+    /// The nodes that published a CRITICAL `QUORUM_LOST` stamped after `sinceMillis` (the event's HLC physical time).
+    private static List<String> quorumLossObservers(AetherNode node, long sinceMillis) {
         return events(node).stream()
                            .filter(e -> e instanceof ClusterEvent.QuorumLost)
                            .filter(e -> e.severity() == ClusterEvent.Severity.CRITICAL)
+                           .filter(e -> e.at().physicalMillis() > sinceMillis)
                            .map(e -> e.details().get("observedBy"))
                            .toList();
+    }
+
+    /// The heal has settled on `node`: its installed roster holds the cluster size again, with the observer in it.
+    private static boolean healed(AetherNode node, String observerId) {
+        var voters = EmberNodeReplacementTest.installedVoters(node);
+
+        return voters.size() == CLUSTER_SIZE && voters.stream().anyMatch(voter -> voter.id().equals(observerId));
     }
 
     private static List<String> codesSeenBy(AetherNode node) {

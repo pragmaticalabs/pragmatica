@@ -1,22 +1,24 @@
 package org.pragmatica.jbct.cli;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import org.pragmatica.jbct.config.ConfigLoader;
 import org.pragmatica.jbct.config.JbctConfig;
-import org.pragmatica.jbct.format.JbctFormatter;
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.init.EventAdder;
 import org.pragmatica.jbct.init.PersistenceAdder;
 import org.pragmatica.jbct.init.SliceAdder;
 import org.pragmatica.jbct.init.SliceProjectInitializer;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
-import org.pragmatica.jbct.lint.JbctLinter;
 import org.pragmatica.jbct.lint.LintContext;
+import org.pragmatica.jbct.lint.cst.CstLinter;
 import org.pragmatica.jbct.shared.SourceFile;
 import org.pragmatica.lang.Option;
 
@@ -29,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// The scaffold's own `pom.xml` binds `jbct:format-check` + `jbct:lint` to the build, so the very
 /// first `./run-forge.sh` a cold user runs will FAIL if the generated sources drift from the current
 /// formatter/linter. This test runs `jbct init` into a temp dir and drives the generated Java through
-/// the SAME rc3 [JbctFormatter#isFormatted] and [JbctLinter#lint] the build gate uses — so any future
+/// the SAME rc3 [FlowFormatter#isFormatted] and [CstLinter#lint] the build gate uses — so any future
 /// template↔tool drift breaks this fast test instead of the cold user. It is the same one-source-of-
 /// truth doctrine as the codec-registry and retry-divergence gates.
 ///
@@ -106,6 +108,34 @@ class GeneratedSliceComplianceTest {
         assertThat(names).contains("Analytics.java", "OrderCreatedPublisher.java", "OrderCreatedSubscription.java", "SamplePersistence.java");
     }
 
+    /// #2530: what the generators write is a model-conforming business layout. No retired layer segment names a package, the
+    /// slices are use cases (`@UseCase` beside `@Slice`), and the persistence sample is I/O code in an `io` package: with two
+    /// slices, at their lowest common ancestor.
+    @Test
+    void addedSources_followThePackageModel_businessNamesUseCaseAnchorsAndIoPackage() throws Exception {
+        var main = mainJavaSources(generateScaffoldWithEveryAdd());
+        var retired = Set.of("usecase", "domain", "adapter", "config", "persistence", "resource");
+
+        for (var file : main) {
+            var segments = tempDir.resolve("hello/src/main/java").relativize(file.getParent());
+
+            for (var segment : segments) {
+                assertThat(retired).as("package segment of %s", file.getFileName()).doesNotContain(segment.toString());
+            }
+        }
+
+        assertThat(path(main, "SamplePersistence.java").getParent()).isEqualTo(tempDir.resolve("hello/src/main/java/org/example/hello/io"));
+        assertThat(path(main, "OrderCreatedPublisher.java").getParent()).isEqualTo(tempDir.resolve("hello/src/main/java/org/example/hello/shared"));
+
+        for (var slice : List.of("HelloWorld.java", "Analytics.java")) {
+            assertThat(Files.readString(path(main, slice))).as("%s is a use case and a slice", slice).contains("@UseCase\n@Slice\n");
+        }
+    }
+
+    private static Path path(List<Path> files, String name) {
+        return files.stream().filter(file -> file.getFileName().toString().equals(name)).findFirst().orElseThrow();
+    }
+
     private List<Path> generateScaffoldWithEveryAdd() {
         var files = new java.util.ArrayList<>(generateScaffold());
         var projectDir = tempDir.resolve("hello");
@@ -161,7 +191,7 @@ class GeneratedSliceComplianceTest {
     }
 
     private boolean isFormatted(Path file) {
-        var formatter = JbctFormatter.jbctFormatter(config().formatter());
+        var formatter = FlowFormatter.flowFormatter(config().formatter());
 
         return SourceFile.sourceFile(file)
                          .flatMap(formatter::isFormatted)
@@ -170,7 +200,7 @@ class GeneratedSliceComplianceTest {
     }
 
     private List<Diagnostic> lintDiagnostics(Path file, DiagnosticSeverity severity) {
-        var linter = JbctLinter.jbctLinter(context(config()));
+        var linter = CstLinter.cstLinter(LintContext.fromConfig(config()));
 
         return SourceFile.sourceFile(file)
                          .flatMap(linter::lint)
@@ -183,12 +213,5 @@ class GeneratedSliceComplianceTest {
 
     private JbctConfig config() {
         return ConfigLoader.load(Option.some(tempDir.resolve("hello").resolve("jbct.toml")), Option.none()).unwrap();
-    }
-
-    private LintContext context(JbctConfig jbctConfig) {
-        return LintContext.defaultContext()
-                          .withConfig(jbctConfig.lint())
-                          .withExcludePackages(jbctConfig.excludePackages())
-                          .withLayers(jbctConfig.layers());
     }
 }

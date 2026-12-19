@@ -260,10 +260,10 @@ class NodeDrainGateTest {
     void expireDrainLease_fenceRequestForThisNode_stopsPushFencesDrainAndReportsElapsed() {
         var result = NodeDrainGate.step(pushing(true), DrainInput.FenceRequest.fenceRequest(N, RING, BOOT, SEQ));
 
-        assertThat(result.effects()).containsExactly(DrainEffect.LeaseWindowElapsed.leaseWindowElapsed(RING,
-                                                                                                       N,
-                                                                                                       BOOT,
-                                                                                                       SEQ));
+        assertThat(result.effects()).containsExactly(DrainEffect.ToLeader.toLeader(Input.LeaseWindowElapsed.leaseWindowElapsed(RING,
+                                                                                                                               N,
+                                                                                                                               BOOT,
+                                                                                                                               SEQ)));
         assertThat(result.state().pushing()).isFalse();
         assertThat(result.state().expiredSeq()).isEqualTo(SEQ);
         var resent = NodeDrainGate.step(result.state(), current());
@@ -335,6 +335,6 @@ class NodeDrainGateTest {
     }
 
     private static DrainEffect report(DrainOutcome outcome) {
-        return DrainEffect.DrainReport.drainReport(N, BOOT, EP, SEQ, outcome);
+        return DrainEffect.ToLeader.toLeader(Input.DrainReport.drainReport(N, BOOT, EP, SEQ, outcome));
     }
 }

@@ -961,23 +961,29 @@ public sealed interface AetherValue {
 
     /// The committed state of one ring across leader activations (membership A-6), stored under [AetherKey.RingStateKey]: the ring's
     /// `ringEpoch`, the last `drainSeq` it assigned and its push-lease [RingFence]. A new leader process has no memory of them, so each is
-    /// committed state, read at activation. Wave 1 defines the type only; nothing writes or reads it until lane L5b2.
+    /// committed state, read at activation. `MembershipSlice` writes and reads the GLOBAL row (lane L5b2), unarmed until lane L7.
     ///
     /// **`lastDrainSeq` is a counter, not a derivation:** a value recomputed from the ring's records falls once no drain is in progress, and
     /// a fallen counter re-issues a `drainSeq` a receiver already accepted.
     ///
     /// **GLOBAL carries no `ringEpoch` (C-L5B-3, am.1 (1)-(2)).** `GlobalRingAuthority` is the one writer of GLOBAL ring epochs, so the
     /// GLOBAL row carries only `lastDrainSeq` and `fence`, and its `ringEpoch` is absent on the wire, never zero. [#ringStateValue] is the
-    /// enforcer: it refuses a GLOBAL state with a `ringEpoch`, and a community state without one (A-6 gives every community ring an epoch).
+    /// enforcer: it refuses a GLOBAL state with a `ringEpoch`.
     ///
-    /// The codec does not re-check the ring clause on decode: the value does not carry its ring (the key does), so the decoder cannot
-    /// know which clause applies. The one writer builds every value through the factory, and a decoded value is one the factory built.
+    /// **Core KV holds no community ring state (C-L5B-5).** Community `c`'s `RingStateKey` is owned by its ring: it lives in governor
+    /// `c`'s star-commit log (Wave 4, A-1), never core KV. [#ringStateValue] refuses every community ring, with or without an epoch, until
+    /// Wave 4 adds the governor-side writer.
+    ///
+    /// **Two bypasses the writer must not use.** The codec does not re-check the ring clause on decode, and neither does the canonical
+    /// constructor: the value does not carry its ring (the key does), so neither can know which clause applies. The one writer
+    /// (`MembershipSlice`) builds every value through the factory with the ring of the key it writes, and a decoded value is one the
+    /// factory built.
     ///
     /// No [VersionFenced] or [HolderFenced]: the writer commits it as a CAS on the committed value verbatim.
     record RingStateValue(Option<Long> ringEpoch, long lastDrainSeq, Option<RingFence> fence) implements AetherValue {
         static final Cause GLOBAL_RING_EPOCH_REFUSED = Causes.cause("The GLOBAL ring state carries no ringEpoch: GlobalRingAuthority is the one writer of GLOBAL ring epochs (C-L5B-3)");
 
-        static final Cause COMMUNITY_RING_EPOCH_MISSING = Causes.cause("A community ring state carries its ringEpoch (A-6)");
+        static final Cause COMMUNITY_RING_REFUSED = Causes.cause("Core KV holds no community ring state: community c's RingStateKey lives in governor c's star-commit log (C-L5B-5, Wave 4)");
 
         public static Result<RingStateValue> ringStateValue(RingId ringId,
                                                             Option<Long> ringEpoch,
@@ -985,10 +991,8 @@ public sealed interface AetherValue {
                                                             Option<RingFence> fence) {
             return switch (ringId) {
                 case RingId.Global _ when ringEpoch.isPresent() -> GLOBAL_RING_EPOCH_REFUSED.result();
-                case RingId.Community _ when ringEpoch.isEmpty() -> COMMUNITY_RING_EPOCH_MISSING.result();
-                case RingId.Global _, RingId.Community _ -> Result.success(new RingStateValue(ringEpoch,
-                                                                                              lastDrainSeq,
-                                                                                              fence));
+                case RingId.Community _ -> COMMUNITY_RING_REFUSED.result();
+                case RingId.Global _ -> Result.success(new RingStateValue(ringEpoch, lastDrainSeq, fence));
             };
         }
     }
@@ -4433,8 +4437,10 @@ public sealed interface AetherValue {
     }
 
     /// #1543 replacement steps. `DONE` and `ROLLED_BACK` are terminal and inert; `FAILED_KEPT_BOTH` is terminal
-    /// and keeps both nodes until an operator settles it. `REVERTING` swaps the original back into the electorate
-    /// after a failed canary, before the replacement is terminated.
+    /// and keeps both nodes until an operator settles it. `REVERTING` gives the replacement up (a failed worker canary, or an
+    /// operator's roll-back) and terminates it once the original serves alone. It never swaps a core original back into the
+    /// electorate (C-RV-2): a core revert exists only before the original's removal, and a removed VoterId never returns
+    /// (rabia.md:434), so a core `REVERTING` whose original holds no seat is refused back to `FAILED_KEPT_BOTH`.
     @Codec
     enum NodeReplacementPhase {
         PROVISIONING,

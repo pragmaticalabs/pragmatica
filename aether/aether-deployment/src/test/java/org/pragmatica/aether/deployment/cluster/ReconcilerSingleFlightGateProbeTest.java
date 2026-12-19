@@ -74,6 +74,7 @@ class ReconcilerSingleFlightGateProbeTest {
                                                                  () -> 3,
                                                                  () -> Set.of(A, B, D),
                                                                  Map::of,
+                                                                 Set::of,
                                                                  () -> Set.of(C),
                                                                  roster -> {
                                                                      calls.incrementAndGet();

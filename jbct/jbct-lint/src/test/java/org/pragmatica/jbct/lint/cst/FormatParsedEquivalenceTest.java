@@ -5,7 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-import org.pragmatica.jbct.format.JbctFormatter;
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.parser.Java25Parser;
 import org.pragmatica.jbct.shared.SourceFile;
 
@@ -23,7 +23,7 @@ class FormatParsedEquivalenceTest {
     private static final String BROKEN = "class {{{ not java";
     private static final Path MAIN = Path.of("src/main/java/org/pragmatica/jbct/lint/cst");
 
-    private final JbctFormatter formatter = JbctFormatter.jbctFormatter();
+    private final FlowFormatter formatter = FlowFormatter.flowFormatter();
 
     @Test
     void formattedSample_isFormattedBothWays() {

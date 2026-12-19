@@ -53,6 +53,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -150,7 +151,7 @@ class Fsm2RoutesTest {
         void put(AetherKey key, AetherValue value) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey) {
                 plantEffect(new KVCommand.Put(key, value));
                 return;
             }
@@ -236,7 +237,7 @@ class Fsm2RoutesTest {
         void remove(AetherKey key) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey) {
                 plantEffect(new KVCommand.Remove(key, raw.get(key).map(v -> (Object) v)));
                 return;
             }
@@ -266,6 +267,7 @@ class Fsm2RoutesTest {
                              Map.entry("GovernorAnnouncementKey", AetherKey.GovernorAnnouncementKey.forCommunity("c1")),
                              Map.entry("NodeDepartureKey", AetherKey.NodeDepartureKey.nodeDepartureKey(PEER)),
                              Map.entry("NodeRecordKey", AetherKey.NodeRecordKey.nodeRecordKey(PEER)),
+                             Map.entry("RingStateKey", AetherKey.RingStateKey.ringStateKey(RingId.Global.global())),
                              Map.entry("DirectiveReceiptKey", AetherKey.DirectiveReceiptKey.directiveReceiptKey(PEER)),
                              Map.entry("ArtifactJudgmentKey", AetherKey.ArtifactJudgmentKey.artifactJudgmentKey(ORDERS)),
                              Map.entry("DeploymentApplyKey", AetherKey.DeploymentApplyKey.deploymentApplyKey(BLUEPRINT)),

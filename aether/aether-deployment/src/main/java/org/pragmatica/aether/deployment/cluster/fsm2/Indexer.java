@@ -103,6 +103,9 @@ public sealed interface Indexer {
             case AetherKey.NodeRecordKey k -> value instanceof AetherValue.NodeRecordValue v
                                               ? indexNodeRecord(m, k.nodeId(), v)
                                               : m;
+            case AetherKey.RingStateKey k -> value instanceof AetherValue.RingStateValue v
+                                             ? indexRingState(m, k, v)
+                                             : m;
             case ArtifactJudgmentKey k -> value instanceof ArtifactJudgmentValue v
                                           ? indexJudgment(m, ctx, k.artifact(), v)
                                           : m;
@@ -160,6 +163,7 @@ public sealed interface Indexer {
             case NodeDepartureKey k -> removeRecord(m, k.nodeId());
             case DirectiveReceiptKey k -> removeReceipt(m, k.nodeId());
             case AetherKey.NodeRecordKey k -> removeNodeRecord(m, k.nodeId());
+            case AetherKey.RingStateKey k -> removeRingState(m, k);
             case ArtifactJudgmentKey k -> removeJudgment(m, ctx, k.artifact());
             case DeploymentApplyKey k -> removeApply(m, k.blueprintId());
             case DeploymentOutcomeKey k -> removeOutcome(m, k.blueprintId());
@@ -498,6 +502,20 @@ public sealed interface Indexer {
 
     static ClusterModel removeNodeRecord(ClusterModel m, NodeId node) {
         m.membership = m.membership.withoutCommitted(node);
+
+        return m;
+    }
+
+    /// Lane L5b2: the committed state of one ring (A-6), kept verbatim in the slice; the leader reads it at activation through
+    /// the rebuild that indexes every committed row.
+    static ClusterModel indexRingState(ClusterModel m, AetherKey.RingStateKey key, AetherValue.RingStateValue value) {
+        m.membership = m.membership.withCommittedRing(key, value);
+
+        return m;
+    }
+
+    static ClusterModel removeRingState(ClusterModel m, AetherKey.RingStateKey key) {
+        m.membership = m.membership.withoutCommittedRing(key);
 
         return m;
     }
