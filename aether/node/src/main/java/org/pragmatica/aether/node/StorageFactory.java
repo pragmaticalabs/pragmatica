@@ -1813,8 +1813,9 @@ public final class StorageFactory {
     /// C-D6-1.am3 (as narrowed by .am5 for #4216): an observer's attempt reads only ([EncryptionMarkerKv#observedMarker]:
     /// restore decided, then the frontier) and submits nothing. Without a keyring it opens on an absent marker and refuses
     /// an encrypted one through the same [#refuseIfEncrypted] as the voter path (terminal, fail-stop per am4); with a
-    /// keyring it opens only on an encrypted marker and otherwise stays gated, retryable, since it cannot write one. A
-    /// promoted observer takes the voter branch on its next attempt.
+    /// keyring it opens on an encrypted marker, stays gated (retryable) on an absent one since it cannot write one, and
+    /// refuses a plaintext one as a mode mismatch ([#requireEncryptedMark], C-D6-1.am7). A promoted observer takes the
+    /// voter branch on its next attempt.
     private static Promise<Unit> observeKvMarker(EncryptionMarkerKv kv, EncryptionMarkerCheck check, EncryptionMarkerKey key) {
         return kv.observedMarker(key)
                  .flatMap(marker -> admitObservedMarker(marker, check))
@@ -1825,14 +1826,17 @@ public final class StorageFactory {
         return check.effectiveKeyring()
                     .fold(() -> refuseIfEncrypted(marker,
                                                   check.instanceName()),
-                          _ -> requireEncryptedMark(marker));
+                          _ -> requireEncryptedMark(marker,
+                                                    check.instanceName()));
     }
 
-    /// Guess (no writer of `EncryptionMarkerValue(false)` exists): a keyring observer treats a plaintext marker as absent.
-    private static Result<Unit> requireEncryptedMark(Option<EncryptionMarkerValue> marker) {
-        return marker.filter(EncryptionMarkerValue::encrypted)
-                     .toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark())
-                     .mapToUnit();
+    /// C-D6-1.am7: a keyring observer's three cases. No marker: retryable, a voter will write it. An encrypted marker: opens.
+    /// A plaintext marker: [EncryptionMarkerKv.ModeMismatch], terminal, so am4 fail-stops it (waiting cannot resolve it).
+    private static Result<Unit> requireEncryptedMark(Option<EncryptionMarkerValue> marker, String instanceName) {
+        return marker.toResult(new EncryptionMarkerKv.MarkerReadPending.AwaitingVoterMark())
+                     .flatMap(value -> value.encrypted()
+                                       ? Result.unitResult()
+                                       : new EncryptionMarkerKv.ModeMismatch(instanceName).result());
     }
 
     /// #858: fans [#verifyKvMarker] across every check in `checks` -- launched once, post-formation, by

@@ -130,6 +130,17 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
                       .mapToUnit();
     }
 
+    /// C-D6-1.am7: a keyring node reads an explicit plaintext marker -- the cluster's namespace is recorded unencrypted while
+    /// this node would encrypt it. Not a missing marker: waiting cannot resolve it, so it is terminal and fail-stops the node
+    /// (am4) instead of leaving it joining forever. Only an observer reaches it, since a voter with a keyring writes the marker.
+    public record ModeMismatch(String instanceName) implements Cause.Terminal {
+        @Override
+        public String message() {
+            return "DHT instance '" + instanceName + "': this node has an encryption keyring (encrypted mode), but the cluster's "
+                   + "encryption marker records plaintext; start the node without a keyring or re-encrypt the cluster";
+        }
+    }
+
     /// Why a marker read is not yet trusted. Never terminal: the check retries until the precondition holds.
     public sealed interface MarkerReadPending extends Cause {
         /// `[backup]` is on and this node holds no terminal restore decision yet (C-D6-1 (1)).
