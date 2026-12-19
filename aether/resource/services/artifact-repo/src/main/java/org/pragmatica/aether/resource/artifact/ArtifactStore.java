@@ -57,6 +57,9 @@ public interface ArtifactStore {
     Promise<DeployResult> deploy(ArtifactFile file, byte[] content);
     Promise<byte[]> resolve(ArtifactFile file);
     Promise<ResolvedArtifact> resolveWithMetadata(ArtifactFile file);
+    /// Whether the file is deployed and its version is not archived. It answers POINTER presence only (ruling C-D7U2-1.am4 F2): it
+    /// reads the file's committed pointer and the one archived predicate, never the manifest block the pointer names, so a true
+    /// `exists` can still resolve as [ArtifactStoreError.ResolveFailed] when that manifest block is lost.
     Promise<Boolean> exists(ArtifactFile file);
     /// Archives the whole version `artifact` belongs to (#1778): its files stop resolving and the version
     /// leaves the versions list, but every key is KEPT, so "absent" still means "never written" and no
@@ -578,7 +581,7 @@ class ArtifactStoreImpl implements ArtifactStore {
     }
 
     private Promise<Unit> rejectIfArchived(ArtifactFile file) {
-        return isArchived(file).flatMap(archived -> failIfArchived(file, archived));
+        return isArchived(file.artifact()).flatMap(archived -> failIfArchived(file, archived));
     }
 
     private static Promise<Unit> failIfArchived(ArtifactFile file, boolean archived) {
@@ -591,9 +594,9 @@ class ArtifactStoreImpl implements ArtifactStore {
     /// archived when its versions-index flag is set OR any pointer of the version carries `archivedAt`. Both are local committed reads.
     /// The pointers make it hold after a restore, where the flag (not backed up) is gone, and for a file whose pointer committed after
     /// the archive enumerated the version's pointers: the archive stamped at least one other pointer of the version.
-    private Promise<Boolean> isArchived(ArtifactFile file) {
-        return Promise.all(versionIndex.isArchived(file.artifact()),
-                           versionIndex.pointers(file.artifact()))
+    private Promise<Boolean> isArchived(Artifact artifact) {
+        return Promise.all(versionIndex.isArchived(artifact),
+                           versionIndex.pointers(artifact))
                       .map(ArtifactStoreImpl::versionArchived);
     }
 
@@ -766,7 +769,7 @@ class ArtifactStoreImpl implements ArtifactStore {
     @Override
     public Promise<ResolvedArtifact> resolveWithMetadata(ArtifactFile file) {
         log.debug("Resolving artifact: {}", file.asString());
-        var archived = isArchived(file).timeout(resolveBase);
+        var archived = isArchived(file.artifact()).timeout(resolveBase);
         // Aggregate timeout on the manifest-read leg (chunk count not yet known here, so the resolveBase floor applies). The block
         // fan-out leg is bounded separately in resolveChunksFromStorage with a chunk-count-scaled budget. Placed early per
         // Promise.timeout's contract so a never-resolving storage get is cancelled rather than a downstream transformation.
@@ -830,7 +833,7 @@ class ArtifactStoreImpl implements ArtifactStore {
     @Override
     public Promise<Boolean> exists(ArtifactFile file) {
         return Promise.all(versionIndex.pointer(file),
-                           isArchived(file))
+                           isArchived(file.artifact()))
                       .map(ArtifactStoreImpl::storedAndLive);
     }
 
@@ -844,10 +847,35 @@ class ArtifactStoreImpl implements ArtifactStore {
         return manifestOf(file).map(manifest -> manifest.flatMap(ArtifactMetadata::fromBytes));
     }
 
-    /// The versions that are stored and not archived.
+    /// The versions that are stored and not archived by the one archived predicate ([#isArchived], ruling C-D7U2-1.am4 F3): the
+    /// index lists the unflagged versions, and a version whose pointer alone carries `archivedAt` (after a restore the flag, not
+    /// backed up, is gone) is dropped too.
     @Override
     public Promise<List<Version>> versions(GroupId groupId, ArtifactId artifactId) {
-        return versionIndex.versions(groupId, artifactId);
+        return versionIndex.versions(groupId, artifactId)
+                           .flatMap(versions -> unarchived(groupId, artifactId, versions));
+    }
+
+    private Promise<List<Version>> unarchived(GroupId groupId, ArtifactId artifactId, List<Version> versions) {
+        return boundedFanOut(versions,
+                             MAX_CONCURRENT_CHUNKS,
+                             version -> unlessArchived(Artifact.artifact(groupId, artifactId, version))).map(ArtifactStoreImpl::present);
+    }
+
+    private Promise<Option<Version>> unlessArchived(Artifact artifact) {
+        return isArchived(artifact).map(archived -> listed(artifact.version(), archived));
+    }
+
+    private static Option<Version> listed(Version version, boolean archived) {
+        return archived
+               ? Option.none()
+               : Option.some(version);
+    }
+
+    private static List<Version> present(List<Option<Version>> versions) {
+        return versions.stream()
+                       .flatMap(Option::stream)
+                       .toList();
     }
 
     /// Archive is a one-way, version-wide state change (#1778). The version's files are its committed pointers; none is
@@ -864,31 +892,31 @@ class ArtifactStoreImpl implements ArtifactStore {
     }
 
     private Promise<Unit> archiveFiles(Artifact artifact, Map<String, ArtifactPointerValue> pointers) {
-        return oldestDeployTime(pointers).flatMap(oldest -> checkRetention(artifact, oldest))
+        return oldestDeployTime(artifact, pointers).flatMap(oldest -> checkRetention(artifact, oldest))
                                .flatMap(_ -> versionIndex.commitPointers(artifact,
                                                                          stamped(pointers,
                                                                                  clock.getAsLong())))
                                .flatMap(_ -> flagArchived(artifact));
     }
 
-    private Promise<Long> oldestDeployTime(Map<String, ArtifactPointerValue> pointers) {
-        return boundedFanOut(List.copyOf(pointers.values()),
+    private Promise<Long> oldestDeployTime(Artifact artifact, Map<String, ArtifactPointerValue> pointers) {
+        return boundedFanOut(List.copyOf(pointers.entrySet()),
                              MAX_CONCURRENT_CHUNKS,
-                             this::deployTimeOf).map(ArtifactStoreImpl::oldest);
+                             entry -> deployTimeOf(artifact, entry)).map(ArtifactStoreImpl::oldest);
     }
 
-    /// An absent or unparseable manifest contributes nothing to the oldest time.
-    private Promise<Long> deployTimeOf(ArtifactPointerValue pointer) {
-        return ArtifactLiveSet.manifestId(pointer)
-                              .async()
-                              .flatMap(this::storageGetWithRetry)
-                              .map(ArtifactStoreImpl::deployedAt);
+    /// The deploy time the manifest named by the file's pointer records. A missing manifest FAILS the archive
+    /// ([ArtifactStoreError.ResolveFailed], rulings C-D7U2-1.am3 and am4 F1): it is a lost block, never "not deployed". An
+    /// unparseable manifest contributes nothing to the oldest time.
+    private Promise<Long> deployTimeOf(Artifact artifact, Map.Entry<String, ArtifactPointerValue> filePointer) {
+        return readManifest(ArtifactFile.named(artifact, filePointer.getKey()),
+                            filePointer.getValue()).map(ArtifactStoreImpl::deployedAt);
     }
 
-    private static long deployedAt(Option<byte[]> stored) {
-        return stored.flatMap(ArtifactMetadata::fromBytes)
-                     .map(ArtifactMetadata::deployedAt)
-                     .or(NOT_STORED);
+    private static long deployedAt(byte[] manifest) {
+        return ArtifactMetadata.fromBytes(manifest)
+                               .map(ArtifactMetadata::deployedAt)
+                               .or(NOT_STORED);
     }
 
     private static long oldest(List<Long> deployTimes) {
