@@ -11,6 +11,9 @@
 - **`AhsePartitionStorage.bounds()` waits out an odd cut generation in a loop, not by recursion**: a cut or compaction can hold the
   generation odd for as long as it runs, and the retry's stack depth no longer depends on that [mechanism: a `do`/`while` loop;
   `AhsePartitionStorageBoundsWindowTest`; the compaction fence is pinned by `AppendLogCompactionFenceTest`].
+- **A fail-stopped `AppendLog` refuses instance `readRange` with its fail-stop cause**, as it already refused appends: a failed
+  compaction reopen fail-stops the log, and its file must not be served half-swapped [mechanism: `readRange` folds on the stored
+  fail-stop cause; `AppendLogCompactionFenceTest`].
 
 ### Added
 - **`AppendLog.openAsync`** returns `Promise<AppendLog>` and runs recovery on a bounded storage-owned executor (4 recovery
