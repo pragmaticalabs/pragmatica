@@ -6,6 +6,7 @@ package org.pragmatica.aether.node;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -32,6 +33,7 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.EncryptionError;
 import org.pragmatica.storage.StorageError;
 import org.pragmatica.testlogging.LogCapture;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -242,10 +244,13 @@ class StorageFactoryKvMarkerRetryTest {
 
         var attemptsAtStop = markers.barriers();
 
-        Thread.sleep(300); // 15 backoff intervals: long enough for a still-running loop to attempt again
+        // Absence has no event to wait for: the bounded window is 15 backoff intervals, long enough for a still-running
+        // loop to attempt again. The wait ends early (met) exactly when a zombie attempt shows up.
+        var zombieWindow = PollUntil.pollUntil(markers::barriers, count -> count != attemptsAtStop, Duration.ofMillis(300));
 
-        assertThat(markers.barriers()).as("no attempt may run after the owner stopped (#642 zombie class)")
-                                       .isEqualTo(attemptsAtStop);
+        assertThat(zombieWindow.met()).as("no attempt may run after the owner stopped (#642 zombie class): "
+                                          + zombieWindow.describe("a barrier beyond " + attemptsAtStop))
+                                      .isFalse();
         check.readGate()
              .await(SHORT_ATTEMPT_TIMEOUT)
              .onSuccess(_ -> fail("an abandoned check must never admit the tier"))
@@ -328,14 +333,8 @@ class StorageFactoryKvMarkerRetryTest {
     }
 
     private static void awaitBarriers(ScriptedMarkerKv markers, int atLeast) throws InterruptedException {
-        var deadline = System.nanoTime() + SETTLE_BOUND.nanos();
-
-        while (markers.barriers() < atLeast && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-
-        assertThat(markers.barriers()).as("PRECONDITION: the check must be retrying before the owner stops")
-                                       .isGreaterThanOrEqualTo(atLeast);
+        PollUntil.pollUntil(markers::barriers, count -> count >= atLeast, Duration.ofSeconds(10))
+                 .assertMet("PRECONDITION: the check must be retrying before the owner stops");
     }
 
     /// A0b: a check that cannot complete is an operator-attention condition (the node stays not-ready), so its first failed
@@ -408,19 +407,15 @@ class StorageFactoryKvMarkerRetryTest {
     }
 
     private static void awaitRaisedOf(List<OperatorWarning> raised, OperatorWarningCode code) throws InterruptedException {
-        var deadline = System.nanoTime() + 5_000_000_000L;
-
-        while (raisedOf(raised, code) < 1 && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        assertThat(raisedOf(raised, code)).as("%s handed to the sink within 5 s", code).isGreaterThanOrEqualTo(1);
+        PollUntil.pollUntil(() -> raisedOf(raised, code), count -> count >= 1, Duration.ofSeconds(5))
+                 .assertMet(code + " handed to the sink");
     }
 
     private static void awaitRaisedFor(List<OperatorWarning> raised, String subject) {
-        org.pragmatica.testing.PollUntil.pollUntil(() -> raised.stream().anyMatch(warning -> warning.subject().equals(subject)),
-                                                   met -> met,
-                                                   java.time.Duration.ofSeconds(5))
-                                        .assertMet("a warning for " + subject + " handed to the sink");
+        PollUntil.pollUntil(() -> raised.stream().anyMatch(warning -> warning.subject().equals(subject)),
+                            met -> met,
+                            Duration.ofSeconds(5))
+                 .assertMet("a warning for " + subject + " handed to the sink");
     }
 
     /// In-memory `DHTClient` that serves the tier's blocks and counts block gets (D6: the marker is in Core KV, scripted by

@@ -36,7 +36,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// stubs it replaces).
 final class ScriptedMarkerKv {
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
-    private static final long ANSWER_DELAY_MS = 2;
 
     private final KVStore<AetherKey, AetherValue> kvStore = new KVStore<>(MessageRouter.mutable(), NODE_CODEC, NODE_CODEC);
     private final Map<AetherKey, AetherValue> committed = new HashMap<>();
@@ -57,7 +56,8 @@ final class ScriptedMarkerKv {
         return EncryptionMarkerKv.coreMarkerKv(kvStore, this::apply, false);
     }
 
-    /// As [#core], with every consensus round answered from another thread after [#ANSWER_DELAY_MS].
+    /// As [#core], with every consensus round answered from another thread (a thread hop, no sleep): the answer is
+    /// asynchronous to the submitter.
     EncryptionMarkerKv late() {
         return EncryptionMarkerKv.coreMarkerKv(kvStore, this::applyLater, false);
     }
@@ -141,12 +141,6 @@ final class ScriptedMarkerKv {
     }
 
     private void answerLater(Promise<List<Object>> promise, List<KVCommand<AetherKey>> commands) {
-        try {
-            Thread.sleep(ANSWER_DELAY_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread()
-                  .interrupt();
-        }
         apply(commands).onResult(promise::resolve);
     }
 

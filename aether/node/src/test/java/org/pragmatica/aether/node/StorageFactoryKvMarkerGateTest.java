@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -31,6 +32,8 @@ import org.pragmatica.storage.BlockEncryptor;
 import org.pragmatica.storage.DegradeReporter;
 import org.pragmatica.storage.EncryptionError;
 import org.pragmatica.storage.EncryptionKeyring;
+import org.pragmatica.testing.PollUntil;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,8 +59,6 @@ class StorageFactoryKvMarkerGateTest {
     private static final BackoffStrategy FAST_BACKOFF = BackoffStrategy.fixed()
                                                                        .interval(timeSpan(20).millis());
     private static final TimeSpan SETTLE_BOUND = timeSpan(10).seconds();
-    /// Long enough for a dozen retries at [#FAST_BACKOFF]: a gate still pending after it is held, not merely slow.
-    private static final long HELD_MILLIS = 400;
 
     private final List<KVCommand<AetherKey>> submitted = new CopyOnWriteArrayList<>();
     private final AtomicBoolean stopped = new AtomicBoolean();
@@ -97,11 +98,11 @@ class StorageFactoryKvMarkerGateTest {
 
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyKvMarker_keepsKeylessNodeNotReady_untilRestoreGateOpens_thenRefuses() throws InterruptedException {
+    void verifyKvMarker_keepsKeylessNodeNotReady_untilRestoreGateOpens_thenRefuses() {
         var check = keylessCheck();
         var outcome = verify(core(true), check);
 
-        Thread.sleep(HELD_MILLIS);
+        awaitFirstFailedAttempt(check);
         assertThat(check.readGate()
                         .isResolved()).as("C-D6-1 (1): before the restore decision is terminal a keyless node must stay not ready -- "
                                           + "the KV does not yet hold the restored marker, so a read now would admit it")
@@ -128,12 +129,12 @@ class StorageFactoryKvMarkerGateTest {
 
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyKvMarker_keepsWorkerWithEmptyReplicaNotReady_andDoesNotAdmitIt() throws InterruptedException {
+    void verifyKvMarker_keepsWorkerWithEmptyReplicaNotReady_andDoesNotAdmitIt() {
         var replicaReady = new AtomicBoolean(false);
         var check = keylessCheck();
         var outcome = verify(EncryptionMarkerKv.workerMarkerKv(kvStore, this::apply, replicaReady::get, false), check);
 
-        Thread.sleep(HELD_MILLIS);
+        awaitFirstFailedAttempt(check);
         assertThat(check.readGate()
                         .isResolved()).as("C-D6-1.am1: a worker whose replica is empty must stay not ready, never be let in")
                                       .isFalse();
@@ -174,6 +175,16 @@ class StorageFactoryKvMarkerGateTest {
         assertThat(submitted).as("a keyring node commits EncryptionMarkerValue(true) under its namespace's key")
                              .contains(new KVCommand.Put<AetherKey, AetherValue>(MARKER_KEY,
                                                                                  EncryptionMarkerValue.encryptionMarkerValue(true)));
+    }
+
+    /// The gate has been evaluated and withheld readiness at least once: the first failed attempt degrades the instance
+    /// (`STORAGE_DHT_MARKER_UNVERIFIED`), so a still-unresolved gate after it is held by the gate, not merely not yet run.
+    private static void awaitFirstFailedAttempt(StorageFactory.EncryptionMarkerCheck check) {
+        PollUntil.pollUntil(() -> check.degrade()
+                                       .isDegraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED),
+                            degraded -> degraded,
+                            Duration.ofSeconds(10))
+                 .assertMet("the first failed marker attempt degrades the instance");
     }
 
     private Promise<Unit> verify(EncryptionMarkerKv kv, StorageFactory.EncryptionMarkerCheck check) {
