@@ -76,7 +76,7 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     }
 
     /// Whether this core node's engine observes now (C-D6-1.am3); a worker never does. Chooses the branch of one attempt.
-    public boolean observing() {
+    public boolean isObserving() {
         return observing.getAsBoolean();
     }
 

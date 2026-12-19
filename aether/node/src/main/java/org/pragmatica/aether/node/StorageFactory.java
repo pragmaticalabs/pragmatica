@@ -1797,7 +1797,7 @@ public final class StorageFactory {
                                                  EncryptionMarkerCheck check,
                                                  EncryptionMarkerKey key,
                                                  org.pragmatica.lang.io.TimeSpan timeout) {
-        return kv.observing()
+        return kv.isObserving()
                ? observeKvMarker(kv, check, key)
                : check.effectiveKeyring()
                       .fold(() -> refuseIfMarkedWithoutKeyring(kv,
