@@ -30,7 +30,8 @@ import static org.pragmatica.lang.Unit.unit;
 ///     stopped. A seal that does not fit is refused whole and retried; it is never torn.
 ///
 /// Deletes need no admission. The usable space is read again at most once per second ([#REFRESH_NANOS]), at the first
-/// admission after the reading turned a second old, and a changed [Pressure] level is handed to the listener then.
+/// admission after the reading turned a second old, and a changed [Pressure] level is handed to the listener then. The
+/// cost of reading lazily (C-A3-1 (b)): a volume with no writes emits no pressure signal until the next write.
 ///
 /// What the guard provides, exactly (D2): AHSE's own admitted writes never take the volume below the hard floor minus
 /// what writers outside AHSE consumed within one refresh interval. Writes by other processes are not seen until the
