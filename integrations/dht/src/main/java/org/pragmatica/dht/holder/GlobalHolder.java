@@ -83,10 +83,11 @@ import static org.pragmatica.lang.Unit.unit;
 /// model's crash keeps every `h*` variable (DP:497-515): not by keeping this object's memory, but because the journal
 /// holds every acknowledged change. Boot ([#globalHolder]) and every [#restart], from DOWN and from AWAITING_REPLAY alike,
 /// re-derive the state from the journal ([HolderReplay]) over a newly opened store; the in-memory state is never resumed.
-/// A DELETE or DROP removes the block file only after its record is forced (#4188). When that unlink times out, the tier
-/// may still remove the file later, after a re-put of the same block, so the region ends [HolderError.OutcomeUnknown] and
-/// the holder awaits replay before it returns (C-D9B-UNLINK). An explicit unlink failure leaves an orphan file that no
-/// replay reads, and the holder stays up.
+/// A DELETE or DROP removes the block file only after its record is forced (#4188). When that unlink fails in a way the
+/// tier contract does not list as all-or-nothing (timeout, interrupt, cancellation, executor rejection, any unlisted
+/// exception), the tier may still remove the file later, after a re-put of the same block, so the region ends
+/// [HolderError.OutcomeUnknown] and the holder awaits replay before it returns (C-D9B-UNLINK, am2). A listed unlink
+/// failure leaves an orphan file that no replay reads, and the holder stays up.
 public final class GlobalHolder {
     private static final String APPLY_RING_VIEW = "HolderApplyRingView";
     private static final String APPLY_INCARNATION_CLOSE = "HolderApplyIncarnationClose";

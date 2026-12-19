@@ -147,8 +147,9 @@ public sealed interface HolderError extends Cause {
         }
     }
 
-    /// A block store call that may or may not have taken effect: it timed out, or it failed on an operation the tier does
-    /// not document as all-or-nothing. The holder goes DOWN and leaves it only through a replay from the disk (C-D9-PORT-1).
+    /// A block store call that may or may not have taken effect: its failure is not on the tier contract's list of
+    /// all-or-nothing failures (C-D9B-UNLINK.am2): a timeout, an interrupt, a cancellation, an executor rejection or any
+    /// unlisted exception. The holder goes DOWN and leaves it only through a replay from the disk (C-D9-PORT-1).
     /// `subject` is the block, or the journal record, the call was about.
     record OutcomeUnknown(String operation, String subject, String reason, String message) implements HolderError {
         public static final Fn3<OutcomeUnknown, String, String, String> FACTORY = Causes.forThreeValues("Store %s of %s has an unknown outcome: %s",
