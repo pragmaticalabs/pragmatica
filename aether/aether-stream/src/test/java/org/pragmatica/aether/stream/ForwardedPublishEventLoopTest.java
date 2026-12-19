@@ -192,7 +192,7 @@ class ForwardedPublishEventLoopTest {
         var settled = within(outcome);
         var thread = within(settledOn);
 
-        assertThat(settled.fold(cause -> cause instanceof StreamError.StreamConfigNotYetVisible, _ -> false))
+        assertThat(refusedByTheAcceptGate(settled))
             .as("fixture: the wait elapsed without a commit, refused retriably by the accept gate: %s", settled)
             .isTrue();
         assertThat(thread).as("control: the post-wait work ran").isNotNull();
@@ -212,6 +212,10 @@ class ForwardedPublishEventLoopTest {
         outcome.complete(result);
 
         return result.async();
+    }
+
+    private static boolean refusedByTheAcceptGate(Result<Long> settled) {
+        return settled.fold(cause -> cause instanceof StreamError.StreamConfigNotYetVisible, _ -> false);
     }
 
     private static <T> T within(CompletableFuture<T> observed) {
