@@ -4,10 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.storage;
 
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.testing.Pause;
 
 /// Test-only reach into the package-private probes of [AppendLog] (a split package, test classpath only), so a stream test can
 /// hold a cut's odd generation open for as long as it needs.
@@ -22,16 +24,8 @@ public final class AppendLogSeams {
 
     private static Result<Unit> held(CountDownLatch entered, long millis) {
         entered.countDown();
-        sleepFor(millis);
+        Pause.pause(Duration.ofMillis(millis));  // a plain pause is what the test means: the cut is held, nothing is awaited
 
         return Result.unitResult();
-    }
-
-    private static void sleepFor(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }
