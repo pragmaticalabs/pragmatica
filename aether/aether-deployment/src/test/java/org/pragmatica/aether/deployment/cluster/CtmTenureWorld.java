@@ -121,8 +121,10 @@ final class CtmTenureWorld implements AutoCloseable {
     private final Queue<NodeId> capacityReturns = new ConcurrentLinkedQueue<>();
     /// The next capacity return of an operator's clear fails once (am2 (5)): it is not recorded as a return, and the clear's answer carries the failure.
     private final AtomicBoolean capacityReturnFailsOnce = new AtomicBoolean();
+
     /// #4138: the answers the next listings of a node take, in order (a pending one keeps the listing in flight); an empty queue answers with no instance.
     private final Map<NodeId, Queue<Promise<List<InstanceInfo>>>> scriptedListings = new ConcurrentHashMap<>();
+
     /// #4138: the nodes the lifecycle double calls EXTERNAL, and the answer of the next release of each (absent: released at once).
     private final AtomicReference<Set<NodeId>> externalNodes = new AtomicReference<>(Set.of());
     private final Map<NodeId, Promise<Unit>> scriptedReleases = new ConcurrentHashMap<>();
@@ -141,8 +143,10 @@ final class CtmTenureWorld implements AutoCloseable {
     private final AtomicInteger provisionCalls = new AtomicInteger();
     private final Queue<Promise<List<InstanceInfo>>> pendingWorkerListings = new ConcurrentLinkedQueue<>();
     private final AtomicInteger workerListingCalls = new AtomicInteger();
+
     /// Runs once, on the logging thread, when the lookup of a dropped replacement logs that it failed and will ask again: right before the absence re-check is scheduled.
     private final AtomicReference<Runnable> atAbsenceSchedule = new AtomicReference<>(() -> {});
+
     /// What the recording writer's commits left in the KV, by key, served to its reads.
     private final Map<AetherKey, AetherValue> committedValues = new ConcurrentHashMap<>();
     /// The inventories the next worker listings answer with, in order; an empty queue answers with no instance.
@@ -544,7 +548,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// Proves the probe can answer the act, so an absence asserted later is an absence of the act.
     void confirmedReapTerminates(NodeId node) {
         swimAlive.set(Set.of());
-        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
         ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
         await().atMost(Duration.ofSeconds(10)).until(() -> countOf(terminations, node) > 0);
     }
@@ -570,7 +575,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// confirmed-reap retirement is recorded).
     void confirmedReapRetires(NodeId node) {
         swimAlive.set(Set.of());
-        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
         ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
         await().atMost(Duration.ofSeconds(10)).until(() -> countOf(retirements, node) > 0);
     }
@@ -581,7 +587,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// the chain re-checked the tenure after the listing and confirmed nothing under e+1.
     long retirementsAfterReplacementDuringRelisting(NodeId node) {
         swimAlive.set(Set.of());
-        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
         var relisting = scriptPendingListing(node);
 
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
@@ -656,14 +663,14 @@ final class CtmTenureWorld implements AutoCloseable {
     /// nothing under e+1, a read included.
     long listingsAfterReplacementDuringTermination(NodeId node) {
         swimAlive.set(Set.of());
-        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
         var termination = Promise.<Unit> promise();
 
         scriptedTerminations.put(node, termination);
         replaceTenureWhilePending(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF))),
                                   () -> countOf(terminations, node) >= 1);
         var before = countOf(listings, node);
-
         var dropsBefore = dropsOf(node);
 
         termination.succeed(Unit.unit());
@@ -738,7 +745,8 @@ final class CtmTenureWorld implements AutoCloseable {
         clusterConfig.set(Option.some(workerConfig()));
         workerInventories.add(List.of(orphanInstance(node)));
         ctm.reconcileWorkerTopology();
-        await().atMost(Duration.ofSeconds(10)).until(() -> ctm.recordedPlacements().containsKey(node));
+        await().atMost(Duration.ofSeconds(10)).until(() -> ctm.recordedPlacements()
+                                                              .containsKey(node));
     }
 
     /// Chain G1 (#4138): the worker pass lists an instance of `node` under tenure e and commits its placement; the tenure is replaced while the commit
@@ -754,7 +762,10 @@ final class CtmTenureWorld implements AutoCloseable {
                                        () -> commitsOf(key) >= 1,
                                        () -> commit.succeed(Unit.unit()),
                                        dropLine("worker placement record of", WORKER_ENTRY),
-                                       () -> ctm.recordedPlacements().containsKey(node) ? 1 : 0);
+                                       () -> ctm.recordedPlacements()
+                                                .containsKey(node)
+                                             ? 1
+                                             : 0);
     }
 
     /// Chain G2 (#4138), the control: a placement provision of `node` writes its placement and the manager records the billable instance and the
@@ -786,7 +797,8 @@ final class CtmTenureWorld implements AutoCloseable {
     void droppedReplacementIsLookedUp(NodeId node) {
         swimAlive.set(Set.of(node));
         ctm.activate();
-        scriptListing(node, Promise.success(List.of(orphanInstance(node))));
+        scriptListing(node,
+                      Promise.success(List.of(orphanInstance(node))));
         ctm.reapDroppedReplacement(node, "test", ClusterTopologyManager.DroppedInstance.LISTED);
         await().atMost(Duration.ofSeconds(10)).until(() -> lookupEffectsOf(node) >= 2);
     }
@@ -798,7 +810,9 @@ final class CtmTenureWorld implements AutoCloseable {
         swimAlive.set(Set.of(node));
         var listing = scriptPendingListing(node);
 
-        return effectsAfterReplacement(() -> ctm.reapDroppedReplacement(node, "test", ClusterTopologyManager.DroppedInstance.LISTED),
+        return effectsAfterReplacement(() -> ctm.reapDroppedReplacement(node,
+                                                                        "test",
+                                                                        ClusterTopologyManager.DroppedInstance.LISTED),
                                        () -> countOf(listings, node) >= 1,
                                        () -> listing.succeed(List.of(orphanInstance(node))),
                                        dropLine("reap of", node),
@@ -813,8 +827,10 @@ final class CtmTenureWorld implements AutoCloseable {
         lendMark(node);
         ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
         assertThat(countOf(listings, node)).as("the clear read the labels").isPositive();
-        assertThat(statusReads.stream().filter(attestedInstance(node)::equals).count()).as("the clear read the instance by id").isPositive();
-        assertThat(commitsOf(new AetherKey.UnconfirmedTerminationKey(node))).as("the clear deleted the mark").isPositive();
+        assertThat(statusReads.stream().filter(attestedInstance(node)::equals).count()).as("the clear read the instance by id")
+                  .isPositive();
+        assertThat(commitsOf(new AetherKey.UnconfirmedTerminationKey(node))).as("the clear deleted the mark")
+                  .isPositive();
         assertThat(clearedEventsOf(node)).as("the clear was audited").isPositive();
     }
 
@@ -829,7 +845,9 @@ final class CtmTenureWorld implements AutoCloseable {
                                        () -> countOf(listings, node) >= 1,
                                        () -> labels.succeed(List.of()),
                                        dropLine("operator clear of", node),
-                                       () -> statusReads.stream().filter(attestedInstance(node)::equals).count());
+                                       () -> statusReads.stream()
+                                                        .filter(attestedInstance(node)::equals)
+                                                        .count());
     }
 
     /// Chain G5 (#4138): the clear's read of the instance by id is pending under tenure e; the tenure is replaced, and the read then answers. Returns the
@@ -842,7 +860,8 @@ final class CtmTenureWorld implements AutoCloseable {
         lendMark(node);
 
         return effectsAfterReplacement(() -> ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true),
-                                       () -> statusReads.stream().anyMatch(attestedInstance(node)::equals),
+                                       () -> statusReads.stream()
+                                                        .anyMatch(attestedInstance(node)::equals),
                                        () -> status.fail(Causes.cause("test status read failure")),
                                        dropLine("operator clear of", node),
                                        () -> commitsOf(mark));
@@ -866,7 +885,10 @@ final class CtmTenureWorld implements AutoCloseable {
     /// What an operator's FORCED clear leaves behind (#4138, am1/am2): the capacity returns and the identity retirements recorded for the node, the CLEARED
     /// events logged for it, and whether the manager still holds it as unconfirmed (the set its re-checks read). Equal across runs for equal outcomes.
     record ClearOutcome(long capacityReturns, long identityRetirements, long clearedEvents, boolean stillUnconfirmed) {
-        static ClearOutcome clearOutcome(long capacityReturns, long identityRetirements, long clearedEvents, boolean stillUnconfirmed) {
+        static ClearOutcome clearOutcome(long capacityReturns,
+                                         long identityRetirements,
+                                         long clearedEvents,
+                                         boolean stillUnconfirmed) {
             return new ClearOutcome(capacityReturns, identityRetirements, clearedEvents, stillUnconfirmed);
         }
     }
@@ -898,7 +920,10 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// What an operator's forced clear answered (its failure, or a stand-in cause saying it succeeded) and left when its capacity return failed once, and
     /// then when the operator retried (am2 (5)).
-    record FailedReturnThenRetry(Cause failedAnswer, boolean markKeptAfterFailure, Result<Unit> retryAnswer, long capacityReturnsAfterRetry) {
+    record FailedReturnThenRetry(Cause failedAnswer,
+                                 boolean markKeptAfterFailure,
+                                 Result<Unit> retryAnswer,
+                                 long capacityReturnsAfterRetry) {
         static FailedReturnThenRetry failedReturnThenRetry(Cause failedAnswer,
                                                            boolean markKeptAfterFailure,
                                                            Result<Unit> retryAnswer,
@@ -915,9 +940,13 @@ final class CtmTenureWorld implements AutoCloseable {
 
         markedForAForcedClear(node);
         capacityReturnFailsOnce.set(true);
-        var failed = ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)
-                         .await()
-                         .fold(cause -> cause, _ -> Causes.cause("the clear answered with success"));
+        var failed = ctm.clearUnconfirmed(node,
+                                          "operator",
+                                          attestedInstance(node),
+                                          true)
+                        .await()
+                        .fold(cause -> cause,
+                              _ -> Causes.cause("the clear answered with success"));
         var kept = commitsOf(mark) == 0 && ctm.unconfirmedReaps().contains(node);
 
         providerShowsNoInstance(node);
@@ -934,7 +963,9 @@ final class CtmTenureWorld implements AutoCloseable {
 
         lendMark(node);
 
-        return answerOfTheReplacedClear(node, () -> countOf(listings, node) >= 1, () -> labels.succeed(List.of()));
+        return answerOfTheReplacedClear(node,
+                                        () -> countOf(listings, node) >= 1,
+                                        () -> labels.succeed(List.of()));
     }
 
     /// Chain G5 (#4138, am1 floor): as above, for the clear whose by-id read is pending.
@@ -945,7 +976,8 @@ final class CtmTenureWorld implements AutoCloseable {
         lendMark(node);
 
         return answerOfTheReplacedClear(node,
-                                        () -> statusReads.stream().anyMatch(attestedInstance(node)::equals),
+                                        () -> statusReads.stream()
+                                                         .anyMatch(attestedInstance(node)::equals),
                                         () -> status.fail(Causes.cause("test status read failure")));
     }
 
@@ -958,11 +990,14 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setHierarchyStateWriter(recordingWriter());
         lendMark(node);
 
-        return wholeAnswerOfTheReplacedClear(node, () -> commitsOf(mark) >= 1, () -> delete.succeed(Unit.unit()));
+        return wholeAnswerOfTheReplacedClear(node,
+                                             () -> commitsOf(mark) >= 1,
+                                             () -> delete.succeed(Unit.unit()));
     }
 
     private Cause answerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
-        return wholeAnswerOfTheReplacedClear(node, issued, answer).fold(cause -> cause, _ -> Causes.cause("the clear answered with success"));
+        return wholeAnswerOfTheReplacedClear(node, issued, answer).fold(cause -> cause,
+                                                                        _ -> Causes.cause("the clear answered with success"));
     }
 
     private Result<Unit> wholeAnswerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
@@ -977,14 +1012,14 @@ final class CtmTenureWorld implements AutoCloseable {
     private Promise<Unit> clearIssuedAndTenureReplaced(NodeId node, Callable<Boolean> issued) {
         var clear = new AtomicReference<Promise<Unit>>();
 
-        replaceTenureWhilePending(() -> clear.set(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)), issued);
+        replaceTenureWhilePending(() -> clear.set(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)),
+                                  issued);
 
         return clear.get();
     }
 
     private static void awaitAnswered(Promise<Unit> clear) {
-        await("the answer of the operator's clear").atMost(Duration.ofSeconds(10))
-                                                   .until(clear::isResolved);
+        await("the answer of the operator's clear").atMost(Duration.ofSeconds(10)).until(clear::isResolved);
     }
 
     private void markedForAForcedClear(NodeId node) {
@@ -997,7 +1032,9 @@ final class CtmTenureWorld implements AutoCloseable {
 
     private void providerShowsNoInstance(NodeId node) {
         scriptedStatuses.put(attestedInstance(node),
-                             EnvironmentError.InstanceNotFound.instanceNotFound(new InstanceId(attestedInstance(node))).unwrap().<InstanceInfo> promise());
+                             EnvironmentError.InstanceNotFound.instanceNotFound(new InstanceId(attestedInstance(node)))
+                                                              .unwrap()
+                                                              .<InstanceInfo> promise());
     }
 
     private ClearOutcome clearOutcomeOf(NodeId node) {
@@ -1026,14 +1063,18 @@ final class CtmTenureWorld implements AutoCloseable {
         var write = scriptPendingCommit();
         var key = new AetherKey.NodePlacementKey(node);
 
-        replaceTenureWhilePending(() -> ctm.provisionPlacementNode(placementOperation(node)), () -> placementWriteIssuedThenWorkersListed(key, node));
+        replaceTenureWhilePending(() -> ctm.provisionPlacementNode(placementOperation(node)),
+                                  () -> placementWriteIssuedThenWorkersListed(key, node));
         var dropText = dropLine("placement provision of", node);
         var dropsBefore = dropsOfLine(dropText);
 
         write.succeed(Unit.unit());
         await("the fence's drop line \"" + dropText + "\" and e+1's own placement record").atMost(Duration.ofSeconds(10))
-                                                                                         .until(() -> dropsOfLine(dropText) > dropsBefore && ctm.recordedPlacements().containsKey(node));
-        ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(node, "core", new HlcTimestamp(HlcTimestamp.pack(1L, 0), SELF)));
+             .until(() -> dropsOfLine(dropText) > dropsBefore && ctm.recordedPlacements()
+                                                                    .containsKey(node));
+        ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(node,
+                                                               "core",
+                                                               new HlcTimestamp(HlcTimestamp.pack(1L, 0), SELF)));
 
         return RederivedProvision.rederivedProvision(reDerivedProvisionWarningsOf(node), roleMismatchWarningsOf(node));
     }
@@ -1053,15 +1094,17 @@ final class CtmTenureWorld implements AutoCloseable {
 
     private long reDerivedProvisionWarningsOf(NodeId node) {
         return infoMessages().stream()
-                             .filter(message -> message.contains("PROVISIONED a billable instance") && message.contains("nodeId=" + node.id() + ",")
-                                                && message.contains("origin=" + RE_DERIVED_ORIGIN))
-                             .count();
+                           .filter(message -> message.contains("PROVISIONED a billable instance")
+                                              && message.contains("nodeId=" + node.id() + ",")
+                                              && message.contains("origin=" + RE_DERIVED_ORIGIN))
+                           .count();
     }
 
     private long roleMismatchWarningsOf(NodeId node) {
         return infoMessages().stream()
-                             .filter(message -> message.contains("node " + node.id() + " was provisioned with intended role 'worker'"))
-                             .count();
+                           .filter(message -> message.contains("node " + node.id()
+                                                              + " was provisioned with intended role 'worker'"))
+                           .count();
     }
 
     /// Row R2-1 (#4138, the inline fence of `recordPlacementProvision`): a placement provision of `node` issues its create under tenure e; the tenure is
@@ -1074,7 +1117,8 @@ final class CtmTenureWorld implements AutoCloseable {
         ctm.setHierarchyStateWriter(recordingWriter());
         ctm.activate();
         pendingProvisions.add(create);
-        replaceTenureWhilePending(() -> answer.set(ctm.provisionPlacementNode(placementOperation(node))), () -> provisionCalls.get() >= 1);
+        replaceTenureWhilePending(() -> answer.set(ctm.provisionPlacementNode(placementOperation(node))),
+                                  () -> provisionCalls.get() >= 1);
         create.succeed(orphanInstance(node));
         awaitAnswered(answer.get());
 
@@ -1097,7 +1141,8 @@ final class CtmTenureWorld implements AutoCloseable {
         workerInventories.add(List.of(orphanInstance(sentinel)));
         ctm.reconcileWorkerTopology();
         await("the pass of e+1 recording the placement of " + sentinel.id()).atMost(Duration.ofSeconds(10))
-                                                                          .until(() -> ctm.recordedPlacements().containsKey(sentinel));
+             .until(() -> ctm.recordedPlacements()
+                             .containsKey(sentinel));
 
         return commitsOf(new AetherKey.NodePlacementKey(node));
     }
@@ -1111,14 +1156,15 @@ final class CtmTenureWorld implements AutoCloseable {
         var stopsBefore = dropsOfLine(stopText);
         var tenureBefore = ctm.drainTenure();
 
-        scriptListing(node, Causes.cause("test listing failure").promise());
+        scriptListing(node,
+                      Causes.cause("test listing failure").promise());
         atAbsenceSchedule.set(this::reactivate);
         ctm.reapDroppedReplacement(node, "test", ClusterTopologyManager.DroppedInstance.MAYBE);
         assertThat(ctm.drainTenure()).as("the tenure must have been replaced between the schedule and the fire of the absence re-check")
                   .isPositive()
                   .isNotEqualTo(tenureBefore);
         await("the re-check's stop line \"" + stopText + "\" or a listing of the stale re-check").atMost(Duration.ofSeconds(10))
-                                                                                               .until(() -> dropsOfLine(stopText) > stopsBefore || countOf(listings, node) >= 2);
+             .until(() -> dropsOfLine(stopText) > stopsBefore || countOf(listings, node) >= 2);
 
         return countOf(listings, node) - 1;
     }
@@ -1133,14 +1179,17 @@ final class CtmTenureWorld implements AutoCloseable {
     /// `effects` counts once the stale continuation has either reached the fence (its drop line, `dropText`, is logged) or acted (`effects` is positive).
     /// A fence that is missing leaves the chain acting, so the row fails on the count it read, not on a timeout; a fence that is there ends the chain at
     /// its drop line, after which nothing of it runs.
-    private long effectsAfterReplacement(Runnable trigger, Callable<Boolean> issued, Runnable answer, String dropText, LongSupplier effects) {
+    private long effectsAfterReplacement(Runnable trigger,
+                                         Callable<Boolean> issued,
+                                         Runnable answer,
+                                         String dropText,
+                                         LongSupplier effects) {
         replaceTenureWhilePending(trigger, issued);
         var dropsBefore = dropsOfLine(dropText);
 
         answer.run();
-        await("the fence's drop line \"" + dropText + "\" or the effect of the stale continuation")
-            .atMost(Duration.ofSeconds(10))
-            .until(() -> dropsOfLine(dropText) > dropsBefore || effects.getAsLong() > 0);
+        await("the fence's drop line \"" + dropText + "\" or the effect of the stale continuation").atMost(Duration.ofSeconds(10))
+             .until(() -> dropsOfLine(dropText) > dropsBefore || effects.getAsLong() > 0);
 
         return effects.getAsLong();
     }
@@ -1162,17 +1211,17 @@ final class CtmTenureWorld implements AutoCloseable {
                                .filter(KVCommand.LeaderTransaction.class::isInstance)
                                .map(KVCommand.LeaderTransaction.class::cast)
                                .peek(this::recordCommit)
-                               .map(transaction -> (Object) new KVCommand.TransactionResult(transaction.transactionId(), true))
+                               .map(transaction -> (Object) new KVCommand.TransactionResult(transaction.transactionId(),
+                                                                                            true))
                                .toList();
 
-        return Option.option(pendingCommits.poll())
-                     .fold(() -> Promise.success(accepted), gate -> gate.map(_ -> accepted));
+        return Option.option(pendingCommits.poll()).fold(() -> Promise.success(accepted),
+                                                         gate -> gate.map(_ -> accepted));
     }
 
     @Contract
     private void recordCommit(KVCommand.LeaderTransaction<?, ?> transaction) {
-        transaction.mutations()
-                   .forEach(this::commitMutation);
+        transaction.mutations().forEach(this::commitMutation);
     }
 
     /// A commit is durable the moment it is applied (a pending answer only delays the answer): the writer's reads serve what was committed, as a new
@@ -1183,7 +1232,8 @@ final class CtmTenureWorld implements AutoCloseable {
 
         commitKeys.add(key);
         mutation.replacement()
-                .onPresent(value -> committedValues.put(key, (AetherValue) value))
+                .onPresent(value -> committedValues.put(key,
+                                                        (AetherValue) value))
                 .onEmpty(() -> committedValues.remove(key));
     }
 
@@ -1201,37 +1251,54 @@ final class CtmTenureWorld implements AutoCloseable {
                          .count();
     }
 
-    private static final AetherValue.TopologyEntry WORKER_ENTRY = AetherValue.TopologyEntry.topologyEntry("default", "worker", 1);
+    private static final AetherValue.TopologyEntry WORKER_ENTRY = AetherValue.TopologyEntry.topologyEntry("default",
+                                                                                                          "worker",
+                                                                                                          1);
 
     private static ClusterConfigValue workerConfig() {
         return new ClusterConfigValue(Option.none(), "c4138", "1.0.0", List.of(WORKER_ENTRY), 3, 9, "test", 1L, 0L);
     }
 
     private static AetherValue.CommunityPlacementOperationValue placementOperation(NodeId node) {
-        return new AetherValue.CommunityPlacementOperationValue("operation", "community", node, "default", Option.none(), "binding", Option.none(), "",
-                                                                AetherValue.PlacementOperationPhase.CREATE_REQUESTED, new LeaderValue(SELF, 1), 1L, 1L, "");
+        return new AetherValue.CommunityPlacementOperationValue("operation",
+                                                                "community",
+                                                                node,
+                                                                "default",
+                                                                Option.none(),
+                                                                "binding",
+                                                                Option.none(),
+                                                                "",
+                                                                AetherValue.PlacementOperationPhase.CREATE_REQUESTED,
+                                                                new LeaderValue(SELF, 1),
+                                                                1L,
+                                                                1L,
+                                                                "");
     }
 
     /// What a placement provision does after its write: the billable-instance warning for the node, and the role intent the manager remembers for it.
     private long provisionEffectsOf(NodeId node) {
         var warned = infoMessages().stream()
-                                   .filter(message -> message.contains("PROVISIONED a billable instance") && message.contains("nodeId=" + node.id() + ","))
-                                   .count();
+                                 .filter(message -> message.contains("PROVISIONED a billable instance") && message.contains("nodeId=" + node.id()
+                                                                                                                           + ","))
+                                 .count();
 
-        return warned + (ctm.provisionedRoleIntents().containsKey(node) ? 1 : 0);
+        return warned + (ctm.provisionedRoleIntents()
+                            .containsKey(node)
+                         ? 1
+                         : 0);
     }
 
     /// What the answer of a dropped replacement's lookup does: its warning, and the reap's deferral (SWIM shows the node alive).
     private long lookupEffectsOf(NodeId node) {
         return infoMessages().stream()
-                             .filter(message -> message.contains(node.toString()) && (message.contains("in-flight replacement") || message.contains("DEFERRED")))
-                             .count();
+                           .filter(message -> message.contains(node.toString()) && (message.contains("in-flight replacement") || message.contains("DEFERRED")))
+                           .count();
     }
 
     private long clearedEventsOf(NodeId node) {
         return infoMessages().stream()
-                             .filter(message -> message.contains("cleared the unconfirmed termination of retired node " + node.id()))
-                             .count();
+                           .filter(message -> message.contains("cleared the unconfirmed termination of retired node " + node.id()))
+                           .count();
     }
 
     private static String attestedInstance(NodeId node) {
@@ -1262,8 +1329,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private void scriptListing(NodeId node, Promise<List<InstanceInfo>> answer) {
-        scriptedListings.computeIfAbsent(node, _ -> new ConcurrentLinkedQueue<>())
-                        .add(answer);
+        scriptedListings.computeIfAbsent(node, _ -> new ConcurrentLinkedQueue<>()).add(answer);
     }
 
     private Promise<List<InstanceInfo>> scriptPendingListing(NodeId node) {
@@ -1276,7 +1342,8 @@ final class CtmTenureWorld implements AutoCloseable {
 
     private void scriptFailedListings(NodeId node, int count) {
         for (int i = 0; i < count; i++) {
-            scriptListing(node, Causes.cause("test listing failure").promise());
+            scriptListing(node,
+                          Causes.cause("test listing failure").promise());
         }
     }
 
@@ -1299,10 +1366,9 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long unconfirmedEventsOf(NodeId node) {
-        return infoMessages()
-                      .stream()
-                      .filter(message -> message.contains(node.id()) && message.contains(UNCONFIRMED_EVENT))
-                      .count();
+        return infoMessages().stream()
+                           .filter(message -> message.contains(node.id()) && message.contains(UNCONFIRMED_EVENT))
+                           .count();
     }
 
     private static long countOf(Queue<NodeId> recorded, NodeId node) {
@@ -1366,10 +1432,9 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long formationLines() {
-        return infoMessages()
-                      .stream()
-                      .filter(message -> message.contains(FORMATION_EXPIRED_LINE) || message.contains(FORMATION_COMPLETE_LINE))
-                      .count();
+        return infoMessages().stream()
+                           .filter(message -> message.contains(FORMATION_EXPIRED_LINE) || message.contains(FORMATION_COMPLETE_LINE))
+                           .count();
     }
 
     private static MembershipView viewOfDesiredSize(int desired) {
@@ -1436,7 +1501,11 @@ final class CtmTenureWorld implements AutoCloseable {
 
     /// As above, with the hook fired only by reads of `scope`: a chain the arming thread runs itself ([HookedCell.Scope#ARMING_THREAD]) is not interleaved by
     /// the read of another chain's retry on a timer thread (#4054), which the control of the chain leaves behind.
-    private long actsAfterReplacement(NodeId node, HookedCell.Scope scope, Runnable hook, Runnable trigger, String... methods) {
+    private long actsAfterReplacement(NodeId node,
+                                      HookedCell.Scope scope,
+                                      Runnable hook,
+                                      Runnable trigger,
+                                      String... methods) {
         var tenureBefore = ctm.drainTenure();
 
         hookDone.set(false);
@@ -1547,10 +1616,9 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long reapsOf(NodeId node) {
-        return infoMessages()
-                      .stream()
-                      .filter(message -> message.contains(REAPING_LINE + node) && message.contains(REAPING_ACT))
-                      .count();
+        return infoMessages().stream()
+                           .filter(message -> message.contains(REAPING_LINE + node) && message.contains(REAPING_ACT))
+                           .count();
     }
 
     private long abandonedLines() {
@@ -1563,10 +1631,9 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private long linesContaining(String text) {
-        return infoMessages()
-                      .stream()
-                      .filter(message -> message.contains(text))
-                      .count();
+        return infoMessages().stream()
+                           .filter(message -> message.contains(text))
+                           .count();
     }
 
     /// The captured messages at INFO and more severe: the capture also holds the DEBUG line of the fence ([#dropsOf]), which no count of the world reads.
@@ -1592,7 +1659,8 @@ final class CtmTenureWorld implements AutoCloseable {
         return capture.entries()
                       .stream()
                       .filter(entry -> entry.level() == Level.DEBUG)
-                      .filter(entry -> entry.message().contains(text))
+                      .filter(entry -> entry.message()
+                                            .contains(text))
                       .count();
     }
 
@@ -1602,10 +1670,13 @@ final class CtmTenureWorld implements AutoCloseable {
     /// after its last drop, so the count a row reads then is the count AFTER the fence, not after a fixed pause. A fence that is missing leaves the
     /// chain short of that count, and the row fails here, naming the node and the drops seen, not on a count read too early.
     private void awaitDropsOf(NodeId node, long before, int expected) {
-        await("the fence's drop lines for the reap of " + node.id() + " (" + expected + " expected after the step answered)")
-            .atMost(Duration.ofSeconds(10))
-            .untilAsserted(() -> assertThat(dropsOf(node) - before).as("drop lines of the reap of " + node.id() + " (\"" + DROP_LINE + node + DROP_LINE_TAIL + "\")")
-                                                                   .isGreaterThanOrEqualTo(expected));
+        await("the fence's drop lines for the reap of " + node.id()
+             + " (" + expected
+             + " expected after the step answered)").atMost(Duration.ofSeconds(10))
+             .untilAsserted(() -> assertThat(dropsOf(node) - before).as("drop lines of the reap of " + node.id()
+                                                                       + " (\"" + DROP_LINE + node + DROP_LINE_TAIL
+                                                                       + "\")")
+                                            .isGreaterThanOrEqualTo(expected));
     }
 
     private static void settle() {
@@ -1649,7 +1720,11 @@ final class CtmTenureWorld implements AutoCloseable {
                                      NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(SELF, 1, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(info));
         var router = MessageRouter.mutable();
-        var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
+        var observer = TopologyObserver.topologyObserver(config,
+                                                         router,
+                                                         snapshotSource,
+                                                         TopologyObserver.NEVER_DECOMMISSIONED,
+                                                         router).unwrap();
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), timeSpan(150).millis()).unwrap();
 
         return ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,
@@ -1708,8 +1783,7 @@ final class CtmTenureWorld implements AutoCloseable {
         public Promise<InstanceInfo> provisionNode(ProvisionSpec spec, String expectedBinding) {
             provisionCalls.incrementAndGet();
 
-            return Option.option(pendingProvisions.poll())
-                         .or(() -> provisioned(spec));
+            return Option.option(pendingProvisions.poll()).or(() -> provisioned(spec));
         }
 
         private Promise<InstanceInfo> provisioned(ProvisionSpec spec) {
@@ -1722,8 +1796,7 @@ final class CtmTenureWorld implements AutoCloseable {
         public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
             statusReads.add(instanceId.value());
 
-            return Option.option(scriptedStatuses.remove(instanceId.value()))
-                         .or(() -> Causes.cause("test status unavailable").promise());
+            return Option.option(scriptedStatuses.remove(instanceId.value())).or(() -> Causes.cause("test status unavailable").promise());
         }
 
         @Override
@@ -1731,8 +1804,7 @@ final class CtmTenureWorld implements AutoCloseable {
             acts.add(nodeId);
             terminations.add(nodeId);
 
-            return Option.option(scriptedTerminations.remove(nodeId))
-                         .or(Promise::unitPromise);
+            return Option.option(scriptedTerminations.remove(nodeId)).or(Promise::unitPromise);
         }
 
         @Override
@@ -1753,8 +1825,7 @@ final class CtmTenureWorld implements AutoCloseable {
         public Promise<Unit> releaseExternal(NodeId nodeId) {
             releases.add(nodeId);
 
-            return Option.option(scriptedReleases.remove(nodeId))
-                         .or(Promise::unitPromise);
+            return Option.option(scriptedReleases.remove(nodeId)).or(Promise::unitPromise);
         }
 
         @Override
@@ -1780,8 +1851,7 @@ final class CtmTenureWorld implements AutoCloseable {
         private Promise<List<InstanceInfo>> workerListing() {
             workerListingCalls.incrementAndGet();
 
-            return Option.option(pendingWorkerListings.poll())
-                         .or(() -> Promise.success(Option.option(workerInventories.poll()).or(List.of())));
+            return Option.option(pendingWorkerListings.poll()).or(() -> Promise.success(Option.option(workerInventories.poll()).or(List.of())));
         }
 
         @Override
