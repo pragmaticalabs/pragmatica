@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.ember;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
+import org.pragmatica.aether.config.BackupConfig.RestoreMode;
+import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.node.NodeCodecs;
+import org.pragmatica.aether.node.StorageFactory;
+import org.pragmatica.aether.node.backup.GitBackupRepository;
+import org.pragmatica.aether.node.lifecycle.NodeState;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
+import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.serialization.FrameworkCodecs;
+import org.pragmatica.storage.BlockId;
+import org.pragmatica.storage.StorageError;
+import org.pragmatica.storage.StorageInstance;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+
+/// #4216, C-D6-1.am2 and C-D6-1.am4 on a real three-voter in-JVM cluster (real Rabia, real leader election, real git),
+/// `[backup]` on with a remote that does not exist yet, so the restore decision is held on every node and the D6
+/// marker check cannot pass.
+///
+/// - **am2, voter.** `start()` settles although the check cannot pass; a DHT-tier get and put on the `artifacts`
+///   instance are refused with `TierNotAdmitted`, and the node is not ready. Before am2 `start()` waited on the check,
+///   so the cluster start never settled (bounded here by [#START_BOUND]: red is a failure, not a job timeout).
+/// - **am2, observer.** Once the decision is FRESH, a fourth core added after formation joins as an observer; its
+///   check keeps retrying `NodeInactive` (part 1 has no observer branch), so its `start()` must still settle while its
+///   DHT tier stays refused and it stays not ready.
+/// - **am4.** A terminal refusal (`EncryptedTierRequiresKeyring`: the restored backup carries a `true` marker and Ember
+///   nodes have no keyring) reaches Ember's `abortStart`, which records the refusal text as the start failure. A
+///   not-ready-only node would leave no start failure, and this test goes red.
+@PortBudget
+class EmberDhtMarkerAdmissionTest {
+    private static final int CLUSTER_SIZE = 3;
+    private static final int SLOTS = 2 * CLUSTER_SIZE;
+    private static final int MGMT_OFFSET = 40;
+    private static final int APP_HTTP_OFFSET = 80;
+    private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
+                                                                                EmberTestPorts.POOL_LAST,
+                                                                                EmberTestPorts.POOL_STEP,
+                                                                                SLOTS,
+                                                                                MGMT_OFFSET,
+                                                                                APP_HTTP_OFFSET);
+    private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
+    private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
+    /// Above `DhtStorageTier`'s 30 s admission bound: a gated operation must come back refused inside it.
+    private static final TimeSpan GATED_OP_BOUND = TimeSpan.timeSpan(60).seconds();
+    private static final long DECISION_BUDGET_MS = 150_000L;
+    private static final String PREFIX = "dma";
+    private static final String OBSERVER_ID = "dma-9";
+    private static final String ARTIFACTS = "artifacts";
+    /// `StorageFactory.sharedTier`: a DHT shared tier's key prefix is `<instance>-blocks`.
+    private static final String ARTIFACTS_DHT_PREFIX = "artifacts-blocks";
+    private static final String BACKUP_BRANCH = "kv-backup";
+    private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
+    private static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
+
+    @TempDir
+    Path temp;
+
+    private EmberCluster cluster;
+
+    @AfterEach
+    void tearDown() {
+        if (cluster != null) {
+            assertThat(cluster.stop()
+                              .await(STOP_BOUND)
+                              .fold(Cause::message, _ -> "stopped")).isEqualTo("stopped");
+        }
+    }
+
+    @Test
+    @Timeout(420)
+    void am2_voter_startSettles_gatedDhtOpsRefused_andNotReady_whileTheCheckCannotPass() {
+        startCluster(temp.resolve("remote.git"));
+
+        for (var node : cluster.allNodes()) {
+            assertGatedAndNotReady(node, "voter");
+        }
+    }
+
+    @Test
+    @Timeout(600)
+    void am2_observer_startSettles_gatedDhtOpsRefused_andNotReady_whileItsCheckRetries() {
+        var remote = temp.resolve("remote.git");
+
+        startCluster(remote);
+        git(temp, "init", "--quiet", "--bare", remote.toString());
+        awaitTrue("every voter admits its DHT tier once the FRESH decision commits",
+                  () -> cluster.allNodes()
+                               .stream()
+                               .allMatch(node -> StorageFactory.pendingDhtAdmissions(node.storageSetups())
+                                                               .isEmpty()));
+
+        assertThat(cluster.addCoreNode(OBSERVER_ID)
+                          .await(START_BOUND)
+                          .fold(Cause::message, _ -> "started")).as("C-D6-1.am2: an observer's start() settles although its "
+                                                                    + "marker check cannot pass")
+                                                                .isEqualTo("started");
+        assertGatedAndNotReady(cluster.getNode(OBSERVER_ID)
+                                      .unwrap(),
+                               "observer");
+    }
+
+    @Test
+    @Timeout(420)
+    void am4_terminalRefusal_reachesAbortStart_withTheRefusalText() {
+        var remote = temp.resolve("remote.git");
+
+        startCluster(remote);
+        seedBackupRemote(remote);
+
+        awaitTrue("C-D6-1.am4: the terminal refusal reaches abortStart (a recorded start failure)",
+                  () -> cluster.lastStartFailure()
+                               .isPresent());
+        assertThat(cluster.lastStartFailure()
+                          .unwrap()
+                          .nodeFailures()
+                          .values()).as("C-D6-1.am4: the start failure carries the refusal text")
+                                    .anyMatch(text -> text.contains(ARTIFACTS));
+    }
+
+    // --- helpers ---
+    private void startCluster(Path remote) {
+        cluster = EmberTestPorts.startedCluster(PORTS, basePort -> {
+                                                    var attempt = emberCluster(CLUSTER_SIZE,
+                                                                               basePort,
+                                                                               basePort + MGMT_OFFSET,
+                                                                               basePort + APP_HTTP_OFFSET,
+                                                                               PREFIX);
+
+                                                    attempt.withKvBackup(temp.resolve("nodes"), remote.toString(), RestoreMode.AUTO);
+                                                    return attempt;
+                                                },
+                                                attempt -> attempt.start(Set.of()),
+                                                EmberCluster::stop,
+                                                START_BOUND);
+    }
+
+    private static void assertGatedAndNotReady(AetherNode node, String role) {
+        assertThat(StorageFactory.pendingDhtAdmissions(node.storageSetups())).as("PRECONDITION (%s %s): the marker check has not passed",
+                                                                                 role,
+                                                                                 node.self())
+                                                                             .contains(ARTIFACTS);
+        var instance = artifacts(node);
+        var content = randomContent();
+
+        assertThat(outcome(instance.get(BlockId.blockId(content)
+                                               .unwrap())
+                                   .mapToUnit())).as("C-D6-1.am2: a DHT-tier get before the check passes, on %s %s",
+                                                     role,
+                                                     node.self())
+                                                 .isInstanceOf(StorageError.TierNotAdmitted.class);
+        assertThat(outcome(instance.put(content)
+                                   .mapToUnit())).as("C-D6-1.am2: a DHT-tier put before the check passes, on %s %s",
+                                                     role,
+                                                     node.self())
+                                                 .isInstanceOf(StorageError.TierNotAdmitted.class);
+        assertThat(node.nodeLifecycle()
+                       .currentState()).as("C-D6-1.am2: %s %s is not ready while its DHT tier is not admitted",
+                                           role,
+                                           node.self())
+                                       .isNotEqualTo(NodeState.ACTIVE);
+    }
+
+    private static StorageInstance artifacts(AetherNode node) {
+        return node.storageSetups()
+                   .get(ARTIFACTS)
+                   .instance();
+    }
+
+    private static byte[] randomContent() {
+        var content = new byte[64];
+
+        ThreadLocalRandom.current()
+                         .nextBytes(content);
+
+        return content;
+    }
+
+    /// The failure an operation ends with inside [#GATED_OP_BOUND], or `null` when it succeeds.
+    private static Cause outcome(Promise<Unit> operation) {
+        return operation.await(GATED_OP_BOUND)
+                        .fold(cause -> cause, _ -> null);
+    }
+
+    /// A backup whose state carries a `true` marker for the `artifacts` DHT namespace; Ember nodes have no keyring.
+    private void seedBackupRemote(Path remote) {
+        var header = BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40);
+        var entries = Map.<AetherKey, AetherValue>of(EncryptionMarkerKey.forNamespace(ARTIFACTS_DHT_PREFIX)
+                                                                        .unwrap(),
+                                                     EncryptionMarkerValue.encryptionMarkerValue(true),
+                                                     ClusterIncarnationKey.clusterIncarnationKey(),
+                                                     ClusterIncarnationValue.clusterIncarnationValue(LINEAGE,
+                                                                                                     header.incarnation(),
+                                                                                                     INCARNATION_ID));
+        var seeder = temp.resolve("seeder");
+        var document = BackupEntryCodec.backupEntryCodec(NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()))
+                                       .encode(header.revision(), entries)
+                                       .unwrap();
+
+        git(temp, "init", "--quiet", "--bare", remote.toString());
+        git(temp, "clone", "--quiet", remote.toString(), seeder.toString());
+        git(seeder, "checkout", "--quiet", "-B", BACKUP_BRANCH);
+        try {
+            Files.writeString(seeder.resolve(GitBackupRepository.FILE), document);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        git(seeder, "add", GitBackupRepository.FILE);
+        git(seeder, "-c", "user.email=s@x", "-c", "user.name=seed", "commit", "--quiet", "-m", "kv backup (seed)");
+        git(seeder, "push", "--quiet", "origin", BACKUP_BRANCH);
+    }
+
+    private static void awaitTrue(String what, BooleanSupplier condition) {
+        var deadline = System.currentTimeMillis() + DECISION_BUDGET_MS;
+
+        while (!condition.getAsBoolean()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw new AssertionError("timed out waiting: " + what);
+            }
+            pause(250);
+        }
+    }
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread()
+                  .interrupt();
+        }
+    }
+
+    private static String git(Path dir, String... args) {
+        var command = new ArrayList<>(List.of("git", "-C", dir.toString()));
+
+        command.addAll(List.of(args));
+        try {
+            var process = new ProcessBuilder(command).redirectErrorStream(true)
+                                                     .start();
+            var output = new String(process.getInputStream()
+                                           .readAllBytes(),
+                                    StandardCharsets.UTF_8);
+
+            if (process.waitFor() != 0) {
+                throw new AssertionError(String.join(" ", command) + " failed: " + output);
+            }
+
+            return output;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread()
+                  .interrupt();
+
+            throw new AssertionError(e);
+        }
+    }
+}
