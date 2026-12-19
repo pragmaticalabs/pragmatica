@@ -316,6 +316,11 @@ public sealed interface StreamError extends Cause {
                                                                                                           partition,
                                                                                                           reason);
         }
+
+        @Override
+        public String clientMessage() {
+            return "Repair refused: its truncation witness could not be written";
+        }
     }
 
     /// A repair was refused because the records its cut would remove could not be preserved in a recovery segment first (#2080): the
@@ -326,6 +331,11 @@ public sealed interface StreamError extends Cause {
             return "Repair of %s[%d] refused: the records its cut would remove could not be preserved in a recovery segment (%s)".formatted(streamName,
                                                                                                                                             partition,
                                                                                                                                             reason);
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Repair refused: the records its cut would remove could not be preserved in a recovery segment";
         }
     }
 
@@ -613,6 +623,11 @@ public sealed interface StreamError extends Cause {
         public String message() {
             return "Ring index corrupted at %s[%d]: %s".formatted(streamName, partition, detail);
         }
+
+        @Override
+        public String clientMessage() {
+            return "Stream ring index corrupted";
+        }
     }
 
     record EventProcessingFailed(String streamName, int partition, long offset, String reason) implements StreamError {
@@ -702,6 +717,11 @@ public sealed interface StreamError extends Cause {
         @Override
         public String message() {
             return "Stream '" + streamName + "': " + cause.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Stream '" + streamName + "': " + cause.clientMessage();
         }
     }
 
@@ -841,6 +861,13 @@ public sealed interface StreamError extends Cause {
             return "Append refused for %s[%d]: the partition's WAL on this node can no longer write (%s); replace the node".formatted(streamName,
                                                                                                                                       partition,
                                                                                                                                       cause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Append refused for %s[%d]: the partition's WAL on this node can no longer write (%s); replace the node".formatted(streamName,
+                                                                                                                                      partition,
+                                                                                                                                      cause.clientMessage());
         }
 
         @Override

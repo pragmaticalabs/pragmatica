@@ -25,5 +25,10 @@ public sealed interface FailoverRecoveryError extends Cause {
         public String message() {
             return "Catch-up failed for %s[%d]: %s".formatted(streamName, partition, underlying.message());
         }
+
+        @Override
+        public String clientMessage() {
+            return "Catch-up failed for %s[%d]: %s".formatted(streamName, partition, underlying.clientMessage());
+        }
     }
 }

@@ -45,6 +45,8 @@ final class CauseClientTextScanner {
     private static final Pattern CLIENT_MESSAGE_METHOD = Pattern.compile("\\bString\\s+clientMessage\\s*\\(\\s*\\)");
     private static final Pattern CLIENT_MESSAGE_COMPONENT = Pattern.compile("\\bclientMessage\\b");
     private static final Pattern SELF_MESSAGE = Pattern.compile("\\b(?:this|super)\\s*\\.\\s*message\\s*\\(\\s*\\)");
+    private static final Pattern STATIC_METHOD = Pattern.compile("\\bstatic\\s+[^;{=()]*?\\b\\w+\\s*\\(([^()]*)\\)\\s*\\{");
+    private static final Pattern DUPLICATED_TAIL = Pattern.compile("\\b(\\w+)\\s*,\\s*\\1\\s*$");
     private static final Pattern DEFAULTING_CONSTRUCTOR = Pattern.compile("\\bthis\\s*\\(\\s*(\\w+)\\s*,\\s*\\1\\s*\\)");
     private static final Pattern STRING_COMPONENT = Pattern.compile("\\bString\\s+\\w+");
     private static final Pattern RECEIVER_MESSAGE = Pattern.compile("([\\w$]+)\\s*(\\(\\s*\\))?\\s*\\.\\s*message\\s*\\(\\s*\\)");
@@ -440,9 +442,8 @@ final class CauseClientTextScanner {
 
     private static void addStoredMessageHit(String file, String text, String arguments, List<TypeDecl> resolved, Index index, List<Hit> hits) {
         var violating = resolved.stream().filter(TypeDecl::storesMessage).toList();
-        var single = isSingleArgument(arguments);
 
-        if (violating.isEmpty() || violating.stream().anyMatch(type -> index.isCompliant(type) && !(single && type.defaultsClientText()))) {
+        if (violating.isEmpty() || violating.stream().anyMatch(type -> index.isCompliant(type) && !defaultsClientTextAt(type, arguments))) {
             return;
         }
 
@@ -464,9 +465,57 @@ final class CauseClientTextScanner {
         var componentOnly = CLIENT_MESSAGE_COMPONENT.matcher(type.components()).find() && !CLIENT_MESSAGE_METHOD.matcher(type.ownText()).find();
         var omitted = componentOnly && splitTopLevel(arguments).size() < splitTopLevel(type.components()).size();
 
-        var defaulted = type.defaultsClientText() && isSingleArgument(arguments);
+        return index.declaresClientText(type) && !omitted && !defaultsClientTextAt(type, arguments);
+    }
 
-        return index.declaresClientText(type) && !omitted && !defaulted;
+    /// True when a site with these `arguments` hands the type its client text by default: the one-argument form of a constructor
+    /// that defaults it (`this(detail, detail)`), or a call with as many arguments as a static factory of the type that passes one
+    /// of its parameters into both the message and the client-text slot (`new T(field, message, message)`). Either way the site
+    /// hands the client the very text it passes, whatever client text the type declares for the other forms.
+    private static boolean defaultsClientTextAt(TypeDecl type, String arguments) {
+        return type.defaultsClientText() && isSingleArgument(arguments)
+               || defaultingFactoryArities(type).contains(splitTopLevel(arguments).size());
+    }
+
+    /// The parameter counts of the static factories of `type` whose body builds the type with one of its own parameters twice in
+    /// a row at the end of the argument list: that parameter lands in the message slot and the client-text slot alike. Judged from
+    /// the type's own text, so a factory in another type is not seen; text passed through a private helper's parameter is not
+    /// followed (that needs data flow, and is the opt-in client text of #4081).
+    private static Set<Integer> defaultingFactoryArities(TypeDecl type) {
+        var arities = new TreeSet<Integer>();
+        var methods = STATIC_METHOD.matcher(type.ownText());
+
+        while (methods.find()) {
+            var parameters = splitTopLevel(methods.group(1)).stream().map(CauseClientTextScanner::parameterName).toList();
+            var open = methods.end() - 1;
+            var body = type.ownText().substring(open, matchingBrace(type.ownText(), open, type.ownText().length()) + 1);
+
+            if (!parameters.isEmpty() && buildsWithOneParameterTwice(body, type.simpleName(), parameters)) {
+                arities.add(parameters.size());
+            }
+        }
+
+        return arities;
+    }
+
+    private static boolean buildsWithOneParameterTwice(String body, String typeName, List<String> parameters) {
+        var construction = Pattern.compile("\\bnew\\s+" + Pattern.quote(typeName) + "\\s*\\(").matcher(body);
+
+        while (construction.find()) {
+            var tail = DUPLICATED_TAIL.matcher(balancedParentheses(body, construction.end() - 1));
+
+            if (tail.find() && parameters.contains(tail.group(1))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static String parameterName(String parameter) {
+        var words = parameter.trim().split("\\s+");
+
+        return words[words.length - 1];
     }
 
     /// True when `arguments` (the text between a call's parentheses) has no comma outside nested brackets: a one-argument call.

@@ -99,7 +99,6 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.TerminalOperation;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageReceiver;
@@ -4429,7 +4428,7 @@ public final class StreamPartitionManager implements AutoCloseable {
 
             return Result.unitResult();
         } catch (IOException | RuntimeException e) {
-            return Causes.cause("directory fsync failed: " + e.getMessage()).result();
+            return DirectorySyncFailed.directorySyncFailed(String.valueOf(e.getMessage())).result();
         }
     }
 
