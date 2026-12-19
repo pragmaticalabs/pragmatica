@@ -130,8 +130,10 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final TimeSpan RESTORE_START_BOUND = timeSpan(90).seconds();
     /// How long start() is watched for resolving while the restore gate is closed (the backup remote does not exist, so
     /// no restore decision can land). Without the restore-decision wait, start() resolves right after the leader is elected
-    /// (the Noop barrier, milliseconds); 5 s is ample for that, and with the wait nothing resolves it until the remote is seeded.
-    private static final TimeSpan HOLD_WHILE_BLOCKED = timeSpan(5).seconds();
+    /// (the Noop barrier: milliseconds on a quiet host, but measured above 5 s on a loaded one, mutate run pjeja3i9cehn); the await
+    /// returns the moment start() resolves, so 30 s costs time only on the passing path, where nothing resolves it until the
+    /// remote is seeded.
+    private static final TimeSpan HOLD_WHILE_BLOCKED = timeSpan(30).seconds();
     private static final String BACKUP_BRANCH = "kv-backup";
     private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
     private static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
