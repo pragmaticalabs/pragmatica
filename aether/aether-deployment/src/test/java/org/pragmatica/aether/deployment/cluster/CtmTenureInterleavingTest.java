@@ -341,13 +341,14 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
-    void chainG6_tenureReplacedWhileClearMarkDeletePending_noClearedEventInTheNewTenure() {
+    void chainG6_tenureReplacedWhileClearMarkDeletePending_exactlyOneClearedEventW1() {
         world.operatorClearCompletes(PEER_E);
         var events = world.clearedEventsAfterReplacementDuringMarkDelete(PEER_D);
 
-        assertThat(events).as("the mark delete of the operator's clear was issued under e and committed under e+1; what follows it (the CLEARED event, the capacity "
-                             + "return) must re-check the tenure and not act under e+1. Control: an undisturbed clear of the same shape was audited")
-                          .isZero();
+        assertThat(events).as("the mark delete of the operator's clear was issued under e and committed under e+1; the delete is durable, so under W1 (am2 (2), the one "
+                             + "named exception of the fence) the replaced tenure raises the CLEARED event once, with no write and no provider call. Control: an "
+                             + "undisturbed clear of the same shape was audited")
+                          .isEqualTo(1L);
     }
 
     /// C-CTM4138-1.am1 and .am2, the tenure-replaced clear and placement obligations (#4186 round 2): each row compares what the NEW tenure ends with against the

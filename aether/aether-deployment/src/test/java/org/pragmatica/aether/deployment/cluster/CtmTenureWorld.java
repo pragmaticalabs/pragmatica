@@ -849,7 +849,7 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     /// Chain G6 (#4138): the clear's delete of the mark is pending under tenure e; the tenure is replaced, and the delete then commits. Returns the CLEARED
-    /// events logged for the node, 0 when the commit's answer re-checked the tenure and stopped.
+    /// events logged for the node: 1 under W1 (the replaced tenure's one event after its own committed delete).
     long clearedEventsAfterReplacementDuringMarkDelete(NodeId node) {
         var delete = scriptPendingCommit();
         var mark = new AetherKey.UnconfirmedTerminationKey(node);
