@@ -301,7 +301,11 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// failing (a not-found for the id is an answer), REFUSES the clear (fail closed) unless `force`, which overrides both and is recorded in the event
     /// with the provider state seen. An EXTERNAL node has no provider of ours to ask: refused unless `force`. Also refused, with nothing cleared: no mark, a
     /// node that shows life, a mark that changed since it was read, a manager that is not the active leader. A clear writes the exact mark it read, so a mark
-    /// of a later incarnation survives it, and closes the open warning cluster-wide. Default: not the active leader.
+    /// of a later incarnation survives it, and closes the open warning cluster-wide. The mark delete is the LAST durable step: the capacity return and, when
+    /// forced, the identity retirement run before it (both idempotent), so a clear that stops earlier leaves the mark for a retry. It stops with
+    /// [UnconfirmedClearRefusal.TenureReplaced] when the tenure it began under is replaced before the delete (nothing cleared, or capacity returned and
+    /// identity retired as `done` says; the mark stays, retry under the new leader) and with [UnconfirmedClearRefusal.StepFailed] when one of those effects
+    /// fails. When the tenure is replaced AFTER the delete committed the answer is success: every durable effect is done. Default: not the active leader.
     default Promise<Unit> clearUnconfirmed(NodeId node, String operator, String attestedInstance, boolean force) {
         return new UnconfirmedClearRefusal.NotActive().promise();
     }
@@ -310,7 +314,7 @@ public interface ClusterTopologyManager extends TopologyManager {
         return clearUnconfirmed(node, operator, attestedInstance, false);
     }
 
-    /// Why [#clearUnconfirmed] cleared nothing.
+    /// Why [#clearUnconfirmed] cleared nothing, or stopped before its mark delete.
     sealed interface UnconfirmedClearRefusal extends org.pragmatica.lang.Cause {
         record NotActive() implements UnconfirmedClearRefusal {
             @Override
@@ -372,6 +376,30 @@ public interface ClusterTopologyManager extends TopologyManager {
             public String message() {
                 return "The leader's conditional commit refused the clear of the unconfirmed-termination mark of " + node.id()
                      + " (the mark changed since it was read, or this node's view lagged); nothing was cleared; read the mark again before retrying";
+            }
+        }
+
+        /// The tenure the clear began under was replaced while one of its steps was in flight, BEFORE its mark delete: the mark stays, and `done` says
+        /// which of the clear's idempotent durable effects (the capacity return, the forced identity retirement) already ran. The new leader adopts the
+        /// mark; retry the clear there, the effects already done are no-ops. After the mark delete committed nothing is refused: the clear answers success.
+        record TenureReplaced(NodeId node, String done) implements UnconfirmedClearRefusal {
+            @Override
+            public String message() {
+                return "The clear of the unconfirmed-termination mark of " + node.id()
+                     + " was abandoned: the tenure was replaced; " + done
+                     + "; the mark stays: retry the clear under the new leader";
+            }
+        }
+
+        /// A durable effect of the clear that precedes its mark delete (the capacity return, the forced identity retirement) failed: the clear stopped, the
+        /// mark stays, and `done` says what had already run. Retry the clear; the effects already done are no-ops.
+        record StepFailed(NodeId node, String done, String failure) implements UnconfirmedClearRefusal {
+            @Override
+            public String message() {
+                return "The clear of the unconfirmed-termination mark of " + node.id()
+                     + " stopped before deleting the mark (" + failure
+                     + "); " + done
+                     + "; the mark stays: retry the clear";
             }
         }
 
