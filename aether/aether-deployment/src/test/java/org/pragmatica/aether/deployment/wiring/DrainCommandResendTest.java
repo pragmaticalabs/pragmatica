@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
@@ -61,6 +62,9 @@ class DrainCommandResendTest {
     private static final TimeSpan LEASE = TimeSpan.timeSpan(30).seconds();
 
     private final AtomicInteger dropsLeft = new AtomicInteger();
+    /// The GLOBAL ring epoch each side has applied: the node's view of it, and the leader's, which the sender reads at issue.
+    private final AtomicLong nodeEpoch = new AtomicLong(GLOBAL_EPOCH);
+    private final AtomicLong leaderEpoch = new AtomicLong(GLOBAL_EPOCH);
     private final List<DrainCommandMessage> delivered = new CopyOnWriteArrayList<>();
     private final List<Promise<DeparturePushReport>> pushes = new CopyOnWriteArrayList<>();
     private final List<Input> toLeader = new CopyOnWriteArrayList<>();
@@ -72,14 +76,14 @@ class DrainCommandResendTest {
         node = NodeDrainRunner.nodeDrainRunner(N,
                                                GLOBAL_RING,
                                                BOOT,
-                                               () -> GLOBAL_EPOCH,
+                                               nodeEpoch::get,
                                                this::push,
                                                toLeader::add,
                                                (_, _) -> unit(),
                                                LEASE,
                                                () -> 1_000L);
         node.onLocalView(LocalView.localView(EP, some(DRAINING), SEQ, Set.of(N, M), true));
-        sender = DrainCommandSender.drainCommandSender(WiringFixtures.SELF, () -> GLOBAL_EPOCH, this::transport);
+        sender = DrainCommandSender.drainCommandSender(WiringFixtures.SELF, leaderEpoch::get, this::transport);
     }
 
     /// Must-fail 1. Failing input: no re-send on the retry interval, so the dropped command never reaches the node.
@@ -104,9 +108,11 @@ class DrainCommandResendTest {
                                                                                                            DrainOutcome.SAFE_HALT)));
             assertThat(rig.clock.nowMs).as("SAFE_HALT within one retry interval, well before the drain timeout")
                       .isLessThan(Timing.DEFAULT.drainTimeout());
+            assertThat(delivered.getFirst().command().ringEp()).as("the GLOBAL epoch the leader applied, as a literal (not derived by `issued`)")
+                      .isEqualTo(2L);
             assertThat(delivered.getFirst().command()).as("the command carries the record's life, epoch and drain, at the GLOBAL epoch read at issue")
                       .isEqualTo(DrainCommandSender.issued(ClusterEffect.SendDrainCommand.sendDrainCommand(N, BOOT, EP, SEQ),
-                                                           () -> GLOBAL_EPOCH));
+                                                           leaderEpoch::get));
         }
     }
 
@@ -142,6 +148,26 @@ class DrainCommandResendTest {
             assertThat(pushes).as("a duplicate after the report starts nothing: the report fenced its drainSeq")
                       .hasSize(1);
             assertThat(toLeader).hasSize(1);
+        }
+    }
+
+    /// Must-fail 4 (C-L5B-3 am.2, the leader-side read). The command carries the GLOBAL epoch the LEADER has applied, read at
+    /// issue. Failing input: the sender stamps another epoch (0), so a command ahead of the node's applied view starts its
+    /// push at once instead of waiting for the view, and the delivered epoch is not the leader's.
+    @Test
+    void deliveredCommand_carriesTheLeadersAppliedGlobalEpoch_andTheNodeHoldsUntilItsViewReachesIt() {
+        leaderEpoch.set(GLOBAL_EPOCH + 1);
+        try (var rig = new ClusterRig()) {
+            rig.onDrainCommand(sender::send);
+            rig.activate();
+            commit(rig, N, none(), some(draining()));
+            await().untilAsserted(() -> assertThat(delivered).hasSize(1));
+            assertThat(delivered.getFirst().command().ringEp()).as("the leader's applied GLOBAL epoch, as a literal")
+                      .isEqualTo(3L);
+            assertThat(pushes).as("the node has applied GLOBAL epoch 2: a command at 3 waits for its view").isEmpty();
+            nodeEpoch.set(GLOBAL_EPOCH + 1);
+            node.onGlobalViewApplied();
+            assertThat(pushes).as("the node's applied view reached the command's epoch").hasSize(1);
         }
     }
 

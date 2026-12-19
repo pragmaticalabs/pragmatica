@@ -916,7 +916,7 @@ public interface SystemTags {
         // #3885 M1c: KVCommand.FencedWrite, a two-byte tag (above 127) inside the i3885 reservation 3124..3125 of wire-tag-ranges.txt; 3125 is spare.
         pin(table, 3124, "org.pragmatica.cluster.state.kvstore.KVCommand.FencedWrite");
         // Membership Wave 1 lane L1 (membership-impl-plan §2.2): the node record value and its parts. Inside the membership-w1
-        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3146 are lane L2's keys, 3147..3149 lane L5b1's ring state, 3150..3169 later membership types.
+        // reservation 3130..3169 of wire-tag-ranges.txt; 3145..3146 are lane L2's keys, 3147..3149 lane L5b1's ring state, 3151..3169 later membership types.
         pin(table, 3130, "org.pragmatica.aether.slice.kvstore.BootToken");
         // RETIRED 2026-12-17 (C-SEAM-2): moved to dht-api, re-pinned at 3242 as org.pragmatica.dht.api.CommunityId. The pin STAYS so
         // the tag is never reused (see the DHTNotification note under [base 640]). Same for 3137 and 3138 below (re-pinned at 3240, 3241).
