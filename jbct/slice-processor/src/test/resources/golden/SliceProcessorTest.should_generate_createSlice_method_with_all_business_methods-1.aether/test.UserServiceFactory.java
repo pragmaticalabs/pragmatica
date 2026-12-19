@@ -1,6 +1,7 @@
 package test;
 
 import java.util.List;
+import java.util.Set;
 import org.pragmatica.aether.slice.MethodHandle;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
@@ -58,7 +59,9 @@ public final class UserServiceFactory {
 
             @Override
             public SliceCodec codec(SliceCodec parent) {
-                return parent;
+                return SliceCodec.sliceCodec(parent, List.of(
+                ),
+                    Set.of(java.lang.Void.class));
             }
 
             @Override

@@ -72,7 +72,7 @@ class ReleasedAckSyncCoverTest {
     void setUp() {
         var base = AppendLog.Opener.directory(dir);
 
-        replica = WalBackedStreamPartitionManagers.overLogs(name -> base.open(name).onSuccess(logs::add));
+        replica = WalBackedStreamPartitionManagers.overLogs((name, _) -> base.open(name).onSuccess(logs::add));
         replica.createStream(StreamConfig.streamConfig(STREAM));
         replica.ownerEpochSource((_, _) -> committed.get());
         replica.placementRoleSupplier((_, _) -> Role.REPLICA);

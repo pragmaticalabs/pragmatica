@@ -11,12 +11,22 @@ public sealed interface EncryptionError extends Cause {
         public String message() {
             return "Encryption failed: " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Encryption failed: " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     record DecryptionFailed(Throwable cause) implements EncryptionError {
         @Override
         public String message() {
             return "Decryption failed: " + Causes.fromThrowable(cause).message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Decryption failed: " + Causes.fromThrowable(cause).clientMessage();
         }
     }
 

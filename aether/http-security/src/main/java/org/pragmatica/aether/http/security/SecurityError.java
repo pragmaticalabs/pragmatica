@@ -9,6 +9,7 @@ import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.ProblemType;
 import org.pragmatica.http.ProblemTypeAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 
 
@@ -66,7 +67,18 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
         }
     }
 
-    record InvalidCredentials(String message) implements SecurityError {}
+    /// `clientMessage` is the client-safe text of `message` (#2108): a message framed around another cause is built with
+    /// [#framing], which derives it from that cause's `clientMessage()`, never its `message()`.
+    record InvalidCredentials(String message, String clientMessage) implements SecurityError {
+        public InvalidCredentials(String message) {
+            this(message, message);
+        }
+
+        public static InvalidCredentials framing(Cause cause, Fn1<String, String> frame) {
+            return new InvalidCredentials(frame.apply(cause.message()),
+                                          frame.apply(cause.clientMessage()));
+        }
+    }
 
     record AccessDenied(String message) implements SecurityError {
         @Override
@@ -84,7 +96,12 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
 
     record TokenNotYetValid(String message) implements SecurityError {}
 
-    record SignatureInvalid(String message) implements SecurityError {}
+    record SignatureInvalid(String message) implements SecurityError {
+        @Override
+        public String clientMessage() {
+            return "Invalid token signature";
+        }
+    }
 
     record IssuerMismatch(String message) implements SecurityError {}
 
@@ -94,6 +111,11 @@ public sealed interface SecurityError extends Cause, HttpStatusAware {
 
     /// #2926 (CTO ruling): a key-fetch failure is the SERVER failing, not the credential -- 503, never a challenge.
     record JwksFetchFailed(String message) implements SecurityError {
+        @Override
+        public String clientMessage() {
+            return "Token verification keys are unavailable";
+        }
+
         @Override
         public Option<String> challengeError() {
             return Option.none();

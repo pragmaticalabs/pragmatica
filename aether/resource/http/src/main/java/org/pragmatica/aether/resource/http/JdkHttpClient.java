@@ -207,9 +207,8 @@ final class JdkHttpClient implements HttpClient, AsyncCloseable {
     }
 
     private static HttpClientError.InvalidRequest invalidRequest(String path, Throwable throwable) {
-        var detail = option(throwable.getMessage()).or(throwable.getClass().getSimpleName());
-
-        return new HttpClientError.InvalidRequest(String.valueOf(path), detail);
+        return new HttpClientError.InvalidRequest(String.valueOf(path),
+                                                  option(throwable.getMessage()).or(throwable.getClass().getSimpleName()));
     }
 
     private static String joinUrl(String base, String path) {

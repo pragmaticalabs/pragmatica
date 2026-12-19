@@ -6,6 +6,7 @@ package org.pragmatica.aether.cli.cluster.init;
 import java.util.List;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 
 
 public sealed interface ClusterInitError extends Cause {
@@ -50,6 +51,11 @@ public sealed interface ClusterInitError extends Cause {
                  + " exists and the merge cannot read it (" + detail
                  + "). Fix it, or re-run with --force to overwrite.";
         }
+
+        @Override
+        public String clientMessage() {
+            return "The existing output file cannot be read";
+        }
     }
 
     /// #311 — the existing output needs edits to match the new answers — init-generated keys
@@ -73,10 +79,31 @@ public sealed interface ClusterInitError extends Cause {
     /// #311 — a refusal from inside the merge: the line index and the parser disagree, or the merged text
     /// does not parse. Either is a defect here, never in the operator's file — reported, and the
     /// file is left alone.
-    record MergeError(String detail) implements ClusterInitError {
+    ///
+    /// `clientDetail` is the client-safe text of `detail` (#2108): a detail framed around another cause is built with
+    /// [#framing], which derives it from that cause's `clientMessage()`, never its `message()`.
+    record MergeError(String detail, String clientDetail) implements ClusterInitError {
+        public MergeError(String detail) {
+            this(detail, detail);
+        }
+
+        public static MergeError framing(Cause cause, Fn1<String, String> frame) {
+            return new MergeError(frame.apply(cause.message()),
+                                  frame.apply(cause.clientMessage()));
+        }
+
         @Override
         public String message() {
-            return "Merge into the existing file was not attempted (" + detail
+            return describe(detail);
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(clientDetail);
+        }
+
+        private static String describe(String why) {
+            return "Merge into the existing file was not attempted (" + why
                  + "). Re-run with --force to overwrite, and report this.";
         }
     }
@@ -216,6 +243,11 @@ public sealed interface ClusterInitError extends Cause {
         public String message() {
             return "Generated config would be rejected by 'aether cluster bootstrap', so it was not written: " + detail;
         }
+
+        @Override
+        public String clientMessage() {
+            return "Generated cluster configuration is invalid";
+        }
     }
 
     record InvalidValue(String field, String got, String expected) implements ClusterInitError {
@@ -259,6 +291,11 @@ public sealed interface ClusterInitError extends Cause {
         @Override
         public String message() {
             return "Failed to write " + path + ": " + reason;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to write the output file";
         }
     }
 }

@@ -22,3 +22,5 @@ Fsm2Leader	code_nolate_show	21600	8g	measured 9,706 s, 13,734,978 distinct, 8 GB
 Fsm2Leader	code_nolate_persist	36000	8g	measured 16,765 s, 13,734,978 distinct, 8 GB
 SharedPools	live	28800	20g	measured 13,348 s, 101,374,939 distinct, 20 GB (out of memory at 6 GB); the time cap assumes TLC_WORKERS=6 (run-host.sh and check.sh default to 4: ~1.5x slower, ~20000 s, margin ~1.4x)
 CommittedMembership	code_drain	3600	-	measured 1,688 s on cloudbb-tla (16,522,772 distinct states); a 1,800 s cap left 6% margin
+CommittedMembership	code_leader_fence	6000	-	BOUNDED, not exhaustive (C-L5B-4): the cap of the Architect's run 20261218T190409Z-mem-ql5b2-fence (depth 26, 148M distinct, no violation, stopped at 6000 s); a run reaching the cap is a bounded check, recorded as exit 124, never a pass
+CommittedMembership	code_leader_fence_d1	3600	-	measured 1,100 s on 7 workers (arch-20261218T215249Z-mem-cl5b4-reduced, 7,063,752 distinct); about 2x at the 4-worker default [guess: the 4-worker time is not measured]

@@ -49,7 +49,8 @@ public sealed interface RollbackPolicyParser {
     static Result<RollbackConfig> fromClusterToml(Option<String> tomlContent) {
         return tomlContent.fold(() -> success(RollbackConfig.rollbackConfig()),
                                 toml -> TomlParser.parse(toml)
-                                                  .mapError(cause -> new ClusterConfigError.ParseFailed(cause.message()))
+                                                  .mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
+                                                                                                            text -> text))
                                                   .flatMap(RollbackPolicyParser::parse));
     }
 
@@ -114,10 +115,11 @@ public sealed interface RollbackPolicyParser {
     }
 
     private static Result<TimeSpan> parsedDuration(String key, String raw, boolean positive) {
-        return timeSpan(raw).mapError(cause -> new ClusterConfigError.ParseFailed("[rollback] " + key
-                                                                                 + ": " + cause.message()
-                                                                                 + " (was '" + raw
-                                                                                 + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
+                                                                                      text -> "[rollback] " + key
+                                                                                             + ": " + text
+                                                                                             + " (was '" + raw
+                                                                                             + "')"))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(span -> checkSign(key, raw, span, positive));
     }
