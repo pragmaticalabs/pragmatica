@@ -9,3 +9,7 @@ DirectiveReceipt	residual_forced_memo	rest	422 s, 21,625,196 distinct states on 
 DirectiveReceipt	e7_admit_foreign	rest	838 s, 523,968 distinct states on a hosted runner (run 50468878915)
 DirectiveReceipt	e7_composed_worker	rest	1,996 s, 1,871,396 distinct states on a hosted runner (run 50468878915)
 DirectiveReceipt	e7_composed_core	rest	never reached in run 50468878915 (cancelled after e7_composed_worker); measured by the #4215 dispatch
+CommittedMembership	code_drain	drain	16,522,772 distinct, depth 39, 1,691 s on tla-host (about 8,000 s expected hosted, 4.7x): alone in its job, under the 18000 s hosted limit
+CommittedMembership	code_leader_fence_d1	rest	1,569 s on a hosted runner (run 50468878915)
+CommittedMembership	code_quorum_echo	rest	1,815 s on a hosted runner (run 50468878915)
+CommittedMembership	code_replace	rest	802 s on a hosted runner (run 50468878915)
