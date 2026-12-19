@@ -18,13 +18,17 @@ import org.pragmatica.dht.DHTError;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
+import org.pragmatica.storage.StorageInstance.TierInfo;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -38,7 +42,6 @@ class ArtifactStoreWriteOnceTest {
     private static final ArchivePolicy SEVEN_DAYS = ArchivePolicy.archivePolicy(timeSpan(7).days());
     private static final byte[] CONTENT = "content".getBytes(StandardCharsets.UTF_8);
     private static final byte[] OTHER = "other content".getBytes(StandardCharsets.UTF_8);
-    private static final String FILES_KEY = "artifacts/org.example/lib/1.0.0/files";
 
     private final Artifact v1 = Artifact.artifact("org.example:lib:1.0.0").unwrap();
     private final Artifact v2 = Artifact.artifact("org.example:lib:2.0.0").unwrap();
@@ -62,6 +65,8 @@ class ArtifactStoreWriteOnceTest {
     private static final class FlakyIndex implements ArtifactVersionIndex {
         private final ArtifactVersionIndex delegate = ArtifactVersionIndex.inMemory();
         volatile boolean failing;
+        /// The versions-index flag is not backed up, so a restore loses it while every pointer keeps its `archivedAt`.
+        volatile boolean flagLost;
 
         @Override
         public Promise<org.pragmatica.lang.Unit> publish(Artifact artifact) {
@@ -96,7 +101,9 @@ class ArtifactStoreWriteOnceTest {
 
         @Override
         public Promise<Boolean> isArchived(Artifact artifact) {
-            return delegate.isArchived(artifact);
+            return flagLost
+                   ? Promise.success(false)
+                   : delegate.isArchived(artifact);
         }
 
         @Override
@@ -115,8 +122,107 @@ class ArtifactStoreWriteOnceTest {
         }
     }
 
+    /// A storage instance whose reads fail transiently while `failing` is set; everything else is the wrapped instance.
+    private record FailingReadStorage(StorageInstance delegate, AtomicBoolean failing) implements StorageInstance {
+        @Override
+        public Promise<BlockId> put(byte[] content) {
+            return delegate.put(content);
+        }
+
+        @Override
+        public Promise<Option<byte[]>> get(BlockId id) {
+            return failing.get()
+                   ? DHTError.quorumNotReached(2, 1).promise()
+                   : delegate.get(id);
+        }
+
+        @Override
+        public Promise<Boolean> exists(BlockId id) {
+            return delegate.exists(id);
+        }
+
+        @Override
+        public Promise<Unit> createRef(String name, BlockId id) {
+            return delegate.createRef(name, id);
+        }
+
+        @Override
+        public Option<BlockId> resolveRef(String name) {
+            return delegate.resolveRef(name);
+        }
+
+        @Override
+        public Promise<Unit> deleteRef(String name) {
+            return delegate.deleteRef(name);
+        }
+
+        @Override
+        public Promise<BlockId> putRef(String name, byte[] content) {
+            return delegate.putRef(name, content);
+        }
+
+        @Override
+        public Promise<Unit> delete(BlockId id) {
+            return delegate.delete(id);
+        }
+
+        @Override
+        public Promise<Unit> release(BlockId id) {
+            return delegate.release(id);
+        }
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public List<TierInfo> tierInfo() {
+            return delegate.tierInfo();
+        }
+
+        @Override
+        public void shutdown() {
+            delegate.shutdown();
+        }
+    }
+
     private ArtifactStore newStore(ReplicatedTestDht backing) {
         return new ArtifactStoreImpl(backing, storage, SEVEN_DAYS, now::get);
+    }
+
+    private Option<ArtifactPointerValue> pointerOf(ArtifactFile file) {
+        return index.pointer(file).await().onFailureRun(Assertions::fail).unwrap();
+    }
+
+    private Map<String, ArtifactPointerValue> committedPointers(Artifact artifact) {
+        return index.pointers(artifact).await().onFailureRun(Assertions::fail).unwrap();
+    }
+
+    /// The manifest block the file's pointer names, as text: `size:chunks:md5:sha1:sha256:deployedAt:blockIds`.
+    private String manifestText(ArtifactFile file) {
+        var id = ArtifactLiveSet.manifestId(pointerOf(file).unwrap()).unwrap();
+
+        return new String(storage.get(id).await().unwrap().unwrap(), StandardCharsets.UTF_8);
+    }
+
+    private boolean chunkStored(byte[] content) {
+        return storage.exists(BlockId.blockId(content).unwrap()).await().unwrap();
+    }
+
+    /// Commits, for `into`, a pointer to a copy of `from`'s manifest with one field changed. A manifest is content-addressed and a
+    /// committed pointer keeps its manifest id, so a tampered manifest can only be reached through a pointer that is new.
+    private void commitTamperedManifest(ArtifactFile from, ArtifactFile into, int field, String value) {
+        var parts = manifestText(from).split(":");
+
+        parts[field] = value;
+
+        var tampered = storage.put(String.join(":", parts).getBytes(StandardCharsets.UTF_8)).await().unwrap();
+
+        index.commitPointers(into.artifact(),
+                             Map.of(into.fileName(), ArtifactPointerValue.artifactPointerValue(tampered.hash(), Option.none())))
+             .await()
+             .onFailureRun(Assertions::fail);
     }
 
     private DeployResult deploy(Artifact artifact, byte[] content) {
@@ -165,18 +271,19 @@ class ArtifactStoreWriteOnceTest {
         @Test
         void deploy_keepsTheStoredBytesAndMetadata_whenDifferentContentIsRefused() {
             deploy(v1, CONTENT);
-            var metaBefore = dht.union().get("artifacts/org.example/lib/1.0.0/lib-1.0.0.jar/meta").clone();
+            var pointerBefore = pointerOf(ArtifactFile.primary(v1));
 
             failureOf(store.deploy(v1, OTHER));
 
-            assertThat(dht.union().get("artifacts/org.example/lib/1.0.0/lib-1.0.0.jar/meta")).isEqualTo(metaBefore);
+            assertThat(pointerOf(ArtifactFile.primary(v1))).as("the pointer still names the stored manifest").isEqualTo(pointerBefore);
             assertThat(store.resolve(v1).await().onFailureRun(Assertions::fail).unwrap()).isEqualTo(CONTENT);
         }
 
         @Test
         void deploy_isIdempotent_whenContentIsIdentical() {
             var first = deploy(v1, CONTENT);
-            var metaBefore = dht.union().get("artifacts/org.example/lib/1.0.0/lib-1.0.0.jar/meta").clone();
+            var pointerBefore = pointerOf(ArtifactFile.primary(v1));
+            var manifestBefore = manifestText(ArtifactFile.primary(v1));
             now.addAndGet(DAY);
 
             var again = deploy(v1, CONTENT);
@@ -184,8 +291,8 @@ class ArtifactStoreWriteOnceTest {
             assertThat(first.alreadyPresent()).isFalse();
             assertThat(again.alreadyPresent()).isTrue();
             assertThat(again.sha1()).isEqualTo(first.sha1());
-            assertThat(dht.union().get("artifacts/org.example/lib/1.0.0/lib-1.0.0.jar/meta")).as("not rewritten")
-                                                                                   .isEqualTo(metaBefore);
+            assertThat(pointerOf(ArtifactFile.primary(v1))).as("not re-pointed").isEqualTo(pointerBefore);
+            assertThat(manifestText(ArtifactFile.primary(v1))).as("not rewritten").isEqualTo(manifestBefore);
             assertThat(listedVersions()).containsExactly("1.0.0");
         }
 
@@ -200,7 +307,8 @@ class ArtifactStoreWriteOnceTest {
 
             assertThat(cause).isInstanceOf(ArtifactStoreError.ContentConflict.class);
             assertThat(((ArtifactStoreError.ContentConflict) cause).stored().sha1()).isEqualTo("other-sha1");
-            assertThat(dht.puts).as("a loser uploads nothing and writes no metadata").isEmpty();
+            assertThat(chunkStored(CONTENT)).as("a loser uploads no chunk").isFalse();
+            assertThat(committedPointers(v1)).as("a loser commits no pointer").isEmpty();
         }
 
         @Test
@@ -219,19 +327,17 @@ class ArtifactStoreWriteOnceTest {
                                        .doesNotContain("md5:")
                                        .doesNotContain("sha1:")
                                        .doesNotContain("size:");
-            assertThat(dht.puts).as("nothing of the loser is uploaded").isEmpty();
+            assertThat(chunkStored(CONTENT)).as("nothing of the loser is uploaded").isFalse();
+            assertThat(committedPointers(v1)).as("a loser commits no pointer").isEmpty();
         }
 
         @Test
         void deploy_refusesAnIdenticalMd5AndSha1_whenTheStoredSha256Differs() {
             deploy(v1, CONTENT);
-            var key = "artifacts/org.example/lib/1.0.0/lib-1.0.0.jar/meta";
-            var parts = new String(dht.union().get(key), StandardCharsets.UTF_8).split(":");
+            // v2's pointer names a copy of v1's manifest whose stored SHA-256 differs; the offer has the same size, MD5 and SHA-1.
+            commitTamperedManifest(ArtifactFile.primary(v1), ArtifactFile.primary(v2), 4, "tampered-sha256");
 
-            parts[4] = "tampered-sha256";
-            dht.replicas.getFirst().put(key, String.join(":", parts).getBytes(StandardCharsets.UTF_8));
-
-            assertThat(failureOf(store.deploy(v1, CONTENT))).isInstanceOf(ArtifactStoreError.ContentConflict.class);
+            assertThat(failureOf(store.deploy(v2, CONTENT))).isInstanceOf(ArtifactStoreError.ContentConflict.class);
         }
 
         private String digest(String algorithm, byte[] bytes) {
@@ -257,18 +363,21 @@ class ArtifactStoreWriteOnceTest {
 
         @Test
         void deploy_keepsTheOriginalDeployTime_whenAnIdenticalRePutRewritesMissingMetadata() {
-            var key = "artifacts/org.example/lib/1.0.0/lib-1.0.0.jar/meta";
+            // An interrupted first attempt: its digest, with its deploy time, is bound, and no manifest or pointer was written.
+            var bound = new ArtifactContentValue(CONTENT.length,
+                                                 digest("MD5", CONTENT),
+                                                 digest("SHA-1", CONTENT),
+                                                 digest("SHA-256", CONTENT),
+                                                 now.get());
 
-            deploy(v1, CONTENT);
-            var original = new String(dht.union().get(key), StandardCharsets.UTF_8).split(":")[5];
-            dht.replicas.getFirst().remove(key);
+            index.bindContent(ArtifactFile.primary(v1), bound).await().onFailureRun(Assertions::fail);
             now.addAndGet(DAY);
 
             deploy(v1, CONTENT);
 
-            assertThat(new String(dht.union().get(key), StandardCharsets.UTF_8).split(":")[5])
+            assertThat(manifestText(ArtifactFile.primary(v1)).split(":")[5])
                 .as("write-once means the metadata is immutable too: the rewrite keeps the first deploy time")
-                .isEqualTo(original);
+                .isEqualTo(String.valueOf(bound.deployedAt()));
         }
 
         @Test
@@ -291,14 +400,22 @@ class ArtifactStoreWriteOnceTest {
 
         @Test
         void deploy_failsWithoutWriting_whenTheExistenceCheckFailsTransiently() {
-            dht.getFailure = key -> key.endsWith("/lib-1.0.0.jar/meta")
-                                    ? Option.<Cause> some(DHTError.quorumNotReached(2, 1))
-                                    : Option.none();
+            // The existence check is the read of the manifest a committed pointer names.
+            var failing = new AtomicBoolean();
+            var local = new ArtifactStoreImpl(dht, new FailingReadStorage(storage, failing), SEVEN_DAYS, now::get, index);
 
-            var cause = failureOf(store.deploy(v1, CONTENT));
+            local.deploy(v1, CONTENT).await().onFailureRun(Assertions::fail);
+            var pointerBefore = pointerOf(ArtifactFile.primary(v1));
+            failing.set(true);
 
+            var cause = failureOf(local.deploy(v1, OTHER));
+
+            failing.set(false);
             assertThat(cause.isTransient()).as("answered as retryable, never as absent").isTrue();
-            assertThat(dht.puts).as("a failed check must not overwrite stored content (#1795)").isEmpty();
+            assertThat(pointerOf(ArtifactFile.primary(v1))).as("a failed check must not overwrite stored content (#1795)")
+                                                           .isEqualTo(pointerBefore);
+            assertThat(chunkStored(OTHER)).as("and uploads nothing").isFalse();
+            assertThat(local.resolve(v1).await().onFailureRun(Assertions::fail).unwrap()).isEqualTo(CONTENT);
         }
 
         @Test
@@ -331,6 +448,8 @@ class ArtifactStoreWriteOnceTest {
 
             assertThat(dht.puts).as("refused before any write").isEmpty();
             assertThat(dht.union()).isEmpty();
+            assertThat(chunkStored(CONTENT)).as("and before any upload").isFalse();
+            assertThat(committedPointers(Artifact.artifact("org.example:lib:1.0.0-SNAPSHOT").unwrap())).as("and before any pointer").isEmpty();
         }
 
         @Test
@@ -373,14 +492,15 @@ class ArtifactStoreWriteOnceTest {
         @Test
         void archive_failsForAVersionNeverWritten() {
             assertThat(failureOf(store.archive(v1))).isInstanceOf(ArtifactStoreError.VersionNotFound.class);
-            assertThat(dht.puts).isEmpty();
+            assertThat(committedPointers(v1)).as("nothing is stamped for a version that was never written").isEmpty();
+            assertThat(index.isArchived(v1).await().unwrap()).as("and the version is not flagged").isFalse();
         }
 
         @Test
         void archive_makesTheVersionUnavailableButKeepsEveryKey() {
             deploy(v1, CONTENT);
             store.deploy(ArtifactFile.artifactFile(v1, "", "pom"), OTHER).await().onFailureRun(Assertions::fail);
-            var keysBefore = new ArrayList<>(dht.union().keySet());
+            var pointersBefore = committedPointers(v1);
             now.addAndGet(7 * DAY);
 
             store.archive(v1).await().onFailureRun(Assertions::fail);
@@ -390,10 +510,15 @@ class ArtifactStoreWriteOnceTest {
                 .as("archive is version-wide").isInstanceOf(ArtifactStoreError.Archived.class);
             assertThat(store.exists(v1).await().unwrap()).isFalse();
             assertThat(listedVersions()).as("delisted").isEmpty();
-            assertThat(dht.union().keySet()).as("every key is kept; absent still means never written")
-                                            .containsAll(keysBefore)
-                                            .contains("artifacts/org.example/lib/1.0.0/archived");
-            assertThat(store.metadata(v1).await().unwrap().isPresent()).as("the key itself is kept").isTrue();
+            var pointersAfter = committedPointers(v1);
+
+            assertThat(pointersAfter.keySet()).as("every pointer is kept; absent still means never written")
+                                              .containsExactlyInAnyOrderElementsOf(pointersBefore.keySet());
+            pointersBefore.forEach((file, before) -> assertThat(pointersAfter.get(file).manifestBlockId()).as(file + " still names its manifest")
+                                                                                                         .isEqualTo(before.manifestBlockId()));
+            assertThat(pointersAfter.values()).as("the archive is the stamp on every pointer of the version")
+                                              .allMatch(pointer -> pointer.archivedAt().isPresent());
+            assertThat(store.metadata(v1).await().unwrap().isPresent()).as("the manifest itself is kept").isTrue();
         }
 
         @Test
@@ -413,13 +538,13 @@ class ArtifactStoreWriteOnceTest {
             deploy(v1, CONTENT);
             now.addAndGet(7 * DAY);
             store.archive(v1).await().onFailureRun(Assertions::fail);
-            var marker = dht.union().get("artifacts/org.example/lib/1.0.0/archived").clone();
+            var stamp = pointerOf(ArtifactFile.primary(v1)).unwrap().archivedAt();
             now.addAndGet(DAY);
 
             store.archive(v1).await().onFailureRun(Assertions::fail);
 
-            assertThat(dht.union().get("artifacts/org.example/lib/1.0.0/archived")).as("never rewritten")
-                                                                                   .isEqualTo(marker);
+            assertThat(pointerOf(ArtifactFile.primary(v1)).unwrap().archivedAt()).as("the first archive time is never rewritten")
+                                                                                 .isEqualTo(stamp);
             assertThat(listedVersions()).isEmpty();
         }
 
@@ -431,12 +556,13 @@ class ArtifactStoreWriteOnceTest {
             failureOf(store.archive(v1));
             index.failing = false;
 
-            assertThat(failureOf(store.resolve(v1))).as("the marker landed first, so reads already refuse")
+            assertThat(failureOf(store.resolve(v1))).as("the pointer stamps landed first, so reads already refuse")
                                                     .isInstanceOf(ArtifactStoreError.Archived.class);
-            assertThat(listedVersions()).as("only the listing flag is missing").containsExactly("1.0.0");
+            assertThat(index.isArchived(v1).await().unwrap()).as("only the versions-list flag is missing").isFalse();
 
             store.archive(v1).await().onFailureRun(Assertions::fail);
 
+            assertThat(index.isArchived(v1).await().unwrap()).as("the rerun sets the flag").isTrue();
             assertThat(listedVersions()).isEmpty();
         }
     }
@@ -462,53 +588,48 @@ class ArtifactStoreWriteOnceTest {
 
         @Test
         void store_neverRemovesOrRewritesAKey_acrossDeployArchiveAndRedeploy() {
+            var pointer = pointerOf(ArtifactFile.primary(v1)).unwrap();
+            var manifest = manifestText(ArtifactFile.primary(v1));
+
             failureOf(store.deploy(v1, CONTENT));
             store.archive(v1).await().onFailureRun(Assertions::fail);
 
             assertThat(dht.removes).as("archive replaces delete: no key is ever removed").isEmpty();
-            assertThat(dht.puts.stream().filter(key -> key.endsWith("/archived")).count())
-                .as("the marker is written exactly once").isEqualTo(1);
-            assertThat(dht.puts.stream().filter(key -> key.endsWith("/lib-1.0.0.jar/meta")).count())
-                .as("the metadata is written exactly once").isEqualTo(1);
+            assertThat(dht.puts).as("the DHT holds no artifact key at all").isEmpty();
+            assertThat(pointerOf(ArtifactFile.primary(v1)).unwrap().manifestBlockId()).as("the pointer is never re-pointed")
+                                                                                      .isEqualTo(pointer.manifestBlockId());
+            assertThat(pointerOf(ArtifactFile.primary(v1)).unwrap().archivedAt()).as("the archive stamp is written once")
+                                                                                 .isEqualTo(pointer.archivedAt());
+            assertThat(manifestText(ArtifactFile.primary(v1))).as("the manifest is written exactly once").isEqualTo(manifest);
         }
 
         @Test
         void resolve_staysArchived_whenOneReplicaMissedTheArchiveWrite() {
-            // Three replicas, read quorum two. The archive marker never reached replica 2.
-            var replicated = new ReplicatedTestDht(3, 2);
-            var local = new ArtifactStoreImpl(replicated, storage, SEVEN_DAYS, now::get);
-
-            local.deploy(v2, CONTENT).await().onFailureRun(Assertions::fail);
+            // Restated: the archive writes the pointer stamps and then the versions-list flag. When the flag write never lands,
+            // the pointers still carry archivedAt, and every reader obeys them.
+            deploy(v2, CONTENT);
             now.addAndGet(7 * DAY);
-            replicated.writeUnreachable = List.of(2);
-            local.archive(v2).await().onFailureRun(Assertions::fail);
+            index.failing = true;
+            failureOf(store.archive(v2));
+            index.failing = false;
 
-            assertThat(replicated.replicas.get(2)).as("replica 2 missed the archive")
-                                                  .doesNotContainKey("artifacts/org.example/lib/2.0.0/archived");
-
-            for (var order : List.of(List.of(2, 0, 1), List.of(2, 1, 0), List.of(0, 2, 1), List.of(1, 2, 0))) {
-                replicated.readOrder = order;
-
-                assertThat(failureOf(local.resolve(v2))).as("read order " + order)
-                                                        .isInstanceOf(ArtifactStoreError.Archived.class);
-            }
+            assertThat(index.isArchived(v2).await().unwrap()).as("the flag missed the archive").isFalse();
+            assertThat(failureOf(store.resolve(v2))).as("resolve").isInstanceOf(ArtifactStoreError.Archived.class);
+            assertThat(failureOf(store.deploy(v2, CONTENT))).as("re-put").isInstanceOf(ArtifactStoreError.Archived.class);
+            assertThat(store.exists(v2).await().unwrap()).as("exists").isFalse();
         }
 
         @Test
         void resolve_staysArchived_whenTheMarkerIsLostOnEveryReplicaThatAnswers() {
-            // The marker is a DHT key on its own replica set, so churn can lose it on every replica a read reaches
-            // while the metadata survives elsewhere. The consensus flag is the authority and still refuses.
-            var replicated = new ReplicatedTestDht(3, 2);
-            var local = new ArtifactStoreImpl(replicated, storage, SEVEN_DAYS, now::get, ArtifactVersionIndex.inMemory());
-
-            local.deploy(v2, CONTENT).await().onFailureRun(Assertions::fail);
+            // Restated: the flag is not backed up, so a restore loses it on every node while every pointer keeps archivedAt.
+            deploy(v2, CONTENT);
             now.addAndGet(7 * DAY);
-            local.archive(v2).await().onFailureRun(Assertions::fail);
-            replicated.replicas.forEach(replica -> replica.remove("artifacts/org.example/lib/2.0.0/archived"));
+            store.archive(v2).await().onFailureRun(Assertions::fail);
+            index.flagLost = true;
 
-            assertThat(failureOf(local.resolve(v2))).as("resolve").isInstanceOf(ArtifactStoreError.Archived.class);
-            assertThat(failureOf(local.deploy(v2, CONTENT))).as("re-put").isInstanceOf(ArtifactStoreError.Archived.class);
-            assertThat(local.exists(v2).await().unwrap()).as("exists").isFalse();
+            assertThat(failureOf(store.resolve(v2))).as("resolve").isInstanceOf(ArtifactStoreError.Archived.class);
+            assertThat(failureOf(store.deploy(v2, CONTENT))).as("re-put").isInstanceOf(ArtifactStoreError.Archived.class);
+            assertThat(store.exists(v2).await().unwrap()).as("exists").isFalse();
         }
 
         @Test
@@ -525,8 +646,12 @@ class ArtifactStoreWriteOnceTest {
     /// before anything is uploaded; nothing present is dropped and nothing archived is resurrected.
     @Nested
     class VersionBound {
+        private ArtifactVersionIndex boundedIndex;
+
         private ArtifactStore bounded(int maxLive) {
-            return new ArtifactStoreImpl(dht, storage, SEVEN_DAYS, now::get, ArtifactVersionIndex.inMemory(maxLive));
+            boundedIndex = ArtifactVersionIndex.inMemory(maxLive);
+
+            return new ArtifactStoreImpl(dht, storage, SEVEN_DAYS, now::get, boundedIndex);
         }
 
         @Test
@@ -534,13 +659,13 @@ class ArtifactStoreWriteOnceTest {
             var small = bounded(1);
 
             small.deploy(v1, CONTENT).await().onFailureRun(Assertions::fail);
-            var putsBefore = dht.puts.size();
 
-            var cause = failureOf(small.deploy(v2, CONTENT));
+            var cause = failureOf(small.deploy(v2, OTHER));
 
             assertThat(cause).isInstanceOf(ArtifactStoreError.VersionLimitReached.class);
             assertThat(cause.message()).contains("org.example:lib").contains("1 present versions").contains("artifact_max_versions");
-            assertThat(dht.puts.size()).as("a refused version uploads nothing and writes no metadata").isEqualTo(putsBefore);
+            assertThat(chunkStored(OTHER)).as("a refused version uploads nothing").isFalse();
+            assertThat(boundedIndex.pointers(v2).await().unwrap()).as("and commits no pointer").isEmpty();
             assertThat(small.versions(v1.groupId(), v1.artifactId()).await().unwrap()).extracting(v -> v.withQualifier()).containsExactly("1.0.0");
             assertThat(small.resolve(v1).await().isSuccess()).isTrue();
         }
@@ -586,18 +711,15 @@ class ArtifactStoreWriteOnceTest {
     class GrowOnlyFiles {
         @Test
         void files_keepEveryFile_whenPublishedConcurrentlyThroughOneNode() {
-            // The first read of the file list is held back, so without per-key sequencing the second file's
-            // rewrite would read the same (empty) list and one of the two writes would erase the other.
-            dht.delayFirstGetOf = key -> key.equals(FILES_KEY);
-            dht.delayMillis = 300;
-
+            // Restated: the per-version file list is the set of committed pointers, one per file, each a grow-only put. There is no
+            // list to read, merge and rewrite, so two deploys in flight cannot erase each other's file.
             var jar = store.deploy(v1, CONTENT);
             var pom = store.deploy(ArtifactFile.artifactFile(v1, "", "pom"), OTHER);
 
             jar.await().onFailureRun(Assertions::fail);
             pom.await().onFailureRun(Assertions::fail);
 
-            assertThat(new String(dht.union().get(FILES_KEY), StandardCharsets.UTF_8)).isEqualTo("lib-1.0.0.jar,lib-1.0.0.pom");
+            assertThat(committedPointers(v1).keySet()).containsExactlyInAnyOrder("lib-1.0.0.jar", "lib-1.0.0.pom");
         }
 
         @Test
@@ -611,43 +733,6 @@ class ArtifactStoreWriteOnceTest {
             publishes.forEach(p -> p.await().onFailureRun(Assertions::fail));
 
             assertThat(listedVersions()).hasSize(12);
-        }
-    }
-
-    @Nested
-    class GrowOnlySetTests {
-        private final GrowOnlySet live = GrowOnlySet.empty().add("1.0.0").add("2.0.0");
-        private final GrowOnlySet archived = GrowOnlySet.empty().archive("1.0.0").add("3.0.0");
-
-        @Test
-        void merge_takesTheHigherStatePerEntry_inEitherOrder() {
-            var expected = "1.0.0!,2.0.0,3.0.0";
-
-            assertThat(new String(live.merge(archived).toBytes(), StandardCharsets.UTF_8)).isEqualTo(expected);
-            assertThat(new String(archived.merge(live).toBytes(), StandardCharsets.UTF_8)).isEqualTo(expected);
-        }
-
-        @Test
-        void merge_isIdempotentAndAssociative() {
-            var other = GrowOnlySet.empty().add("4.0.0").archive("2.0.0");
-
-            assertThat(live.merge(live)).isEqualTo(live);
-            assertThat(live.merge(archived).merge(other)).isEqualTo(live.merge(archived.merge(other)));
-        }
-
-        @Test
-        void add_neverClearsTheArchivedFlag() {
-            assertThat(archived.add("1.0.0").isArchived("1.0.0")).isTrue();
-            assertThat(archived.merge(GrowOnlySet.empty().add("1.0.0")).isArchived("1.0.0")).isTrue();
-        }
-
-        @Test
-        void parse_roundTripsTheSerializedForm_andIgnoresEmptyTokens() {
-            var set = live.merge(archived);
-
-            assertThat(GrowOnlySet.growOnlySet(set.toBytes())).isEqualTo(set);
-            assertThat(GrowOnlySet.growOnlySet(",1.0.0,,".getBytes(StandardCharsets.UTF_8)).live()).containsExactly("1.0.0");
-            assertThat(set.live()).containsExactly("2.0.0", "3.0.0");
         }
     }
 }
