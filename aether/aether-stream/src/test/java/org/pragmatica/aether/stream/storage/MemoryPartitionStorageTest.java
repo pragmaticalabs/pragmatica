@@ -108,6 +108,32 @@ class MemoryPartitionStorageTest {
         }
 
         @Test
+        void readCaughtByClose_getsClosed_notCursorExpired() throws InterruptedException {
+            var inside = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var blocking = beforeCall(memoryInstance(),
+                                      "get",
+                                      () -> {
+                                          inside.countDown();
+                                          await(release);
+                                      });
+            var storage = storageOver(blocking, ROOMY, ONE_RECORD_CHUNK);
+
+            appendRecords(storage, 3);
+
+            var read = new AtomicReference<Result<ReadSlice>>();
+            var reader = new Thread(() -> read.set(storage.read(0, 10, 1_000).await()));
+
+            reader.start();
+            await(inside);
+            storage.close();
+            release.countDown();
+            reader.join();
+
+            assertThat(failureOf(read.get())).isInstanceOf(PartitionStorageError.Closed.class);
+        }
+
+        @Test
         void everyMemberAnswersClosed_afterClose() {
             var storage = storage(ROOMY, ONE_RECORD_CHUNK);
 
