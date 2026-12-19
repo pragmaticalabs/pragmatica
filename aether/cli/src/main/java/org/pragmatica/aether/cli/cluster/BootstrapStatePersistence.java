@@ -118,7 +118,9 @@ sealed interface BootstrapStatePersistence {
     /// `clientMessage()`, so a cause that carries a throwable shows only its class there.
     record LedgerFailed(Cause origin, String message, String clientMessage) implements Cause.Wrapped {
         static LedgerFailed ledgerFailed(String template, Cause origin) {
-            return new LedgerFailed(origin, template.formatted(origin.message()), template.formatted(origin.clientMessage()));
+            return new LedgerFailed(origin,
+                                    template.formatted(origin.message()),
+                                    template.formatted(origin.clientMessage()));
         }
     }
 
