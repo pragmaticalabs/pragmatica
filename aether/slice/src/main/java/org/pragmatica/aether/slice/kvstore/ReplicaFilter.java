@@ -33,6 +33,8 @@ import org.pragmatica.cluster.state.kvstore.StructuredKey;
 /// `NodeIdentityKey` (O3-1) is INCLUDED, classified as `CapacityReservationKey` is today (q4 7.1.2): workers read the reservations it replaces.
 /// `NodeRecordKey` (membership Wave 1, lane L2) is INCLUDED: one row per core, so O(cores) on a worker (Q13).
 /// `QuorumHeartbeatKey` is EXCLUDED: the one cluster-wide quorum heartbeat row is core-only (seams S4).
+/// `RingStateKey` (membership Wave 1, lane L5b1, A-6) is EXCLUDED: a core row the leader reads at activation (one core KV key per ring);
+/// no worker reads it.
 /// Every other key class is INCLUDED, including the ones a worker has never seen (deployment, capacity, provisioning, upgrade and
 /// auto-heal state, the API key audit, the leader key).
 ///
@@ -69,11 +71,11 @@ public final class ReplicaFilter implements ReplicaKeyFilter {
         return true;
     }
 
-    /// The classification table. EXCLUDE: stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (the deployment-apply, artifact-judgment, FSM-warning and directive-receipt keys), the drain ledger and the quorum heartbeat row.
+    /// The classification table. EXCLUDE: stream cursor checkpoints, the cluster configuration, the cluster-FSM-only keys (the deployment-apply, artifact-judgment, FSM-warning and directive-receipt keys), the drain ledger, the quorum heartbeat row and the ring state rows.
     /// INCLUDE: everything else, by name.
     static boolean excludesAetherKey(AetherKey key) {
         return switch (key) {
-            case AetherKey.StreamCursorCheckpointKey _, AetherKey.ClusterConfigKey _, AetherKey.DeploymentApplyKey _, AetherKey.ArtifactJudgmentKey _, AetherKey.FsmWarningKey _, AetherKey.DirectiveReceiptKey _, AetherKey.DrainLedgerKey _, AetherKey.QuorumHeartbeatKey _ -> true;
+            case AetherKey.StreamCursorCheckpointKey _, AetherKey.ClusterConfigKey _, AetherKey.DeploymentApplyKey _, AetherKey.ArtifactJudgmentKey _, AetherKey.FsmWarningKey _, AetherKey.DirectiveReceiptKey _, AetherKey.DrainLedgerKey _, AetherKey.QuorumHeartbeatKey _, AetherKey.RingStateKey _ -> true;
             case AetherKey.SliceDesiredKey _, AetherKey.SliceObservedKey _, AetherKey.NodeDepartureKey _, AetherKey.DeploymentEngineKey _, AetherKey.AbTestKey _, AetherKey.ActivationDirectiveKey _, AetherKey.AlertThresholdKey _, AetherKey.ApiKeyAuditKey _, AetherKey.ApiKeyKey _, AetherKey.AppBlueprintKey _, AetherKey.ArtifactContentKey _, AetherKey.ArtifactVersionsKey _, AetherKey.AutoHealStateKey _, AetherKey.BackupRestoreKey _, AetherKey.BlueprintStreamBindingsKey _, AetherKey.CapacityAdmissionKey _, AetherKey.CapacityLedgerKey _, AetherKey.CapacityReservationKey _, AetherKey.ClusterIncarnationKey _, AetherKey.CommunityKey _, AetherKey.CommunityPlacementAvailabilityKey _, AetherKey.CommunityPlacementOperationKey _, AetherKey.ConfigKey _, AetherKey.DeclaredRouteKey _, AetherKey.ConsumerAssignmentKey _, AetherKey.ConsumerGroupKey _, AetherKey.DeploymentKey _, AetherKey.DeploymentOutcomeKey _, AetherKey.DhtPartitionOwnershipKey _, AetherKey.DhtReplicationChangeKey _, AetherKey.DhtReplicationReportKey _, AetherKey.EndpointKey _, AetherKey.EntityArcWaiverKey _, AetherKey.EntityCheckpointKey _, AetherKey.EntityKeyspaceRegistrationKey _, AetherKey.EntitySeedOfferKey _, AetherKey.GossipKeyRotationKey _, AetherKey.GovernorAnnouncementKey _, AetherKey.HttpNodeRouteKey _, AetherKey.LogLevelKey _, AetherKey.NodeArtifactKey _, AetherKey.NodeIdHighWaterKey _, AetherKey.NodeIdentityKey _, AetherKey.NodeLeaseKey _, AetherKey.NodePlacementKey _, AetherKey.NodeRecordKey _, AetherKey.NodeReplacementKey _, AetherKey.NodeRoutesKey _, AetherKey.ObservabilityConfigKey _, AetherKey.PreviousVersionKey _, AetherKey.ProvisioningSlotKey _, AetherKey.ScheduledTaskClaimKey _, AetherKey.ScheduledTaskKey _, AetherKey.ScheduledTaskPauseKey _, AetherKey.ScheduledTaskStateKey _, AetherKey.SchemaMigrationLockKey _, AetherKey.SchemaVersionKey _, AetherKey.SliceNodeKey _, AetherKey.SliceTargetKey _, AetherKey.SpokesmanKey _, AetherKey.StorageStatusKey _, AetherKey.StreamConfigKey _, AetherKey.StreamPartitionOwnershipKey _, AetherKey.StreamPartitionRecoveryKey _, AetherKey.StreamRegistrationKey _, AetherKey.StreamRegistryHolderKey _, AetherKey.StreamRegistryKey _, AetherKey.TopicPublisherKey _, AetherKey.TopicSubscriptionKey _, AetherKey.UnconfirmedTerminationKey _, AetherKey.UpgradeRunKey _, AetherKey.VersionRoutingKey _, AetherKey.WorkflowClaimKey _, AetherKey.WorkflowRunKey _ -> false;
         };
     }

@@ -41,6 +41,7 @@ import org.pragmatica.consensus.drain.EndedAttempt;
 import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.GcStamp;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
@@ -60,6 +61,7 @@ import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Codec;
 import org.pragmatica.serialization.CodecFor;
 
@@ -948,6 +950,40 @@ public sealed interface AetherValue {
         @Override
         public boolean fenceReleases() {
             return false;
+        }
+    }
+
+    /// The committed state of one ring across leader activations (membership A-6), stored under [AetherKey.RingStateKey]: the ring's
+    /// `ringEpoch`, the last `drainSeq` it assigned and its push-lease [RingFence]. A new leader process has no memory of them, so each is
+    /// committed state, read at activation. Wave 1 defines the type only; nothing writes or reads it until lane L5b2.
+    ///
+    /// **`lastDrainSeq` is a counter, not a derivation:** a value recomputed from the ring's records falls once no drain is in progress, and
+    /// a fallen counter re-issues a `drainSeq` a receiver already accepted.
+    ///
+    /// **GLOBAL carries no `ringEpoch` (C-L5B-3, am.1 (1)-(2)).** `GlobalRingAuthority` is the one writer of GLOBAL ring epochs, so the
+    /// GLOBAL row carries only `lastDrainSeq` and `fence`, and its `ringEpoch` is absent on the wire, never zero. [#ringStateValue] is the
+    /// enforcer: it refuses a GLOBAL state with a `ringEpoch`, and a community state without one (A-6 gives every community ring an epoch).
+    ///
+    /// The codec does not re-check the ring clause on decode: the value does not carry its ring (the key does), so the decoder cannot
+    /// know which clause applies. The one writer builds every value through the factory, and a decoded value is one the factory built.
+    ///
+    /// No [VersionFenced] or [HolderFenced]: the writer commits it as a CAS on the committed value verbatim.
+    record RingStateValue(Option<Long> ringEpoch, long lastDrainSeq, Option<RingFence> fence) implements AetherValue {
+        static final Cause GLOBAL_RING_EPOCH_REFUSED = Causes.cause("The GLOBAL ring state carries no ringEpoch: GlobalRingAuthority is the one writer of GLOBAL ring epochs (C-L5B-3)");
+
+        static final Cause COMMUNITY_RING_EPOCH_MISSING = Causes.cause("A community ring state carries its ringEpoch (A-6)");
+
+        public static Result<RingStateValue> ringStateValue(RingId ringId,
+                                                            Option<Long> ringEpoch,
+                                                            long lastDrainSeq,
+                                                            Option<RingFence> fence) {
+            return switch (ringId) {
+                case RingId.Global _ when ringEpoch.isPresent() -> GLOBAL_RING_EPOCH_REFUSED.result();
+                case RingId.Community _ when ringEpoch.isEmpty() -> COMMUNITY_RING_EPOCH_MISSING.result();
+                case RingId.Global _, RingId.Community _ -> Result.success(new RingStateValue(ringEpoch,
+                                                                                              lastDrainSeq,
+                                                                                              fence));
+            };
         }
     }
 

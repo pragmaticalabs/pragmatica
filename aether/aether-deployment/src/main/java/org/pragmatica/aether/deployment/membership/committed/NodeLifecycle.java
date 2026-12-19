@@ -264,6 +264,9 @@ public sealed interface NodeLifecycle {
     /// ```tla CommittedMembership:LeaderFailover
     /// \* SIDE: leader
     /// LeaderFailover(newL) ==
+    ///     \* Q-L5B-2: ringFenceHolder, nextDrainSeq and ringEpoch are committed per-ring state (membership.md
+    ///     \* RingState(r), written in the same KV batch as the record change), so activation reads them back:
+    ///     \* UNCHANGED below is a durable read, not leader memory. Mutants *LostOnFailover model in-memory loss.
     ///     /\ AllowLeaderChange
     ///     /\ LeaderReady
     ///     /\ newL \in CommittedVoters(rec)
@@ -816,6 +819,9 @@ public sealed interface NodeLifecycle {
     ///
     /// \* SIDE: leader
     /// LeaderElectReplacement(newL) ==
+    ///     \* Q-L5B-2: ringFenceHolder, nextDrainSeq and ringEpoch are committed per-ring state (membership.md
+    ///     \* RingState(r), written in the same KV batch as the record change), so activation reads them back:
+    ///     \* UNCHANGED below is a durable read, not leader memory. Mutants *LostOnFailover model in-memory loss.
     ///     /\ genesisCommitted
     ///     /\ leader \notin CommittedVoters(rec)
     ///     /\ newL \in CommittedVoters(rec)
