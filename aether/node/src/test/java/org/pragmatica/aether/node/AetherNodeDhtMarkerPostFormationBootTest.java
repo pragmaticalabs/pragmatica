@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -59,6 +60,7 @@ import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.storage.EncryptingStorageTier;
 import org.pragmatica.storage.EncryptionError;
+import org.pragmatica.testing.PollUntil;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -537,13 +539,8 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     }
 
     private static void awaitRestoreBlockedWarning(AetherNode node) {
-        var deadline = System.nanoTime() + BLOCKED_WARNING_BOUND_MS * 1_000_000;
-
-        while (!restoreBlockedRaised(node)) {
-            assertThat(System.nanoTime()).as("BACKUP_RESTORE_BLOCKED was never raised for the missing backup remote")
-                                         .isLessThan(deadline);
-            sleepQuietly();
-        }
+        PollUntil.pollUntil(() -> restoreBlockedRaised(node), raised -> raised, Duration.ofMillis(BLOCKED_WARNING_BOUND_MS))
+                 .assertMet("BACKUP_RESTORE_BLOCKED raised for the missing backup remote");
     }
 
     private static boolean restoreBlockedRaised(AetherNode node) {
@@ -559,15 +556,6 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static boolean isRestoreBlocked(ClusterEvent event) {
         return event instanceof ClusterEvent.OperatorWarning warning
                && "backup-restore-blocked".equals(warning.details().get("code"));
-    }
-
-    private static void sleepQuietly() {
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
     }
 
     private static long elapsedMs(long startedAtNanos) {
