@@ -276,9 +276,10 @@ public final class GlobalBlockStore implements BlockStore {
                                    .flatMap(GlobalBlockStore::decodedAnchor);
     }
 
+    /// The held cause's client text, never its message (#2108): the damage stays legible without handing on what it hides.
     private static Cause damagedWhenCorrupt(Cause cause) {
         return cause instanceof AnchorError.AnchorCorrupt
-               ? checkpointDamaged("the newest anchor", cause.message())
+               ? checkpointDamaged("the newest anchor", cause.clientMessage())
                : cause;
     }
 

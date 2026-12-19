@@ -68,11 +68,12 @@ record PartitionCheckpointAnchor(long generation,
     }
 
     /// The anchor stored as version `version` with value `value`; refused when the value does not decode or names another
-    /// generation than its version (a value copied onto another version's key).
+    /// generation than its version (a value copied onto another version's key). The decode failure's client text is
+    /// embedded, never its message (#2108), which may carry a stack trace.
     static Result<PartitionCheckpointAnchor> decoded(long version, byte[] value) {
         return JournalCodec.anchor(value)
                            .mapError(cause -> HolderError.CheckpointDamaged.checkpointDamaged("anchor version " + version,
-                                                                                              "undecodable: " + cause.message()))
+                                                                                              "undecodable: " + cause.clientMessage()))
                            .filter(HolderError.CheckpointDamaged.checkpointDamaged("anchor version " + version,
                                                                                    "the value names another generation"),
                                    anchor -> anchor.generation() == version);
