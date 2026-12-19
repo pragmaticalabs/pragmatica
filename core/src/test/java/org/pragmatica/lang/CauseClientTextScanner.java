@@ -311,9 +311,9 @@ final class CauseClientTextScanner {
 
         return takes(CAUSE_CALL, body, use)
                || !fields.isEmpty() && takes(fnApplyPattern(fields), body, use)
-               || takesAtSite(file, method.name(), body, use, NEW_SITE, 1, -1, index)
-               || takesAtSite(file, method.name(), body, use, FACTORY_SITE, 1, -1, index)
-               || takesAtSite(file, method.name(), body, use, STATIC_SITE, 1, 2, index);
+               || takesAtSite(file, method, use, NEW_SITE, 1, -1, index)
+               || takesAtSite(file, method, use, FACTORY_SITE, 1, -1, index)
+               || takesAtSite(file, method, use, STATIC_SITE, 1, 2, index);
     }
 
     private static boolean takes(Pattern call, String body, Pattern use) {
@@ -328,20 +328,23 @@ final class CauseClientTextScanner {
         return false;
     }
 
-    /// A type's own type-named factory (`viaNamed` of `ViaNamed`) is not an intake: its callers are the construction sites the B-form
-    /// and the C-form already judge, so a hit there would only repeat theirs.
-    private static boolean takesAtSite(String file, String method, String body, Pattern use, Pattern pattern, int typeGroup, int factoryGroup, Index index) {
+    /// A type's own type-named factory (`viaNamed` declared inside `ViaNamed`) is not an intake: its callers are the construction sites
+    /// the B-form and the C-form already judge, so a hit there would only repeat theirs. A factory on another type that delegates to it
+    /// (`ConfigError.invalidConfig` over `InvalidConfig.invalidConfig`) is an intake.
+    private static boolean takesAtSite(String file, MethodDecl method, Pattern use, Pattern pattern, int typeGroup, int factoryGroup, Index index) {
+        var body = method.body();
         var matcher = pattern.matcher(body);
 
         while (matcher.find()) {
             var path = typePath(matcher.group(typeGroup));
             var simple = path.substring(path.lastIndexOf('.') + 1);
 
-            if (isTypeNamedFactory(matcher, simple, factoryGroup) && !lowerFirst(simple).equals(method)) {
+            if (isTypeNamedFactory(matcher, simple, factoryGroup)) {
                 var resolved = index.resolveSite(path, file);
                 var arguments = balancedParentheses(body, matcher.end() - 1);
+                var ownFactory = lowerFirst(simple).equals(method.name()) && resolved.stream().allMatch(type -> type.ownText().contains(body));
 
-                if (!resolved.isEmpty() && use.matcher(arguments).find() && !resolved.stream().allMatch(type -> coversSite(type, arguments, index))) {
+                if (!ownFactory && !resolved.isEmpty() && use.matcher(arguments).find() && !resolved.stream().allMatch(type -> coversSite(type, arguments, index))) {
                     return true;
                 }
             }

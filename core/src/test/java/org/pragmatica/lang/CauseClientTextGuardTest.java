@@ -604,6 +604,22 @@ class CauseClientTextGuardTest {
     }
 
     @Test
+    void scanner_flagsThrowableTextHandedToAFactoryThatDelegatesToATypeNamedFactory_control() {
+        assertThat(formsOf("""
+            record Inner(String reason) implements Cause {
+                static Inner inner(String reason) { return new Inner(reason); }
+                public String message() { return "inner: " + reason; }
+            }
+            interface Outer {
+                static Cause inner(String reason) { return Inner.inner(reason); }
+            }
+            final class Use {
+                static Cause one(Exception e) { return Outer.inner(e.getMessage()); }
+            }
+            """)).containsExactly("S");
+    }
+
+    @Test
     void scanner_flagsAMessageThatFormatsThrowableTextThroughAHelper_control() {
         assertThat(formsOf("""
             record Broken(String id, Option<Throwable> cause) implements Cause {
