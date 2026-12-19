@@ -53,6 +53,9 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// - **am2, voter.** `start()` settles although the check cannot pass; a DHT-tier get and put on the `artifacts`
 ///   instance are refused with `TierNotAdmitted`, and the node is not ready. Before am2 `start()` waited on the check,
 ///   so the cluster start never settled (bounded here by [#START_BOUND]: red is a failure, not a job timeout).
+/// - **am2, observer.** With the restore decision held, a fourth core added after formation joins as an observer; its
+///   `start()` settles while its check waits on the restore decision (the first step of the observer branch, am3), so
+///   a DHT-tier get and put are refused with `TierNotAdmitted` and the node is not ready. The grace is raised as in o3.
 /// - **am2 + am3/am5, observer (o3).** Once the decision is FRESH, a fourth core added after formation joins as an
 ///   observer; its `start()` settles, and its check takes the observer branch: restore decided, then the frontier
 ///   (`isPendingCatchUp()` false), then a read only. The cluster is plaintext and Ember nodes have no keyring, so the
@@ -112,6 +115,23 @@ class EmberDhtMarkerAdmissionTest {
         for (var node : cluster.allNodes()) {
             assertGatedAndNotReady(node, "voter");
         }
+    }
+
+    @Test
+    @Timeout(600)
+    void am2_observer_startSettles_gatedDhtOpsRefused_andNotReady_whileTheRestoreDecisionIsHeld() {
+        // C-D6-1.am2 + am3 (first step): the remote is absent, so no restore decision commits and the observer's check waits on it.
+        // The grace is raised past both gated operations, so the surplus drain cannot answer them (see the class doc).
+        startCluster(temp.resolve("remote.git"), EmberCluster::withRaisedSwimTimeouts);
+
+        assertThat(cluster.addCoreNode(OBSERVER_ID)
+                          .await(START_BOUND)
+                          .fold(Cause::message, _ -> "started")).as("C-D6-1.am2: an observer's start() settles although its "
+                                                                    + "marker check cannot pass")
+                                                                .isEqualTo("started");
+        assertGatedAndNotReady(cluster.getNode(OBSERVER_ID)
+                                      .unwrap(),
+                               "observer");
     }
 
     @Test
