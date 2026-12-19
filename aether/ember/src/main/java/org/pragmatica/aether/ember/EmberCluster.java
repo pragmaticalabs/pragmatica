@@ -89,6 +89,7 @@ import org.pragmatica.consensus.topology.BackoffConfig;
 import org.pragmatica.net.tcp.TlsConfig;
 import org.pragmatica.net.tcp.security.CertificateProvider;
 import org.pragmatica.net.tcp.security.SelfSignedCertificateProvider;
+import org.pragmatica.storage.EncryptionError;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -1054,6 +1055,8 @@ public final class EmberCluster {
             nodes.put(nodeIdStr, node);
             var recorded = recordFailureThenSignal(node.start(), nodeIdStr, startFailures, firstFailure);
 
+            signalOnMarkerRefusal(node.dhtMarkerCheck(), nodeIdStr, startFailures, firstFailure);
+
             startPromises.add(recorded.map(_ -> NodeStartResult.nodeStartResult(nodeIdStr,
                                                                                 port,
                                                                                 mgmtPort,
@@ -1084,6 +1087,32 @@ public final class EmberCluster {
                                                   Map<String, String> startFailures,
                                                   Promise<Unit> firstFailure) {
         return start.onFailure(cause -> recordThenSignal(cause, nodeIdStr, startFailures, firstFailure));
+    }
+
+    /// #4216, C-D6-1.am4: `AetherNode.start()` launches the DHT encryption-marker check and does not await it
+    /// (C-D6-1.am2), so a terminal refusal no longer fails `start()`. It reaches [#abortStart] through this observer, on
+    /// the same record-then-signal path a failed start takes, so the refusal text lands in [#lastStartFailure] and the
+    /// cluster is stopped, never left with a node `JOINING` forever. It can arrive after the cluster start has resolved;
+    /// [#abortStart] still stops the nodes and records it. The check resolves only on a terminal cause, so a retryable
+    /// one never signals. `DhtMarkerCheckAbandoned` is a stop's own cause (every node's check ends with it when the
+    /// cluster stops), not a refusal, and never signals. Package-visible so a test can drive it with a scripted check.
+    @Contract
+    static void signalOnMarkerRefusal(Promise<Unit> dhtMarkerCheck,
+                                      String nodeIdStr,
+                                      Map<String, String> startFailures,
+                                      Promise<Unit> firstFailure) {
+        dhtMarkerCheck.onFailure(cause -> signalUnlessStopped(cause, nodeIdStr, startFailures, firstFailure));
+    }
+
+    @Contract
+    private static void signalUnlessStopped(Cause cause,
+                                            String nodeIdStr,
+                                            Map<String, String> startFailures,
+                                            Promise<Unit> firstFailure) {
+        // The promise recordThenSignal returns is `firstFailure` itself, which [#startNodes] already observes.
+        if (!(cause instanceof EncryptionError.DhtMarkerCheckAbandoned)) {
+            recordThenSignal(cause, nodeIdStr, startFailures, firstFailure);
+        }
     }
 
     private static Promise<Unit> recordThenSignal(Cause cause,
