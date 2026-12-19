@@ -9,7 +9,6 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -21,7 +20,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ManagementApiResponses.ComponentHealth;
 import org.pragmatica.aether.api.routes.StatusRoutes;
 import org.pragmatica.aether.config.AppHttpConfig;
@@ -49,7 +47,6 @@ import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
-import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -60,7 +57,6 @@ import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.storage.EncryptingStorageTier;
 import org.pragmatica.storage.EncryptionError;
-import org.pragmatica.testing.PollUntil;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -132,12 +128,10 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
     /// C-D6-2 (2): a restore needs leader election, a git fetch and the chunked restore commits before the check may read.
     private static final TimeSpan RESTORE_START_BOUND = timeSpan(90).seconds();
-    /// How long start() is watched for resolving once the restore is observably BLOCKED (the backup remote does not exist, so
+    /// How long start() is watched for resolving while the restore gate is closed (the backup remote does not exist, so
     /// no restore decision can land). Without the restore-decision wait, start() resolves right after the leader is elected
     /// (the Noop barrier, milliseconds); 5 s is ample for that, and with the wait nothing resolves it until the remote is seeded.
     private static final TimeSpan HOLD_WHILE_BLOCKED = timeSpan(5).seconds();
-    /// How long the BLOCKED warning is awaited: the first restore pass fails fast against a missing path, then is announced.
-    private static final long BLOCKED_WARNING_BOUND_MS = 60_000;
     private static final String BACKUP_BRANCH = "kv-backup";
     private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
     private static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
@@ -273,9 +267,13 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         // A lone node elects no leader of its own (LoneNodeGenesis): the leader the restore coordinator waits for is committed
         // here, with no genesis, so the cluster state the node ends with is the restore's.
         LoneNodeGenesis.electAsTheLeader(node);
-        awaitRestoreBlockedWarning(node);
-        // Deterministic hold: from here no restore decision can land, so a start() that resolves has not waited for it.
+        // Deterministic hold: the gate is closed and no decision is committed while the remote is absent, so a start() that
+        // resolves in that state has not waited for the restore decision.
         started.await(HOLD_WHILE_BLOCKED);
+        assertThat(RestoreGate.isOpen(node.kvStore())).as("the restore gate stays closed while the backup remote is absent")
+                                                      .isFalse();
+        assertThat(RestoreGate.decision(node.kvStore())).as("no restore decision is committed while the remote is absent")
+                                                        .isEqualTo(Option.none());
         assertThat(started.isResolved()).as("C-D6-1 (1): start() resolved before the restore decision; "
                                             + "the read did not wait for the restore decision")
                                         .isFalse();
@@ -536,26 +534,6 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                            .isEqualTo(NodeState.ACTIVE);
 
         return elapsedMs(started);
-    }
-
-    private static void awaitRestoreBlockedWarning(AetherNode node) {
-        PollUntil.pollUntil(() -> restoreBlockedRaised(node), raised -> raised, Duration.ofMillis(BLOCKED_WARNING_BOUND_MS))
-                 .assertMet("BACKUP_RESTORE_BLOCKED raised for the missing backup remote");
-    }
-
-    private static boolean restoreBlockedRaised(AetherNode node) {
-        return node.eventAggregator()
-                   .events()
-                   .await()
-                   .map(events -> events.stream()
-                                        .anyMatch(AetherNodeDhtMarkerPostFormationBootTest::isRestoreBlocked))
-                   // FER: a failed event read counts as "not raised yet"; the polling loop retries until its bound, which fails the test.
-                   .or(false);
-    }
-
-    private static boolean isRestoreBlocked(ClusterEvent event) {
-        return event instanceof ClusterEvent.OperatorWarning warning
-               && "backup-restore-blocked".equals(warning.details().get("code"));
     }
 
     private static long elapsedMs(long startedAtNanos) {
