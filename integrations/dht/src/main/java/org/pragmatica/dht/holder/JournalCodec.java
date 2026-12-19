@@ -20,6 +20,7 @@ import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.dht.api.RingId;
 import org.pragmatica.dht.api.RingView;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -65,12 +66,18 @@ final class JournalCodec {
     private static final byte COLLECT = 6;
     private static final byte VIEW = 7;
     private static final byte PEER = 8;
+    private static final byte TOMB = 9;
+    private static final byte DSTAMP = 10;
+    private static final byte NOT_COLLECTED = 0;
+    private static final byte COLLECTED = 1;
     private static final byte GLOBAL_RING = 0;
     private static final byte COMMUNITY_RING = 1;
 
     private static final Cause IMPOSSIBLE_COUNT = Causes.cause("Journal record has a node count its body cannot hold");
 
     private static final Cause TRAILING_BYTES = Causes.cause("Journal record has bytes after its last field");
+
+    private static final Cause UNKNOWN_COLLECTED_FLAG = Causes.cause("Checkpoint anchor has an unknown collected-stamp flag");
 
     private JournalCodec() {}
 
@@ -81,10 +88,11 @@ final class JournalCodec {
         DAMAGED
     }
 
-    /// The records of a journal in order, the end of the last valid frame, the file size, and how reading ended.
-    record Scan(List<StateRecord> records, long validEnd, long size, Ending ending) {
-        static Scan scan(List<StateRecord> records, long validEnd, long size, Ending ending) {
-            return new Scan(List.copyOf(records), validEnd, size, ending);
+    /// The records of a journal in order, the offset each one ends at, the end of the last valid frame, the file size, and
+    /// how reading ended.
+    record Scan(List<StateRecord> records, List<Long> ends, long validEnd, long size, Ending ending) {
+        static Scan scan(List<StateRecord> records, List<Long> ends, long validEnd, long size, Ending ending) {
+            return new Scan(List.copyOf(records), List.copyOf(ends), validEnd, size, ending);
         }
     }
 
@@ -141,13 +149,75 @@ final class JournalCodec {
             case StateRecord.Peer peer -> putDelSeq(putString(body.put(PEER),
                                                               peer.node().id()),
                                                     peer.prefix());
+            case StateRecord.Tomb tomb -> putStamp(putDelSeq(body.put(TOMB).put(tomb.blockId().hash()),
+                                                             tomb.tombstone().delSeq()),
+                                                   tomb.tombstone().gcStamp());
+            case StateRecord.DelStamp delStamp -> putStamp(body.put(DSTAMP), delStamp.stamp());
         }
 
+        return written(body);
+    }
+
+    private static byte[] written(ByteBuffer body) {
         var bytes = new byte[body.position()];
 
         body.flip().get(bytes);
 
         return bytes;
+    }
+
+    // --- the checkpoint anchor's value (C-D9B-2 G2, G6, G8)
+    /// The value of `anchor`: `generation (8) | snapshotRecords (8) | snapshotEnd (8) | view | appliedDelPrefix (16) |
+    /// gcFloor (16) | collected flag (1) [| collectedGcStamp (16)]`, the view and the sequences in the journal's own
+    /// encoding. The tier frames it (version, length, CRC32C), so it carries no frame of its own. Refused when it exceeds
+    /// [#MAX_BODY].
+    static Result<byte[]> anchorValue(PartitionCheckpointAnchor anchor) {
+        return Result.lift(Causes::fromThrowable, () -> anchorBytes(anchor));
+    }
+
+    private static byte[] anchorBytes(PartitionCheckpointAnchor anchor) {
+        var body = ByteBuffer.allocate(MAX_BODY);
+
+        putCollected(putDelSeq(putDelSeq(putView(body.putLong(anchor.generation())
+                                                     .putLong(anchor.snapshotRecords())
+                                                     .putLong(anchor.snapshotEnd()),
+                                                 anchor.view()),
+                                         anchor.appliedDelPrefix()),
+                               anchor.gcFloor()),
+                     anchor.collectedGcStamp());
+
+        return written(body);
+    }
+
+    private static ByteBuffer putCollected(ByteBuffer body, Option<GcStamp> collected) {
+        return collected.fold(() -> body.put(NOT_COLLECTED), stamp -> putStamp(body.put(COLLECTED), stamp));
+    }
+
+    /// The anchor `value` holds; refused when any field does not decode or bytes follow the last one.
+    static Result<PartitionCheckpointAnchor> anchor(byte[] value) {
+        var body = ByteBuffer.wrap(value);
+
+        return Result.all(lifted(body::getLong),
+                          lifted(body::getLong),
+                          lifted(body::getLong),
+                          view(body),
+                          delSeq(body),
+                          delSeq(body),
+                          collected(body))
+                     .map(PartitionCheckpointAnchor::partitionCheckpointAnchor)
+                     .flatMap(anchor -> consumed(body, anchor));
+    }
+
+    private static Result<Option<GcStamp>> collected(ByteBuffer body) {
+        return lifted(body::get).flatMap(flag -> collectedOf(flag, body));
+    }
+
+    private static Result<Option<GcStamp>> collectedOf(byte flag, ByteBuffer body) {
+        return switch (flag) {
+            case NOT_COLLECTED -> Result.success(Option.none());
+            case COLLECTED -> stamp(body).map(Option::some);
+            default -> UNKNOWN_COLLECTED_FLAG.result();
+        };
     }
 
     private static ByteBuffer putStamped(ByteBuffer body, BlockId blockId, GcStamp stamp) {
@@ -209,6 +279,7 @@ final class JournalCodec {
     /// Every valid frame of `content` in order, up to the first invalid one, judged as above.
     static Scan scan(byte[] content) {
         var records = new ArrayList<StateRecord>();
+        var ends = new ArrayList<Long>();
         var offset = 0;
         var ending = Ending.CLEAN;
 
@@ -217,6 +288,7 @@ final class JournalCodec {
 
             if (read instanceof FrameRead.Valid valid) {
                 records.add(valid.record());
+                ends.add((long) valid.end());
                 offset = valid.end();
             } else {
                 ending = ((FrameRead.Invalid) read).torn()
@@ -226,7 +298,7 @@ final class JournalCodec {
             }
         }
 
-        return Scan.scan(records, offset, content.length, ending);
+        return Scan.scan(records, ends, offset, content.length, ending);
     }
 
     private static FrameRead frameAt(byte[] content, int offset) {
@@ -297,10 +369,10 @@ final class JournalCodec {
                      .flatMap(record -> consumed(body, record));
     }
 
-    private static Result<StateRecord> consumed(ByteBuffer body, StateRecord record) {
+    private static <T> Result<T> consumed(ByteBuffer body, T decoded) {
         return body.hasRemaining()
                ? TRAILING_BYTES.result()
-               : Result.success(record);
+               : Result.success(decoded);
     }
 
     private static Result<StateRecord> recordOf(byte kind, ByteBuffer body) {
@@ -313,6 +385,8 @@ final class JournalCodec {
             case COLLECT -> delSeq(body).map(StateRecord.Collect::collect);
             case VIEW -> view(body).map(StateRecord.View::view);
             case PEER -> Result.all(nodeId(body), delSeq(body)).map(StateRecord.Peer::peer);
+            case TOMB -> Result.all(blockId(body), delSeq(body), stamp(body)).map(StateRecord.Tomb::tomb);
+            case DSTAMP -> stamp(body).map(StateRecord.DelStamp::delStamp);
             default -> Causes.cause("Unknown journal record kind " + kind).result();
         };
     }

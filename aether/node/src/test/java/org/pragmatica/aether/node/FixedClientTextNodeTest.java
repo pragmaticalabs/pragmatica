@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.DynamicTest.stream;
 import static org.junit.jupiter.api.Named.named;
 
 
-/// #2108 (C-2108-1): each cause type that embeds another cause's text declares a FIXED client text naming its failure
+/// #2108 (C-2108-1; #4080 adds StorageFactory.StreamDiskTierUnavailable): each cause type that embeds another cause's text declares a FIXED client text naming its failure
 /// class. The stored text carries a sentinel: `message()` keeps it for logs (the control), `clientMessage()` never does.
 class FixedClientTextNodeTest {
     private static final String SENTINEL = "SECRET-/etc/x";
@@ -29,7 +29,8 @@ class FixedClientTextNodeTest {
     Stream<DynamicTest> fixedClientText_neverCarriesStoredCauseText() {
         return stream(Stream.of(named("BackupPreflight.GitUnavailable", new BackupPreflight.GitUnavailable(SENTINEL, "[backup] git cannot be run (" + SENTINEL + ")")),
                                 named("RepositoryError.NotInStore", new BuiltinRepository.RepositoryError.NotInStore(SENTINEL)),
-                                named("StorageIdentityError.Malformed", new StorageIdentityError.Malformed(Path.of("id"), Causes.cause(SENTINEL), "bad id (" + SENTINEL + ")"))),
+                                named("StorageIdentityError.Malformed", new StorageIdentityError.Malformed(Path.of("id"), Causes.cause(SENTINEL), "bad id (" + SENTINEL + ")")),
+                                named("StorageFactory.StreamDiskTierUnavailable", StorageFactory.StreamDiskTierUnavailable.streamDiskTierUnavailable(Path.of("segments"), SENTINEL))),
                       FixedClientTextNodeTest::assertHidesSentinel);
     }
 

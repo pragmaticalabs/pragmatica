@@ -158,6 +158,11 @@ public interface StreamConfigParser {
         public String message() {
             return cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return cause.clientMessage();
+        }
     }
 
     /// One top-level `[streams.X]` section's outcome, in document order — what [#aggregateStreamResources]

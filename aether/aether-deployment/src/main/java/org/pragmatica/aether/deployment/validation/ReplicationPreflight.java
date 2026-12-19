@@ -134,6 +134,14 @@ public sealed interface ReplicationPreflight {
         public String message() {
             return "Slice " + slice + ": " + kind + " section [" + section + "] replication refused: " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Slice " + slice
+                 + ": " + kind
+                 + " section [" + section
+                 + "] replication refused: " + cause.clientMessage();
+        }
     }
 
     record unused() implements ReplicationPreflight {}

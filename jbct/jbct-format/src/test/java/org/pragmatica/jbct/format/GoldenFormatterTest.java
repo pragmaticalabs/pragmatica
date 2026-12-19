@@ -1,5 +1,6 @@
 package org.pragmatica.jbct.format;
 
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.shared.SourceFile;
 
 import java.io.IOException;
@@ -23,11 +24,11 @@ import static org.junit.jupiter.api.Assertions.fail;
 class GoldenFormatterTest {
     private static final Path EXAMPLES_DIR = Path.of("src/test/resources/format-examples");
 
-    private JbctFormatter formatter;
+    private FlowFormatter formatter;
 
     @BeforeEach
     void setUp() {
-        formatter = JbctFormatter.jbctFormatter();
+        formatter = FlowFormatter.flowFormatter();
     }
 
     @ParameterizedTest

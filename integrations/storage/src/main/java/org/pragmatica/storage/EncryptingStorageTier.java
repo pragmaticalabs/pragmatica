@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -237,7 +238,14 @@ public final class EncryptingStorageTier implements StorageTier {
 
     @Override
     public Promise<Unit> put(BlockId id, byte[] content) {
-        return frame(id.hexString(), content).fold(Promise::failure, framed -> delegate.put(id, framed));
+        return put(id, content, AhseDiskGuard.NORMAL);
+    }
+
+    /// [#put] as a write of class `writeClass`, handed on to the delegate (#4197): a seal through an encrypted disk tier
+    /// keeps its band below the critical watermark. Package-private, as on [LocalDiskTier].
+    Promise<Unit> put(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
+        return frame(id.hexString(), content).fold(Cause::promise,
+                                                   framed -> TierWrites.put(delegate, id, framed, writeClass));
     }
 
     /// The value is encrypted as a block's content is, under the active key, and bound in its AAD to the anchor's name

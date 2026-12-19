@@ -1,5 +1,6 @@
 package org.pragmatica.jbct.format;
 
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.shared.SourceFile;
 
 import java.nio.file.Path;
@@ -8,7 +9,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.jbct.format.JbctFormatter.jbctFormatter;
+import static org.pragmatica.jbct.format.flow.FlowFormatter.flowFormatter;
 
 /// A comment between an annotation and the member it annotates used to be DELETED — silently, with
 /// the build green, by a formatter that rewrites files in place on every build.
@@ -23,7 +24,7 @@ import static org.pragmatica.jbct.format.JbctFormatter.jbctFormatter;
 /// exposed it recorded why a field was deliberately NOT a value object — the highest-value class of
 /// comment, and the one this bug destroyed.
 class AnnotationCommentPreservationTest {
-    private final JbctFormatter formatter = jbctFormatter();
+    private final FlowFormatter formatter = flowFormatter();
 
     private static final String ALL_FOUR_STYLES = """
             package com.example;

@@ -12,7 +12,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.format.FormatterConfig;
-import org.pragmatica.jbct.format.JbctFormatter;
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
@@ -68,7 +68,7 @@ public final class LintRun {
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
 
-    private static final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> DEFAULT_FORMATTERS = config -> JbctFormatter.jbctFormatter(config)::formatParsed;
+    private static final Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> DEFAULT_FORMATTERS = config -> FlowFormatter.flowFormatter(config)::formatParsed;
 
     private final List<Group> groups;
     private final Function<String, Result<Cursor>> parser;

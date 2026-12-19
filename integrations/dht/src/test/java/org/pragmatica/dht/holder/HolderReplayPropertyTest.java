@@ -15,7 +15,6 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.Partition;
 import org.pragmatica.dht.holder.Digest.LiveBlock;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.storage.BlockId;
 
@@ -50,22 +49,31 @@ class HolderReplayPropertyTest {
     private static final Set<NodeId> ABC = Set.of(A, B, C);
     private static final List<String> POOL = List.of("p", "q", "r", "s", "t", "u");
     private static final StampJournal.Forcer NO_FORCE = _ -> Result.unitResult();
+    private static final int MAX_TAIL_FLOOR = 8;
 
     @TempDir
     Path dir;
 
+    /// D9b-2: each case compacts with a random tail floor of 1 to [#MAX_TAIL_FLOOR], so compactions fall at random
+    /// points of the sequence and reopening reads an anchor, a snapshot and a tail; the anchors written over all cases
+    /// prove that compactions ran.
     @Test
     void reopenedHolder_equalsTheLiveHolder_afterAnyRegionSequence() {
+        var anchors = 0;
+
         for (var seed = 0; seed < CASES; seed++) {
-            checkCase(seed);
+            anchors += checkCase(seed);
         }
+
+        assertThat(anchors).as("compactions ran across the cases").isPositive();
     }
 
-    private Unit checkCase(int seed) {
+    private int checkCase(int seed) {
         var random = new Random(seed);
         var tier = fakeTier();
         var journal = dir.resolve("case-" + seed);
-        var holder = holderOver(tier, journal);
+        var tailFloor = 1 + random.nextInt(MAX_TAIL_FLOOR);
+        var holder = holderOver(tier, journal, tailFloor);
         var regions = 1 + random.nextInt(MAX_REGIONS);
         var trail = new StringBuilder();
 
@@ -73,22 +81,23 @@ class HolderReplayPropertyTest {
             trail.append(step(holder, random)).append(' ');
         }
 
-        var reopened = holderOver(tier, journal);
+        var reopened = holderOver(tier, journal, tailFloor);
 
-        assertThat(reopened.state()).as("seed %d, regions: %s", seed, trail)
+        assertThat(reopened.state()).as("seed %d, tail floor %d, regions: %s", seed, tailFloor, trail)
                                     .isEqualTo(holder.state());
 
-        return Unit.unit();
+        return tier.anchorWrites();
     }
 
-    private static GlobalHolder holderOver(FakeTier tier, Path journal) {
+    private static GlobalHolder holderOver(FakeTier tier, Path journal, long tailFloor) {
         return GlobalHolder.globalHolder(A,
                                          view(1, 3, ABC),
                                          GlobalBlockStore.globalBlockStore(Partition.partition(1).unwrap(),
                                                                            journal,
                                                                            tier,
                                                                            CALL_TIMEOUT,
-                                                                           NO_FORCE)
+                                                                           NO_FORCE,
+                                                                           tailFloor)
                                                          .unwrap())
                            .unwrap();
     }
