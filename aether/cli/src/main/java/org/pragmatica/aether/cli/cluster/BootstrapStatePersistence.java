@@ -148,7 +148,7 @@ sealed interface BootstrapStatePersistence {
         return AETHER_DIR.resolve(clusterName.value()).resolve(STATE_FILE_NAME);
     }
 
-    record PersistenceError(Throwable cause) implements Cause {
+    record PersistenceError(Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Bootstrap state persistence error: " + cause.getMessage();
