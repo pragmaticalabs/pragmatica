@@ -84,7 +84,7 @@ class StreamSealerWiringBootTest {
         var manager = node.streamPartitionManager();
         var sealer = node.streamSegmentSealer();
 
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         createStream(manager);
         IntStream.range(0, RING_EVENTS + RUN_EVENTS).forEach(i -> publish(manager, i));
         awaitCondition(() -> sealer.lowestUnsealed(STREAM, PARTITION).isEmpty(), 3_000, "the run of 10 evictions sealed (seal_run_events = 10)");
