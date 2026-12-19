@@ -8,12 +8,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.ClearOutcome.clearOutcome;
 import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.Fence;
 import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_D;
 import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_E;
 import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_F;
 import static org.pragmatica.aether.deployment.cluster.CtmTenureWorld.PEER_G;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 
 
 /// G21 (#3413): one tenure read per decision, from guard to act. Each test drives a tenure change between the guard and the act of one
@@ -346,5 +348,63 @@ class CtmTenureInterleavingTest {
         assertThat(events).as("the mark delete of the operator's clear was issued under e and committed under e+1; what follows it (the CLEARED event, the capacity "
                              + "return) must re-check the tenure and not act under e+1. Control: an undisturbed clear of the same shape was audited")
                           .isZero();
+    }
+
+    /// C-CTM4138-1.am1 and .am2, the tenure-replaced clear and placement obligations (#4186 round 2): each row compares what the NEW tenure ends with against the
+    /// same chain run undisturbed (its baseline), or against the typed answer the REST layer maps, not against absence.
+    @Test
+    void chainG6_tenureReplacedWhileClearMarkDeletePending_newTenureEndsEqualToTheNoDropBaseline() {
+        var baseline = world.undisturbedForcedClear(PEER_E);
+        var replaced = world.forcedClearOutcomeAfterReplacementDuringMarkDelete(PEER_D);
+
+        assertThat(baseline).as("control: an undisturbed forced clear returned the capacity, retired the identity, raised CLEARED once and left the node "
+                               + "out of the unconfirmed set")
+                            .isEqualTo(clearOutcome(1, 1, 1, false));
+        assertThat(replaced).as("the mark delete of the operator's clear was issued under e and committed under e+1; no effect the delete's commit left to "
+                               + "the clear (capacity return, identity retirement, the one CLEARED event) may be lost with the replaced tenure, and e+1 must "
+                               + "not keep the node as unconfirmed (its re-checks read that set)")
+                            .isEqualTo(baseline);
+    }
+
+    @Test
+    void chainG4_tenureReplacedWhileClearLabelReadPending_clearAnswersATypedRefusal() {
+        var answer = world.clearAnswerAfterReplacementDuringLabelRead(PEER_D);
+
+        assertThat(answer).as("the labels read of the operator's clear was issued under e and answered under e+1; the REST-facing answer must be a typed refusal "
+                             + "(it maps to a conflict), not a plain cause (a 500)")
+                          .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+    }
+
+    @Test
+    void chainG5_tenureReplacedWhileClearStatusReadPending_clearAnswersATypedRefusal() {
+        var answer = world.clearAnswerAfterReplacementDuringStatusRead(PEER_D);
+
+        assertThat(answer).as("the by-id read of the operator's clear was issued under e and answered under e+1; the REST-facing answer must be a typed refusal "
+                             + "(it maps to a conflict), not a plain cause (a 500)")
+                          .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+    }
+
+    @Test
+    void chainG6_tenureReplacedWhileClearMarkDeletePending_clearAnswersATypedRefusal() {
+        var answer = world.clearAnswerAfterReplacementDuringMarkDelete(PEER_D);
+
+        assertThat(answer).as("the mark delete of the operator's clear was issued under e and committed under e+1; the REST-facing answer must be a typed refusal "
+                             + "stating what was done and what was not (it maps to a conflict), not a plain cause (a 500)")
+                          .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.class);
+    }
+
+    @Test
+    void chainG2_tenureReplacedWhilePlacementProvisionWritePending_newTenureRederivesTheWarningAndTheRoleIntent() {
+        var seen = world.provisionAfterReplacementDuringWrite(PEER_D);
+
+        assertSoftly(softly -> {
+            softly.assertThat(seen.reDerivedWarnings())
+                  .as("the placement write was issued under e and committed under e+1; e+1 must log the provisioned-replacement warning for the node once, "
+                     + "carrying source=activation-rederive (the line the dropped continuation would have logged is the only place the instance id is stated)")
+                  .isEqualTo(1L);
+            softly.assertThat(seen.roleMismatchWarnings())
+                  .as("the role intent of the provisioned worker must be held by e+1: a join of the node advertising a core role logs the role-mismatch warning once")
+                  .isEqualTo(1L);
+        });
     }
 }

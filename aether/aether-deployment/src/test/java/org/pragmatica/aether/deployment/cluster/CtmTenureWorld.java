@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.InstanceId;
@@ -41,6 +42,8 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -94,6 +97,8 @@ final class CtmTenureWorld implements AutoCloseable {
     private static final String FORMATION_EXPIRED_LINE = "Formation cooldown expired";
     private static final String FORMATION_COMPLETE_LINE = "Cluster formation complete";
     /// Every text of the unconfirmed-termination operator event carries it (`raiseUnconfirmedEvent`).
+    /// The source an activation's re-emitted provisioned-replacement warning carries (C-CTM4138-1.am2 (3)), so a reader counting lines can tell it from the first.
+    private static final String RE_DERIVED_SOURCE = "activation-rederive";
     private static final String UNCONFIRMED_EVENT = "may still be running at the provider and billing";
 
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
@@ -108,6 +113,9 @@ final class CtmTenureWorld implements AutoCloseable {
     private final Queue<NodeId> terminations = new ConcurrentLinkedQueue<>();
     private final Queue<NodeId> releases = new ConcurrentLinkedQueue<>();
     private final Queue<NodeId> retirements = new ConcurrentLinkedQueue<>();
+    /// #4138 (am1/am2): the identity retirements of a FORCED clear, and the capacity returns after an operator's clear (`releaseAfterOperatorClear`), per node.
+    private final Queue<NodeId> forcedRetirements = new ConcurrentLinkedQueue<>();
+    private final Queue<NodeId> capacityReturns = new ConcurrentLinkedQueue<>();
     /// #4138: the answers the next listings of a node take, in order (a pending one keeps the listing in flight); an empty queue answers with no instance.
     private final Map<NodeId, Queue<Promise<List<InstanceInfo>>>> scriptedListings = new ConcurrentHashMap<>();
     /// #4138: the nodes the lifecycle double calls EXTERNAL, and the answer of the next release of each (absent: released at once).
@@ -122,6 +130,8 @@ final class CtmTenureWorld implements AutoCloseable {
     /// (an unresolved one keeps its commit in flight; an empty queue accepts at once).
     private final Queue<AetherKey> commitKeys = new ConcurrentLinkedQueue<>();
     private final Queue<Promise<Unit>> pendingCommits = new ConcurrentLinkedQueue<>();
+    /// What the recording writer's commits left in the KV, by key, served to its reads.
+    private final Map<AetherKey, AetherValue> committedValues = new ConcurrentHashMap<>();
     /// The inventories the next worker listings answer with, in order; an empty queue answers with no instance.
     private final Queue<List<InstanceInfo>> workerInventories = new ConcurrentLinkedQueue<>();
     /// Whether the lifecycle double provisions (an instance of the node it was asked for) instead of refusing the operation.
@@ -163,7 +173,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                      event -> fireHook(event.getLevel(),
                                                        event.getMessage().getFormattedMessage()));
         ctm = newCtm();
-        ctm.setTerminationRetirements(this::recordRetirement, TerminationRetirement.NONE);
+        ctm.setTerminationRetirements(this::recordRetirement, this::recordForcedRetirement);
     }
 
     static CtmTenureWorld ctmTenureWorld() {
@@ -840,6 +850,167 @@ final class CtmTenureWorld implements AutoCloseable {
                                        () -> clearedEventsOf(node));
     }
 
+    /// What an operator's FORCED clear leaves behind (#4138, am1/am2): the capacity returns and the identity retirements recorded for the node, the CLEARED
+    /// events logged for it, and whether the manager still holds it as unconfirmed (the set its re-checks read). Equal across runs for equal outcomes.
+    record ClearOutcome(long capacityReturns, long identityRetirements, long clearedEvents, boolean stillUnconfirmed) {
+        static ClearOutcome clearOutcome(long capacityReturns, long identityRetirements, long clearedEvents, boolean stillUnconfirmed) {
+            return new ClearOutcome(capacityReturns, identityRetirements, clearedEvents, stillUnconfirmed);
+        }
+    }
+
+    /// Chain G6 (#4138, am1), the baseline: the node is held as unconfirmed with a mark, the provider shows no instance (the by-id read is a not-found, an
+    /// answer), and the operator's forced clear runs with no tenure change. Returns what it left behind.
+    ClearOutcome undisturbedForcedClear(NodeId node) {
+        markedForAForcedClear(node);
+        ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true).await();
+
+        return clearOutcomeOf(node);
+    }
+
+    /// Chain G6 (#4138, am1): as the baseline, but the tenure is replaced while the delete of the mark is pending, the delete then commits, and e+1 is
+    /// active. The mark is gone after that commit, so there is nothing for an operator to retry. Returns what the whole run left behind, read once the
+    /// clear has answered.
+    ClearOutcome forcedClearOutcomeAfterReplacementDuringMarkDelete(NodeId node) {
+        var delete = scriptPendingCommit();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        markedForAForcedClear(node);
+        var answer = clearIssuedAndTenureReplaced(node, () -> commitsOf(mark) >= 1);
+
+        delete.succeed(Unit.unit());
+        awaitAnswered(answer);
+
+        return clearOutcomeOf(node);
+    }
+
+    /// Chains G4-G6 (#4138, am1 floor): the REST-facing answer of the clear whose label read is pending under tenure e when the tenure is replaced and the
+    /// read then answers. A failed answer is returned as its cause; any other answer as a stand-in cause saying so.
+    Cause clearAnswerAfterReplacementDuringLabelRead(NodeId node) {
+        var labels = scriptPendingListing(node);
+
+        lendMark(node);
+
+        return answerOfTheReplacedClear(node, () -> countOf(listings, node) >= 1, () -> labels.succeed(List.of()));
+    }
+
+    /// Chains G4-G6 (#4138, am1 floor): as above, for the clear whose by-id read is pending.
+    Cause clearAnswerAfterReplacementDuringStatusRead(NodeId node) {
+        var status = Promise.<InstanceInfo> promise();
+
+        scriptedStatuses.put(attestedInstance(node), status);
+        lendMark(node);
+
+        return answerOfTheReplacedClear(node,
+                                        () -> statusReads.stream().anyMatch(attestedInstance(node)::equals),
+                                        () -> status.fail(Causes.cause("test status read failure")));
+    }
+
+    /// Chains G4-G6 (#4138, am1 floor): as above, for the clear whose delete of the mark is pending.
+    Cause clearAnswerAfterReplacementDuringMarkDelete(NodeId node) {
+        var delete = scriptPendingCommit();
+        var mark = new AetherKey.UnconfirmedTerminationKey(node);
+
+        lendMark(node);
+
+        return answerOfTheReplacedClear(node, () -> commitsOf(mark) >= 1, () -> delete.succeed(Unit.unit()));
+    }
+
+    private Cause answerOfTheReplacedClear(NodeId node, Callable<Boolean> issued, Runnable answer) {
+        var clear = clearIssuedAndTenureReplaced(node, issued);
+
+        answer.run();
+        awaitAnswered(clear);
+
+        return clear.await()
+                    .fold(cause -> cause, _ -> Causes.cause("the clear answered with success"));
+    }
+
+    private Promise<Unit> clearIssuedAndTenureReplaced(NodeId node, Callable<Boolean> issued) {
+        var clear = new AtomicReference<Promise<Unit>>();
+
+        replaceTenureWhilePending(() -> clear.set(ctm.clearUnconfirmed(node, "operator", attestedInstance(node), true)), issued);
+
+        return clear.get();
+    }
+
+    private static void awaitAnswered(Promise<Unit> clear) {
+        await("the answer of the operator's clear").atMost(Duration.ofSeconds(10))
+                                                   .until(clear::isResolved);
+    }
+
+    private void markedForAForcedClear(NodeId node) {
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        ctm.unconfirmedReaps().add(node);
+        scriptedStatuses.put(attestedInstance(node),
+                             EnvironmentError.InstanceNotFound.instanceNotFound(new InstanceId(attestedInstance(node))).unwrap().<InstanceInfo> promise());
+        lendMark(node);
+    }
+
+    private ClearOutcome clearOutcomeOf(NodeId node) {
+        return ClearOutcome.clearOutcome(countOf(capacityReturns, node),
+                                         countOf(forcedRetirements, node),
+                                         clearedEventsOf(node),
+                                         ctm.unconfirmedReaps().contains(node));
+    }
+
+    /// What the new tenure says about a placement provision whose write was pending when the tenure was replaced: the provisioned-replacement warnings
+    /// carrying the activation re-derivation as their source, and the role-mismatch warnings a join of the node advertising a core role then logs.
+    record RederivedProvision(long reDerivedWarnings, long roleMismatchWarnings) {
+        static RederivedProvision rederivedProvision(long reDerivedWarnings, long roleMismatchWarnings) {
+            return new RederivedProvision(reDerivedWarnings, roleMismatchWarnings);
+        }
+    }
+
+    /// Chain G2 (#4138, am1 + am2 (3)): a placement provision of `node` is created under tenure e and its `NodePlacementKey` write is pending; the tenure
+    /// is replaced, the write then commits, and e+1's activation pass lists the instance of `node` and records its placement (the world's writer serves
+    /// what was committed). Waits for the stale continuation's drop line and for e+1's own pass to remember the placement, then joins `node` advertising
+    /// a core role. Returns what e+1 logged.
+    RederivedProvision provisionAfterReplacementDuringWrite(NodeId node) {
+        provisionable.set(true);
+        ctm.setHierarchyStateWriter(recordingWriter());
+        ctm.activate();
+        var write = scriptPendingCommit();
+        var key = new AetherKey.NodePlacementKey(node);
+
+        replaceTenureWhilePending(() -> ctm.provisionPlacementNode(placementOperation(node)), () -> placementWriteIssuedThenWorkersListed(key, node));
+        var dropText = dropLine("placement provision of", node);
+        var dropsBefore = dropsOfLine(dropText);
+
+        write.succeed(Unit.unit());
+        await("the fence's drop line \"" + dropText + "\" and e+1's own placement record").atMost(Duration.ofSeconds(10))
+                                                                                         .until(() -> dropsOfLine(dropText) > dropsBefore && ctm.recordedPlacements().containsKey(node));
+        ctm.onWorkerJoin(WorkerJoinDecision.workerJoinDecision(node, "core", new HlcTimestamp(HlcTimestamp.pack(1L, 0), SELF)));
+
+        return RederivedProvision.rederivedProvision(reDerivedProvisionWarningsOf(node), roleMismatchWarningsOf(node));
+    }
+
+    /// True once the placement write of `key` is in flight; then (only then, so the provision itself ran with no worker topology) the new tenure's
+    /// activation pass is given a worker topology and a listing of `node`'s instance to record.
+    private boolean placementWriteIssuedThenWorkersListed(AetherKey key, NodeId node) {
+        var issued = commitsOf(key) >= 1;
+
+        if (issued) {
+            clusterConfig.set(Option.some(workerConfig()));
+            workerInventories.add(List.of(orphanInstance(node)));
+        }
+
+        return issued;
+    }
+
+    private long reDerivedProvisionWarningsOf(NodeId node) {
+        return infoMessages().stream()
+                             .filter(message -> message.contains("PROVISIONED a billable instance") && message.contains("nodeId=" + node.id() + ",")
+                                                && message.contains("source=" + RE_DERIVED_SOURCE))
+                             .count();
+    }
+
+    private long roleMismatchWarningsOf(NodeId node) {
+        return infoMessages().stream()
+                             .filter(message -> message.contains("node " + node.id() + " was provisioned with intended role 'worker'"))
+                             .count();
+    }
+
     /// Runs `trigger` under tenure e until `issued` (the async step is in flight), replaces the tenure, lets `answer` answer the step, and returns what
     /// `effects` counts once the stale continuation has either reached the fence (its drop line, `dropText`, is logged) or acted (`effects` is positive).
     /// A fence that is missing leaves the chain acting, so the row fails on the count it read, not on a timeout; a fence that is there ends the chain at
@@ -864,7 +1035,7 @@ final class CtmTenureWorld implements AutoCloseable {
     /// accepted at once unless a pending answer was scripted for it ([#scriptPendingCommit]).
     private HierarchyStateWriter recordingWriter() {
         return HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
-                                                         _ -> Option.none(),
+                                                         key -> Option.option(committedValues.get(key)),
                                                          this::applyCommands);
     }
 
@@ -883,7 +1054,19 @@ final class CtmTenureWorld implements AutoCloseable {
     @Contract
     private void recordCommit(KVCommand.LeaderTransaction<?, ?> transaction) {
         transaction.mutations()
-                   .forEach(mutation -> commitKeys.add((AetherKey) mutation.key()));
+                   .forEach(this::commitMutation);
+    }
+
+    /// A commit is durable the moment it is applied (a pending answer only delays the answer): the writer's reads serve what was committed, as a new
+    /// tenure's reads of the KV do.
+    @Contract
+    private void commitMutation(KVCommand.Mutation<?, ?> mutation) {
+        var key = (AetherKey) mutation.key();
+
+        commitKeys.add(key);
+        mutation.replacement()
+                .onPresent(value -> committedValues.put(key, (AetherValue) value))
+                .onEmpty(() -> committedValues.remove(key));
     }
 
     private Promise<Unit> scriptPendingCommit() {
@@ -987,6 +1170,12 @@ final class CtmTenureWorld implements AutoCloseable {
 
     private Promise<Unit> recordRetirement(NodeId node) {
         retirements.add(node);
+
+        return Promise.unitPromise();
+    }
+
+    private Promise<Unit> recordForcedRetirement(NodeId node) {
+        forcedRetirements.add(node);
 
         return Promise.unitPromise();
     }
@@ -1437,6 +1626,13 @@ final class CtmTenureWorld implements AutoCloseable {
 
             return Option.option(scriptedReleases.remove(nodeId))
                          .or(Promise::unitPromise);
+        }
+
+        @Override
+        public Promise<Unit> releaseAfterOperatorClear(NodeId nodeId, SourceName source) {
+            capacityReturns.add(nodeId);
+
+            return Promise.unitPromise();
         }
 
         @Override
