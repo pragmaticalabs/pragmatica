@@ -336,9 +336,10 @@ class ArtifactStoreTest {
         }
     }
 
-    /// #1818, the owner's fence ruling: a DHT put that lost its quorum to owner-epoch fences is INDETERMINATE —
-    /// it may have been applied. ArtifactStore treats it as retryable, like an unreachable quorum: the retry is
-    /// stamped with the owner epoch as it stands by then.
+    /// #1818, the owner's fence ruling: a put that lost its quorum to owner-epoch fences is INDETERMINATE — it may have been
+    /// applied. ArtifactStore treats it as retryable, like an unreachable quorum: the retry is stamped with the owner epoch as it
+    /// stands by then. Since D7 the metadata write is the manifest block's storage put (the pointer commits in KV after it), so the
+    /// refusal is injected on that put.
     @Nested
     class WriteIndeterminateTests {
         @Test
@@ -353,47 +354,22 @@ class ArtifactStoreTest {
         }
 
         private void assertDeployRetriedOver(Cause refusal) {
-            var delegate = testDht();
-            var indeterminateLeft = new AtomicInteger(1);
-            DHTClient fencedOnce = new DHTClient() {
-                @Override
-                public Promise<Option<byte[]>> get(byte[] key) {
-                    return delegate.get(key);
-                }
-
-                @Override
-                public Promise<Unit> put(byte[] key, byte[] value) {
-                    return indeterminateLeft.getAndDecrement() > 0
-                           ? refusal.promise()
-                           : delegate.put(key, value);
-                }
-
-                @Override
-                public Promise<Boolean> remove(byte[] key) {
-                    return delegate.remove(key);
-                }
-
-                @Override
-                public Promise<Boolean> exists(byte[] key) {
-                    return delegate.exists(key);
-                }
-
-                @Override
-                public Partition partitionFor(byte[] key) {
-                    return delegate.partitionFor(key);
-                }
-            };
-            var storageInstance = StorageInstance.storageInstance("indeterminate-artifacts",
-                                                                  List.of(MemoryTier.memoryTier(64 * 1024 * 1024)));
-            var retryStore = ArtifactStore.artifactStore(fencedOnce,
+            var refusalsLeft = new AtomicInteger(1);
+            var storageInstance = new ManifestPutRefused(StorageInstance.storageInstance("indeterminate-artifacts",
+                                                                                         List.of(MemoryTier.memoryTier(64 * 1024 * 1024))),
+                                                         refusal,
+                                                         refusalsLeft);
+            var retryStore = ArtifactStore.artifactStore(testDht(),
                                                          storageInstance,
                                                          new DHTConfig.DhtRetryPolicy(3, List.of(timeSpan(1).millis())));
             var artifact = Artifact.artifact("org.example:indeterminate:1.0.0").unwrap();
+            var content = "x".getBytes(StandardCharsets.UTF_8);
 
-            retryStore.deploy(artifact, "x".getBytes(StandardCharsets.UTF_8))
+            retryStore.deploy(artifact, content)
                       .await()
                       .onFailure(cause -> Assertions.fail(cause.message()));
-            assertThat(indeterminateLeft.get()).as("control: the indeterminate put was injected").isNegative();
+            assertThat(refusalsLeft.get()).as("control: the indeterminate manifest put was injected and then retried").isNegative();
+            assertThat(retryStore.resolve(artifact).await().unwrap()).as("the retried manifest put landed").isEqualTo(content);
         }
     }
 
@@ -871,6 +847,67 @@ class ArtifactStoreTest {
 
         @Override
         public void shutdown() {
+        }
+    }
+
+    /// A storage that refuses the manifest block's put (content that parses as [ArtifactStore.ArtifactMetadata]) with `refusal`
+    /// while `refusalsLeft` is positive, counting down on every manifest put; every other operation goes to the delegate.
+    private record ManifestPutRefused(StorageInstance delegate, Cause refusal, AtomicInteger refusalsLeft) implements StorageInstance {
+        @Override
+        public Promise<BlockId> put(byte[] content) {
+            return ArtifactStore.ArtifactMetadata.fromBytes(content).isPresent() && refusalsLeft.getAndDecrement() > 0
+                   ? refusal.promise()
+                   : delegate.put(content);
+        }
+
+        @Override
+        public Promise<Option<byte[]>> get(BlockId id) {
+            return delegate.get(id);
+        }
+
+        @Override
+        public Promise<Boolean> exists(BlockId id) {
+            return delegate.exists(id);
+        }
+
+        @Override
+        public Promise<Unit> createRef(String name, BlockId id) {
+            return delegate.createRef(name, id);
+        }
+
+        @Override
+        public Option<BlockId> resolveRef(String name) {
+            return delegate.resolveRef(name);
+        }
+
+        @Override
+        public Promise<Unit> deleteRef(String name) {
+            return delegate.deleteRef(name);
+        }
+
+        @Override
+        public Promise<BlockId> putRef(String name, byte[] content) {
+            return delegate.putRef(name, content);
+        }
+
+        @Override
+        public Promise<Unit> delete(BlockId id) {
+            return delegate.delete(id);
+        }
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public List<TierInfo> tierInfo() {
+            return delegate.tierInfo();
+        }
+
+        @Override
+        public void shutdown() {
+            delegate.shutdown();
         }
     }
 
