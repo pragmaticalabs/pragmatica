@@ -4,10 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -27,6 +27,10 @@ import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.SecretsProvider;
 import org.pragmatica.aether.node.lifecycle.NodeState;
 import org.pragmatica.aether.resource.ResourceProvider;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -37,6 +41,8 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.TlsConfig;
+import org.pragmatica.serialization.FrameworkCodecs;
+import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.storage.EncryptingStorageTier;
 import org.pragmatica.storage.EncryptionError;
 
@@ -91,19 +97,20 @@ import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 /// stays infeasible as a real-boot test here: no seam exists across any of the four
 /// `AetherNode.aetherNode(...)` factory overloads to share one node's in-memory DHT store with a
 /// second, separately-constructed node. Claim 3 reaches the same refusal branch by seeding the marker
-/// into this node's own store before `start()`, through the same pre-existing `dhtClient()` accessor. The
+/// into this node's own Core KV before `start()` (D6: the marker moved from the DHT to Core KV), through the
+/// pre-existing `kvStore()` accessor. The
 /// cross-boot shape stays covered at the `StorageFactory` unit level by
-/// `StorageFactoryEncryptionTest#verifyDhtMarker_fails_whenDhtCarriesEncryptionMarker_andDiskUnavailable_andNoKeyringSupplied`.
+/// `StorageFactoryEncryptionTest#verifyKvMarker_fails_whenDhtCarriesEncryptionMarker_andDiskUnavailable_andNoKeyringSupplied`.
 /// The transient (retry) path cannot be induced on a real single-node boot, whose DHT always answers. It
-/// is pinned at the `StorageFactory` level by `StorageFactoryDhtMarkerRetryTest`.
+/// is pinned at the `StorageFactory` level by `StorageFactoryKvMarkerRetryTest`.
 class AetherNodeDhtMarkerPostFormationBootTest {
     private static final String SECRET_PATH = "path/to/k1";
     private static final String ACTIVE_KEY_ID = "k1";
     private static final String VALID_AES256_KEY = Base64.getEncoder().encodeToString(new byte[32]);
-    /// #849: the streams DHT namespace's marker key, `stream-segments/.encryption-enabled`.
-    private static final String STREAMS_MARKER_KEY = "stream-segments/" + EncryptingStorageTier.MARKER_FILE_NAME;
+    /// #849: the streams DHT namespace (D6: its marker is the Core KV `EncryptionMarkerKey` for this prefix).
+    private static final String STREAMS_PREFIX = "stream-segments";
+    private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
     private static final TimeSpan START_BOUND = timeSpan(15).seconds();
-    private static final TimeSpan MARKER_READ_BOUND = timeSpan(5).seconds();
     private static final long CONSTRUCTION_BOUND_MS = 5_000;
     private static final long ACTIVE_BOUND_MS = 30_000;
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
@@ -165,23 +172,17 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                         .get("artifacts")
                         .dhtMarkerCheck()
                         .unwrap();
-        var client = node.dhtClient().unwrap();
-        var markerKey = check.dhtKeyPrefix() + "/" + EncryptingStorageTier.MARKER_FILE_NAME;
-
-        var beforeMarker = client.get(markerKey).await(MARKER_READ_BOUND).unwrap();
-        assertThat(beforeMarker.isPresent()).as("the marker must not exist before cluster formation -- "
-                                                + "verifyDhtMarker runs post-formation, from start(), never during "
+        assertThat(kvMarked(node, check.dhtKeyPrefix())).as("the marker must not exist before cluster formation -- "
+                                                + "verifyKvMarker runs post-formation, from start(), never during "
                                                 + "construction")
                                              .isFalse();
 
         node.start().await(START_BOUND)
             .onFailure(cause -> fail("start() must succeed and write the DHT marker post-formation - " + cause.message()));
 
-        var afterMarker = client.get(markerKey).await(MARKER_READ_BOUND).unwrap();
-        assertThat(afterMarker.isPresent()).as("start() must have written the DHT marker for the encrypted "
+        assertThat(kvMarked(node, check.dhtKeyPrefix())).as("start() must have written the DHT marker for the encrypted "
                                               + "'artifacts' instance once cluster formation resolved")
                                             .isTrue();
-        assertThat(new String(afterMarker.unwrap(), StandardCharsets.UTF_8)).isEqualTo(ACTIVE_KEY_ID);
     }
 
     @Test
@@ -195,13 +196,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                         .get("artifacts")
                         .dhtMarkerCheck()
                         .unwrap();
-        var markerKey = check.dhtKeyPrefix() + "/" + EncryptingStorageTier.MARKER_FILE_NAME;
-
-        node.dhtClient()
-            .unwrap()
-            .put(markerKey, ACTIVE_KEY_ID.getBytes(StandardCharsets.UTF_8))
-            .await(MARKER_READ_BOUND)
-            .onFailure(cause -> fail("PRECONDITION: seeding the marker into the node's own DHT failed - " + cause.message()));
+        seedKvMarker(node, check.dhtKeyPrefix());
 
         node.start()
             .await(START_BOUND)
@@ -232,11 +227,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
 
         var pendingBeforeStart = StorageFactory.pendingDhtAdmissions(node.storageSetups());
 
-        node.dhtClient()
-            .unwrap()
-            .put(STREAMS_MARKER_KEY, ACTIVE_KEY_ID.getBytes(StandardCharsets.UTF_8))
-            .await(MARKER_READ_BOUND)
-            .onFailure(cause -> fail("PRECONDITION: seeding the streams marker failed - " + cause.message()));
+        seedKvMarker(node, STREAMS_PREFIX);
 
         node.start()
             .await(START_BOUND)
@@ -245,7 +236,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
             .onFailure(cause -> {
                 assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class);
                 assertThat(((EncryptionError.EncryptedTierRequiresKeyring) cause).instanceName()).isEqualTo("streams");
-                assertThat(((EncryptionError.EncryptedTierRequiresKeyring) cause).keyId()).isEqualTo(ACTIVE_KEY_ID);
+                assertThat(((EncryptionError.EncryptedTierRequiresKeyring) cause).keyId()).isEqualTo(StorageFactory.KEY_ID_NOT_RECORDED);
             });
 
         assertThat(node.nodeLifecycle().currentState()).as("a node whose streams DHT tier was refused must never report ACTIVE")
@@ -282,11 +273,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         assertThat(Files.exists(marker)).as("PRECONDITION: createAll stamped the encrypted disk tier before start()")
                                         .isTrue();
 
-        node.dhtClient()
-            .unwrap()
-            .put(STREAMS_MARKER_KEY, ACTIVE_KEY_ID.getBytes(StandardCharsets.UTF_8))
-            .await(MARKER_READ_BOUND)
-            .onFailure(cause -> fail("PRECONDITION: seeding the streams marker failed - " + cause.message()));
+        seedKvMarker(node, STREAMS_PREFIX);
 
         node.start()
             .await(START_BOUND)
@@ -312,18 +299,14 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         node = AetherNode.aetherNode(minimalConfig(environment, encryption, tempDir), () -> {})
                           .onFailure(cause -> fail("construction must succeed with streams_encrypted=true - " + cause.message()))
                           .unwrap();
-        var client = node.dhtClient().unwrap();
 
-        assertThat(client.get(STREAMS_MARKER_KEY).await(MARKER_READ_BOUND).unwrap().isPresent()).as("no streams marker before start()")
+        assertThat(kvMarked(node, STREAMS_PREFIX)).as("no streams marker before start()")
                                                                                                  .isFalse();
 
         node.start().await(START_BOUND)
             .onFailure(cause -> fail("start() must succeed and write the streams DHT marker - " + cause.message()));
 
-        var after = client.get(STREAMS_MARKER_KEY).await(MARKER_READ_BOUND).unwrap();
-
-        assertThat(after.isPresent()).as("start() must have stamped stream-segments once formation resolved").isTrue();
-        assertThat(new String(after.unwrap(), StandardCharsets.UTF_8)).isEqualTo(ACTIVE_KEY_ID);
+        assertThat(kvMarked(node, STREAMS_PREFIX)).as("start() must have stamped stream-segments once formation resolved").isTrue();
         awaitActive(node);
     }
 
@@ -340,7 +323,7 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         node.start().await(START_BOUND).onFailure(cause -> fail("plain start() must succeed - " + cause.message()));
 
         awaitActive(node);
-        assertThat(node.dhtClient().unwrap().get(STREAMS_MARKER_KEY).await(MARKER_READ_BOUND).unwrap().isPresent()).as("a plain boot stamps nothing")
+        assertThat(kvMarked(node, STREAMS_PREFIX)).as("a plain boot stamps nothing")
                                                                                                                     .isFalse();
         assertThat(StorageFactory.pendingDhtAdmissions(node.storageSetups())).isEmpty();
     }
@@ -428,6 +411,34 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                      .filter(component -> component.name().equals("dht-admission"))
                      .findFirst()
                      .orElseGet(() -> fail("/health/ready must carry the dht-admission component"));
+    }
+
+    /// D6: whether the node's own Core KV holds the encrypted marker for `dhtKeyPrefix`'s namespace.
+    private static boolean kvMarked(AetherNode candidate, String dhtKeyPrefix) {
+        return candidate.kvStore()
+                        .getTyped(markerKey(dhtKeyPrefix), EncryptionMarkerValue.class)
+                        .filter(EncryptionMarkerValue::encrypted)
+                        .isPresent();
+    }
+
+    /// D6: installs the encrypted marker for `dhtKeyPrefix`'s namespace into the node's own Core KV before `start()`, beside
+    /// whatever the KV already holds -- the state a keyring node's earlier boot (or a restored backup) leaves behind.
+    private static void seedKvMarker(AetherNode candidate, String dhtKeyPrefix) {
+        var state = new HashMap<AetherKey, AetherValue>(candidate.kvStore()
+                                                                 .snapshotWithRevision(_ -> true)
+                                                                 .entries());
+
+        state.put(markerKey(dhtKeyPrefix), EncryptionMarkerValue.encryptionMarkerValue(true));
+        assertThat(candidate.kvStore()
+                            .restoreSnapshot(NODE_CODEC.canonical()
+                                                       .encode(state))
+                            .isSuccess()).as("PRECONDITION: seeding the marker into the node's own Core KV")
+                                         .isTrue();
+    }
+
+    private static EncryptionMarkerKey markerKey(String dhtKeyPrefix) {
+        return EncryptionMarkerKey.forNamespace(dhtKeyPrefix)
+                                  .unwrap();
     }
 
     private static long awaitActive(AetherNode candidate) throws InterruptedException {

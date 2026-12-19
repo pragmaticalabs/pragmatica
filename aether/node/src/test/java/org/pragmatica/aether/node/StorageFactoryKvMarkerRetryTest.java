@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.dht.DHTClient;
-import org.pragmatica.dht.DHTError;
 import org.pragmatica.dht.Partition;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -30,7 +29,6 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Retry.BackoffStrategy;
 import org.pragmatica.storage.BlockId;
-import org.pragmatica.storage.EncryptingStorageTier;
 import org.pragmatica.storage.EncryptionError;
 import org.pragmatica.storage.StorageError;
 import org.pragmatica.testlogging.LogCapture;
@@ -45,22 +43,23 @@ import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #1052: the post-formation DHT encryption-marker check treats a definite refusal as fatal and
+/// #1052: the post-formation encryption-marker check (D6: over Core KV, C-D6-1) treats a definite refusal as fatal and
 /// everything else as transient -- retry with backoff, keep the tier gated, stay not-ready.
 ///
 /// Every read here goes through the ASSEMBLED `StorageInstance` (memory -> disk -> DHT waterfall), never
 /// through the gate promise alone, so "refused" and "served" are the outermost observable: what a real
-/// caller of the storage instance gets back. The scripted client counts marker-key and block-key gets
-/// separately, so "the read never reached the DHT" is measured, not inferred.
+/// caller of the storage instance gets back. The scripted KV ([ScriptedMarkerKv]) counts marker reads (one
+/// consensus barrier round each) and the DHT stub counts block gets, so "the read never reached the DHT" is measured,
+/// not inferred.
 ///
-/// The retry knobs use the package-private five-argument `StorageFactory.verifyDhtMarker` seam (150 ms
+/// The retry knobs use the package-private five-argument `StorageFactory.verifyKvMarker` seam (150 ms
 /// attempt bound, 20 ms fixed backoff) so the retry cases run in milliseconds. The admission bound a
 /// gated read waits out is NOT shrunk: it is `DhtStorageTier`'s real 30 s production default, because
 /// the claim under test is that a check pending longer than that bound still refuses the read rather
 /// than admitting it. One test therefore takes ~30 s by design. The production cadence
-/// ([#verifyDhtMarker_retriesTransientFailure_throughProductionEntryPoint]) is exercised once, with the
+/// ([#verifyKvMarker_retriesTransientFailure_throughProductionEntryPoint]) is exercised once, with the
 /// two-argument entry point that also exists before this fix.
-class StorageFactoryDhtMarkerRetryTest {
+class StorageFactoryKvMarkerRetryTest {
     private static final String INSTANCE = "vault";
     private static final String NODE_ID = "node-1";
     private static final byte[] BLOCK = "dht-marker-retry-block-1052".getBytes(StandardCharsets.UTF_8);
@@ -78,6 +77,7 @@ class StorageFactoryDhtMarkerRetryTest {
     Path tempDir;
 
     private LogCapture capture;
+    private final ScriptedMarkerKv markers = ScriptedMarkerKv.scriptedMarkerKv();
 
     /// Same shape as `MavenProtocolRoutesAuthTest`: the node logs through SLF4J onto log4j2, so the
     /// capture attaches to the log4j2 `LoggerConfig` for `StorageFactory`'s logger name (#1077: a
@@ -111,7 +111,7 @@ class StorageFactoryDhtMarkerRetryTest {
                              .get(INSTANCE);
     }
 
-    private static StorageFactory.DhtMarkerCheck checkOf(StorageFactory.StorageSetup setup) {
+    private static StorageFactory.EncryptionMarkerCheck checkOf(StorageFactory.StorageSetup setup) {
         return setup.dhtMarkerCheck()
                     .onEmpty(() -> fail("an instance with a DHT tier must carry a marker check"))
                     .unwrap();
@@ -132,35 +132,35 @@ class StorageFactoryDhtMarkerRetryTest {
 
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyDhtMarker_admitsTierAndServesRead_whenFirstMarkerReadTimesOutThenSucceeds() {
+    void verifyKvMarker_admitsTierAndServesRead_whenFirstMarkerReadTimesOutThenSucceeds() {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
 
         client.seedBlock(check.dhtKeyPrefix(), blockId(), BLOCK);
-        client.hangNextMarkerGets(1);
+        markers.hangNextBarriers(1);
 
-        StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
+        StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
                       .await(SETTLE_BOUND)
                       .onFailure(cause -> fail("a marker read that timed out ONCE is transient and must not fail the check - "
                                                + cause.message()));
 
-        assertThat(client.markerGets()).as("the timed-out attempt must be followed by exactly one successful retry")
+        assertThat(markers.barriers()).as("the timed-out attempt must be followed by exactly one successful retry")
                                        .isEqualTo(2);
         assertServed(setup, "after the retry verified the marker the DHT-backed read must be served");
     }
 
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void verifyDhtMarker_keepsTierGatedAndRefusesRead_whileMarkerUnavailableBeyondAdmissionBound_thenServes() {
+    void verifyKvMarker_keepsTierGatedAndRefusesRead_whileMarkerUnavailableBeyondAdmissionBound_thenServes() {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
 
         client.seedBlock(check.dhtKeyPrefix(), blockId(), BLOCK);
-        client.quorumUnavailable(true);
+        markers.quorumUnavailable(true);
 
-        var verification = StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED);
+        var verification = StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED);
 
         setup.instance()
              .get(blockId())
@@ -175,37 +175,37 @@ class StorageFactoryDhtMarkerRetryTest {
                                               .isFalse();
         assertThat(check.readGate().isResolved()).as("no failed attempt may resolve the shared, first-writer-wins gate")
                                                  .isFalse();
-        assertThat(client.markerGets()).as("the check must have kept retrying through the window")
+        assertThat(markers.barriers()).as("the check must have kept retrying through the window")
                                        .isGreaterThan(1);
         assertThat(client.blockGets()).as("the refused read must never have reached the DHT")
                                       .isZero();
         assertThat(StorageFactory.pendingDhtAdmissions(Map.of(INSTANCE, setup))).containsExactly(INSTANCE);
 
-        client.quorumUnavailable(false);
+        markers.quorumUnavailable(false);
 
         verification.await(SETTLE_BOUND)
-                    .onFailure(cause -> fail("once the ring answers, the check must verify - " + cause.message()));
+                    .onFailure(cause -> fail("once consensus answers, the check must verify - " + cause.message()));
         assertServed(setup, "once the check verified, the same DHT-backed read must be served");
         assertThat(StorageFactory.pendingDhtAdmissions(Map.of(INSTANCE, setup))).isEmpty();
     }
 
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyDhtMarker_failsAfterOneAttemptWithoutRetry_whenMarkerPresentAndNoKeyring() {
+    void verifyKvMarker_failsAfterOneAttemptWithoutRetry_whenMarkerPresentAndNoKeyring() {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
 
-        client.seedMarker(check.dhtKeyPrefix(), "key-1");
+        markers.seedMarker(check.dhtKeyPrefix());
 
-        StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
+        StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
                       .await(SETTLE_BOUND)
                       .onSuccess(_ -> fail("a marker present with no keyring must stay fatal"))
                       .onFailure(cause -> assertThat(cause).as("a definite mismatch must end the check with its own cause -- "
                                                                + "a CoreError.Timeout here means it was being retried")
                                                            .isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
 
-        assertThat(client.markerGets()).as("a definite refusal must never be retried").isEqualTo(1);
+        assertThat(markers.barriers()).as("a definite refusal must never be retried").isEqualTo(1);
         check.readGate()
              .await(SHORT_ATTEMPT_TIMEOUT)
              .onSuccess(_ -> fail("#875: a refused check must resolve the gate to failure"))
@@ -222,17 +222,17 @@ class StorageFactoryDhtMarkerRetryTest {
 
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyDhtMarker_stopsRetryingAndLeavesTierRefused_whenOwnerStops() throws InterruptedException {
+    void verifyKvMarker_stopsRetryingAndLeavesTierRefused_whenOwnerStops() throws InterruptedException {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
         var stopped = new AtomicBoolean(false);
 
-        client.quorumUnavailable(true);
+        markers.quorumUnavailable(true);
 
-        var verification = StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get);
+        var verification = StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get);
 
-        awaitMarkerGets(client, 3);
+        awaitBarriers(markers, 3);
         stopped.set(true);
 
         verification.await(SETTLE_BOUND)
@@ -240,11 +240,11 @@ class StorageFactoryDhtMarkerRetryTest {
                     .onFailure(cause -> assertThat(cause).as("a stopped owner must end the loop with the abandon cause")
                                                          .isInstanceOf(EncryptionError.DhtMarkerCheckAbandoned.class));
 
-        var attemptsAtStop = client.markerGets();
+        var attemptsAtStop = markers.barriers();
 
         Thread.sleep(300); // 15 backoff intervals: long enough for a still-running loop to attempt again
 
-        assertThat(client.markerGets()).as("no attempt may run after the owner stopped (#642 zombie class)")
+        assertThat(markers.barriers()).as("no attempt may run after the owner stopped (#642 zombie class)")
                                        .isEqualTo(attemptsAtStop);
         check.readGate()
              .await(SHORT_ATTEMPT_TIMEOUT)
@@ -257,19 +257,19 @@ class StorageFactoryDhtMarkerRetryTest {
     /// first transient cause.
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyDhtMarker_retriesTransientFailure_throughProductionEntryPoint() {
+    void verifyKvMarker_retriesTransientFailure_throughProductionEntryPoint() {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
 
-        client.failNextMarkerGetsWithoutQuorum(1);
+        markers.failNextBarriers(1);
 
-        StorageFactory.verifyDhtMarker(client, check)
+        StorageFactory.verifyKvMarker(markers.core(), check)
                       .await(timeSpan(20).seconds())
                       .onFailure(cause -> fail("a marker read that found no quorum ONCE is transient and must be retried, "
                                                + "not fail the check - " + cause.message()));
 
-        assertThat(client.markerGets()).isEqualTo(2);
+        assertThat(markers.barriers()).isEqualTo(2);
     }
 
     /// #1052 fix round 2 (SF-2): the per-attempt WARN is the operator's only signal while the check
@@ -278,18 +278,18 @@ class StorageFactoryDhtMarkerRetryTest {
     /// number in order. A WARN demoted to DEBUG, or one that drops the instance or the count, reds here.
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyDhtMarker_warnsOncePerFailedAttempt_namingInstanceAndAttemptNumber() {
+    void verifyKvMarker_warnsOncePerFailedAttempt_namingInstanceAndAttemptNumber() {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
 
-        client.failNextMarkerGetsWithoutQuorum(3);
+        markers.failNextBarriers(3);
 
-        StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
+        StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
                       .await(SETTLE_BOUND)
                       .onFailure(cause -> fail("three transient failures then success must verify - " + cause.message()));
 
-        assertThat(client.markerGets()).as("PRECONDITION: three failed attempts and one successful retry").isEqualTo(4);
+        assertThat(markers.barriers()).as("PRECONDITION: three failed attempts and one successful retry").isEqualTo(4);
 
         var attemptWarnings = capture.messages()
                                       .stream()
@@ -327,14 +327,14 @@ class StorageFactoryDhtMarkerRetryTest {
         assertThat(StorageFactory.pendingDhtAdmissions(setups)).isEmpty();
     }
 
-    private static void awaitMarkerGets(ScriptedDHTClient client, int atLeast) throws InterruptedException {
+    private static void awaitBarriers(ScriptedMarkerKv markers, int atLeast) throws InterruptedException {
         var deadline = System.nanoTime() + SETTLE_BOUND.nanos();
 
-        while (client.markerGets() < atLeast && System.nanoTime() < deadline) {
+        while (markers.barriers() < atLeast && System.nanoTime() < deadline) {
             Thread.sleep(10);
         }
 
-        assertThat(client.markerGets()).as("PRECONDITION: the check must be retrying before the owner stops")
+        assertThat(markers.barriers()).as("PRECONDITION: the check must be retrying before the owner stops")
                                        .isGreaterThanOrEqualTo(atLeast);
     }
 
@@ -343,21 +343,21 @@ class StorageFactoryDhtMarkerRetryTest {
     /// the recovery.
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyDhtMarker_failedAttempts_raiseOneOperatorWarning_andTheCompletedCheckItsRecovery() throws InterruptedException {
+    void verifyKvMarker_failedAttempts_raiseOneOperatorWarning_andTheCompletedCheckItsRecovery() throws InterruptedException {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
         var raised = new CopyOnWriteArrayList<OperatorWarning>();
 
         setup.degrade().bind(OperatorWarningSink.handingOffTo(raised::add));
-        client.failNextMarkerGetsWithoutQuorum(3);
+        markers.failNextBarriers(3);
 
-        StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
+        StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
                       .await(SETTLE_BOUND)
                       .onFailure(cause -> fail("transient failures must not fail the check - " + cause.message()));
         awaitRaisedOf(raised, OperatorWarningCode.STORAGE_DHT_MARKER_VERIFIED);
 
-        assertThat(client.markerGets()).as("three failed attempts and the one that completed").isEqualTo(4);
+        assertThat(markers.barriers()).as("three failed attempts and the one that completed").isEqualTo(4);
         assertThat(raisedOf(raised, OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED)).as("one warning, not one per attempt").isEqualTo(1);
         assertThat(raisedOf(raised, OperatorWarningCode.STORAGE_DHT_MARKER_VERIFIED)).as("one recovery when the check completes").isEqualTo(1);
         assertThat(raised).allSatisfy(warning -> assertThat(warning.subject()).isEqualTo(INSTANCE));
@@ -366,7 +366,7 @@ class StorageFactoryDhtMarkerRetryTest {
     /// A refusal is terminal: it aborts the boot, which is its own signal, so no "unverified" condition is opened for it.
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyDhtMarker_refusal_raisesNoOperatorWarning() throws InterruptedException {
+    void verifyKvMarker_refusal_raisesNoOperatorWarning() throws InterruptedException {
         var client = new ScriptedDHTClient();
         var setup = setupWith(client);
         var check = checkOf(setup);
@@ -375,7 +375,7 @@ class StorageFactoryDhtMarkerRetryTest {
         var sink = OperatorWarningSink.handingOffTo(raised::add);
 
         setup.degrade().bind(sink);
-        client.seedMarker(check.dhtKeyPrefix(), "key-1");
+        markers.seedMarker(check.dhtKeyPrefix());
 
         // Baseline: whatever the build host's environment raised while the setup was built has been handed off once a later
         // warning has (the hand-off is FIFO). It is not the refusal's, so it is never part of the expectation.
@@ -387,7 +387,7 @@ class StorageFactoryDhtMarkerRetryTest {
 
         var baseline = raised.size();
 
-        StorageFactory.verifyDhtMarker(client, check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
+        StorageFactory.verifyKvMarker(markers.core(), check, SHORT_ATTEMPT_TIMEOUT, FAST_BACKOFF, NEVER_STOPPED)
                       .await(SETTLE_BOUND)
                       .onSuccess(_ -> fail("a marker present with no keyring must stay fatal"));
         var barrier = org.pragmatica.storage.DegradeReporter.degradeReporter("barrier");
@@ -423,40 +423,16 @@ class StorageFactoryDhtMarkerRetryTest {
                                         .assertMet("a warning for " + subject + " handed to the sink");
     }
 
-    /// In-memory `DHTClient` whose marker-key gets can be scripted to hang, to fail fast without quorum, or
-    /// to keep failing until released. It counts marker gets and block gets separately. Duplicates the
+    /// In-memory `DHTClient` that serves the tier's blocks and counts block gets (D6: the marker is in Core KV, scripted by
+    /// [ScriptedMarkerKv], so no DHT get is a marker read any more). Duplicates the
     /// store shape of `StorageFactoryEncryptionTest.InMemoryDHTClient` for the reason recorded there:
     /// package-private test doubles are not reusable across files.
     private static final class ScriptedDHTClient implements DHTClient {
         private final ConcurrentHashMap<String, byte[]> store = new ConcurrentHashMap<>();
-        private final AtomicInteger hangingMarkerGets = new AtomicInteger();
-        private final AtomicInteger noQuorumMarkerGets = new AtomicInteger();
-        private final AtomicBoolean quorumUnavailable = new AtomicBoolean();
-        private final AtomicInteger markerGets = new AtomicInteger();
         private final AtomicInteger blockGets = new AtomicInteger();
 
         void seedBlock(String keyPrefix, BlockId id, byte[] content) {
             store.put(keyPrefix + "/" + id.hexString(), content);
-        }
-
-        void seedMarker(String keyPrefix, String keyId) {
-            store.put(keyPrefix + "/" + EncryptingStorageTier.MARKER_FILE_NAME, keyId.getBytes(StandardCharsets.UTF_8));
-        }
-
-        void hangNextMarkerGets(int count) {
-            hangingMarkerGets.set(count);
-        }
-
-        void failNextMarkerGetsWithoutQuorum(int count) {
-            noQuorumMarkerGets.set(count);
-        }
-
-        void quorumUnavailable(boolean unavailable) {
-            quorumUnavailable.set(unavailable);
-        }
-
-        int markerGets() {
-            return markerGets.get();
         }
 
         int blockGets() {
@@ -465,23 +441,8 @@ class StorageFactoryDhtMarkerRetryTest {
 
         @Override
         public Promise<Option<byte[]>> get(byte[] key) {
-            var name = keyString(key);
-
-            if (!name.endsWith(EncryptingStorageTier.MARKER_FILE_NAME)) {
-                blockGets.incrementAndGet();
-                return Promise.success(option(store.get(name)));
-            }
-
-            markerGets.incrementAndGet();
-
-            if (takeOne(hangingMarkerGets)) {
-                return Promise.promise(); // never resolves -- only the attempt timeout ends it
-            }
-            if (takeOne(noQuorumMarkerGets) || quorumUnavailable.get()) {
-                return DHTError.quorumNotReached(2, 1).promise();
-            }
-
-            return Promise.success(option(store.get(name)));
+            blockGets.incrementAndGet();
+            return Promise.success(option(store.get(keyString(key))));
         }
 
         @Override
@@ -504,10 +465,6 @@ class StorageFactoryDhtMarkerRetryTest {
         @Override
         public Partition partitionFor(byte[] key) {
             return null;
-        }
-
-        private static boolean takeOne(AtomicInteger remaining) {
-            return remaining.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
         }
 
         private static String keyString(byte[] key) {

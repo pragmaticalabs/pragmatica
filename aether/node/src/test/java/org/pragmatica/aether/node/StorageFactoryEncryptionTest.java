@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -60,6 +59,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// [#createAll_fails_whenDiskAlreadyHoldsPlaintextAndEncryptionRequested] replaces the old
 /// `createAll_omitsInstance_...` test that pinned the pre-ruling drop-and-continue behaviour.
 class StorageFactoryEncryptionTest {
+    private final ScriptedMarkerKv markers = ScriptedMarkerKv.scriptedMarkerKv();
 
     private static final byte[] PLAINTEXT = "storage-factory-plaintext-block-253".getBytes(StandardCharsets.UTF_8);
     private static final long MEMORY_MAX_BYTES = 8L * 1024 * 1024;
@@ -129,7 +129,7 @@ class StorageFactoryEncryptionTest {
     }
 
     /// Runs the post-formation admission step production runs in `AetherNode.start()` -- resolving
-    /// this instance's `readGate` via [StorageFactory#verifyDhtMarker].
+    /// this instance's `readGate` via [StorageFactory#verifyKvMarker].
     ///
     /// #858 gated `DhtStorageTier.get()` on that gate; **#874 extended the gate to `put`, `delete` and
     /// `exists` as well**, because `AetherNode.start()` brings the HTTP servers up before
@@ -137,9 +137,9 @@ class StorageFactoryEncryptionTest {
     /// whose marker says encrypted. So ANY tier operation issued before admission -- read or write --
     /// now sits out the 30s bound and fails `StorageError.TierNotAdmitted`. Call this immediately after
     /// `createAll` in any test that touches a DHT-backed tier, before the first read OR write.
-    private static void admitDhtTier(StorageFactory.StorageSetup setup, DHTClient dhtClient) {
+    private void admitDhtTier(StorageFactory.StorageSetup setup) {
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the DHT tier for instance '"
                                                                         + setup.name() + "' failed: " + cause.message())));
@@ -157,12 +157,12 @@ class StorageFactoryEncryptionTest {
     /// `writeThrough` against a DHT-backed instance must first resolve the marker check the way
     /// `AetherNode.start()` does post-formation, or `admission()` blocks it for the full 30s
     /// `admissionTimeout` and fails with `StorageError.TierNotAdmitted`. Mirrors the
-    /// `dhtMarkerCheck()`/`verifyDhtMarker` sequence the read-side tests below already use
-    /// (`verifyDhtMarker_fails_...`, `createAll_stillRefusesLegacyPlaintextBlock_...`). A no-op for
+    /// `dhtMarkerCheck()`/`verifyKvMarker` sequence the read-side tests below already use
+    /// (`verifyKvMarker_fails_...`, `createAll_stillRefusesLegacyPlaintextBlock_...`). A no-op for
     /// instances with no DHT tier (`dhtMarkerCheck()` empty).
-    private static void admitDhtMarker(StorageFactory.StorageSetup setup, DHTClient dhtClient) {
+    private void admitDhtMarker(StorageFactory.StorageSetup setup) {
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                 .await()
                                                 .onFailure(cause -> fail("verifying the DHT marker failed: " + cause.message())));
     }
@@ -267,7 +267,7 @@ class StorageFactoryEncryptionTest {
 
         assertThat(setups).containsKey(ARTIFACTS);
 
-        admitDhtMarker(setups.get(ARTIFACTS), dhtClient);
+        admitDhtMarker(setups.get(ARTIFACTS));
 
         var blockId = writeThrough(setups.get(ARTIFACTS));
         var stored = dhtClient.rawValue("artifacts-blocks", blockId);
@@ -292,7 +292,7 @@ class StorageFactoryEncryptionTest {
 
         assertThat(setups).containsKey(ARTIFACTS);
 
-        admitDhtMarker(setups.get(ARTIFACTS), dhtClient);
+        admitDhtMarker(setups.get(ARTIFACTS));
 
         var blockId = writeThrough(setups.get(ARTIFACTS));
         var stored = dhtClient.rawValue("artifacts-blocks", blockId);
@@ -406,14 +406,14 @@ class StorageFactoryEncryptionTest {
         assertThat(setups).containsKey(CONTENT);
 
         // #858: `DhtStorageTier.get()` is gated on a per-instance `readGate` that ONLY
-        // `StorageFactory.verifyDhtMarker` resolves -- the post-formation step `AetherNode.start()`
+        // `StorageFactory.verifyKvMarker` resolves -- the post-formation step `AetherNode.start()`
         // runs before the node reports ready. `createAll` alone never resolves it, so without this
         // call the read below sits out the tier's 30s admission bound and then fails with
         // `StorageError.TierNotAdmitted` instead of exercising the namespace-compatibility property
         // this test pins. Verifying first is exactly what production does, in the same order.
         setups.get(CONTENT)
               .dhtMarkerCheck()
-              .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+              .onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                 .await()
                                                 .onFailure(cause -> fail("verifying content's DHT marker failed: "
                                                                          + cause.message())));
@@ -438,7 +438,7 @@ class StorageFactoryEncryptionTest {
     /// Because the synthesized config takes `encrypted = keyring.isPresent()`, upgrading to #783 flips
     /// `content` to encrypted with NO config change. The DHT tier has no directory to scan, so there is
     /// no forward-direction boot guard (`EncryptingStorageTier`'s class doc says the forward direction
-    /// relies solely on the per-read checks) and `verifyDhtMarker` stamps the namespace
+    /// relies solely on the per-read checks) and `verifyKvMarker` stamps the namespace
     /// unconditionally. Every pre-upgrade content block then fails per-read.
     ///
     /// What this test pins is that the failure is LOUD and typed -- `EncryptionError.LegacyPlaintextBlock`
@@ -468,7 +468,7 @@ class StorageFactoryEncryptionTest {
         // marker here, which is exactly the unconditional forward-direction stamp this test documents.
         setups.get(CONTENT)
               .dhtMarkerCheck()
-              .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+              .onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                 .await()
                                                 .onFailure(cause -> fail("writing content's DHT marker failed: "
                                                                          + cause.message())));
@@ -497,7 +497,7 @@ class StorageFactoryEncryptionTest {
 
         var setups = createAllOrFail(Map.of(), Option.some(dhtClient), Option.none());
 
-        admitDhtMarker(setups.get(CONTENT), dhtClient);
+        admitDhtMarker(setups.get(CONTENT));
 
         var read = setups.get(CONTENT).instance().get(blockId).await().unwrap();
 
@@ -517,12 +517,12 @@ class StorageFactoryEncryptionTest {
 
         var writer = createAllOrFail(Map.of(), Option.some(dhtClient), Option.some(keyring));
 
-        admitDhtMarker(writer.get(CONTENT), dhtClient);
+        admitDhtMarker(writer.get(CONTENT));
 
         var blockId = writeThrough(writer.get(CONTENT));
         var reader = createAllOrFail(Map.of(), Option.some(dhtClient), Option.some(keyring));
 
-        admitDhtMarker(reader.get(CONTENT), dhtClient);
+        admitDhtMarker(reader.get(CONTENT));
 
         var read = reader.get(CONTENT).instance().get(blockId).await().unwrap();
 
@@ -546,7 +546,7 @@ class StorageFactoryEncryptionTest {
 
         assertThat(setups).containsKey(CONTENT);
 
-        admitDhtTier(setups.get(CONTENT), dhtClient);
+        admitDhtTier(setups.get(CONTENT));
 
         var blockId = writeThrough(setups.get(CONTENT));
         var stored = dhtClient.rawValue(CONTENT + "-blocks", blockId);
@@ -570,7 +570,7 @@ class StorageFactoryEncryptionTest {
 
         assertThat(setups).containsKey(CONTENT);
 
-        admitDhtTier(setups.get(CONTENT), dhtClient);
+        admitDhtTier(setups.get(CONTENT));
 
         var blockId = writeThrough(setups.get(CONTENT));
         var stored = dhtClient.rawValue(CONTENT + "-blocks", blockId);
@@ -617,8 +617,8 @@ class StorageFactoryEncryptionTest {
     /// guard succeeded, never before it -- an eagerly-evaluated write could otherwise orphan a DHT
     /// marker on a boot the disk guard went on to refuse. #858 eliminates the hazard structurally
     /// rather than by reordering: `maybeEncryptDht` now performs no I/O at all -- it only builds an
-    /// in-memory tier and a `DhtMarkerCheck` descriptor; the marker write itself happens exclusively
-    /// in `StorageFactory.verifyDhtMarker`, run post-formation from `AetherNode.start()`, which this
+    /// in-memory tier and a `EncryptionMarkerCheck` descriptor; the marker write itself happens exclusively
+    /// in `StorageFactory.verifyKvMarker`, run post-formation from `AetherNode.start()`, which this
     /// test (calling `createAll` directly) never reaches. This test now pins that invariant
     /// directly: `createAll` alone can never write (or block on) a DHT marker under any ordering,
     /// disk-guard outcome included.
@@ -664,17 +664,12 @@ class StorageFactoryEncryptionTest {
                                          .isTrue();
         firstBoot.onFailure(cause -> assertThat(cause.source().unwrap()).isInstanceOf(EncryptionError.EnablingOverExistingPlaintext.class));
 
-        var markerKey = (INSTANCE + "-blocks/" + EncryptingStorageTier.MARKER_FILE_NAME).getBytes(StandardCharsets.UTF_8);
-
-        dhtClient.get(markerKey)
-                 .await()
-                 .onFailure(cause -> fail("reading the DHT marker key must not itself fail: " + cause.message()))
-                 .onSuccess(marker -> assertThat(marker.isPresent()).as("a boot refused by the disk-side guard must "
-                                                                        + "not have written the DHT marker first -- "
+        assertThat(markers.marked(INSTANCE + "-blocks")).as("a boot refused by the disk-side guard must "
+                                                                        + "not have written the Core KV marker first -- "
                                                                         + "the ordering bug this test pins would have "
                                                                         + "stamped the namespace as encrypted with no "
                                                                         + "ciphertext ever written under it")
-                                                                    .isFalse());
+                                                                    .isFalse();
 
         var secondBoot = StorageFactory.createAll(Map.of(INSTANCE, storageConfigAt(diskDir, false),
                                                          ARTIFACTS, storageConfigAt(artifactsDir, false),
@@ -992,7 +987,7 @@ class StorageFactoryEncryptionTest {
     /// has `streams_encrypted = true` with the segment disk tier unavailable, so the ciphertext's only
     /// durable copy sits in the `stream-segments` DHT namespace. Boot 2 turns `streams_encrypted` off
     /// over the same namespace (same DHT, same node data dir -- the disk guard has nothing to refuse
-    /// on because no disk tier was ever built). Before #849, `streams` carried NO `DhtMarkerCheck`
+    /// on because no disk tier was ever built). Before #849, `streams` carried NO `EncryptionMarkerCheck`
     /// (`assembleStreamSetup` built the setup without one) and its DHT tier was the UNGATED two-arg
     /// `DhtStorageTier`, so the plain boot was admitted with nothing to refuse it and the read below
     /// reached the framed `AEC1...` block. `StorageInstance.get` is content-addressed, so what the
@@ -1000,7 +995,7 @@ class StorageFactoryEncryptionTest {
     /// `StorageError.IntegrityError[expected=<plaintext id>, actual=<ciphertext id>]` on EVERY
     /// segment read -- a configuration error presenting as per-block data corruption, after a boot
     /// that reported ready. Now `streams` is checked post-formation exactly like every
-    /// `<name>-blocks` namespace: `verifyDhtMarker` refuses with
+    /// `<name>-blocks` namespace: `verifyKvMarker` refuses with
     /// `EncryptionError.EncryptedTierRequiresKeyring`, that refusal resolves the tier's `readGate`
     /// (#875), and the read fails with the same cause -- nothing reaches the integrity check.
     @Test
@@ -1009,7 +1004,7 @@ class StorageFactoryEncryptionTest {
         var streamDataDir = streamDataDirWithoutDisk("streams-dht-rev");
         var encrypted = streamsBootOrFail(dhtClient, streamDataDir, Option.some(singleKeyRing("key-1")));
 
-        admitDhtTier(encrypted.get(STREAMS), dhtClient);
+        admitDhtTier(encrypted.get(STREAMS));
 
         var blockId = writeThrough(encrypted.get(STREAMS));
         var stored = dhtClient.rawValue(STREAM_SEGMENTS_PREFIX, blockId);
@@ -1024,7 +1019,7 @@ class StorageFactoryEncryptionTest {
         var streams = plain.get(STREAMS);
         // Production order (`AetherNode.start()`): the marker check runs before any read is admitted.
         var admission = streams.dhtMarkerCheck()
-                               .map(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+                               .map(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                            .await());
 
         streams.instance()
@@ -1046,7 +1041,7 @@ class StorageFactoryEncryptionTest {
 
     /// #849 ruling (2026-09-21, "never-ready pin"): the node-level consequence of the refusal above,
     /// through the same two `StorageFactory` steps `AetherNode.start()` runs --
-    /// [StorageFactory#verifyDhtMarkers], then [StorageFactory#dhtAdmission] (the promise the NDM
+    /// [StorageFactory#verifyKvMarkers], then [StorageFactory#dhtAdmission] (the promise the NDM
     /// self-ready signal is deferred on) -- over a TEST-BUILT check list ([#checksOf]). A divergence in
     /// `AetherNode`'s own list-building loop (a hard-coded instance list, a filter) is invisible here;
     /// that is pinned on a real `start()` by `AetherNodeDhtMarkerPostFormationBootTest`'s streams
@@ -1065,12 +1060,12 @@ class StorageFactoryEncryptionTest {
         var streamDataDir = streamDataDirWithoutDisk("streams-dht-ready");
         var encrypted = streamsBootOrFail(dhtClient, streamDataDir, Option.some(singleKeyRing("key-1")));
 
-        StorageFactory.verifyDhtMarkers(dhtClient, checksOf(encrypted), () -> false)
+        StorageFactory.verifyKvMarkers(markers.core(), checksOf(encrypted), () -> false)
                       .await()
                       .onFailure(cause -> fail("admitting the encrypted boot failed: " + cause.message()));
 
         var plain = streamsBootOrFail(dhtClient, streamDataDir, Option.none());
-        var verification = StorageFactory.verifyDhtMarkers(dhtClient, checksOf(plain), () -> false)
+        var verification = StorageFactory.verifyKvMarkers(markers.core(), checksOf(plain), () -> false)
                                          .await();
         var admission = StorageFactory.dhtAdmission(plain)
                                       .await();
@@ -1112,7 +1107,7 @@ class StorageFactoryEncryptionTest {
                                     Option.some(dhtClient),
                                     Option.some(singleKeyRing("key-1")));
 
-        admitDhtMarker(prior.get("plain"), dhtClient);
+        admitDhtMarker(prior.get("plain"));
 
         return createAllOrFail(Map.of("plain", storageConfigAt(plainDisk, false),
                                       "vault", storageConfigAt(vaultDisk, true)),
@@ -1121,7 +1116,7 @@ class StorageFactoryEncryptionTest {
     }
 
     @Test
-    void admitDhtMarkers_removesFreshDiskMarker_whenTheDhtCheckRefusesTheBoot() throws IOException {
+    void admitKvMarkers_removesFreshDiskMarker_whenTheDhtCheckRefusesTheBoot() throws IOException {
         var dhtClient = new InMemoryDHTClient();
         var vaultDisk = tempDir.resolve("vault-disk-1170");
         var boot = bootRefusedByDht(dhtClient, tempDir.resolve("plain-disk-1170"), vaultDisk);
@@ -1130,7 +1125,7 @@ class StorageFactoryEncryptionTest {
                 .as("precondition: createAll stamped the sibling before the post-formation check ran")
                 .isTrue();
 
-        var admission = StorageFactory.admitDhtMarkers(dhtClient, boot, () -> false).await();
+        var admission = StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
 
         admission.onSuccess(_ -> fail("the DHT check must refuse a boot without a keyring over an encrypted namespace"))
                  .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
@@ -1139,13 +1134,13 @@ class StorageFactoryEncryptionTest {
                 .isFalse();
     }
 
-    /// Async-callback probes (a late-resolving DHT, not an inline one): the failed-start handler (`Main#exitWithError`
+    /// Async-callback probes (a late-resolving Core KV round, [ScriptedMarkerKv#late], not an inline one): the failed-start handler (`Main#exitWithError`
     /// stops the process) runs on the admission's failure, so the disk-marker rollback, and the settling of every DHT
     /// gate, must land BEFORE the refusal is observable. A DHT that answers inline hides the race (`onFailure` then runs
     /// on the caller); here every answer comes from another thread after a delay. Repeated, because each trial is a
     /// race the detached callback loses most of the time, not always.
     @Test
-    void admitDhtMarkers_rollsBackDiskMarkerBeforeRefusalIsObservable_whenDhtAnswersLaterOnAnotherThread() throws IOException {
+    void admitKvMarkers_rollsBackDiskMarkerBeforeRefusalIsObservable_whenDhtAnswersLaterOnAnotherThread() throws IOException {
         var staleMarkers = 0;
 
         for (var trial = 0; trial < LATE_DHT_TRIALS; trial++) {
@@ -1153,7 +1148,7 @@ class StorageFactoryEncryptionTest {
             var vaultDisk = tempDir.resolve("vault-late-" + trial);
             var boot = bootRefusedByDht(base, tempDir.resolve("plain-late-" + trial), vaultDisk);
 
-            refusedAfterLateAnswers(base, boot);
+            refusedAfterLateAnswers(boot);
             staleMarkers += Files.exists(vaultDisk.resolve(EncryptingStorageTier.MARKER_FILE_NAME)) ? 1 : 0;
         }
 
@@ -1162,14 +1157,14 @@ class StorageFactoryEncryptionTest {
     }
 
     @Test
-    void admitDhtMarkers_settlesEveryGateBeforeRefusalIsObservable_whenDhtAnswersLaterOnAnotherThread() throws IOException {
+    void admitKvMarkers_settlesEveryGateBeforeRefusalIsObservable_whenDhtAnswersLaterOnAnotherThread() throws IOException {
         var pendingGates = 0;
 
         for (var trial = 0; trial < LATE_DHT_TRIALS; trial++) {
             var base = new InMemoryDHTClient();
             var boot = bootRefusedByDht(base, tempDir.resolve("plain-gates-" + trial), tempDir.resolve("vault-gates-" + trial));
 
-            StorageFactory.verifyDhtMarkers(new LateDHTClient(base), checksOf(boot), () -> false)
+            StorageFactory.verifyKvMarkers(markers.late(), checksOf(boot), () -> false)
                           .await()
                           .onSuccess(_ -> fail("the DHT check must refuse a boot without a keyring over an encrypted namespace"));
             pendingGates += StorageFactory.pendingDhtAdmissions(boot).isEmpty() ? 0 : 1;
@@ -1183,7 +1178,7 @@ class StorageFactoryEncryptionTest {
     /// before ANY dependent of that promise runs. The dependent here is the tightest observer there is: it runs on the
     /// thread that resolves the outcome, the moment it resolves.
     @Test
-    void verifyDhtMarker_settlesTheGateBeforeAnyDependentOfTheOutcome_whenDhtAnswersLaterOnAnotherThread() throws IOException {
+    void verifyKvMarker_settlesTheGateBeforeAnyDependentOfTheOutcome_whenDhtAnswersLaterOnAnotherThread() throws IOException {
         var stillPending = 0;
 
         for (var trial = 0; trial < LATE_DHT_TRIALS; trial++) {
@@ -1194,7 +1189,7 @@ class StorageFactoryEncryptionTest {
                                          .findFirst()
                                          .orElseThrow();
 
-            stillPending += StorageFactory.verifyDhtMarker(new LateDHTClient(base), refusing)
+            stillPending += StorageFactory.verifyKvMarker(markers.late(), refusing)
                                           .<Boolean> fold(_ -> Promise.success(!refusing.readGate().isResolved()))
                                           .await()
                                           .or(true) ? 1 : 0;
@@ -1204,20 +1199,20 @@ class StorageFactoryEncryptionTest {
                                 .isZero();
     }
 
-    private static void refusedAfterLateAnswers(DHTClient base, Map<String, StorageFactory.StorageSetup> boot) {
-        StorageFactory.admitDhtMarkers(new LateDHTClient(base), boot, () -> false)
+    private void refusedAfterLateAnswers(Map<String, StorageFactory.StorageSetup> boot) {
+        StorageFactory.admitKvMarkers(markers.late(), boot, () -> false)
                       .await()
                       .onSuccess(_ -> fail("the DHT check must refuse a boot without a keyring over an encrypted namespace"));
     }
 
     @Test
-    void admitDhtMarkers_allowsBackOut_afterTheDhtCheckRefusedTheBoot() throws IOException {
+    void admitKvMarkers_allowsBackOut_afterTheDhtCheckRefusedTheBoot() throws IOException {
         var dhtClient = new InMemoryDHTClient();
         var vaultDisk = tempDir.resolve("vault-disk-1170-backout");
         var plainDisk = tempDir.resolve("plain-disk-1170-backout");
         var boot = bootRefusedByDht(dhtClient, plainDisk, vaultDisk);
 
-        StorageFactory.admitDhtMarkers(dhtClient, boot, () -> false).await();
+        StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
 
         var backedOut = StorageFactory.createAll(Map.of("plain", storageConfigAt(plainDisk, false),
                                                         "vault", storageConfigAt(vaultDisk, false)),
@@ -1235,13 +1230,13 @@ class StorageFactoryEncryptionTest {
     /// `vault` out to `encrypted = false` is then refused by the very marker the refused boot left.
     /// The marker writes therefore wait until every refusing check has passed.
     @Test
-    void admitDhtMarkers_writesNoDhtMarker_whenAnotherInstanceRefusesTheBoot() throws IOException {
+    void admitKvMarkers_writesNoDhtMarker_whenAnotherInstanceRefusesTheBoot() throws IOException {
         var dhtClient = new InMemoryDHTClient();
         var boot = bootRefusedByDht(dhtClient, tempDir.resolve("plain-disk-1170-dht"), tempDir.resolve("vault-disk-1170-dht"));
 
-        StorageFactory.admitDhtMarkers(dhtClient, boot, () -> false).await();
+        StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
 
-        assertThat(dhtClient.get("vault-blocks/" + EncryptingStorageTier.MARKER_FILE_NAME).await().unwrap().isPresent())
+        assertThat(markers.marked("vault-blocks"))
                 .as("a refused boot must not stamp the DHT namespace of a sibling")
                 .isFalse();
         boot.get("vault").dhtMarkerCheck().onPresent(check -> assertThat(check.readGate().isResolved())
@@ -1250,33 +1245,33 @@ class StorageFactoryEncryptionTest {
     }
 
     @Test
-    void admitDhtMarkers_bootsAfterBackOut_whenTheRefusedBootWouldHaveStampedTheDht() throws IOException {
+    void admitKvMarkers_bootsAfterBackOut_whenTheRefusedBootWouldHaveStampedTheDht() throws IOException {
         var dhtClient = new InMemoryDHTClient();
         var plainDisk = tempDir.resolve("plain-disk-1170-dht-backout");
         var vaultDisk = tempDir.resolve("vault-disk-1170-dht-backout");
         var refused = bootRefusedByDht(dhtClient, plainDisk, vaultDisk);
 
-        StorageFactory.admitDhtMarkers(dhtClient, refused, () -> false).await();
+        StorageFactory.admitKvMarkers(markers.core(), refused, () -> false).await();
 
         var backedOut = createAllOrFail(Map.of("plain", storageConfigAt(plainDisk, true),
                                                "vault", storageConfigAt(vaultDisk, false)),
                                         Option.some(dhtClient),
                                         Option.some(singleKeyRing("key-1")));
 
-        StorageFactory.admitDhtMarkers(dhtClient, backedOut, () -> false)
+        StorageFactory.admitKvMarkers(markers.core(), backedOut, () -> false)
                       .await()
                       .onFailure(cause -> fail("backing the sibling out to encrypted = false must boot: " + cause.message()));
     }
 
     @Test
-    void admitDhtMarkers_keepsDiskMarker_whenCiphertextAlreadyLandedBesideIt() throws IOException {
+    void admitKvMarkers_keepsDiskMarker_whenCiphertextAlreadyLandedBesideIt() throws IOException {
         var dhtClient = new InMemoryDHTClient();
         var vaultDisk = tempDir.resolve("vault-disk-1170-blocks");
         var boot = bootRefusedByDht(dhtClient, tempDir.resolve("plain-disk-1170-blocks"), vaultDisk);
 
-        admitDhtMarker(boot.get("vault"), dhtClient);
+        admitDhtMarker(boot.get("vault"));
         writeThrough(boot.get("vault"));
-        StorageFactory.admitDhtMarkers(dhtClient, boot, () -> false).await();
+        StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
 
         assertThat(Files.exists(vaultDisk.resolve(EncryptingStorageTier.MARKER_FILE_NAME)))
                 .as("the marker is what stops a plain boot reading framed ciphertext as content; "
@@ -1285,7 +1280,7 @@ class StorageFactoryEncryptionTest {
     }
 
     @Test
-    void admitDhtMarkers_keepsDiskMarker_thatAnEarlierBootStamped() throws IOException {
+    void admitKvMarkers_keepsDiskMarker_thatAnEarlierBootStamped() throws IOException {
         var dhtClient = new InMemoryDHTClient();
         var vaultDisk = tempDir.resolve("vault-disk-1170-earlier");
 
@@ -1295,7 +1290,7 @@ class StorageFactoryEncryptionTest {
 
         var boot = bootRefusedByDht(dhtClient, tempDir.resolve("plain-disk-1170-earlier"), vaultDisk);
 
-        StorageFactory.admitDhtMarkers(dhtClient, boot, () -> false).await();
+        StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
 
         assertThat(Files.exists(vaultDisk.resolve(EncryptingStorageTier.MARKER_FILE_NAME)))
                 .as("a marker this boot did not stamp is not this boot's to remove")
@@ -1303,14 +1298,14 @@ class StorageFactoryEncryptionTest {
     }
 
     @Test
-    void admitDhtMarkers_keepsDiskMarker_whenTheDhtCheckAdmitsTheBoot() {
+    void admitKvMarkers_keepsDiskMarker_whenTheDhtCheckAdmitsTheBoot() {
         var dhtClient = new InMemoryDHTClient();
         var vaultDisk = tempDir.resolve("vault-disk-1170-admitted");
         var boot = createAllOrFail(Map.of("vault", storageConfigAt(vaultDisk, true)),
                                    Option.some(dhtClient),
                                    Option.some(singleKeyRing("key-1")));
 
-        StorageFactory.admitDhtMarkers(dhtClient, boot, () -> false)
+        StorageFactory.admitKvMarkers(markers.core(), boot, () -> false)
                       .await()
                       .onFailure(cause -> fail("an admissible boot must be admitted: " + cause.message()));
 
@@ -1322,7 +1317,7 @@ class StorageFactoryEncryptionTest {
     /// Test mirror of the check list `AetherNode.verifyDhtMarkers` builds (every setup's
     /// `dhtMarkerCheck`, present ones only) -- that loop is private to the node record, so it is
     /// re-stated here, not called.
-    private static List<StorageFactory.DhtMarkerCheck> checksOf(Map<String, StorageFactory.StorageSetup> setups) {
+    private static List<StorageFactory.EncryptionMarkerCheck> checksOf(Map<String, StorageFactory.StorageSetup> setups) {
         return setups.values()
                      .stream()
                      .map(StorageFactory.StorageSetup::dhtMarkerCheck)
@@ -1344,18 +1339,13 @@ class StorageFactoryEncryptionTest {
         check.onPresent(c -> {
             assertThat(c.instanceName()).isEqualTo(STREAMS);
             assertThat(c.dhtKeyPrefix()).isEqualTo(STREAM_SEGMENTS_PREFIX);
-            StorageFactory.verifyDhtMarker(dhtClient, c)
+            StorageFactory.verifyKvMarker(markers.core(), c)
                           .await()
                           .onFailure(cause -> fail("writing the streams DHT marker on first enable failed: " + cause.message()));
         });
 
-        var marker = dhtClient.get((STREAM_SEGMENTS_PREFIX + "/" + EncryptingStorageTier.MARKER_FILE_NAME).getBytes(StandardCharsets.UTF_8))
-                              .await()
-                              .unwrap();
-
-        assertThat(marker.isPresent()).as("admitting an encrypted streams boot must stamp the stream-segments namespace")
-                                      .isTrue();
-        marker.onPresent(bytes -> assertThat(new String(bytes, StandardCharsets.UTF_8)).isEqualTo("key-1"));
+        assertThat(markers.marked(STREAM_SEGMENTS_PREFIX)).as("admitting an encrypted streams boot must stamp the stream-segments namespace")
+                                                         .isTrue();
 
         // rev1413 MEDIUM-1: the production configuration -- encrypted, segments dir writable -- must
         // still carry its sealed segments to the shared DHT. Dropping the DHT tier from the encrypted
@@ -1386,17 +1376,14 @@ class StorageFactoryEncryptionTest {
                                                              + "check, so its read gate is resolved post-formation")
                                                          .isTrue();
 
-        admitDhtTier(streams, dhtClient);
+        admitDhtTier(streams);
 
         var blockId = writeThrough(streams);
         var stored = dhtClient.rawValue(STREAM_SEGMENTS_PREFIX, blockId);
 
         assertThat(stored.isPresent()).isTrue();
         stored.onPresent(raw -> assertPlaintextAtRest(raw, "the stream-segments DHT namespace"));
-        assertThat(dhtClient.get((STREAM_SEGMENTS_PREFIX + "/" + EncryptingStorageTier.MARKER_FILE_NAME).getBytes(StandardCharsets.UTF_8))
-                            .await()
-                            .unwrap()
-                            .isPresent())
+        assertThat(markers.marked(STREAM_SEGMENTS_PREFIX))
                 .as("a plain boot must not stamp the namespace")
                 .isFalse();
     }
@@ -1508,7 +1495,7 @@ class StorageFactoryEncryptionTest {
 
         assertThat(setups).containsKey(INSTANCE);
 
-        admitDhtMarker(setups.get(INSTANCE), dhtClient);
+        admitDhtMarker(setups.get(INSTANCE));
 
         var blockId = writeThrough(setups.get(INSTANCE));
         var stored = dhtClient.rawValue(INSTANCE + "-blocks", blockId);
@@ -1531,7 +1518,7 @@ class StorageFactoryEncryptionTest {
 
         assertThat(setups).containsKey(INSTANCE);
 
-        admitDhtMarker(setups.get(INSTANCE), dhtClient);
+        admitDhtMarker(setups.get(INSTANCE));
 
         var blockId = writeThrough(setups.get(INSTANCE));
         var stored = dhtClient.rawValue(INSTANCE + "-blocks", blockId);
@@ -1544,11 +1531,11 @@ class StorageFactoryEncryptionTest {
     /// used to pin now runs post-formation instead -- [StorageFactory#maybeEncryptDht] performs no
     /// I/O, so `createAll` always succeeds and hands back a `dhtMarkerCheck` for the instance rather
     /// than checking the marker itself. This test now pins the refusal one layer down, calling
-    /// `StorageFactory.verifyDhtMarker` directly against that check -- exactly what
+    /// `StorageFactory.verifyKvMarker` directly against that check -- exactly what
     /// `AetherNode.start()` does post-formation -- on the same degraded (disk-unavailable) path
     /// review round 2 named.
     @Test
-    void verifyDhtMarker_fails_whenDhtCarriesEncryptionMarker_andDiskUnavailable_andNoKeyringSupplied() throws IOException {
+    void verifyKvMarker_fails_whenDhtCarriesEncryptionMarker_andDiskUnavailable_andNoKeyringSupplied() throws IOException {
         var brokenDiskPath = tempDir.resolve("vault-disk-unavailable");
 
         Files.writeString(brokenDiskPath, "a plain file here forces LocalDiskTier construction to fail");
@@ -1559,12 +1546,12 @@ class StorageFactoryEncryptionTest {
                                      Option.some(singleKeyRing("key-1")));
 
         // #858: `createAll` performs no DHT I/O any more -- the marker is written only when
-        // `StorageFactory.verifyDhtMarker` runs post-formation, exactly as `AetherNode.start()`
+        // `StorageFactory.verifyKvMarker` runs post-formation, exactly as `AetherNode.start()`
         // does. Without this call the reboot below would find no marker at all (absent -> success),
         // never reaching the keyring-mismatch this test pins.
         seeded.get(INSTANCE)
               .dhtMarkerCheck()
-              .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+              .onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                  .await()
                                                  .onFailure(cause -> fail("writing the DHT marker on first boot failed: " + cause.message())));
 
@@ -1580,7 +1567,7 @@ class StorageFactoryEncryptionTest {
                                          + "AetherNode.start() to verify post-formation")
                                      .isTrue();
 
-        check.onPresent(c -> StorageFactory.verifyDhtMarker(dhtClient, c)
+        check.onPresent(c -> StorageFactory.verifyKvMarker(markers.core(), c)
                                            .await()
                                            .onSuccess(_ -> fail("booting a previously-encrypted DHT namespace with the "
                                                                 + "disk tier unavailable and no keyring for this instance "
@@ -1589,20 +1576,20 @@ class StorageFactoryEncryptionTest {
                                            .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class)));
     }
 
-    /// #875: the test above proves `verifyDhtMarker`'s RETURNED `Promise` fails with the refusal
+    /// #875: the test above proves `verifyKvMarker`'s RETURNED `Promise` fails with the refusal
     /// cause -- it says nothing about `check.readGate()` itself, the shared promise
     /// [org.pragmatica.aether.storage.DhtStorageTier] actually blocks on. `DhtStorageTierTest`'s
     /// admission-race coverage constructs and resolves `readGate` BY HAND
     /// (`readGate.resolve(Result.failure(refusal))`), so it pins `DhtStorageTier`'s reaction to an
-    /// already-resolved gate but cannot prove `verifyDhtMarker` is what resolves it in production --
+    /// already-resolved gate but cannot prove `verifyKvMarker` is what resolves it in production --
     /// that pins its own fixture, not the production path. This test drives the real
     /// no-keyring-refusal branch end to end (same setup as the test above) and reads `readGate()`
     /// directly afterward; nothing here calls `.resolve(...)`. Before #875, the failure branch of
-    /// `verifyDhtMarker` left `readGate` unresolved, so a caller racing this check (a read/write
+    /// `verifyKvMarker` left `readGate` unresolved, so a caller racing this check (a read/write
     /// arriving mid-formation) would wait out the full `admissionTimeout` and see
     /// `StorageError.TierNotAdmitted` instead of the real cause asserted here.
     @Test
-    void verifyDhtMarker_resolvesReadGate_withRefusalCause_onProductionFailurePath() throws IOException {
+    void verifyKvMarker_resolvesReadGate_withRefusalCause_onProductionFailurePath() throws IOException {
         var brokenDiskPath = tempDir.resolve("vault-disk-unavailable-gate");
 
         Files.writeString(brokenDiskPath, "a plain file here forces LocalDiskTier construction to fail");
@@ -1614,7 +1601,7 @@ class StorageFactoryEncryptionTest {
 
         seeded.get(INSTANCE)
               .dhtMarkerCheck()
-              .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+              .onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                  .await()
                                                  .onFailure(cause -> fail("writing the DHT marker on first boot failed: " + cause.message())));
 
@@ -1629,7 +1616,7 @@ class StorageFactoryEncryptionTest {
                                      .isTrue();
 
         check.onPresent(c -> {
-            StorageFactory.verifyDhtMarker(dhtClient, c)
+            StorageFactory.verifyKvMarker(markers.core(), c)
                           .await()
                           .onSuccess(_ -> fail("booting a previously-encrypted DHT namespace with no keyring "
                                               + "must fail closed"))
@@ -1638,7 +1625,7 @@ class StorageFactoryEncryptionTest {
             // #875: the gate itself, not merely the returned Promise, must carry the refusal. `readGate`
             // is independent of `DhtStorageTier`'s `admissionTimeout` -- that bound applies only to the
             // `.map()`-derived promise inside `DhtStorageTier#admission`, never to `readGate` itself -- so
-            // if `verifyDhtMarker`'s failure branch ever dropped `check.readGate().resolve(...)`, an
+            // if `verifyKvMarker`'s failure branch ever dropped `check.readGate().resolve(...)`, an
             // unbounded `.await()` here would hang forever, not for 30s. Bounded so that regressing
             // :560-563 turns this test RED with a fast assertion failure instead of wedging the build:
             // `await(SHORT_MARKER_TIMEOUT)` yields `CoreError.Timeout`, which fails the `isInstanceOf`
@@ -1656,18 +1643,18 @@ class StorageFactoryEncryptionTest {
         });
     }
 
-    /// #858 C2: two distinct causes must never be conflated. Marker get/put timing out after
-    /// formation (this test: the DHT client itself never answers) means `start()` never learned
+    /// #858 C2: two distinct causes must never be conflated. Marker read/write timing out after
+    /// formation (this test: the Core KV barrier round never answers, D6) means `start()` never learned
     /// whether a marker exists at all -- fails on `EncryptionError.DhtMarkerCheckTimedOut`. That is
     /// the opposite situation from `EncryptedTierRequiresKeyring` (the marker WAS read successfully
-    /// and named a key id absent from the keyring): a never-resolving DHT client must never be
+    /// and says encrypted with no keyring configured): a never-resolving barrier must never be
     /// misreported as that cause. #1052: this pins ONE attempt's cause; the retrying check around it treats
-    /// the cause as transient (`StorageFactoryDhtMarkerRetryTest`). Uses the package-private
-    /// `attemptDhtMarker(..., timeout)` test seam
+    /// the cause as transient (`StorageFactoryKvMarkerRetryTest`). Uses the package-private
+    /// `attemptKvMarker(..., timeout)` test seam
     /// (mirrors `MavenProtocolRoutesTimeoutTest`'s injected `SHORT_TIMEOUT`) so this proves the bound
     /// in milliseconds rather than waiting out the real 30s `DHT_MARKER_TIMEOUT`.
     @Test
-    void verifyDhtMarker_fails_withDhtMarkerCheckTimedOut_whenDhtClientNeverResponds() {
+    void verifyKvMarker_fails_withDhtMarkerCheckTimedOut_whenDhtClientNeverResponds() {
         var neverRespondingClient = new NeverRespondingDHTClient();
         var seeded = createAllOrFail(Map.of(INSTANCE, storageConfigAt(tempDir.resolve("vault-hang"), false)),
                                      Option.some(neverRespondingClient),
@@ -1678,8 +1665,9 @@ class StorageFactoryEncryptionTest {
         assertThat(check.isPresent()).as("an instance with a DHT tier must always carry a marker check for "
                                          + "AetherNode.start() to verify post-formation")
                                      .isTrue();
+        markers.hangNextBarriers(1);
 
-        check.onPresent(c -> StorageFactory.attemptDhtMarker(neverRespondingClient, c, SHORT_MARKER_TIMEOUT)
+        check.onPresent(c -> StorageFactory.attemptKvMarker(markers.core(), c, SHORT_MARKER_TIMEOUT)
                                            .await()
                                            .onSuccess(_ -> fail("a marker check whose DHT round trip never resolves must "
                                                                 + "not succeed"))
@@ -1716,13 +1704,13 @@ class StorageFactoryEncryptionTest {
                                      Option.some(singleKeyRing("key-1")));
 
         // #858: `DhtStorageTier.get()` is now gated on a per-instance readGate that only
-        // `StorageFactory.verifyDhtMarker` resolves -- mirroring the post-formation step
+        // `StorageFactory.verifyKvMarker` resolves -- mirroring the post-formation step
         // `AetherNode.start()` runs before the node reports ready. An unresolved gate would hang
         // the read below forever (`.await()` has no timeout), so verify the marker first, exactly
         // as production does.
         seeded.get(INSTANCE)
               .dhtMarkerCheck()
-              .onPresent(check -> StorageFactory.verifyDhtMarker(dhtClient, check)
+              .onPresent(check -> StorageFactory.verifyKvMarker(markers.core(), check)
                                                  .await()
                                                  .onFailure(cause -> fail("verifying the DHT marker failed: " + cause.message())));
 
@@ -1735,60 +1723,6 @@ class StorageFactoryEncryptionTest {
               .onFailure(cause -> assertThat(cause).isInstanceOf(EncryptionError.LegacyPlaintextBlock.class));
     }
 
-    /// Answers every call from another thread after a short delay, so the promise it returns is resolved LATER, off the
-    /// caller's thread -- the shape a real DHT round trip has and an inline stub hides.
-    private static final class LateDHTClient implements DHTClient {
-        private static final long ANSWER_DELAY_MS = 2;
-
-        private final DHTClient delegate;
-
-        LateDHTClient(DHTClient delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public Promise<Option<byte[]>> get(byte[] key) {
-            return later(() -> delegate.get(key));
-        }
-
-        @Override
-        public Promise<Unit> put(byte[] key, byte[] value) {
-            return later(() -> delegate.put(key, value));
-        }
-
-        @Override
-        public Promise<Boolean> remove(byte[] key) {
-            return later(() -> delegate.remove(key));
-        }
-
-        @Override
-        public Promise<Boolean> exists(byte[] key) {
-            return later(() -> delegate.exists(key));
-        }
-
-        @Override
-        public Partition partitionFor(byte[] key) {
-            return delegate.partitionFor(key);
-        }
-
-        private static <T> Promise<T> later(Supplier<Promise<T>> call) {
-            var promise = Promise.<T> promise();
-
-            Thread.ofVirtual()
-                  .start(() -> answer(promise, call));
-
-            return promise;
-        }
-
-        private static <T> void answer(Promise<T> promise, Supplier<Promise<T>> call) {
-            try {
-                Thread.sleep(ANSWER_DELAY_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            call.get().onResult(promise::resolve);
-        }
-    }
 
     /// In-memory `DHTClient` stub backed by a `ConcurrentHashMap`, plus a raw-value accessor so a
     /// test can read what the DHT tier actually stored without decrypting through it. Mirrors
@@ -1845,7 +1779,7 @@ class StorageFactoryEncryptionTest {
         }
     }
 
-    /// #858 C2: a `DHTClient` whose round trip never resolves, so `verifyDhtMarker`'s `.timeout(...)`
+    /// #858 C2: a `DHTClient` whose round trip never resolves, so `verifyKvMarker`'s `.timeout(...)`
     /// is the only thing that ever completes the call -- proving the timeout cause fires on a hung
     /// client rather than only on an explicit test-injected failure. Mirrors
     /// `MavenProtocolRoutesTimeoutTest`'s `neverResolvingHandler()` idiom (`Promise.promise()`, never
