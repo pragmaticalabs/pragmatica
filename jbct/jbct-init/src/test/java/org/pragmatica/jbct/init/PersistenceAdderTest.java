@@ -108,15 +108,64 @@ class PersistenceAdderTest {
     }
 
     @Test
-    void persistenceAdder_package_defaultsUnderBasePackage_unlessOverridden() throws Exception {
+    void persistenceAdder_package_noSlice_defaultsToIoUnderBasePackage_unlessOverridden() throws Exception {
         var projectDir = setupProject();
 
         assertThat(PersistenceAdder.persistenceAdder(projectDir).map(PersistenceAdder::persistencePackage).unwrap())
-                  .isEqualTo("com.example.myslice.persistence");
+                  .isEqualTo("com.example.myslice.io");
         assertThat(PersistenceAdder.persistenceAdder(projectDir, "  ").map(PersistenceAdder::persistencePackage).unwrap())
-                  .isEqualTo("com.example.myslice.persistence");
+                  .isEqualTo("com.example.myslice.io");
         assertThat(PersistenceAdder.persistenceAdder(projectDir, ".db").map(PersistenceAdder::persistencePackage).unwrap())
                   .isEqualTo("com.example.myslice.db");
+    }
+
+    /// #2530: the I/O code of one slice sits in that slice's own `io` package, never in a layer package.
+    @Test
+    void persistenceAdder_package_oneSlice_isTheIoPackageOfThatSlice() throws Exception {
+        var projectDir = setupProject();
+
+        writeSlice(projectDir, "com.example.myslice.orders", "Orders");
+
+        assertThat(PersistenceAdder.persistenceAdder(projectDir).map(PersistenceAdder::persistencePackage).unwrap())
+                  .isEqualTo("com.example.myslice.orders.io");
+    }
+
+    /// #2530: several slices share one `io` package at their lowest common ancestor.
+    @Test
+    void persistenceAdder_package_severalSlices_isTheIoPackageAtTheLowestCommonAncestor() throws Exception {
+        var projectDir = setupProject();
+
+        writeSlice(projectDir, "com.example.myslice.orders", "Orders");
+        writeSlice(projectDir, "com.example.myslice.billing", "Billing");
+
+        assertThat(PersistenceAdder.persistenceAdder(projectDir).map(PersistenceAdder::persistencePackage).unwrap())
+                  .isEqualTo("com.example.myslice.io");
+
+        var shopOnly = tempDir.resolve("shop-only");
+
+        Files.createDirectories(shopOnly);
+        Files.writeString(shopOnly.resolve("pom.xml"), MOCK_POM);
+        writeSlice(shopOnly, "com.example.myslice.shop.cart", "Cart");
+        writeSlice(shopOnly, "com.example.myslice.shop.checkout", "Checkout");
+
+        assertThat(PersistenceAdder.persistenceAdder(shopOnly).map(PersistenceAdder::persistencePackage).unwrap())
+                  .isEqualTo("com.example.myslice.shop.io");
+    }
+
+    @Test
+    void addPersistence_oneSlice_writesTheSampleIntoTheSlicesIoPackage_andNoPersistencePackage() throws Exception {
+        var projectDir = tempDir.resolve("slice-io");
+
+        SliceProjectInitializer.sliceProjectInitializer(projectDir, "com.example", "slice", "Hello", "1.0.0", "1.0.0", "1.0.0")
+                               .flatMap(SliceProjectInitializer::initialize)
+                               .onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));
+        PersistenceAdder.persistenceAdder(projectDir).flatMap(PersistenceAdder::addPersistence);
+
+        var sample = projectDir.resolve("src/main/java/com/example/slice/hello/io/SamplePersistence.java");
+
+        assertThat(sample).exists();
+        assertThat(Files.readString(sample)).contains("package com.example.slice.hello.io;");
+        assertThat(projectDir.resolve("src/main/java/com/example/slice/persistence")).doesNotExist();
     }
 
     @Test
@@ -146,6 +195,14 @@ class PersistenceAdderTest {
         PersistenceAdder.persistenceAdder(projectDir).flatMap(PersistenceAdder::addPersistence);
 
         assertThat(Files.readString(projectDir.resolve("pom.xml"))).contains("<artifactId>pg-codegen</artifactId>").contains("<scope>provided</scope>");
+    }
+
+    private static void writeSlice(Path projectDir, String packageName, String name) throws Exception {
+        var dir = projectDir.resolve("src/main/java").resolve(packageName.replace(".", "/"));
+
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve(name + ".java"),
+                          "package " + packageName + ";\n\nimport org.pragmatica.aether.slice.annotation.Slice;\n\n\n@Slice\npublic interface " + name + " {}\n");
     }
 
     private Path setupProject() throws Exception {

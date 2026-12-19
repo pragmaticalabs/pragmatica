@@ -92,7 +92,7 @@ class HolderReplayTest {
     }
 
     private Path journalFile() {
-        return dir.resolve("journal").resolve("p007.stamps");
+        return dir.resolve("journal").resolve("p007.0.stamps");
     }
 
     // --- MF-1 (C-D9-PORT-1 FI-1): a tier put that completes after its timeout
@@ -335,7 +335,7 @@ class HolderReplayTest {
 
         contents.forEach(content -> succeeded(holder.applyStorageMutation(putOf(content, 1, 1))));
 
-        assertThat(Files.exists(dir.resolve("journal").resolve("p005.stamps"))).isTrue();
+        assertThat(Files.exists(dir.resolve("journal").resolve("p005.0.stamps"))).isTrue();
         var reopened = GlobalHolder.globalHolder(A, view(1, 3, ABC),
                                                  GlobalBlockStore.globalBlockStore(five, dir.resolve("journal"), tier,
                                                                                    CALL_TIMEOUT, StampJournal.forcing())

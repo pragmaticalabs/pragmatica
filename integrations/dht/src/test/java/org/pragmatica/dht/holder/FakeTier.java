@@ -3,11 +3,20 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht.holder;
 
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.storage.Anchor;
+import org.pragmatica.storage.AnchorName;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageTier;
@@ -22,6 +31,12 @@ final class FakeTier implements StorageTier {
     private volatile Fn2<Promise<Unit>, BlockId, byte[]> onPut = (id, content) -> inner.put(id, content);
     private volatile Fn1<Promise<Unit>, BlockId> onDelete = inner::delete;
     private volatile Fn1<Promise<Option<byte[]>>, BlockId> onGet = inner::get;
+
+    /// Anchor versions per anchor name, held as written: the tier's own frame is the real tier's concern.
+    private final ConcurrentMap<String, ConcurrentSkipListMap<Long, byte[]>> anchors = new ConcurrentHashMap<>();
+    private final AtomicInteger anchorWrites = new AtomicInteger();
+    private volatile Fn3<Promise<Unit>, AnchorName, Long, byte[]> onPutAnchor = this::storeAnchor;
+    private volatile Fn2<Promise<Unit>, AnchorName, Long> onPruneAnchors = this::pruneBelow;
 
     static FakeTier fakeTier() {
         return new FakeTier();
@@ -43,6 +58,47 @@ final class FakeTier implements StorageTier {
         onGet = behavior;
 
         return this;
+    }
+
+    FakeTier whenPutAnchor(Fn3<Promise<Unit>, AnchorName, Long, byte[]> behavior) {
+        onPutAnchor = behavior;
+
+        return this;
+    }
+
+    FakeTier whenPruneAnchors(Fn2<Promise<Unit>, AnchorName, Long> behavior) {
+        onPruneAnchors = behavior;
+
+        return this;
+    }
+
+    /// The anchor write the tier really applies, for a behavior that lands it and then fails.
+    Promise<Unit> storeAnchor(AnchorName name, Long version, byte[] value) {
+        anchors.computeIfAbsent(name.value(), _ -> new ConcurrentSkipListMap<>()).put(version, value.clone());
+
+        return Promise.unitPromise();
+    }
+
+    Promise<Unit> pruneBelow(AnchorName name, Long below) {
+        Option.option(anchors.get(name.value())).onPresent(versions -> versions.headMap(below).clear());
+
+        return Promise.unitPromise();
+    }
+
+    /// The versions of anchor `name` the tier holds, ascending.
+    List<Long> anchorVersions(AnchorName name) {
+        return Option.option(anchors.get(name.value())).map(versions -> List.copyOf(versions.keySet())).or(List.of());
+    }
+
+    Unit removeAnchor(AnchorName name, long version) {
+        Option.option(anchors.get(name.value())).onPresent(versions -> versions.remove(version));
+
+        return Unit.unit();
+    }
+
+    /// How many anchor writes were asked of the tier, whatever their behavior answered.
+    int anchorWrites() {
+        return anchorWrites.get();
     }
 
     /// What the tier really holds, whatever its behaviors answered.
@@ -78,6 +134,25 @@ final class FakeTier implements StorageTier {
     @Override
     public Promise<Boolean> exists(BlockId id) {
         return inner.exists(id);
+    }
+
+    @Override
+    public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        anchorWrites.incrementAndGet();
+
+        return onPutAnchor.apply(name, version, value);
+    }
+
+    @Override
+    public Promise<Option<Anchor>> latestAnchor(AnchorName name) {
+        return Promise.success(Option.option(anchors.get(name.value()))
+                                     .flatMap(versions -> Option.option(versions.lastEntry()))
+                                     .map(entry -> Anchor.anchor(entry.getKey(), entry.getValue().clone())));
+    }
+
+    @Override
+    public Promise<Unit> pruneAnchors(AnchorName name, long below, int scanLimit) {
+        return onPruneAnchors.apply(name, below);
     }
 
     @Override

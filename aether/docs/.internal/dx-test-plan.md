@@ -506,7 +506,7 @@ record GreetEvent(String name) {}
 Update the factory method to accept a publisher:
 
 ```java
-import com.example.myslice.shared.resource.GreetEventPublisher;
+import com.example.myslice.shared.GreetEventPublisher;
 import org.pragmatica.aether.slice.Publisher;
 
 static HelloWorld helloWorld(@Sql SqlConnector db,
@@ -526,7 +526,7 @@ Update `src/main/java/com/example/myslice/analytics/Analytics.java` to add a sub
 
 ```java
 import com.example.myslice.helloworld.HelloWorld;
-import com.example.myslice.shared.resource.GreetEventSubscription;
+import com.example.myslice.shared.GreetEventSubscription;
 import org.pragmatica.lang.Unit;
 
 // Add inside the interface:
