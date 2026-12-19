@@ -391,7 +391,7 @@ public final class GlobalBlockStore implements BlockStore {
                                                 StampJournal journal,
                                                 Option<PartitionCheckpointAnchor> anchor) {
         var records = journal.replayed();
-        var snapshotRecords = (int) anchor.map(PartitionCheckpointAnchor::snapshotRecords).or(0L);
+        var snapshotRecords = anchor.map(PartitionCheckpointAnchor::snapshotRecords).or(0L).intValue();
 
         return new GlobalBlockStore(site,
                                     Generation.generation(journal,
