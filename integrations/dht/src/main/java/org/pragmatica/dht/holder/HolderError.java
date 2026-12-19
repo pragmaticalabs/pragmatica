@@ -172,6 +172,19 @@ public sealed interface HolderError extends Cause {
         }
     }
 
+    /// A partition whose checkpoint cannot be trusted (C-D9B-2 G2, G9; dht.md section 5): the newest anchor does not
+    /// decode, the anchor's generation file is missing, the generation's snapshot is shorter than the anchor says, a
+    /// snapshot-only record sits after the snapshot, or no anchor exists while only later generations do. Opening is
+    /// refused and every file is left as it is; no older anchor version is read in its place.
+    record CheckpointDamaged(String subject, String reason, String message) implements HolderError {
+        public static final Fn2<CheckpointDamaged, String, String> FACTORY = Causes.forTwoValues("Checkpoint of %s is damaged: %s",
+                                                                                                 CheckpointDamaged::new);
+
+        public static CheckpointDamaged checkpointDamaged(String subject, String reason) {
+            return FACTORY.apply(subject, reason);
+        }
+    }
+
     /// A block store call that failed on an all-or-nothing operation: it committed nothing, and the holder stays up.
     record StoreFailed(String operation, String subject, String reason, String message) implements HolderError {
         public static final Fn3<StoreFailed, String, String, String> FACTORY = Causes.forThreeValues("Store %s of %s failed and changed nothing: %s",

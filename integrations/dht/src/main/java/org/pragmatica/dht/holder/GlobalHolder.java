@@ -88,6 +88,13 @@ import static org.pragmatica.lang.Unit.unit;
 /// exception), the tier may still remove the file later, after a re-put of the same block, so the region ends
 /// [HolderError.OutcomeUnknown] and the holder awaits replay before it returns (C-D9B-UNLINK, am2). A listed unlink
 /// failure leaves an orphan file that no replay reads, and the holder stays up.
+///
+/// **Compaction and bounded state (D9b-2; C-D9B-2, C-D9B-MECH G10).** After a successful region, under the same monitor,
+/// the store compacts when its trigger says so ([BlockStore#compactionDue]): the state is written as the next
+/// generation's snapshot and committed by the partition's checkpoint anchor ([GlobalBlockStore]), and replay starts from
+/// the newest anchor and its snapshot. A compaction failure is of unknown outcome, so the holder awaits replay; the region
+/// that triggered it keeps its result, its record having been forced first. A view change keeps the peer prefixes of the
+/// write view and of this holder only, and a collection drops the delete stamps up to its floor (G7, [HolderState]).
 public final class GlobalHolder {
     private static final String APPLY_RING_VIEW = "HolderApplyRingView";
     private static final String APPLY_INCARNATION_CLOSE = "HolderApplyIncarnationClose";
@@ -122,10 +129,10 @@ public final class GlobalHolder {
         this.state = state;
     }
 
-    /// The holder `self` booted from `store`'s journal ([HolderReplay]): a journal with records is replayed and its views
-    /// win over `genesis`; an empty journal starts at `genesis`, recorded forced. Refused when the genesis view is refused
-    /// (D-I9, [RingViewStore#applyView]), when the journal is damaged, or when a live block's file is missing
-    /// ([HolderError.BlockFileMissing]).
+    /// The holder `self` booted from `store`'s checkpoint and journal ([HolderReplay]): a checkpoint or a journal with
+    /// records is replayed and its views win over `genesis`; an empty journal without a checkpoint starts at `genesis`,
+    /// recorded forced. Refused when the genesis view is refused (D-I9, [RingViewStore#applyView]), when the journal or
+    /// checkpoint is damaged, or when a live block's file is missing ([HolderError.BlockFileMissing]).
     public static Result<GlobalHolder> globalHolder(NodeId self, RingView genesis, BlockStore store) {
         return HolderReplay.replayed(self, some(genesis), store).map(replayed -> new GlobalHolder(self,
                                                                                                   store,
@@ -363,7 +370,7 @@ public final class GlobalHolder {
     }
 
     private RingView adoptView(RingView view) {
-        commit(state.withView(view));
+        commit(state.withView(self, view));
 
         return view;
     }
@@ -544,10 +551,10 @@ public final class GlobalHolder {
                                            .compareTo(target) >= 0);
     }
 
+    /// Stamps at or below the floor were below `currGcStamp` when collected and it only rises (G7), so only the stamps
+    /// after the floor are asked.
     private boolean sweptBeforeCurrent(DelSeq target) {
-        return state.delLogStamps()
-                    .subList(0,
-                             (int) target.delIdx())
+        return state.delStampsUpTo(target)
                     .stream()
                     .allMatch(stamp -> stamp.compareTo(state.currGcStamp()) < 0);
     }
@@ -674,6 +681,21 @@ public final class GlobalHolder {
         public Result<Unit> quiesced() {
             return delegate.quiesced();
         }
+
+        @Override
+        public Option<Checkpoint> checkpoint() {
+            return delegate.checkpoint();
+        }
+
+        @Override
+        public boolean compactionDue() {
+            return delegate.compactionDue();
+        }
+
+        @Override
+        public Result<Unit> compacted(HolderState current) {
+            return watched(delegate.compacted(current));
+        }
     }
 
     private <T> Result<T> watched(Result<T> result) {
@@ -687,8 +709,23 @@ public final class GlobalHolder {
     }
 
     /// One atomic region under this holder's monitor; recorded as `action` when `fired` says the model takes it as a step.
+    /// A region that succeeded is followed, under the same monitor, by a compaction when the store says one is due
+    /// (C-D9B-MECH G10: checked after each forced append, so after each region).
     private synchronized <R> Result<R> region(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {
-        return inRegion(action, body, fired);
+        return inRegion(action, body, fired).onSuccess(_ -> compactWhenDue());
+    }
+
+    /// FER after the region (map section 3): the region forced its records before it returned, so its result is honest
+    /// whatever the compaction does, and the compaction's failure is absorbed here. Every compaction failure is
+    /// [HolderError.OutcomeUnknown] ([GlobalBlockStore#compacted]), so the seam ([WatchedStore]) has already taken the
+    /// holder to AWAITING_REPLAY, and the replay resolves the generation from the newest anchor. Pinned by
+    /// `CheckpointCompactionTest` (an anchor write of unknown outcome keeps the triggering put and awaits replay).
+    private Unit compactWhenDue() {
+        return liveness == Liveness.UP && store.compactionDue()
+               ? store.compacted(state)
+                      .fold(_ -> unit(),
+                            _ -> unit())
+               : unit();
     }
 
     private <R> Result<R> inRegion(String action, Fn0<Result<R>> body, Predicate<Result<R>> fired) {

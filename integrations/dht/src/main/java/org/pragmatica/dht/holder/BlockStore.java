@@ -38,7 +38,8 @@ public interface BlockStore {
     Result<byte[]> read(BlockId blockId);
     /// Record `record` in order after every earlier record; a DELETE that covers a stored block drops it.
     Result<Unit> journal(StateRecord.Direct record);
-    /// The records the store's journal held when the store was opened, in order.
+    /// The records the store's journal held when the store was opened, in order, after the checkpoint's snapshot when
+    /// there is one ([#checkpoint]).
     List<StateRecord> replayed();
     /// Whether the payload of block `blockId` exists, judged by the payload itself and not by any record (replay's
     /// reach of an entry, C-D9-LAYOUT-1).
@@ -50,9 +51,25 @@ public interface BlockStore {
     /// The store opened again over the same durable data, after this one is closed: its [#replayed] is what that data
     /// holds now (G11). This store is not used again.
     Result<BlockStore> reopened();
+    /// The checkpoint the store was opened over: the newest anchor and its generation's snapshot records, after which
+    /// [#replayed] holds the generation's tail; none when no compaction ever committed (C-D9B-2 G2, G6).
+    Option<Checkpoint> checkpoint();
+    /// Whether the journal's tail has outgrown its snapshot enough to compact (C-D9B-MECH G10); asked after each region.
+    boolean compactionDue();
+    /// Fold the journal into a new generation whose snapshot is `state`, then commit it with the generation's anchor
+    /// (C-D9B-2; map section 3). `state` must be what the journal holds: the holder calls it under its monitor, after a
+    /// region committed.
+    Result<Unit> compacted(HolderState state);
 
     static InMemoryBlockStore inMemoryBlockStore() {
         return InMemoryBlockStore.inMemoryBlockStore(new ConcurrentHashMap<>());
+    }
+
+    /// A committed generation's anchor and the records of its snapshot, in order.
+    record Checkpoint(PartitionCheckpointAnchor anchor, List<StateRecord> snapshot) {
+        public static Checkpoint checkpoint(PartitionCheckpointAnchor anchor, List<StateRecord> snapshot) {
+            return new Checkpoint(anchor, List.copyOf(snapshot));
+        }
     }
 
     /// One stored block: its payload and its stamp.
@@ -145,6 +162,23 @@ public interface BlockStore {
         @Override
         public Result<BlockStore> reopened() {
             return Result.success(inMemoryBlockStore(blocks, records));
+        }
+
+        /// The in-memory journal is never compacted: it lives only as long as the process, so it has no generations, no
+        /// anchor and no checkpoint (the D4 port; compaction is the durable store's, [GlobalBlockStore]).
+        @Override
+        public Option<Checkpoint> checkpoint() {
+            return Option.none();
+        }
+
+        @Override
+        public boolean compactionDue() {
+            return false;
+        }
+
+        @Override
+        public Result<Unit> compacted(HolderState state) {
+            return unitResult();
         }
 
         /// The stored block, if any: payload and stamp, for inspection.

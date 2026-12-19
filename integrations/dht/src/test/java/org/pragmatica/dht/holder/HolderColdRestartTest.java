@@ -40,14 +40,44 @@ class HolderColdRestartTest {
     Path dir;
 
     private GlobalHolder bootOverDisk() {
+        return GlobalHolder.globalHolder(A, view(1, 3, ABC), storeOverDisk(GlobalBlockStore.COMPACTION_TAIL_FLOOR)).unwrap();
+    }
+
+    private GlobalBlockStore storeOverDisk(long tailFloor) {
         var disk = LocalDiskTier.localDiskTier(dir.resolve("disk"), 1L << 30)
                                 .flatMap(LocalDiskTier::open)
                                 .unwrap();
-        var store = GlobalBlockStore.globalBlockStore(PARTITION, dir.resolve("journal"), disk, DISK_TIMEOUT,
-                                                      StampJournal.forcing())
-                                    .unwrap();
 
-        return GlobalHolder.globalHolder(A, view(1, 3, ABC), store).unwrap();
+        return GlobalBlockStore.globalBlockStore(PARTITION, dir.resolve("journal"), disk, DISK_TIMEOUT,
+                                                 StampJournal.forcing(), tailFloor)
+                               .unwrap();
+    }
+
+    /// C7 (D9b-2): the same exit with compactions in the history, the anchors on the real tier. A tail floor of 500 makes
+    /// the 2,000 puts compact at least once and leave a tail after the last snapshot. Printed as `COLD-RESTART-COMPACTED`.
+    @Test
+    void coldRestart_withCompactionsInTheHistory_recoversTheIndex() {
+        var contents = IntStream.range(0, BLOCKS).mapToObj(i -> "block-" + i).toList();
+        var store = storeOverDisk(500);
+        var writer = GlobalHolder.globalHolder(A, view(1, 3, ABC), store).unwrap();
+
+        contents.forEach(content -> succeeded(writer.applyStorageMutation(putOf(content, 1, 1))));
+
+        assertThat(store.generation()).as("at least one compaction in the history").isGreaterThanOrEqualTo(1L);
+
+        var started = System.nanoTime();
+        var restarted = bootOverDisk();
+        var millis = (System.nanoTime() - started) / 1_000_000;
+
+        System.out.println(String.format(Locale.ROOT,
+                                         "COLD-RESTART-COMPACTED blocks=%d generation=%d millis=%d",
+                                         BLOCKS,
+                                         store.generation(),
+                                         millis));
+        Set<BlockId> expected = contents.stream().map(HolderFixtures::block).collect(Collectors.toSet());
+
+        assertThat(restarted.state()).isEqualTo(writer.state());
+        assertThat(restarted.state().live().keySet()).isEqualTo(expected);
     }
 
     @Test
