@@ -4,9 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.committed;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.pragmatica.aether.deployment.membership.committed.NodeDrainGate.DrainInput;
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Unit.unit;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 
 /// The node half of the drain (lane L6b) against its failing inputs: a stale `DrainCommand` (older record epoch, older
@@ -41,12 +44,14 @@ class NodeDrainRunnerTest {
     private static final long SEQ = 3;
     private static final long RING_EP = 5;
     private static final TimeSpan LEASE = TimeSpan.timeSpan(30).seconds();
+    // The push resolves on the promise's executor: an absence is asserted over this window.
+    private static final Duration SETTLE = Duration.ofMillis(300);
 
     private final AtomicLong appliedGlobalEpoch = new AtomicLong(RING_EP);
     private final List<DepartureWindow> windows = new ArrayList<>();
     private final List<Promise<DeparturePushReport>> pushes = new ArrayList<>();
     private final List<Runnable> leases = new ArrayList<>();
-    private final List<Input> toLeader = new ArrayList<>();
+    private final List<Input> toLeader = new CopyOnWriteArrayList<>();
     private NodeDrainRunner runner;
 
     @BeforeEach
@@ -118,16 +123,20 @@ class NodeDrainRunnerTest {
                   .isEqualTo(SEQ);
         assertThat(toLeader).containsExactly(Input.LeaseWindowElapsed.leaseWindowElapsed(RING, N, BOOT, SEQ));
         pushes.getFirst().succeed(DeparturePushReport.COMPLETE);
-        assertThat(toLeader).as("a push the lease ended reports nothing")
-                  .containsExactly(Input.LeaseWindowElapsed.leaseWindowElapsed(RING, N, BOOT, SEQ));
+        await().during(SETTLE)
+               .atMost(SETTLE.multipliedBy(4))
+               .untilAsserted(() -> assertThat(toLeader).as("a push the lease ended reports nothing")
+                                                        .containsExactly(Input.LeaseWindowElapsed.leaseWindowElapsed(RING, N, BOOT, SEQ)));
     }
 
     @Test
     void leaseExpiry_afterTheReport_sendsNothing() {
         runner.onCommand(command(BOOT, EP, RING_EP));
         pushes.getFirst().succeed(DeparturePushReport.COMPLETE);
+        await().untilAsserted(() -> assertThat(toLeader).containsExactly(report(DrainOutcome.SAFE_HALT)));
         leases.getFirst().run();
-        assertThat(toLeader).containsExactly(report(DrainOutcome.SAFE_HALT));
+        assertThat(toLeader).as("the lease of a reported drain sends nothing")
+                  .containsExactly(report(DrainOutcome.SAFE_HALT));
     }
 
     // --- the report ----------------------------------------------------------------------------------------------------
@@ -136,7 +145,7 @@ class NodeDrainRunnerTest {
     void pushResolved_withKeysStillOwed_reportsAtRiskNeverSafeHalt() {
         runner.onCommand(command(BOOT, EP, RING_EP));
         pushes.getFirst().succeed(DeparturePushReport.departurePushReport(0, 1));
-        assertThat(toLeader).containsExactly(report(DrainOutcome.AT_RISK));
+        await().untilAsserted(() -> assertThat(toLeader).containsExactly(report(DrainOutcome.AT_RISK)));
         assertThat(windows.getFirst().halted().getAsBoolean()).isTrue();
     }
 
@@ -144,21 +153,21 @@ class NodeDrainRunnerTest {
     void pushResolved_inventoryNotEnumerated_reportsAtRisk() {
         runner.onCommand(command(BOOT, EP, RING_EP));
         pushes.getFirst().succeed(DeparturePushReport.NOT_ENUMERATED);
-        assertThat(toLeader).containsExactly(report(DrainOutcome.AT_RISK));
+        await().untilAsserted(() -> assertThat(toLeader).containsExactly(report(DrainOutcome.AT_RISK)));
     }
 
     @Test
     void pushFailed_reportsAtRisk() {
         runner.onCommand(command(BOOT, EP, RING_EP));
         pushes.getFirst().fail(Causes.cause("push failed"));
-        assertThat(toLeader).containsExactly(report(DrainOutcome.AT_RISK));
+        await().untilAsserted(() -> assertThat(toLeader).containsExactly(report(DrainOutcome.AT_RISK)));
     }
 
     @Test
     void pushResolved_withNothingOwed_reportsSafeHalt() {
         runner.onCommand(command(BOOT, EP, RING_EP));
         pushes.getFirst().succeed(DeparturePushReport.COMPLETE);
-        assertThat(toLeader).containsExactly(report(DrainOutcome.SAFE_HALT));
+        await().untilAsserted(() -> assertThat(toLeader).containsExactly(report(DrainOutcome.SAFE_HALT)));
         assertThat(runner.state().pushing()).isFalse();
     }
 
