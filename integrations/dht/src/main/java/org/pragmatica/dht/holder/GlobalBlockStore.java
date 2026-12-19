@@ -90,7 +90,9 @@ import static org.pragmatica.lang.Unit.unit;
 /// **Checkpoint and generations (dht.md section 5; C-D9B-2 G2, G6, G9; map section 3).** The journal is a sequence of
 /// generation files `p<NNN>.<g>.stamps`; the anchor `dht/global/p<NNN>.ckpt` at version g ([PartitionCheckpointAnchor])
 /// names generation g and the extent of the snapshot generation g starts with. Opening reads the NEWEST anchor only (an
-/// undecodable one is damage, never a fallback to an older version), opens its generation under the snapshot bound
+/// undecodable one is damage, never a fallback to an older version), re-puts it (C-D9B-2.F2, [#rePut]: before its
+/// generation is adopted or appended to, so a rename whose directory force failed is made durable or the open fails),
+/// opens its generation under the snapshot bound
 /// ([StampJournal.SnapshotBound]), and deletes every generation above it, which no committed anchor names. No anchor
 /// stands for generation 0 with an empty snapshot; no anchor with only later generations, or an anchor without its
 /// generation file, is [HolderError.CheckpointDamaged]. The D9b-1 file name `p<NNN>.stamps` is not read (no compatibility
@@ -267,13 +269,13 @@ public final class GlobalBlockStore implements BlockStore {
     }
 
     /// G9: only the newest version is read. One the tier cannot read back, or that does not decode, is damage; an older
-    /// version is never read in its place.
+    /// version is never read in its place. A decoded one is re-put before it is returned ([#rePut]).
     private static Result<Option<PartitionCheckpointAnchor>> newestAnchor(Site site) {
         return refuseOnTierExecutor(OPEN).flatMap(_ -> site.disk()
                                                            .latestAnchor(site.anchor())
                                                            .await(site.callTimeout()))
                                    .mapError(GlobalBlockStore::damagedWhenCorrupt)
-                                   .flatMap(GlobalBlockStore::decodedAnchor);
+                                   .flatMap(anchor -> durableAnchor(site, anchor));
     }
 
     /// The held cause's client text, never its message (#2108): the damage stays legible without handing on what it hides.
@@ -283,11 +285,29 @@ public final class GlobalBlockStore implements BlockStore {
                : cause;
     }
 
-    private static Result<Option<PartitionCheckpointAnchor>> decodedAnchor(Option<Anchor> anchor) {
+    private static Result<Option<PartitionCheckpointAnchor>> durableAnchor(Site site, Option<Anchor> anchor) {
         return anchor.fold(() -> success(Option.none()),
                            found -> PartitionCheckpointAnchor.decoded(found.version(),
                                                                       found.value())
+                                                             .flatMap(decoded -> rePut(site, found, decoded))
                                                              .map(Option::some));
+    }
+
+    /// C-D9B-2.F2: the newest anchor written again, the same version and bytes, through the tier's [StorageTier#putAnchor]
+    /// (a fresh partial forced, one rename, the directory forced) BEFORE its generation is opened, so no append reaches
+    /// that generation until the re-put returned success. An anchor renamed before a directory force that failed is
+    /// visible but may not survive power loss, and a retried directory force can report success for a lost entry; the
+    /// re-put makes the entry durable or fails the open. A failed re-put fails the open: a cold boot is refused and a
+    /// reopen leaves the holder AWAITING_REPLAY. It runs on EVERY open that finds an anchor, unconditionally (C-D9B-2.F2,
+    /// no switch): the process that saw the failed force may be gone, so no open can know it is not needed. A re-put that
+    /// times out and lands late writes the same bytes at the same version, so it changes nothing an open reads.
+    private static Result<PartitionCheckpointAnchor> rePut(Site site, Anchor found, PartitionCheckpointAnchor decoded) {
+        return site.disk()
+                   .putAnchor(site.anchor(),
+                              found.version(),
+                              found.value())
+                   .await(site.callTimeout())
+                   .map(_ -> decoded);
     }
 
     /// The generations of the site's partition in its journal directory, ascending; none when the directory is missing.
@@ -608,7 +628,8 @@ public final class GlobalBlockStore implements BlockStore {
                                                                  value)));
     }
 
-    /// Step (4): a reference swap, which cannot fail; the old generation's journal is closed.
+    /// Step (4): a reference swap, which cannot fail; the tail count restarts at 0, so the next trigger is measured from the
+    /// new snapshot (F3); the old generation's journal is closed.
     private Unit switched(Generation from, Generation to) {
         current = to;
         tailRecords.set(0);
@@ -679,7 +700,8 @@ public final class GlobalBlockStore implements BlockStore {
 
     /// This store's journal closed and the store opened again from the newest anchor and the files; the new store's
     /// listing is folded from what the files hold, never copied from this one's (G11). The newest anchor decides the
-    /// generation, so a compaction whose anchor write was of unknown outcome resolves here.
+    /// generation, re-put before it is opened ([#rePut]), so a compaction whose anchor write was of unknown outcome resolves
+    /// here.
     @Override
     public Result<BlockStore> reopened() {
         current.journal().closed();
