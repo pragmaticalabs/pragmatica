@@ -5,6 +5,7 @@
 package org.pragmatica.aether.repository;
 
 import java.util.List;
+import java.util.Map;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -126,6 +127,18 @@ public final class KvArtifactVersionIndex implements ArtifactVersionIndex {
                                    .map(key -> store.get(key)
                                                     .filter(ArtifactPointerValue.class::isInstance)
                                                     .map(ArtifactPointerValue.class::cast));
+    }
+
+    /// RED STAGE (D7): answers no pointer until the fix lands.
+    @Override
+    public Promise<Map<String, ArtifactPointerValue>> pointers(Artifact artifact) {
+        return Promise.success(Map.of());
+    }
+
+    /// RED STAGE (D7): commits nothing until the fix lands.
+    @Override
+    public Promise<Unit> commitPointers(Artifact artifact, Map<String, ArtifactPointerValue> byFileName) {
+        return Promise.unitPromise();
     }
 
     private Promise<Unit> submit(Artifact artifact, ArtifactVersionsValue value) {

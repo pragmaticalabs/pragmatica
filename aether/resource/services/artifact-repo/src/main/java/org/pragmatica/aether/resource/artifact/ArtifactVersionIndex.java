@@ -4,6 +4,7 @@
 package org.pragmatica.aether.resource.artifact;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -46,6 +47,11 @@ public interface ArtifactVersionIndex {
     /// The pointer committed for the file's manifest block (DHT Wave 1 D7), none while no manifest of the file is rooted. A file name or
     /// version the pointer key cannot carry fails ([ArtifactPointerKey#artifactPointerKey]).
     Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file);
+    /// The pointers committed for the files of the artifact's version, keyed by file name: the version's file list (DHT Wave 1 D7).
+    Promise<Map<String, ArtifactPointerValue>> pointers(Artifact artifact);
+    /// Commits the pointers of files of the artifact's version in ONE batch, keyed by file name. Each merges into the committed
+    /// pointer ([ArtifactPointerValue#mergeInto]): the first manifest id stays, and an archive time, once set, stays.
+    Promise<Unit> commitPointers(Artifact artifact, Map<String, ArtifactPointerValue> byFileName);
 
     /// The pointer key of a file: named exactly as its [org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactContentKey].
     static Promise<ArtifactPointerKey> pointerKey(ArtifactFile file) {
@@ -118,6 +124,18 @@ public interface ArtifactVersionIndex {
             @Override
             public Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file) {
                 return pointerKey(file).map(key -> Option.option(pointers.get(key)));
+            }
+
+            /// RED STAGE (D7): answers no pointer until the fix lands.
+            @Override
+            public Promise<Map<String, ArtifactPointerValue>> pointers(Artifact artifact) {
+                return Promise.success(Map.of());
+            }
+
+            /// RED STAGE (D7): accepts and drops the pointers until the fix lands.
+            @Override
+            public Promise<Unit> commitPointers(Artifact artifact, Map<String, ArtifactPointerValue> byFileName) {
+                return Promise.unitPromise();
             }
         };
     }

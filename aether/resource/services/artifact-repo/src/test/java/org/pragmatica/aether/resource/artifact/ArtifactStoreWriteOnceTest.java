@@ -24,6 +24,7 @@ import org.pragmatica.storage.StorageInstance;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -101,6 +102,16 @@ class ArtifactStoreWriteOnceTest {
         @Override
         public Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file) {
             return delegate.pointer(file);
+        }
+
+        @Override
+        public Promise<Map<String, ArtifactPointerValue>> pointers(Artifact artifact) {
+            return delegate.pointers(artifact);
+        }
+
+        @Override
+        public Promise<org.pragmatica.lang.Unit> commitPointers(Artifact artifact, Map<String, ArtifactPointerValue> byFileName) {
+            return delegate.commitPointers(artifact, byFileName);
         }
     }
 
