@@ -604,7 +604,7 @@ class OwnerAdvanceLeaseTest {
         spm.ownerLease(leaseValid::get);
         spm.ownershipRecords((_, _) -> record.get());
         spm.ownerWriteAdmission((_, _) -> remoteOwner.get());
-        spm.ownerActivated((_, _) -> activated.get());
+        spm.ownerActivated((_, _, _) -> activated.get());
         return spm;
     }
 
