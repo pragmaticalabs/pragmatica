@@ -66,7 +66,7 @@ final class CauseClientTextScanner {
     private static final Pattern FACTORY_SITE = Pattern.compile("\\b((?:[\\w$]+\\s*\\.\\s*)*[\\w$]+)\\s*\\.\\s*FACTORY\\s*\\.\\s*apply\\s*\\(");
     private static final Pattern STATIC_SITE = Pattern.compile("\\b((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*\\.\\s*([a-z][\\w$]*)\\s*\\(");
     private static final Pattern STATIC_ANY_SITE = Pattern.compile("\\b((?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)\\s*\\.\\s*[a-z][\\w$]*\\s*\\(");
-    private static final Pattern FN_FACTORY_FIELD = Pattern.compile("(?<![\\w$.])([\\w$]+)\\s*=\\s*Causes\\s*\\.\\s*for(?:One|Two|Three)Values\\s*\\(");
+    private static final Pattern FN_FACTORY_FIELD = Pattern.compile("(?<![\\w$.])([\\w$]+)\\s*=\\s*Causes\\s*\\.\\s*for(?:OneValue|TwoValues|ThreeValues)\\s*\\(");
     private static final Pattern METHOD_DECLARATION = Pattern.compile("(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*\\(([^()]*)\\)\\s*(?:throws[^{;]*)?\\{");
     private static final Pattern STRING_PARAMETER = Pattern.compile("^(?:@[\\w$.]+\\s+)*(?:final\\s+)?String\\s+([\\w$]+)$");
     private static final Set<String> NOT_A_METHOD_HEAD = Set.of("if", "for", "while", "switch", "catch", "synchronized", "try", "do", "else", "return", "throw", "new", "case", "yield", "assert", "record", "class", "interface", "enum");
@@ -294,7 +294,7 @@ final class CauseClientTextScanner {
             for (var position = 0; position < method.parameters().size(); position++) {
                 var parameter = STRING_PARAMETER.matcher(method.parameters().get(position).trim());
 
-                if (parameter.matches() && reachesClientText(file, method.body(), parameter.group(1), fields, index)) {
+                if (parameter.matches() && reachesClientText(file, method, parameter.group(1), fields, index)) {
                     intakes.add(new Intake(method.name(), method.parameters().size(), position));
                 }
             }
@@ -305,14 +305,15 @@ final class CauseClientTextScanner {
 
     /// True when `parameter` appears in the arguments of a Cause construction in `body`: `Causes.cause(..)`, a `forXValues` field's
     /// `apply(..)`, or a construction site of a Cause type that does not decide its own client text for that site.
-    private static boolean reachesClientText(String file, String body, String parameter, Set<String> fields, Index index) {
+    private static boolean reachesClientText(String file, MethodDecl method, String parameter, Set<String> fields, Index index) {
         var use = Pattern.compile("(?<![\\w$.])" + Pattern.quote(parameter) + "(?![\\w$])");
+        var body = method.body();
 
         return takes(CAUSE_CALL, body, use)
                || !fields.isEmpty() && takes(fnApplyPattern(fields), body, use)
-               || takesAtSite(file, body, use, NEW_SITE, 1, -1, index)
-               || takesAtSite(file, body, use, FACTORY_SITE, 1, -1, index)
-               || takesAtSite(file, body, use, STATIC_SITE, 1, 2, index);
+               || takesAtSite(file, method.name(), body, use, NEW_SITE, 1, -1, index)
+               || takesAtSite(file, method.name(), body, use, FACTORY_SITE, 1, -1, index)
+               || takesAtSite(file, method.name(), body, use, STATIC_SITE, 1, 2, index);
     }
 
     private static boolean takes(Pattern call, String body, Pattern use) {
@@ -327,14 +328,16 @@ final class CauseClientTextScanner {
         return false;
     }
 
-    private static boolean takesAtSite(String file, String body, Pattern use, Pattern pattern, int typeGroup, int factoryGroup, Index index) {
+    /// A type's own type-named factory (`viaNamed` of `ViaNamed`) is not an intake: its callers are the construction sites the B-form
+    /// and the C-form already judge, so a hit there would only repeat theirs.
+    private static boolean takesAtSite(String file, String method, String body, Pattern use, Pattern pattern, int typeGroup, int factoryGroup, Index index) {
         var matcher = pattern.matcher(body);
 
         while (matcher.find()) {
             var path = typePath(matcher.group(typeGroup));
             var simple = path.substring(path.lastIndexOf('.') + 1);
 
-            if (isTypeNamedFactory(matcher, simple, factoryGroup)) {
+            if (isTypeNamedFactory(matcher, simple, factoryGroup) && !lowerFirst(simple).equals(method)) {
                 var resolved = index.resolveSite(path, file);
                 var arguments = balancedParentheses(body, matcher.end() - 1);
 
