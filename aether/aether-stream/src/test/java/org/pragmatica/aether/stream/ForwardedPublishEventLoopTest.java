@@ -37,6 +37,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -68,8 +69,6 @@ class ForwardedPublishEventLoopTest {
                                                                             1);
 
     private final Map<String, CompletableFuture<PublishForwardResponse>> responses = new ConcurrentHashMap<>();
-    /// The thread each answer was sent on, recorded before the answer completes: the transport send is post-wait work.
-    private final Map<String, Thread> answeredOn = new ConcurrentHashMap<>();
     private GatedClusterNode node;
     private StreamPartitionManager owner;
     private StreamForwardHandler handler;
@@ -179,20 +178,48 @@ class ForwardedPublishEventLoopTest {
         assertThat(seen).as("not the timeout scheduler").noneMatch(ForwardedPublishEventLoopTest::isTimeoutScheduler);
     }
 
-    /// The post-wait work observed here is the transport send of the refusal: with no commit the accept gate refuses before
-    /// the owner gate runs (C-4110-1, #4110: the epoch source is read only by that gate), so the send is the work that runs.
+    /// The post-wait work observed here is the settlement of the owner's publish promise: with no commit the accept gate
+    /// refuses the retried append before the owner gate runs (C-4110-1, #4110: the epoch source is read only by that gate, so
+    /// it no longer samples this path), and the refusal settles the promise inline on the thread that ran the post-wait
+    /// append, the thread a transform attached to it runs on. The forward handler's answer is an event handler, which never
+    /// runs inline on that thread, so the publish is issued on the loop directly, as the handler issues it.
     @Test
     void continuationThread_isNotTheTimeoutScheduler_whenTheWaitElapses() {
-        forwardOnTheLoop("first", LAGGING);
+        var settledOn = new CompletableFuture<Thread>();
+        var outcome = new CompletableFuture<Result<Long>>();
+        loop.execute(() -> publishObserved(settledOn, outcome));
         node.awaitPut();
-        var answered = response("first", BOUNDED_MS);
-        var sentOn = Option.option(answeredOn.get("first"));
+        var settled = within(outcome);
+        var thread = within(settledOn);
 
-        assertThat(answered.retryable()).as("fixture: the wait elapsed without a commit: %s", answered).isTrue();
-        assertThat(sentOn.isPresent()).as("control: the post-wait work ran").isTrue();
-        assertThat(sentOn.filter(ForwardedPublishEventLoopTest::isTimeoutScheduler)
-                         .isEmpty()).as("not the timeout scheduler that fired the wait: %s", sentOn)
-                                    .isTrue();
+        assertThat(settled.fold(cause -> cause instanceof StreamError.StreamConfigNotYetVisible, _ -> false))
+            .as("fixture: the wait elapsed without a commit, refused retriably by the accept gate: %s", settled)
+            .isTrue();
+        assertThat(thread).as("control: the post-wait work ran").isNotNull();
+        assertThat(isTimeoutScheduler(thread)).as("not the timeout scheduler that fired the wait: %s", thread).isFalse();
+    }
+
+    private void publishObserved(CompletableFuture<Thread> settledOn, CompletableFuture<Result<Long>> outcome) {
+        owner.publishForwarded(LAGGING, 0, new byte[]{1}, 1L, 0)
+             .fold(result -> observeSettlement(result, settledOn, outcome));
+    }
+
+    /// A transform, not an event handler: it runs inline on the thread that settles the publish.
+    private static Promise<Long> observeSettlement(Result<Long> result,
+                                                   CompletableFuture<Thread> settledOn,
+                                                   CompletableFuture<Result<Long>> outcome) {
+        settledOn.complete(Thread.currentThread());
+        outcome.complete(result);
+
+        return result.async();
+    }
+
+    private static <T> T within(CompletableFuture<T> observed) {
+        try {
+            return observed.get(BOUNDED_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            return fail("the publish never settled: " + e);
+        }
     }
 
     /// #2997: the hop is a guarantee of the wait itself, not of a lucky interleaving. A continuation attached before the lane
@@ -339,7 +366,6 @@ class ForwardedPublishEventLoopTest {
 
     private void record(StreamForwardMessage message) {
         if (message instanceof PublishForwardResponse response) {
-            answeredOn.put(response.correlationId(), Thread.currentThread());
             responses.computeIfAbsent(response.correlationId(), _ -> new CompletableFuture<>()).complete(response);
         }
     }
