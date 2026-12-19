@@ -7,16 +7,13 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.List;
 import java.util.Set;
 
-import org.pragmatica.aether.deployment.membership.committed.DrainOutcome;
 import org.pragmatica.aether.deployment.membership.committed.Effect;
 import org.pragmatica.aether.deployment.membership.committed.Input;
-import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.RequestClass;
-import org.pragmatica.aether.deployment.membership.committed.RingId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -139,17 +136,9 @@ class MembershipSliceHeartbeatTest {
 
     /// `SELF` ACTIVE in ring 0: the node side of the monitor, no heartbeat observed.
     private static NodeSide activeNode() {
-        var record = NodeRecord.nodeRecord(NodePhase.ACTIVE,
-                                           2,
-                                           1,
-                                           7L,
-                                           RingId.ringId(0),
-                                           0,
-                                           DrainOutcome.NONE,
-                                           none(),
-                                           Set.of());
+        var record = MembershipSlice.toRecord(value(NodePhase.ACTIVE, 7L)).unwrap();
 
-        return NodeRecordApplier.applyRecord(NodeSide.nodeSide(SELF, RingId.ringId(0)),
+        return NodeRecordApplier.applyRecord(NodeSide.nodeSide(SELF, record.ring()),
                                              Effect.RecordUpdate.recordUpdate(SELF, record));
     }
 
