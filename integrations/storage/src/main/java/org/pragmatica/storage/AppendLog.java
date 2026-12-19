@@ -233,11 +233,13 @@ public final class AppendLog implements AutoCloseable {
     /// so a raise that reads the bound under it never sees the head from before a cut it lost the race to.
     private final Object markerLock = new Object();
     private volatile Supplier<Result<Unit>> cutWindowProbe = Result::unitResult;  // test seam: runs between the marker lowering and the cut
-    /// Seqlock sequence of suffix cuts (streams I-7): odd from before the cut's first state change until after its last, even
-    /// otherwise, so it never decreases and a value that differs from a snapshot says a cut began or ended since. Written under
+    /// Seqlock sequence of suffix cuts (streams I-7) and compaction swaps (#4190): odd from before the cut's first state change until
+    /// after its last, even otherwise, so it never decreases and a value that differs from a snapshot says a cut began or ended since. Written under
     /// `writeLock`, read by any thread.
     private final AtomicLong cutGeneration = new AtomicLong();
     private volatile Supplier<Result<Unit>> readWindowProbe = Result::unitResult;  // test seam: runs between an instance read's scan and its generation compare
+    private volatile Supplier<Result<Unit>> promiseWindowProbe = Result::unitResult;  // test seam: runs between an instance read's promise and its file open
+    private volatile Supplier<Result<Unit>> swapWindowProbe = Result::unitResult;  // test seam: runs three times in a compaction swap: before the rename, between the rename and the reopen, after the reopen
     private final TornTailSink sink;
 
     private AppendLog(Path file,
@@ -281,6 +283,18 @@ public final class AppendLog implements AutoCloseable {
     /// an explicit open, and never on a read-only path ([#inspect], [StorageInstance#listLogs]).
     public static Result<AppendLog> open(Path file, TornTailSink sink) {
         return open(file, sink, FileOps::writeBytesForced);
+    }
+
+    /// [#open(Path, TornTailSink)] with recovery on the storage layer's bounded I/O executor ([RecoveryPool]) instead of the
+    /// calling thread. The result is the one the synchronous open answers for the same file, and a failure is that open's typed
+    /// failure, carried by the promise. No existing caller of the synchronous open moves here (streams A2; Wave 2 moves them).
+    public static Promise<AppendLog> openAsync(Path file, TornTailSink sink) {
+        return RecoveryPool.recover(() -> open(file, sink));
+    }
+
+    /// [#openAsync(Path, TornTailSink)] for a caller that has published `processPromise`: as [#open(Path, TornTailSink, long)].
+    static Promise<AppendLog> openAsync(Path file, TornTailSink sink, long processPromise) {
+        return RecoveryPool.recover(() -> open(file, sink, processPromise));
     }
 
     /// Test-only (#3128): `probe` runs on the calling thread at the start of every epoch-history persist (a synchronous file
@@ -612,25 +626,42 @@ public final class AppendLog implements AutoCloseable {
                        .flatMap(scanned -> scanned);
     }
 
-    /// The cut generation: it never decreases, it is odd while a [#truncateSuffix] is in progress, and it differs between two
-    /// observations exactly when a suffix cut began or ended between them. Prefix [#truncate] does not move it.
+    /// The cut generation: it never decreases, it is odd while a [#truncateSuffix] or a compaction is in progress, and it differs
+    /// between two observations exactly when a suffix cut or a compaction began or ended between them. A prefix [#truncate] moves
+    /// it only when it compacts, because compaction moves every frame to a new file position (#4190).
     public long cutGeneration() {
         return cutGeneration.get();
     }
 
-    /// [#readRange(Path, long, int, long, long)] of this log, fenced against a concurrent suffix cut (streams I-7): a read whose
-    /// scan overlaps any part of a [#truncateSuffix] -- from its first state change to its last -- answers
-    /// [WalError.CutRaced], never a record the cut removed and never a mix of bytes from before and after it. The caller retries.
+    /// [#readRange(Path, long, int, long, long)] of this log, fenced against a concurrent suffix cut (streams I-7) and compaction
+    /// (#4190): a read whose scan overlaps any part of a [#truncateSuffix] -- from its first state change to its last -- or of a
+    /// compaction's swap answers [WalError.CutRaced], never a record the cut removed, never a page read at a position of the old
+    /// layout, and never a mix of bytes from before and after it. The caller retries, after a compaction from a position of the
+    /// new layout.
     /// A read that overlaps no cut answers exactly what the static read answers for the same arguments, with the promise
     /// `max(heldBound, promisedHead())` (C-A2-5-X3): the caller's bound can be below what this live log has appended, and a file
-    /// that ends below that is damage, never a short answer.
+    /// that ends below that is damage, never a short answer. A fail-stopped log answers its stored fail-stop cause at once, as a write does.
     public Result<RangePage> readRange(long fromOffset, int maxRecords, long startPosition, long heldBound) {
+        return syncFailure.fold(() -> readUnlessFailStopped(fromOffset, maxRecords, startPosition, heldBound),
+                                Cause::result);
+    }
+
+    /// A fail-stopped log is refused the read like the write: its file may be half-swapped (a failed compaction reopen) or behind a page
+    /// cache the failed fsync desynchronized, and a reopen (restart) is what recovers it.
+    private Result<RangePage> readUnlessFailStopped(long fromOffset,
+                                                    int maxRecords,
+                                                    long startPosition,
+                                                    long heldBound) {
         var before = cutGeneration.get();
 
         return cutInProgress(before)
                ? new WalError.CutRaced(before, before).result()
-               : fenced(before,
-                        readRange(file, fromOffset, maxRecords, startPosition, Math.max(heldBound, promisedHead())));
+               : fenced(before, scanPromised(fromOffset, maxRecords, startPosition, Math.max(heldBound, promisedHead())));
+    }
+
+    private Result<RangePage> scanPromised(long fromOffset, int maxRecords, long startPosition, long promise) {
+        return promiseWindowProbe.get()
+                                 .flatMap(_ -> readRange(file, fromOffset, maxRecords, startPosition, promise));
     }
 
     private Result<RangePage> fenced(long before, Result<RangePage> scanned) {
@@ -748,6 +779,16 @@ public final class AppendLog implements AutoCloseable {
     @Contract
     void readWindowProbe(Supplier<Result<Unit>> probe) {
         readWindowProbe = probe;
+    }
+
+    @Contract
+    void promiseWindowProbe(Supplier<Result<Unit>> probe) {
+        promiseWindowProbe = probe;
+    }
+
+    @Contract
+    void swapWindowProbe(Supplier<Result<Unit>> probe) {
+        swapWindowProbe = probe;
     }
 
     /// The byte length of the leading run of records with `offset <= keepThrough`, and the last offset in it. Runs under `writeLock`.
@@ -1670,17 +1711,36 @@ public final class AppendLog implements AutoCloseable {
     }
 
     private Result<Unit> rewriteSurvivors(long uptoOffset) {
-        return survivorBytes(uptoOffset).flatMap(survivors -> swapIn(survivors, uptoOffset));
+        var layout = new ArrayList<TailIndex.Entry>();
+
+        return survivorBytes(uptoOffset, layout).flatMap(survivors -> fencedSwapIn(survivors, layout, uptoOffset));
     }
 
-    private Result<byte[]> survivorBytes(long uptoOffset) {
-        return readRegion().flatMap(buf -> collectSurvivors(buf, uptoOffset));
+    private Result<byte[]> survivorBytes(long uptoOffset, List<TailIndex.Entry> layout) {
+        return readRegion().flatMap(buf -> collectSurvivors(buf, uptoOffset, layout));
     }
 
-    private Result<Unit> swapIn(byte[] survivors, long uptoOffset) {
-        return writeTempSynced(survivors).onSuccess(_ -> tailIndex.clear())
-                              .flatMap(_ -> renameTempOverFile())
-                              .flatMap(_ -> reopenAfterCompaction(survivors.length, uptoOffset));
+    /// #4190: compaction moves every frame, so to an instance read it is a cut. The generation is odd from before the rename until
+    /// after the reopen, and a read whose scan overlaps any of it answers [WalError.CutRaced] from [#checkCutGeneration], the one
+    /// place that decides.
+    private Result<Unit> fencedSwapIn(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
+        bumpCutGeneration();
+
+        return swapIn(survivors, layout, uptoOffset).onResultRun(this::bumpCutGeneration);
+    }
+
+    /// C-A2-1 enforcer 3: the sidecar becomes the index of the compacted file once that file is synced and BEFORE the rename makes
+    /// it the log. A stop between the two leaves the new index beside the old file; recovery's exact-offset check ([#hintHolds])
+    /// rejects it there and scans the whole log: a survivor keeps its position only when nothing below it was dropped, and then
+    /// both layouts agree at it. A failed rename keeps the old file, so the index of the new layout is cleared at once (BER: the inverse of the
+    /// rebuild, back to an index that names no frame of the wrong file; the compaction still fails with the rename's cause).
+    private Result<Unit> swapIn(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
+        return writeTempSynced(survivors).onSuccess(_ -> tailIndex.rebuild(layout))
+                              .flatMap(_ -> swapWindowProbe.get())
+                              .flatMap(_ -> renameTempOverFile().onFailure(_ -> tailIndex.clear()))
+                              .flatMap(_ -> swapWindowProbe.get())
+                              .flatMap(_ -> reopenAfterCompaction(survivors.length, uptoOffset))
+                              .flatMap(_ -> swapWindowProbe.get());
     }
 
     private Result<Unit> writeTempSynced(byte[] survivors) {
@@ -1928,15 +1988,20 @@ public final class AppendLog implements AutoCloseable {
 
     /// Runs under `writeLock`. As [#keptPrefix]: a file with damage left below the tail-index hint (E2) is not compacted, because
     /// the survivors would end at the damage and the rewrite would silently drop every record above it.
-    private Result<byte[]> collectSurvivors(ByteBuffer buf, long uptoOffset) {
+    /// Each survivor's frame lands at the compacted file's current length, which is where `layout` records it when it is the first
+    /// to start in a new 64 KiB span (the writer's own rule, [TailIndex#stage]).
+    private Result<byte[]> collectSurvivors(ByteBuffer buf, long uptoOffset, List<TailIndex.Entry> layout) {
         var out = new ByteArrayOutputStream();
-        var scanned = scan(buf,
-                           uptoOffset,
-                           record -> out.writeBytes(frameBytes(record.offset(),
-                                                               record.payload(),
-                                                               record.timestampMillis())));
+        var scanned = scan(buf, uptoOffset, record -> copySurvivor(out, layout, record));
 
         return endedAt(buf, scanned).map(_ -> out.toByteArray());
+    }
+
+    private static Unit copySurvivor(ByteArrayOutputStream out, List<TailIndex.Entry> layout, WalRecord record) {
+        TailIndex.addSpanStart(layout, record.offset(), out.size());
+        out.writeBytes(frameBytes(record.offset(), record.payload(), record.timestampMillis()));
+
+        return unit();
     }
 
     private static byte[] frameBytes(long offset, byte[] payload, long timestampMillis) {
@@ -2456,12 +2521,14 @@ public final class AppendLog implements AutoCloseable {
             }
         }
 
-        /// An instance range read ([AppendLog#readRange(long, int, long, long)]) overlapped a suffix cut: the cut generation was `before`
-        /// when the read began and `after` when its scan ended (odd: a cut was in progress). Nothing was returned; retry.
+        /// An instance range read ([AppendLog#readRange(long, int, long, long)]) overlapped a suffix cut or a compaction swap: the cut
+        /// generation was `before` when the read began and `after` when its scan ended (odd: one was in progress). Nothing was
+        /// returned; retry.
         record CutRaced(long before, long after) implements WalError {
             @Override
             public String message() {
-                return "WAL range read raced a suffix cut (cut generation %d then %d): retry".formatted(before, after);
+                return "WAL range read raced a suffix cut or a compaction (cut generation %d then %d): retry".formatted(before,
+                                                                                                                        after);
             }
         }
 

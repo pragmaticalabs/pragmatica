@@ -130,12 +130,20 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     @Override
     public LogBounds bounds() {
-        var generation = log.cutGeneration();
-        var snapshot = snapshot(generation);
+        long generation;
+        LogBounds snapshot;
+        // A loop, not a retry by recursion: a cut or compaction holds the generation odd for as long as it takes (C-A2B-FENCE), and
+        // the stack depth must not depend on that.
+        do {
+            generation = log.cutGeneration();
+            snapshot = snapshot(generation);
+        } while (!settled(generation));
 
-        return generation % 2 == 0 && log.cutGeneration() == generation
-               ? snapshot
-               : bounds();
+        return snapshot;
+    }
+
+    private boolean settled(long generation) {
+        return generation % 2 == 0 && log.cutGeneration() == generation;
     }
 
     @Contract
