@@ -234,6 +234,47 @@ class StorageFactoryKvMarkerGateTest {
 
     @Test
     @Timeout(value = 60, unit = SECONDS)
+    void observer_withKeyring_refusesTerminally_onPlaintextMarker_andSubmitsNothing() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(false)));
+        var check = keyringCheck();
+        var outcome = verify(observer(), check).await(SETTLE_BOUND);
+
+        outcome.onSuccess(_ -> fail("C-D6-1.am7: a keyring observer reading an explicit plaintext marker is a mode mismatch, "
+                                    + "not an open"))
+               .onFailure(cause -> assertMismatchRefusal(cause, check));
+        check.readGate()
+             .await(SETTLE_BOUND)
+             .onSuccess(_ -> fail("C-D6-1.am7: a refused check must resolve the gate to failure"))
+             .onFailure(cause -> assertMismatchRefusal(cause, check));
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void observer_restoreDecisionPending_staysGated_readsNothing_andSubmitsNothing() {
+        install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var check = keylessCheck();
+        var outcome = verify(observerWithBackup(), check);
+
+        awaitFirstFailedAttempt(check);
+        assertThat(check.readGate()
+                        .isResolved()).as("C-D6-1.am2 (unit level): an observer whose restore decision is pending stays gated and "
+                                          + "reads nothing; a read would refuse the encrypted marker")
+                                      .isFalse();
+        assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
+                             .isEmpty();
+
+        install(Map.of(BackupRestoreKey.backupRestoreKey(),
+                       BackupRestoreValue.decided(BackupRestoreOutcome.RESTORED),
+                       MARKER_KEY,
+                       EncryptionMarkerValue.encryptionMarkerValue(true)));
+
+        assertRefused(outcome, check);
+    }
+
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
     void observer_pendingCatchUp_staysGated_readsNothing_untilTheFrontierIsReached() {
         install(Map.of(MARKER_KEY, EncryptionMarkerValue.encryptionMarkerValue(true)));
         pendingCatchUp.set(true);
@@ -265,6 +306,16 @@ class StorageFactoryKvMarkerGateTest {
                                                     .isInstanceOf(EncryptionError.DhtMarkerCheckAbandoned.class));
         assertThat(submitted).as("C-D6-1.am3: an observer submits nothing (no barrier, no marker write)")
                              .isEmpty();
+    }
+
+    private static void assertMismatchRefusal(Cause cause, StorageFactory.EncryptionMarkerCheck check) {
+        assertThat(cause.isTerminal()).as("C-D6-1.am7: the mode mismatch is terminal (am4 fail-stop), not retried: %s",
+                                          cause.message())
+                                      .isTrue();
+        assertThat(cause.message()).as("C-D6-1.am7: the refusal names the instance and both modes")
+                                   .contains(check.instanceName())
+                                   .containsIgnoringCase("keyring")
+                                   .containsIgnoringCase("plaintext");
     }
 
     private static void assertAdmitted(StorageFactory.EncryptionMarkerCheck check) {
@@ -304,6 +355,13 @@ class StorageFactoryKvMarkerGateTest {
         observing.set(true);
 
         return core(false);
+    }
+
+    /// An observer core node on a `[backup]` cluster: its restore decision is pending until the test installs it.
+    private EncryptionMarkerKv observerWithBackup() {
+        observing.set(true);
+
+        return core(true);
     }
 
     /// The production order of `AetherNode.stop()` racing an observer's attempt: the check's stop signal is cancelled
