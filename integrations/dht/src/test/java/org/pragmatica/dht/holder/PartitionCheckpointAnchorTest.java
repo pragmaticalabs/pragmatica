@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.dht.holder;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -28,10 +29,16 @@ import static org.pragmatica.dht.holder.HolderFixtures.succeeded;
 /// NodeId is as long as the code that mints it makes it: `node-<ulid>` 31 B, a cloud `aether-node-<ulid>` 38 B, a docker
 /// core node `aether-<cluster>-node-<ulid>` up to 102 B with a 63-character cluster name (ClusterName's pattern). Each
 /// size is printed as an `ANCHOR-SIZE` line for the report; the layout is pinned by the exact counts, the worst case
-/// included. The worst case exceeds the spec's "< 1 KiB" (dht.md:198): reported to mgr-dht2 as a spec question, the
-/// fields are not shrunk.
+/// included as the upper bound. dht.md section 5 (C6 ruling (a)) states the size as `114 + 2n(4 + idLen)` bytes for n
+/// members of idLen bytes each, plus the 17-byte frame on disk; every measured size is checked against that formula.
 class PartitionCheckpointAnchorTest {
     private static final String LONGEST_CLUSTER = "c".repeat(63);
+    private static final int FRAME_BYTES = 17;
+
+    /// dht.md section 5: the anchor value for a view of `members` members whose ids are `idLength` bytes each.
+    private static int specifiedSize(int members, int idLength) {
+        return 114 + 2 * members * (4 + idLength);
+    }
 
     private static RingView viewOf(int members, int rf, Supplier<NodeId> ids) {
         Set<NodeId> nodes = IntStream.range(0, members).mapToObj(_ -> ids.get()).collect(Collectors.toSet());
@@ -51,13 +58,21 @@ class PartitionCheckpointAnchorTest {
 
     private static int measured(String label, int members, int rf, Supplier<NodeId> ids) {
         var size = succeeded(anchorOver(viewOf(members, rf, ids)).encoded()).length;
+        var idLength = ids.get()
+                          .id()
+                          .getBytes(StandardCharsets.UTF_8).length;
 
         System.out.println(String.format(Locale.ROOT,
-                                         "ANCHOR-SIZE %s members=%d value=%d onDisk=%d",
+                                         "ANCHOR-SIZE %s members=%d idLen=%d value=%d onDisk=%d formula=%d",
                                          label,
                                          members,
+                                         idLength,
                                          size,
-                                         size + 17));
+                                         size + FRAME_BYTES,
+                                         specifiedSize(members, idLength)));
+
+        assertThat(size).as("%s: the spec's 114 + 2n(4 + idLen) at n=%d, idLen=%d", label, members, idLength)
+                        .isEqualTo(specifiedSize(members, idLength));
 
         return size;
     }
