@@ -130,7 +130,7 @@ class EngineFsmTotalityTest {
                                                   "T-39b");
 
     static final int CELLS = 95;
-    static final int VALUATIONS = 15540;
+    static final int VALUATIONS = 15900;
 
     @Test
     void theAlphabetIsTheNineteenPermittedEvents() {
@@ -219,9 +219,7 @@ class EngineFsmTotalityTest {
             case "ClusterQuorumLost" -> Stream.of(QSEQ - 1, QSEQ, QSEQ + 1).map(qseq -> sample("ClusterQuorumLost(" + qseq
                                                                                               + ")",
                                                                                                ClusterQuorumLost.clusterQuorumLost(qseq))).toList();
-            case "ClusterQuorumActive" -> Stream.of(QSEQ - 1, QSEQ, QSEQ + 1).map(qseq -> sample("ClusterQuorumActive(" + qseq
-                                                                                                + ")",
-                                                                                                 ClusterQuorumActive.clusterQuorumActive(qseq))).toList();
+            case "ClusterQuorumActive" -> quorumActiveSamples();
             case "StopRequested" -> List.of(sample("StopRequested", StopRequested.stopRequested()));
             default -> throw new IllegalStateException("No samples for " + type);
         };
@@ -352,6 +350,22 @@ class EngineFsmTotalityTest {
                                                                        decided(PHASE),
                                                                        reconfig)))
                      .toList();
+    }
+
+    /// Each quorum-active sequence under the farAhead boundary: at, just inside and just beyond MAX_PHASE_AHEAD (T-33 vs
+    /// T-34 in PAUSED).
+    static List<Sample> quorumActiveSamples() {
+        var result = new ArrayList<Sample>();
+
+        for (var qseq : List.of(QSEQ - 1, QSEQ, QSEQ + 1)) {
+            for (var observed : List.of(PHASE, PHASE + EngineFsm.MAX_PHASE_AHEAD, PHASE + EngineFsm.MAX_PHASE_AHEAD + 1)) {
+                result.add(sample("ClusterQuorumActive(" + qseq + ", observed=" + observed + ")",
+                                  knobs -> knobs.observedClusterPhase(observed),
+                                  ClusterQuorumActive.clusterQuorumActive(qseq)));
+            }
+        }
+
+        return result;
     }
 
     static List<Sample> farFutureSamples() {

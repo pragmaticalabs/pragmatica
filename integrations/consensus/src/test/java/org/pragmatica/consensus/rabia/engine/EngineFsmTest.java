@@ -20,6 +20,7 @@ import java.util.List;
 import org.pragmatica.consensus.rabia.engine.EngineEffect.RejectSubmit;
 import org.pragmatica.consensus.rabia.engine.EngineEffect.Rejection;
 import org.pragmatica.consensus.rabia.engine.EngineEvent.BallotOrPropose;
+import org.pragmatica.consensus.rabia.engine.EngineEvent.ClusterQuorumActive;
 import org.pragmatica.consensus.rabia.engine.EngineEvent.ClusterQuorumLost;
 import org.pragmatica.consensus.rabia.engine.EngineEvent.FarFutureOrGapTimeout;
 import org.pragmatica.consensus.rabia.engine.EngineEvent.SubmitBatch;
@@ -50,6 +51,18 @@ class EngineFsmTest {
 
         assertThat(rowIds(view, event)).containsExactly("T-13a");
         assertThat(transition(view, event).next()).isEqualTo(EngineState.PAUSED);
+    }
+
+    @Test
+    void pausedFreshQuorumActiveResumesAtTheFarAheadBoundaryAndCatchesUpBeyondIt() {
+        var event = ClusterQuorumActive.clusterQuorumActive(QSEQ + 1);
+        var atBoundary = Knobs.knobs(EngineState.PAUSED).observedClusterPhase(PHASE + EngineFsm.MAX_PHASE_AHEAD).view();
+        var beyond = Knobs.knobs(EngineState.PAUSED).observedClusterPhase(PHASE + EngineFsm.MAX_PHASE_AHEAD + 1).view();
+
+        assertThat(rowIds(atBoundary, event)).containsExactly("T-33");
+        assertThat(transition(atBoundary, event).next()).isEqualTo(EngineState.VOTER);
+        assertThat(rowIds(beyond, event)).containsExactly("T-34");
+        assertThat(transition(beyond, event).next()).isEqualTo(EngineState.CATCHING_UP);
     }
 
     @Test
