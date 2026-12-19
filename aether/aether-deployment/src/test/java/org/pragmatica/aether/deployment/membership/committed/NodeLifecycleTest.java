@@ -263,7 +263,9 @@ class NodeLifecycleTest {
                                                     stale,
                                                     Map.of(),
                                                     Map.of(),
-                                                    0);
+                                                    0,
+                                                    Map.of(),
+                                                    Set.of());
 
         var toL2 = NodeLifecycle.step(state, Input.Failover.failover(L2));
         var backToL1 = NodeLifecycle.step(toL2.state(), Input.Failover.failover(L1));

@@ -263,7 +263,7 @@ public final class EncryptingStorageTier implements StorageTier {
                                                                        .mapError(cause -> AnchorError.AnchorCorrupt.anchorCorrupt(level(),
                                                                                                                                   name,
                                                                                                                                   anchor.version(),
-                                                                                                                                  cause.message()))
+                                                                                                                                  cause))
                                                                        .async()));
     }
 

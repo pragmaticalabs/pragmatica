@@ -323,6 +323,11 @@ public interface RemoteRepository extends Repository {
 
         record DownloadFailed(String url, Throwable cause) implements RemoteRepositoryError {
             @Override
+            public String clientMessage() {
+                return "Artifact download failed";
+            }
+
+            @Override
             public String message() {
                 if (cause instanceof RemoteDownloadException rde) {
                     return "Download failed: HTTP " + rde.statusCode() + " from " + rde.url();

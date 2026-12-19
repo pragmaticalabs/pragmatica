@@ -21,6 +21,7 @@ import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn4;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -203,8 +204,9 @@ public final class ApplyOrchestrator {
                                                                                                               .asText("")),
                                                                                 node.path("configVersion").asLong(0)))
                          .map(Option::some)
-                         .mapError(cause -> new ApplyAborted("Refused: cannot determine the commit state, the cluster's stored config cannot be compared with this apply's: " + cause.message()
-                                                            + ". Nothing was changed."));
+                         .mapError(cause -> ApplyAborted.framing(cause,
+                                                                 text -> "Refused: cannot determine the commit state, the cluster's stored config cannot be compared with this apply's: " + text
+                                                                        + ". Nothing was changed."));
     }
 
     /// Absent state is "nothing to resume"; a state that is present but refused (see
@@ -218,7 +220,8 @@ public final class ApplyOrchestrator {
     }
 
     private static Cause unreadableState(ClusterName clusterName, Cause cause) {
-        return new ApplyAborted("The apply state for cluster '" + clusterName + "' is unreadable: " + cause.message());
+        return ApplyAborted.framing(cause,
+                                    text -> "The apply state for cluster '" + clusterName + "' is unreadable: " + text);
     }
 
     private static Result<DiffPlan> computeValidPlan(ClusterBootstrapConfig desired,
@@ -387,10 +390,26 @@ public final class ApplyOrchestrator {
         return success(state);
     }
 
-    public record ApplyAborted(String detail) implements Cause {
+    /// `clientDetail` is the client-safe text of `detail` (#2108): a detail framed around another cause is built with
+    /// [#framing], which derives it from that cause's `clientMessage()`, never its `message()`.
+    public record ApplyAborted(String detail, String clientDetail) implements Cause {
+        public ApplyAborted(String detail) {
+            this(detail, detail);
+        }
+
+        public static ApplyAborted framing(Cause cause, Fn1<String, String> frame) {
+            return new ApplyAborted(frame.apply(cause.message()),
+                                    frame.apply(cause.clientMessage()));
+        }
+
         @Override
         public String message() {
             return detail;
+        }
+
+        @Override
+        public String clientMessage() {
+            return clientDetail;
         }
     }
 }

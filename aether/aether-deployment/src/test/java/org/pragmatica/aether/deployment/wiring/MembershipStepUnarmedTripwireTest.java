@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.Admission;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
+import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
@@ -34,6 +35,7 @@ import static org.pragmatica.lang.Option.some;
 class MembershipStepUnarmedTripwireTest {
     private static final NodeId JOINER = NodeId.nodeId("member-7").unwrap();
     private static final AetherValue.ProcessIncarnation JOINER_PROCESS = new AetherValue.ProcessIncarnation(3L, 0x0BL);
+    private static final int TICKS_PAST_JOIN_TIMEOUT = 10;
 
     /// ENABLED tripwire: asserts today's behaviour. When it fails, the step was armed: flip it in L7 with the NodeReady sender.
     @Test
@@ -54,6 +56,7 @@ class MembershipStepUnarmedTripwireTest {
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
+            pastAnyJoinTimeout(rig);
 
             assertThat(nodeRecordTransactions(rig)).as("flip in L7 with the NodeReady sender")
                                                    .isEmpty();
@@ -74,6 +77,17 @@ class MembershipStepUnarmedTripwireTest {
             await().untilAsserted(() -> assertThat(rig.store.get(NodeRecordKey.nodeRecordKey(JOINER))
                                                             .map(NodeRecordValue.class::cast)
                                                             .map(NodeRecordValue::phase)).isEqualTo(some(NodePhase.ACTIVE)));
+        }
+    }
+
+    /// Verifier v4137a m1: a `JOIN_TIMEOUT` armed by any timer would leave the assertion green if the clock never moved. The spec gives
+    /// `join_timeout` no value (membership.md:262-263), so the span is [#TICKS_PAST_JOIN_TIMEOUT] reconcile ticks (5 min at the 30 s
+    /// default): far past any plausible join window. It advances one tick at a time and settles after each, because
+    /// `ManualTimerService.advance` runs only the entries present when called, so a timer scheduled in reaction to a tick fires on a later call.
+    private static void pastAnyJoinTimeout(ClusterRig rig) {
+        for (var tick = 0; tick < TICKS_PAST_JOIN_TIMEOUT; tick++) {
+            rig.clock.advance(Timing.DEFAULT.tick());
+            rig.settle();
         }
     }
 

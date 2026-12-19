@@ -19,7 +19,9 @@ import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.api.CommunityId;
 import org.pragmatica.dht.api.GlobalRing;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -2505,6 +2507,66 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// Membership Wave 1 (lane L5b1, A-6): the committed per-ring state of one ring, whose value is [AetherValue.RingStateValue]: the
+    /// ring's `ringEpoch`, its last assigned `drainSeq` and its push-lease fence, which a new leader reads at activation instead of holding
+    /// them in memory. Runtime state, so a backup never carries it: like [NodeRecordKey] (ruling C-L2-1) it describes running lives, the
+    /// fence names a process life and the counters fence drains of the running cluster. A [LeaderAuthorizedKey]: a bare `Put` is dropped,
+    /// so only a leader transaction writes it (its one writer is `MembershipSlice`, in the same KV batch as the node record write that
+    /// changes it). One core row per ring; nothing writes or reads it yet (lane L5b2).
+    record RingStateKey(RingId ringId) implements RuntimeKey, LeaderAuthorizedKey {
+        private static final String PREFIX = "ring-state/";
+        private static final String GLOBAL_RING = "global";
+        private static final String COMMUNITY_RING = "community/";
+
+        @Override
+        public String asString() {
+            return PREFIX + ringText(ringId);
+        }
+
+        @Override
+        public String toString() {
+            return asString();
+        }
+
+        public static RingStateKey ringStateKey(RingId ringId) {
+            return new RingStateKey(ringId);
+        }
+
+        public static Result<RingStateKey> ringStateKey(String key) {
+            if (!key.startsWith(PREFIX)) {
+                return RING_STATE_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return parseRingId(key,
+                               key.substring(PREFIX.length())).map(RingStateKey::new);
+        }
+
+        private static String ringText(RingId ringId) {
+            return switch (ringId) {
+                case RingId.Global _ -> GLOBAL_RING;
+                case RingId.Community community -> COMMUNITY_RING + community.communityId().value();
+            };
+        }
+
+        private static Result<RingId> parseRingId(String key, String ringPart) {
+            if (GLOBAL_RING.equals(ringPart)) {
+                return success(RingId.Global.global());
+            }
+
+            if (!ringPart.startsWith(COMMUNITY_RING)) {
+                return RING_STATE_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            var communityPart = ringPart.substring(COMMUNITY_RING.length());
+
+            if (communityPart.isEmpty()) {
+                return RING_STATE_KEY_FORMAT_ERROR.apply(key).result();
+            }
+
+            return success(RingId.Community.community(CommunityId.communityId(communityPart)));
+        }
+    }
+
     /// Membership Wave 1 (lane L2): the one cluster-wide quorum heartbeat row. Runtime state, never backed up, and core-only: the worker
     /// replica does not carry it. No value type yet (lane L9 adds it).
     record QuorumHeartbeatKey() implements RuntimeKey {
@@ -2610,6 +2672,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> SPOKESMAN_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid spokesman key format: %s");
     Fn1<Cause, String> NODE_LEASE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid node-lease key format: %s");
     Fn1<Cause, String> NODE_RECORD_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid node-record key format: %s");
+    Fn1<Cause, String> RING_STATE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid ring-state key format: %s");
 
     Fn1<Cause, String> QUORUM_HEARTBEAT_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid quorum-heartbeat key format: %s");
 

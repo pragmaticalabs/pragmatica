@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.dht.holder;
+
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.dht.Partition;
+import org.pragmatica.dht.holder.HolderError.BlockMissing;
+import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
+import org.pragmatica.dht.holder.HolderError.StoreCalledOnTierExecutor;
+import org.pragmatica.dht.holder.HolderError.StoreFailed;
+import org.pragmatica.dht.holder.HolderError.TierListRefused;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.AnchorName;
+import org.pragmatica.storage.BlockId;
+import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MemoryTier;
+import org.pragmatica.storage.StorageError;
+import org.pragmatica.storage.StorageTier;
+import org.pragmatica.storage.TierLevel;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.dht.holder.FakeTier.fakeTier;
+import static org.pragmatica.dht.holder.HolderFixtures.block;
+import static org.pragmatica.dht.holder.HolderFixtures.bytes;
+import static org.pragmatica.dht.holder.HolderFixtures.gs;
+import static org.pragmatica.dht.holder.HolderFixtures.onSchedulerThread;
+import static org.pragmatica.dht.holder.HolderFixtures.onVirtualThread;
+import static org.pragmatica.dht.holder.HolderFixtures.refusal;
+import static org.pragmatica.dht.holder.HolderFixtures.succeeded;
+import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Unit.unit;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
+/// [GlobalBlockStore]: the `dht-global` block store over a tier and a stamp journal. Tests over a real [LocalDiskTier]
+/// where a disk is the point, over [FakeTier] where a tier must fail or answer late. The tier-list builder is public and
+/// refuses every tier but three; the seam taking any one tier is package-private and exists for these tests.
+class GlobalBlockStoreTest {
+    private static final Partition P7 = Partition.partition(7).unwrap();
+    /// Only where the tier is a fake that never resolves: the timeout is the point, and it must be short.
+    private static final TimeSpan CALL_TIMEOUT = timeSpan(300).millis();
+    /// Over a real disk with `force(true)`: a slow fsync on a loaded host must not turn into an unknown outcome.
+    private static final TimeSpan DISK_TIMEOUT = timeSpan(10).seconds();
+    private static final BlockId X = block("x");
+
+    @TempDir
+    Path dir;
+
+    private LocalDiskTier disk() {
+        return LocalDiskTier.localDiskTier(dir.resolve("disk"), 1 << 24)
+                            .flatMap(LocalDiskTier::open)
+                            .unwrap();
+    }
+
+    private GlobalBlockStore storeOver(StorageTier tier) {
+        return storeOver(tier, StampJournal.forcing());
+    }
+
+    private GlobalBlockStore onDisk(StorageTier tier) {
+        return onDisk(tier, StampJournal.forcing());
+    }
+
+    private GlobalBlockStore onDisk(StorageTier tier, StampJournal.Forcer forcer) {
+        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tier, DISK_TIMEOUT, forcer).unwrap();
+    }
+
+    private GlobalBlockStore storeOver(StorageTier tier, StampJournal.Forcer forcer) {
+        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tier, CALL_TIMEOUT, forcer).unwrap();
+    }
+
+    private Result<GlobalBlockStore> built(List<StorageTier> tiers) {
+        return GlobalBlockStore.globalBlockStore(P7, dir.resolve("journal"), tiers, DISK_TIMEOUT);
+    }
+
+    // --- plan D9: the AlreadyPresent bump is durable before the ack
+
+    @Test
+    void bump_survivesReopen_whenAcknowledged() {
+        var store = onDisk(disk());
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        succeeded(store.bump(X, gs(2)));
+
+        var reopened = onDisk(disk());
+
+        assertThat(reopened.stampOf(X)).isEqualTo(some(gs(2)));
+        assertThat(succeeded(reopened.read(X))).isEqualTo(bytes("x"));
+    }
+
+    @Test
+    void bump_forcesTheJournal_beforeItReturns() {
+        var forces = new AtomicInteger();
+        var store = onDisk(disk(), countingForcer(forces));
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+
+        var beforeBump = forces.get();
+
+        succeeded(store.bump(X, gs(2)));
+
+        assertThat(forces.get()).as("a bump acknowledged without a forced journal record").isGreaterThan(beforeBump);
+    }
+
+    @Test
+    void bump_isRefusedAsBlockMissing_whenTheBlockIsNotStored() {
+        var store = onDisk(disk());
+
+        assertThat(refusal(store.bump(X, gs(2)))).isInstanceOf(BlockMissing.class);
+    }
+
+    private static StampJournal.Forcer countingForcer(AtomicInteger forces) {
+        return channel -> forced(forces, channel);
+    }
+
+    private static Result<Unit> forced(AtomicInteger forces, FileChannel channel) {
+        forces.incrementAndGet();
+
+        return StampJournal.forcing().apply(channel);
+    }
+
+    // --- the journal's name is a durable name: a restart under another default locale must look for the same file
+
+    @Test
+    void journalName_isLocaleIndependent_underADefaultLocaleWithNonAsciiDigits() throws Exception {
+        var saved = Locale.getDefault();
+
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"));
+            succeeded(onDisk(disk()).put(X, bytes("x"), gs(1)));
+        } finally {
+            Locale.setDefault(saved);
+        }
+
+        assertThat(Files.exists(dir.resolve("journal").resolve("p007.stamps"))).isTrue();
+    }
+
+    // --- plan D9: no nested DHT tier (dht.md:195). DhtStorageTier lives in aether/aether-storage, which integrations/dht
+    // cannot see, so the builder is an allowlist and FakeTier stands in for it.
+
+    @Test
+    void builder_acceptsMemoryAndLocalDiskTiers() {
+        assertThat(built(List.of(MemoryTier.memoryTier(1 << 20), disk())).isSuccess()).isTrue();
+    }
+
+    @Test
+    void builder_refusesAnyOtherTier() {
+        assertThat(refusal(built(List.of(disk(), fakeTier())))).isInstanceOf(TierListRefused.class);
+        assertThat(refusal(built(List.of(fakeTier())))).isInstanceOf(TierListRefused.class);
+    }
+
+    @Test
+    void builder_refusesAListWithoutADiskTier() {
+        assertThat(refusal(built(List.of(MemoryTier.memoryTier(1 << 20))))).isInstanceOf(TierListRefused.class);
+    }
+
+    // --- dht.md exit test: anchor bytes written per put = 0
+
+    @Test
+    void putsAndBumps_writeNoAnchors() {
+        var anchors = new AtomicInteger();
+        var store = onDisk(new AnchorCountingTier(disk(), anchors));
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        succeeded(store.bump(X, gs(2)));
+        succeeded(store.put(block("y"), bytes("y"), gs(1)));
+        succeeded(store.drop(X));
+
+        assertThat(anchors.get()).isZero();
+    }
+
+    /// A decorator over a tier counting the anchors written through it.
+    record AnchorCountingTier(LocalDiskTier inner, AtomicInteger anchors) implements StorageTier {
+        @Override
+        public Promise<Option<byte[]>> get(BlockId id) {
+            return inner.get(id);
+        }
+
+        @Override
+        public Promise<Unit> put(BlockId id, byte[] content) {
+            return inner.put(id, content);
+        }
+
+        @Override
+        public Promise<Unit> delete(BlockId id) {
+            return inner.delete(id);
+        }
+
+        @Override
+        public Promise<Boolean> exists(BlockId id) {
+            return inner.exists(id);
+        }
+
+        @Override
+        public TierLevel level() {
+            return inner.level();
+        }
+
+        @Override
+        public long usedBytes() {
+            return inner.usedBytes();
+        }
+
+        @Override
+        public long maxBytes() {
+            return inner.maxBytes();
+        }
+
+        @Override
+        public boolean isDurable() {
+            return inner.isDurable();
+        }
+
+        @Override
+        public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+            anchors.incrementAndGet();
+
+            return inner.putAnchor(name, version, value);
+        }
+    }
+
+    // --- C-D9-PORT-1 (1): a timeout is not a failure
+
+    @Test
+    void put_isOutcomeUnknown_whenTheTierAnswersAfterTheTimeout() {
+        var late = Promise.<Unit> promise();
+        var tier = fakeTier().whenPut((_, _) -> late);
+        var store = storeOver(tier);
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(OutcomeUnknown.class);
+
+        succeeded(tier.applyPut(X, bytes("x")).await());
+        late.resolve(Result.success(unit()));
+
+        assertThat(store.stampOf(X)).as("the journal never listed the block").isEqualTo(Option.none());
+    }
+
+    @Test
+    void drop_isOutcomeUnknown_whenTheTierAnswersAfterTheTimeout() {
+        var late = Promise.<Unit> promise();
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(_ -> late);
+
+        assertThat(refusal(store.drop(X))).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    // --- C-D9-PORT-1 (2): a failure of a non-atomic operation is not "nothing committed"
+
+    @Test
+    void put_isOutcomeUnknown_whenTheTierFailsOtherThanByRefusingForCapacity() {
+        var tier = fakeTier().whenPut((_, _) -> Causes.cause("directory force failed after the rename").promise());
+        var store = storeOver(tier);
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    @Test
+    void put_isOutcomeUnknown_whenAStepAfterTheTierWriteFails() {
+        var tier = fakeTier();
+        var store = storeOver(tier, _ -> Causes.cause("journal force failed").result());
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(OutcomeUnknown.class);
+        assertThat(succeeded(tier.holds(X).await())).as("the tier write the failed call left behind").isTrue();
+    }
+
+    @Test
+    void bump_isOutcomeUnknown_whenTheJournalForceFails() {
+        var failing = new AtomicInteger();
+        var store = storeOver(fakeTier(), channel -> failingAfterFirst(failing, channel));
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+
+        assertThat(refusal(store.bump(X, gs(2)))).isInstanceOf(OutcomeUnknown.class);
+    }
+
+    private static Result<Unit> failingAfterFirst(AtomicInteger calls, FileChannel channel) {
+        return calls.incrementAndGet() > 1
+               ? Causes.cause("journal force failed").result()
+               : StampJournal.forcing().apply(channel);
+    }
+
+    // --- C-D9-PORT-1 (3): a failure of an all-or-nothing operation committed nothing
+
+    @Test
+    void put_isFailedAndChangesNothing_whenTheTierRefusesForCapacity() {
+        var full = new StorageError.TierFull(TierLevel.LOCAL_DISK, 1, 1);
+        var tier = fakeTier().whenPut((_, _) -> full.promise());
+        var store = storeOver(tier);
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(StoreFailed.class);
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(tier.holds(X).await())).isFalse();
+    }
+
+    @Test
+    void drop_isFailedAndChangesNothing_whenTheTierDeleteFails() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenDelete(_ -> Causes.cause("unlink failed").promise());
+
+        assertThat(refusal(store.drop(X))).isInstanceOf(StoreFailed.class);
+        assertThat(store.stampOf(X)).isEqualTo(some(gs(1)));
+        assertThat(succeeded(tier.holds(X).await())).isTrue();
+    }
+
+    @Test
+    void read_isFailed_whenTheTierReadFails() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        tier.whenGet(_ -> Causes.cause("read failed").promise());
+
+        assertThat(refusal(store.read(X))).isInstanceOf(StoreFailed.class);
+    }
+
+    @Test
+    void read_isBlockMissing_whenTheBlockWasNeverStored() {
+        assertThat(refusal(onDisk(disk()).read(X))).isInstanceOf(BlockMissing.class);
+    }
+
+    // --- C-D9-PORT-1 am.1 deadlock guard: the await is refused only on a thread whose blocking stops the result or its timeout
+
+    @Test
+    void storeCall_isRefusedWithoutHanging_whenIssuedFromATimeoutSchedulerThread() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        var outcome = onSchedulerThread(() -> store.put(X, bytes("x"), gs(1)));
+
+        assertThat(refusal(outcome)).isInstanceOf(StoreCalledOnTierExecutor.class);
+        assertThat(succeeded(tier.holds(X).await())).as("a refused call never reaches the tier").isFalse();
+    }
+
+    @Test
+    void storeCall_completes_whenIssuedFromAVirtualThread() {
+        var tier = fakeTier();
+        var store = storeOver(tier);
+
+        succeeded(onVirtualThread(() -> store.put(X, bytes("x"), gs(1))));
+
+        assertThat(succeeded(tier.holds(X).await())).isTrue();
+        assertThat(store.stampOf(X)).isEqualTo(some(gs(1)));
+    }
+
+    @Test
+    void storeCall_isOutcomeUnknownAfterTheTimeout_whenIssuedFromAVirtualThreadOverALateTier() {
+        var late = Promise.<Unit> promise();
+        var store = storeOver(fakeTier().whenPut((_, _) -> late));
+
+        var outcome = onVirtualThread(() -> store.put(X, bytes("x"), gs(1)));
+        late.resolve(Result.success(unit()));
+
+        assertThat(refusal(outcome)).isInstanceOf(OutcomeUnknown.class);
+    }
+}

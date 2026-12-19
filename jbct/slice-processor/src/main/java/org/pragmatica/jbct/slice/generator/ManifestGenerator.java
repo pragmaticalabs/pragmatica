@@ -27,7 +27,6 @@ import org.pragmatica.jbct.slice.routing.RouteDsl;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.lang.type.PlatformTypes;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -167,7 +166,7 @@ public class ManifestGenerator {
                                            .filter(dep -> dep.isPublisher())
                                            .flatMap(dep -> dep.publisherMessageType()
                                                               .stream())
-                                           .filter(name2 -> !isStandardType(name2))
+                                           .filter(name2 -> !ProvidedTypes.isProvided(name2))
                                            .distinct()
                                            .collect(Collectors.toList());
 
@@ -472,7 +471,7 @@ public class ManifestGenerator {
                                    .stream()
                                    .map(MethodModel.MethodParameterInfo::type))
                     .map(this::getQualifiedTypeName)
-                    .filter(name -> !isStandardType(name))
+                    .filter(name -> !ProvidedTypes.isProvided(name))
                     .distinct()
                     .collect(Collectors.toList());
     }
@@ -482,7 +481,7 @@ public class ManifestGenerator {
                     .stream()
                     .map(MethodModel::responseType)
                     .map(this::getQualifiedTypeName)
-                    .filter(name -> !isStandardType(name))
+                    .filter(name -> !ProvidedTypes.isProvided(name))
                     .distinct()
                     .collect(Collectors.toList());
     }
@@ -495,14 +494,6 @@ public class ManifestGenerator {
         }
 
         return type.toString();
-    }
-
-    /// A type the runtime provides, so the manifest never declares it: `void`, a primitive, or a class of the JDK
-    /// platform's exported packages (the closure gate resolves exactly those, see [PlatformTypes]). An array type is
-    /// judged by its element class: the brackets are stripped here, the predicate takes class names only.
-    private boolean isStandardType(String typeName) {
-        return typeName.equals("void") || typeName.equals("int") || typeName.equals("long") || typeName.equals("boolean") || typeName.equals("double") || typeName.equals("float") || PlatformTypes.isPlatformClass(typeName.replace("[]",
-                                                                                                                                                                                                                                     ""));
     }
 
     /// Collect all distinct stream event types from publishers, subscribers, and access resources.
@@ -523,7 +514,7 @@ public class ManifestGenerator {
              .forEach(types::add);
 
         return types.stream()
-                    .filter(name -> !isStandardType(name))
+                    .filter(name -> !ProvidedTypes.isProvided(name))
                     .distinct()
                     .collect(Collectors.toList());
     }

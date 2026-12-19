@@ -1,0 +1,2 @@
+### Changed (2026-12-18 — T6: one published jbct artifact)
+- **`jbct-maven-plugin` now carries `jbct-core`, `jbct-format`, `jbct-lint`, `jbct-parser`, `toml` and `http-client` inside its jar** (shaded, not relocated; the published pom no longer lists them). `jbct-core`, `jbct-format`, `jbct-lint` and `jbct-parser` are no longer published to Central; `toml` and `http-client` stay published for `resource-api`. `tools/check-publish-closure.py` does not count a dependency shaded in with a dependency-reduced pom as an edge.

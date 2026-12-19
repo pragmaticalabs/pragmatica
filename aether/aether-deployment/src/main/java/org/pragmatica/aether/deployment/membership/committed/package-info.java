@@ -6,17 +6,17 @@
 /// implementation amendments A-1..A-4), and the leader moves it with the pure step [NodeLifecycle] over [MembershipState].
 ///
 /// The TLA+ model `CommittedMembership` lives in doc-comment fragments, verbatim from the accepted model
-/// (`oss/internal/membership-redesign-tla/CommittedMembership.tla`, md5 0a4a0894db23e64c0a4a038da7836635, Round 012) and its 16
-/// configs. This skeleton carries the constants, the 44 variables, the helpers, `Init`, `Next`, the fairness conditions,
+/// (`oss/internal/membership-redesign-tla/CommittedMembership.tla`, md5 4b2c07bc05ccca5f97825dbc6bf752db, Round 012 synced
+/// to amendment A-6) and its 17 configs plus the reduced exhaustive companion `code_leader_fence_d1` (C-L5B-4).
+/// This skeleton carries the constants, the 44 variables, the helpers, `Init`, `Next`, the fairness conditions,
 /// every invariant and property, and every action that has no code in this package, each marked with what implements it;
 /// every coded action sits on the method of [NodeLifecycle] that implements it. The extracted module equals the accepted
 /// one modulo comments, whitespace and the order of its definitions (the extractor assembles head, actions by source
 /// position, then tail). `tools/tla/check.sh CommittedMembership <variant> aether/aether-deployment/src/main/java` extracts
-/// and checks one config; `tools/tla/run.sh` runs all 16 with their expected verdicts (`tools/tla/models.tsv`). Results are
+/// and checks one config; `tools/tla/run.sh` runs all 18 with their expected verdicts (`tools/tla/models.tsv`). Results are
 /// bounds, not proofs: a passing config says no violation exists within its constants.
 ///
 /// Markers on the actions without code here:
-/// - `PENDING-CODE L3b`: the leader's drain-path actions, the follow-up lane of this package.
 /// - `PENDING-CODE Wave 2`: provisioning, reap and termination, proposed by `TopologySlice` (plan Q2).
 /// - `PENDING-CODE Q4`: genesis.
 /// - `NO-CODE`: an action the implementation never takes (Q3, amendment A-2: NodeIds are never reused), or one an existing
@@ -446,348 +446,6 @@
 ///        /\ UNCHANGED nodeVars
 /// ```
 ///
-/// LeaderRequestDrain: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderRequestDrain
-/// \* SIDE: leader
-/// LeaderRequestDrain(n) ==
-///     \* Covers both COMMANDED and MOVEMENT drains entering per-ring INV-L1 order (spec §7.2.3)
-///     /\ AllowDrain
-///     /\ LeaderReady
-///     /\ rec[n].phase = "ACTIVE"
-///     /\ rec[n].replacedBy = 0
-///     /\ rec[n].ep < MaxEpoch
-///     /\ LET r == RingOf(n)
-///        IN
-///        /\ nextDrainSeq[r] <= MaxDrainSeq
-///        \* Admission guard (M-B, L-3): ring retains >= 1 non-draining ACTIVE node
-///        /\ \E other \in RingMembers(r) \ {n} : rec[other].phase = "ACTIVE"
-///        /\ LET seq == nextDrainSeq[r]
-///               newR == [rec[n] EXCEPT !.phase = "DRAINING", !.ep = @ + 1,
-///                                      !.term = leaderTerm, !.drainSeq = seq]
-///               newRec == [rec EXCEPT ![n] = newR]
-///               newREp == ringEpoch[r] + 1
-///               wV == WriteViewOf(newRec, r)
-///               rV == ReadViewOf(newRec, r)
-///               newPins == ProjectAllCommanded(newRec, deadLives, ringFenceHolder)
-///               m1 == PutRecordUpdate(msgs, n, newR)
-///               m2 == PutRingViewUpdate(m1, r, newREp, wV, rV)
-///               m3 == IF <<n, newR.boot>> \in newPins[r]
-///                     THEN PutDrainCommand(m2, n, newR, newREp)
-///                     ELSE m2
-///           IN
-///           /\ rec'           = newRec
-///           /\ nextDrainSeq'  = [nextDrainSeq EXCEPT ![r] = seq + 1]
-///           /\ leaderPins'    = [leaderPins EXCEPT ![leader] = newPins]
-///           /\ ringEpoch'     = [ringEpoch EXCEPT ![r] = newREp]
-///           /\ ringWriteHist' = [ringWriteHist EXCEPT ![r] = Append(@, wV)]
-///           /\ ringReadHist'  = [ringReadHist EXCEPT ![r] = Append(@, rV)]
-///           /\ msgs'          = m3
-///           /\ UNCHANGED <<genesisCommitted, genesisIncarnations, deadLives,
-///                          leader, leaderTerm, ringFenceHolder, stagedTx, nodeLease, kvOwned,
-///                          nextBoot, committedSlot,
-///                          providerKeys, effectiveCreates, providerLive, replicaReported>>
-///           /\ UNCHANGED nodeVars
-/// ```
-///
-/// LeaderStartReplacementDrain: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderStartReplacementDrain
-/// \* SIDE: leader
-/// LeaderStartReplacementDrain(n) ==
-///     /\ AllowReplace
-///     /\ LeaderReady
-///     /\ rec[n].phase = "ACTIVE"
-///     /\ rec[n].replacedBy # 0
-///     /\ rec[n].ep < MaxEpoch
-///     /\ LET r == RingOf(n)
-///            repN == rec[n].replacedBy
-///        IN
-///        /\ nextDrainSeq[r] <= MaxDrainSeq
-///        /\ rec[repN].phase = "ACTIVE"
-///        \* Make-before-break guard (H-1): learned strictly from ReplicaReadyReport message
-///        /\ replicaReported[repN]
-///        /\ \E other \in RingMembers(r) \ {n} : rec[other].phase = "ACTIVE"
-///        /\ LET seq == nextDrainSeq[r]
-///               newR == [rec[n] EXCEPT !.phase = "DRAINING", !.ep = @ + 1,
-///                                      !.term = leaderTerm, !.drainSeq = seq]
-///               newRec == [rec EXCEPT ![n] = newR]
-///               newREp == ringEpoch[r] + 1
-///               wV == WriteViewOf(newRec, r)
-///               rV == ReadViewOf(newRec, r)
-///               newPins == ProjectAllCommanded(newRec, deadLives, ringFenceHolder)
-///               m1 == PutRecordUpdate(msgs, n, newR)
-///               m2 == PutRingViewUpdate(m1, r, newREp, wV, rV)
-///               m3 == IF <<n, newR.boot>> \in newPins[r]
-///                     THEN PutDrainCommand(m2, n, newR, newREp)
-///                     ELSE m2
-///           IN
-///           /\ rec'           = newRec
-///           /\ nextDrainSeq'  = [nextDrainSeq EXCEPT ![r] = seq + 1]
-///           /\ leaderPins'    = [leaderPins EXCEPT ![leader] = newPins]
-///           /\ ringEpoch'     = [ringEpoch EXCEPT ![r] = newREp]
-///           /\ ringWriteHist' = [ringWriteHist EXCEPT ![r] = Append(@, wV)]
-///           /\ ringReadHist'  = [ringReadHist EXCEPT ![r] = Append(@, rV)]
-///           /\ msgs'          = m3
-///           /\ UNCHANGED <<genesisCommitted, genesisIncarnations, deadLives,
-///                          leader, leaderTerm, ringFenceHolder, stagedTx, nodeLease, kvOwned,
-///                          nextBoot, committedSlot,
-///                          providerKeys, effectiveCreates, providerLive, replicaReported>>
-///           /\ UNCHANGED nodeVars
-/// ```
-///
-/// LeaderCancelQueuedDrain: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderCancelQueuedDrain
-/// \* SIDE: leader
-/// LeaderCancelQueuedDrain(n) ==
-///     /\ AllowDrain
-///     /\ AllowCancel
-///     /\ LeaderReady
-///     /\ rec[n].phase = "DRAINING"
-///     /\ rec[n].ep < MaxEpoch
-///     /\ LET r == RingOf(n)
-///        IN
-///        \* Active head rejects cancel; only queued non-head may cancel
-///        /\ n # RingDrainHead(rec, r)
-///        /\ LET newR == [rec[n] EXCEPT !.phase = "ACTIVE", !.ep = @ + 1,
-///                                      !.term = leaderTerm, !.drainSeq = 0]
-///               newRec == [rec EXCEPT ![n] = newR]
-///               newREp == ringEpoch[r] + 1
-///               wV == WriteViewOf(newRec, r)
-///               rV == ReadViewOf(newRec, r)
-///               m1 == PutRecordUpdate(msgs, n, newR)
-///               m2 == PutRingViewUpdate(m1, r, newREp, wV, rV)
-///           IN
-///           /\ rec'           = newRec
-///           /\ leaderPins'    = [leaderPins EXCEPT ![leader] = ProjectAllCommanded(newRec, deadLives, ringFenceHolder)]
-///           /\ ringEpoch'     = [ringEpoch EXCEPT ![r] = newREp]
-///           /\ ringWriteHist' = [ringWriteHist EXCEPT ![r] = Append(@, wV)]
-///           /\ ringReadHist'  = [ringReadHist EXCEPT ![r] = Append(@, rV)]
-///           /\ msgs'          = m2
-///           /\ UNCHANGED <<genesisCommitted, genesisIncarnations, deadLives,
-///                          leader, leaderTerm, ringFenceHolder, stagedTx, nodeLease, kvOwned,
-///                          nextBoot, nextDrainSeq, committedSlot,
-///                          providerKeys, effectiveCreates, providerLive, replicaReported>>
-///           /\ UNCHANGED nodeVars
-/// ```
-///
-/// LeaderHandleDrainReport: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderHandleDrainReport
-/// \* SIDE: leader
-/// LeaderHandleDrainReport(m) ==
-///     /\ LeaderReady
-///     /\ m \in msgs
-///     /\ m.type = "DrainReport"
-///     /\ LET n == m.from
-///            r == RingOf(n)
-///            valid == /\ rec[n].phase = "DRAINING"
-///                     /\ n = RingDrainHead(rec, r)
-///                     /\ rec[n].boot = m.boot
-///                     /\ rec[n].ep = m.ep
-///                     /\ rec[n].drainSeq = m.drainSeq
-///                     /\ rec[n].ep < MaxEpoch
-///                     /\ m.outcome \in {"SAFE_HALT", "AT_RISK"}
-///        IN
-///        IF ~valid THEN
-///            /\ msgs' = msgs \ {m}
-///            /\ UNCHANGED leaderVars
-///            /\ UNCHANGED nodeVars
-///        ELSE
-///            LET depR == [rec[n] EXCEPT !.phase = "DEPARTED", !.ep = @ + 1,
-///                                       !.term = leaderTerm, !.drainSeq = 0,
-///                                       !.drainOutcome = m.outcome,
-///                                       !.atRiskLives = IF m.outcome = "AT_RISK" THEN @ \cup {rec[n].boot} ELSE @]
-///                baseRec == [rec EXCEPT ![n] = depR]
-///                nextH == RingDrainHead(baseRec, r)
-///            IN
-///            \* M-6: never silently skip promotion at epoch bound
-///            /\ IF nextH = 0 THEN TRUE ELSE baseRec[nextH].ep < MaxEpoch
-///            /\ LET newDead == deadLives \cup {<<n, rec[n].boot>>}
-///                   promR == IF nextH = 0 THEN EmptyRecord
-///                            ELSE [baseRec[nextH] EXCEPT !.ep = @ + 1, !.term = leaderTerm]
-///                   newRec == IF nextH = 0 THEN baseRec
-///                             ELSE [baseRec EXCEPT ![nextH] = promR]
-///                   newREp == ringEpoch[r] + 1
-///                   wV == WriteViewOf(newRec, r)
-///                   rV == ReadViewOf(newRec, r)
-///                   \* Node stopped pushing before emitting DrainReport, so next head can promote immediately
-///                   newPins == ProjectAllCommanded(newRec, newDead, ringFenceHolder)
-///                   m1 == PutRecordUpdate(msgs \ {m}, n, depR)
-///                   m2 == IF nextH = 0 THEN m1 ELSE PutRecordUpdate(m1, nextH, promR)
-///                   m3 == PutRingViewUpdate(m2, r, newREp, wV, rV)
-///                   m4 == IF nextH # 0 /\ <<nextH, promR.boot>> \in newPins[r]
-///                         THEN PutDrainCommand(m3, nextH, promR, newREp)
-///                         ELSE m3
-///               IN
-///               /\ rec'           = newRec
-///               /\ deadLives'     = newDead
-///               /\ nodeLease'     = [nodeLease EXCEPT ![n] = FALSE]
-///               /\ kvOwned'       = [kvOwned EXCEPT ![n] = FALSE]
-///               /\ leaderPins'    = [leaderPins EXCEPT ![leader] = newPins]
-///               /\ ringEpoch'     = [ringEpoch EXCEPT ![r] = newREp]
-///               /\ ringWriteHist' = [ringWriteHist EXCEPT ![r] = Append(@, wV)]
-///               /\ ringReadHist'  = [ringReadHist EXCEPT ![r] = Append(@, rV)]
-///               /\ msgs'          = m4
-///               /\ UNCHANGED <<genesisCommitted, genesisIncarnations,
-///                              leader, leaderTerm, ringFenceHolder, stagedTx,
-///                              nextBoot, nextDrainSeq, committedSlot,
-///                              providerKeys, effectiveCreates, providerLive, replicaReported>>
-///               /\ UNCHANGED nodeVars
-/// ```
-///
-/// LeaderDrainHeadTimeout: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderDrainHeadTimeout
-/// \* SIDE: leader
-/// LeaderDrainHeadTimeout(n) ==
-///     /\ AllowDrain
-///     /\ AllowTimeout
-///     /\ LeaderReady
-///     /\ rec[n].phase = "DRAINING"
-///     /\ rec[n].ep < MaxEpoch
-///     /\ LET r == RingOf(n)
-///        IN
-///        /\ n = RingDrainHead(rec, r)
-///        /\ ringFenceHolder[r] = NoFence
-///        /\ LET depR == [rec[n] EXCEPT !.phase = "DEPARTED", !.ep = @ + 1,
-///                                      !.term = leaderTerm, !.drainSeq = 0,
-///                                      !.drainOutcome = "AT_RISK",
-///                                      !.atRiskLives = @ \cup {rec[n].boot}]
-///               newRec == [rec EXCEPT ![n] = depR]
-///               newDead == deadLives \cup {<<n, rec[n].boot>>}
-///               \* H-1 option (b): hold promotion until old head's push lease window expires
-///               fenceRec == [node |-> n, boot |-> rec[n].boot, drainSeq |-> rec[n].drainSeq]
-///               newFence == [ringFenceHolder EXCEPT ![r] = fenceRec]
-///               newREp == ringEpoch[r] + 1
-///               wV == WriteViewOf(newRec, r)
-///               rV == ReadViewOf(newRec, r)
-///               newPins == ProjectAllCommanded(newRec, newDead, newFence)
-///               m1 == PutRecordUpdate(msgs, n, depR)
-///               m2 == PutRingViewUpdate(m1, r, newREp, wV, rV)
-///               fenceMsg == [type |-> "FenceRequest", ring |-> r, node |-> n,
-///                            boot |-> rec[n].boot, drainSeq |-> rec[n].drainSeq]
-///           IN
-///           /\ rec'             = newRec
-///           /\ deadLives'       = newDead
-///           /\ nodeLease'       = [nodeLease EXCEPT ![n] = FALSE]
-///           /\ kvOwned'         = [kvOwned EXCEPT ![n] = FALSE]
-///           /\ ringFenceHolder' = newFence
-///           /\ leaderPins'      = [leaderPins EXCEPT ![leader] = newPins]
-///           /\ ringEpoch'       = [ringEpoch EXCEPT ![r] = newREp]
-///           /\ ringWriteHist'   = [ringWriteHist EXCEPT ![r] = Append(@, wV)]
-///           /\ ringReadHist'    = [ringReadHist EXCEPT ![r] = Append(@, rV)]
-///           /\ msgs'            = m2 \cup {fenceMsg}
-///           /\ UNCHANGED <<genesisCommitted, genesisIncarnations,
-///                          leader, leaderTerm, stagedTx, nextBoot, nextDrainSeq, committedSlot,
-///                          providerKeys, effectiveCreates, providerLive, replicaReported>>
-///           /\ UNCHANGED nodeVars
-/// ```
-///
-/// LeaderPromoteAfterLeaseExpiry: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderPromoteAfterLeaseExpiry
-/// \* SIDE: leader
-/// LeaderPromoteAfterLeaseExpiry(r, m) ==
-///     /\ LeaderReady
-///     /\ ringFenceHolder[r] # NoFence
-///     /\ m \in msgs
-///     /\ m.type = "LeaseWindowElapsed"
-///     /\ m.ring = r
-///     /\ m.node = ringFenceHolder[r].node
-///     /\ m.boot = ringFenceHolder[r].boot
-///     /\ m.drainSeq = ringFenceHolder[r].drainSeq
-///     /\ LET nextH == RingDrainHead(rec, r)
-///        IN
-///        \* M-6: disable rather than silently skipping promotion at MaxEpoch
-///        /\ IF nextH = 0 THEN TRUE ELSE rec[nextH].ep < MaxEpoch
-///        /\ LET newFence == [ringFenceHolder EXCEPT ![r] = NoFence]
-///               promR == IF nextH = 0 THEN EmptyRecord
-///                        ELSE [rec[nextH] EXCEPT !.ep = @ + 1, !.term = leaderTerm]
-///               newRec == IF nextH = 0 THEN rec
-///                         ELSE [rec EXCEPT ![nextH] = promR]
-///               newPins == ProjectAllCommanded(newRec, deadLives, newFence)
-///               m1 == IF nextH = 0 THEN msgs \ {m}
-///                     ELSE PutRecordUpdate(msgs \ {m}, nextH, promR)
-///               m2 == IF nextH # 0 /\ <<nextH, promR.boot>> \in newPins[r]
-///                     THEN PutDrainCommand(m1, nextH, promR, ringEpoch[r])
-///                     ELSE m1
-///           IN
-///           /\ rec'             = newRec
-///           /\ ringFenceHolder' = newFence
-///           /\ leaderPins'      = [leaderPins EXCEPT ![leader] = newPins]
-///           /\ msgs'            = m2
-///           /\ UNCHANGED <<genesisCommitted, genesisIncarnations, deadLives,
-///                          leader, leaderTerm, stagedTx, nodeLease, kvOwned,
-///                          nextBoot, nextDrainSeq, ringEpoch, ringWriteHist, ringReadHist,
-///                          committedSlot, providerKeys, effectiveCreates, providerLive, replicaReported>>
-///           /\ UNCHANGED nodeVars
-/// ```
-///
-/// LeaderQueuedDrainFail: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderQueuedDrainFail
-/// \* SIDE: leader
-/// LeaderQueuedDrainFail(n) ==
-///     /\ AllowDrain
-///     /\ AllowUnplanned
-///     /\ LeaderReady
-///     /\ rec[n].phase = "DRAINING"
-///     /\ rec[n].ep < MaxEpoch
-///     /\ LET r == RingOf(n)
-///        IN
-///        /\ n # RingDrainHead(rec, r)
-///        /\ LET depR == [rec[n] EXCEPT !.phase = "DEPARTED", !.ep = @ + 1,
-///                                      !.term = leaderTerm, !.drainSeq = 0,
-///                                      !.drainOutcome = "NONE_UNPLANNED_FAILURE",
-///                                      !.atRiskLives = @ \cup {rec[n].boot}]
-///               newRec == [rec EXCEPT ![n] = depR]
-///               newDead == deadLives \cup {<<n, rec[n].boot>>}
-///               newREp == ringEpoch[r] + 1
-///               wV == WriteViewOf(newRec, r)
-///               rV == ReadViewOf(newRec, r)
-///               m1 == PutRecordUpdate(msgs, n, depR)
-///               m2 == PutRingViewUpdate(m1, r, newREp, wV, rV)
-///           IN
-///           /\ rec'           = newRec
-///           /\ deadLives'     = newDead
-///           /\ nodeLease'     = [nodeLease EXCEPT ![n] = FALSE]
-///           /\ kvOwned'       = [kvOwned EXCEPT ![n] = FALSE]
-///           /\ leaderPins'    = [leaderPins EXCEPT ![leader] = ProjectAllCommanded(newRec, newDead, ringFenceHolder)]
-///           /\ ringEpoch'     = [ringEpoch EXCEPT ![r] = newREp]
-///           /\ ringWriteHist' = [ringWriteHist EXCEPT ![r] = Append(@, wV)]
-///           /\ ringReadHist'  = [ringReadHist EXCEPT ![r] = Append(@, rV)]
-///           /\ msgs'          = m2
-///           /\ UNCHANGED <<genesisCommitted, genesisIncarnations,
-///                          leader, leaderTerm, ringFenceHolder, stagedTx,
-///                          nextBoot, nextDrainSeq, committedSlot,
-///                          providerKeys, effectiveCreates, providerLive, replicaReported>>
-///           /\ UNCHANGED nodeVars
-/// ```
-///
-/// LeaderHandleReplicaReady: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderHandleReplicaReady
-/// \* SIDE: leader
-/// LeaderHandleReplicaReady(m) ==
-///     /\ AllowReplace
-///     /\ LeaderReady
-///     /\ m \in msgs
-///     /\ m.type = "ReplicaReadyReport"
-///     /\ LET n == m.from
-///            ok == rec[n].phase = "ACTIVE" /\ rec[n].boot = m.boot
-///        IN
-///        /\ replicaReported' = IF ok THEN [replicaReported EXCEPT ![n] = TRUE] ELSE replicaReported
-///        /\ msgs'            = msgs \ {m}
-///        /\ UNCHANGED <<genesisCommitted, genesisIncarnations, rec, deadLives,
-///                       leader, leaderTerm, leaderPins, ringFenceHolder, stagedTx,
-///                       nodeLease, kvOwned, nextBoot, nextDrainSeq, ringEpoch,
-///                       ringWriteHist, ringReadHist, committedSlot,
-///                       providerKeys, effectiveCreates, providerLive>>
-///        /\ UNCHANGED nodeVars
-/// ```
-///
 /// LeaderApplyLeaseRenew: NO-CODE: realised by the KVStore holder arm (`KVStore.writesUnheld`, `HolderGuarded`, #1155), which refuses a write bound to a holder that is no longer the committed one; lanes L2 and L10 bind the keys.
 ///
 /// ```tla CommittedMembership:LeaderApplyLeaseRenew
@@ -1087,29 +745,6 @@
 ///        /\ UNCHANGED nodeVars
 /// ```
 ///
-/// LeaderElectReplacement: PENDING-CODE L3b: a leader drain-path action; the follow-up lane codes it in [NodeLifecycle].
-///
-/// ```tla CommittedMembership:LeaderElectReplacement
-/// \* --- Leader Election, Failover & Staged Transaction Fencing ---
-///
-/// \* SIDE: leader
-/// LeaderElectReplacement(newL) ==
-///     /\ genesisCommitted
-///     /\ leader \notin CommittedVoters(rec)
-///     /\ newL \in CommittedVoters(rec)
-///     /\ leaderTerm < MaxTerm
-///     /\ LET newPins == ProjectAllCommanded(rec, deadLives, ringFenceHolder)
-///        IN
-///        /\ leader'     = newL
-///        /\ leaderTerm' = leaderTerm + 1
-///        /\ leaderPins' = [leaderPins EXCEPT ![newL] = newPins]
-///        /\ UNCHANGED <<genesisCommitted, genesisIncarnations, rec, deadLives,
-///                       ringFenceHolder, stagedTx, nodeLease, kvOwned, nextBoot, nextDrainSeq,
-///                       ringEpoch, ringWriteHist, ringReadHist, committedSlot,
-///                       providerKeys, effectiveCreates, providerLive, replicaReported, msgs>>
-///        /\ UNCHANGED nodeVars
-/// ```
-///
 /// LeaderStageTx: NO-CODE: realised by the existing `LeaderTransaction` LEADER refusal (`KVStore.leaderRefusal`): a transaction staged under a leader that is no longer the committed one is refused whole (RecordTermMonotonic, `RecordTermMonotonicTest`).
 ///
 /// ```tla CommittedMembership:LeaderStageTx
@@ -1287,7 +922,7 @@
 /// NodeSeedCopy(n) ==
 ///     \* H-1: reads ONLY node n's own vars (NEVER reads ghost ringHadCopy!)
 ///     /\ (AllowDrain \/ (AllowReplace /\ ~AllowUnplanned))
-///     /\ ~AllowLeaderChange
+///     /\ (~AllowLeaderChange \/ AllowTimeout)   \* Q-L5B-2: seeding under failover only in code_leader_fence (the only cfg with both)
 ///     /\ procAlive[n]
 ///     /\ ~procCrashed[n]
 ///     /\ procPhase[n] = "ACTIVE"
@@ -1682,6 +1317,16 @@
 ///              /\ procWriteView[n] = ringWriteHist[RingOf(n)][procRingEpoch[n]]
 ///              /\ procReadView[n]  = ringReadHist[RingOf(n)][procRingEpoch[n]]
 ///
+/// \* Q-L5B-2: the committed ringEpoch indexes the committed view history, one epoch per view.
+/// \* A ringEpoch lost or re-derived lower on activation re-issues an epoch nodes already applied.
+/// RingEpochIndexesHistory ==
+///     \A r \in Rings : ringEpoch[r] = Len(ringWriteHist[r]) /\ ringEpoch[r] = Len(ringReadHist[r])
+///
+/// \* Q-L5B-2: the next drainSeq of a ring stays above every drainSeq a receiver of that ring accepted,
+/// \* so a new drain's PushReq passes the receiver ratchet (NodeReceiveDrainPush) across leader tenures.
+/// NextDrainSeqAboveAccepted ==
+///     \A n \in Nodes : procAcceptedSeq[n] < nextDrainSeq[RingOf(n)]
+///
 /// \* M-4: latest committed read view retains every ACTIVE/DRAINING copy holder
 /// CopyHolderInCommittedReadView ==
 ///     \A r \in Rings :
@@ -1772,6 +1417,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1818,6 +1465,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1865,6 +1514,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -1903,6 +1554,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     NoLeaseForDepartedNode
 ///     NoEffectOwnedByDeparted
 ///     NoServingWithoutQuorum
@@ -1943,6 +1596,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     UniqueGenesisIncarnation
 ///     NoServingWithoutQuorum
 ///     AtMostOneCommandedPerRing
@@ -1994,6 +1649,107 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
+///
+/// PROPERTIES
+///     RecordEpochStepMonotonic
+///     RecordTermMonotonic
+///     DepartedNeverResurrects
+///     DepartedDrainOutcomeImmutable
+///     DhtViewMonotonic
+/// ```
+///
+/// ```tlacfg CommittedMembership:code_leader_fence
+/// \* Passing safety config (Q-L5B-2): leader failover with a head timeout and a 2-deep drain queue, so the
+/// \* push-lease fence, nextDrainSeq and ringEpoch are all live across an activation. Base of the *LostOnFailover
+/// \* and DrainSeqFromDraining mutants.
+/// SPECIFICATION Spec
+///
+/// CONSTANTS
+///     Nodes               = {1, 2, 3}
+///     Rings               = {1}
+///     RingAssign          <- SingleRingAssign
+///     MaxEpoch            = 3
+///     MaxTerm             = 2
+///     MaxBoot             = 1
+///     MaxDrainSeq         = 2
+///     MaxSlot             = 1
+///     QuorumTimeout       = 2
+///     GenesisMode         = "full"
+///     AllowDrain          = TRUE
+///     AllowCancel         = FALSE
+///     AllowTimeout        = TRUE
+///     AllowAtRiskReport   = FALSE
+///     AllowCrash          = FALSE
+///     AllowUnplanned      = FALSE
+///     AllowLeaderChange   = TRUE
+///     AllowReplace        = FALSE
+///     AllowKvEffects      = FALSE
+///     AllowLinkCut        = FALSE
+///     AllowMinorityBallot = FALSE
+///
+///
+/// INVARIANTS
+///     AtMostOnePusherPerRing
+///     NoLastCopyLoss
+///     NoServingWithoutQuorum
+///     AtMostOneCommandedPerRing
+///     NeverCommandDeadLife
+///     UniqueGenesisIncarnation
+///     DhtMatchesCommittedActive
+///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
+///
+/// PROPERTIES
+///     RecordEpochStepMonotonic
+///     RecordTermMonotonic
+///     DepartedNeverResurrects
+///     DepartedDrainOutcomeImmutable
+///     DhtViewMonotonic
+/// ```
+///
+/// ```tlacfg CommittedMembership:code_leader_fence_d1
+/// \* Reduced exhaustive companion of code_leader_fence (C-L5B-4): same actions and flags, MaxDrainSeq 1 (1-deep queue).
+/// \* Smaller Nodes or MaxEpoch hide CMmutDrainSeqFromAllRecords; this shrink keeps it RED. Gates the L5b merge.
+/// SPECIFICATION Spec
+///
+/// CONSTANTS
+///     Nodes               = {1, 2, 3}
+///     Rings               = {1}
+///     RingAssign          <- SingleRingAssign
+///     MaxEpoch            = 3
+///     MaxTerm             = 2
+///     MaxBoot             = 1
+///     MaxDrainSeq         = 1
+///     MaxSlot             = 1
+///     QuorumTimeout       = 2
+///     GenesisMode         = "full"
+///     AllowDrain          = TRUE
+///     AllowCancel         = FALSE
+///     AllowTimeout        = TRUE
+///     AllowAtRiskReport   = FALSE
+///     AllowCrash          = FALSE
+///     AllowUnplanned      = FALSE
+///     AllowLeaderChange   = TRUE
+///     AllowReplace        = FALSE
+///     AllowKvEffects      = FALSE
+///     AllowLinkCut        = FALSE
+///     AllowMinorityBallot = FALSE
+///
+///
+/// INVARIANTS
+///     AtMostOnePusherPerRing
+///     NoLastCopyLoss
+///     NoServingWithoutQuorum
+///     AtMostOneCommandedPerRing
+///     NeverCommandDeadLife
+///     UniqueGenesisIncarnation
+///     DhtMatchesCommittedActive
+///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -2033,6 +1789,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     AtMostOneCommandedPerRing
 ///     NeverCommandDeadLife
 ///     UniqueGenesisIncarnation
@@ -2083,6 +1841,8 @@
 ///     FreedHasNoLiveInstance
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -2129,6 +1889,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -2167,6 +1929,8 @@
 ///     AllowMinorityBallot = TRUE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     NoServingWithoutQuorum
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
@@ -2202,6 +1966,8 @@
 ///     AllowMinorityBallot = FALSE
 ///
 /// INVARIANTS
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///     AtMostOnePusherPerRing
 ///     NoLastCopyLoss
 ///     AtMostOneCommandedPerRing
@@ -2257,6 +2023,8 @@
 ///     ReplacementHasCopyBeforeDrain
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic
@@ -2302,6 +2070,8 @@
 ///     UniqueGenesisIncarnation
 ///     DhtMatchesCommittedActive
 ///     CopyHolderInCommittedReadView
+///     RingEpochIndexesHistory
+///     NextDrainSeqAboveAccepted
 ///
 /// PROPERTIES
 ///     RecordEpochStepMonotonic

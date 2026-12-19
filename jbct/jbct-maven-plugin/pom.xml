@@ -17,6 +17,12 @@
     <description>Maven plugin for JBCT formatting and linting</description>
 
     <dependencies>
+        <!-- The one JDK platform predicate, shared with the slice processor (C-4029-3) -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>jbct-platform</artifactId>
+        </dependency>
+
         <!-- Core module -->
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
@@ -33,6 +39,30 @@
         <dependency>
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>jbct-lint</artifactId>
+        </dependency>
+
+        <!-- Runtime dependencies of the shaded libraries. The dependency-reduced pom drops the shaded artifacts together with
+             what they brought in, so these are declared here to stay in the published pom. -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>peglib-runtime</artifactId>
+            <version>${peglib.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-all</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-codec-http3</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
         </dependency>
 
         <!-- Maven Plugin API -->
@@ -74,6 +104,24 @@
 
     <build>
         <plugins>
+            <!-- One published jbct artifact (owner T6): the jbct libraries and the two integrations they use are shaded in
+                 unrelocated (a Maven plugin's classloader is isolated); the dependency-reduced pom drops them. -->
+            <plugin>
+                <artifactId>maven-shade-plugin</artifactId>
+                <configuration>
+                    <createDependencyReducedPom>true</createDependencyReducedPom>
+                    <artifactSet>
+                        <includes>
+                            <include>org.pragmatica-lite:jbct-core</include>
+                            <include>org.pragmatica-lite:jbct-format</include>
+                            <include>org.pragmatica-lite:jbct-lint</include>
+                            <include>org.pragmatica-lite:jbct-parser</include>
+                            <include>org.pragmatica-lite:toml</include>
+                            <include>org.pragmatica-lite:http-client</include>
+                        </includes>
+                    </artifactSet>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.sonatype.central</groupId>
                 <artifactId>central-publishing-maven-plugin</artifactId>

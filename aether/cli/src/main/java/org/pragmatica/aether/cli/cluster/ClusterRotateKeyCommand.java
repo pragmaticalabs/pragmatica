@@ -320,6 +320,11 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
             public String message() {
                 return "Cannot determine which API key to retire: " + reason;
             }
+
+            @Override
+            public String clientMessage() {
+                return "Cannot determine which API key to retire";
+            }
         }
 
         record AmbiguousActiveKeys(List<String> keyIds) implements RotateKeyError {
@@ -344,6 +349,11 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
             @Override
             public String message() {
                 return "Failed to write key file " + path + ": " + reason;
+            }
+
+            @Override
+            public String clientMessage() {
+                return "Failed to write the key file";
             }
         }
     }

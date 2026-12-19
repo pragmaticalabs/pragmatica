@@ -110,7 +110,7 @@ final class JwtSignatureVerifier {
         return jwt;
     }
 
-    private static SecurityError verificationFailed(Throwable t) {
+    static SecurityError verificationFailed(Throwable t) {
         return new SecurityError.SignatureInvalid("Signature verification failed: " + t.getMessage());
     }
 
