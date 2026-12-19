@@ -214,8 +214,8 @@ public final class GlobalHolder {
     ///            mine == { d \in msgs : d.type = "Digest" /\ d.from = h }
     ///        IN /\ msg \notin msgs
     ///           /\ IF Cardinality(mine) < DigestSlots
-    ///              THEN msgs' = msgs \union {msg}
-    ///              ELSE \E old \in mine : msgs' = (msgs \ {old}) \union {msg}
+    ///              THEN msgs' = msgs \cup {msg}
+    ///              ELSE \E old \in mine : msgs' = (msgs \ {old}) \cup {msg}
     ///     /\ UNCHANGED <<clientVars, holderVars, authVars, envVars>>
     /// ```
     public Result<Digest> sendDigest() {
@@ -285,7 +285,7 @@ public final class GlobalHolder {
     ///                            (hTombs[h][m.b].gcStamp > 0 /\ effStamp <= hTombs[h][m.b].gcStamp)
     ///            IN
     ///            IF stale
-    ///            THEN /\ msgs' = msgs \union
+    ///            THEN /\ msgs' = msgs \cup
     ///                     { [type |-> "PutStaleGcEpoch", to |-> m.from, from |-> h, b |-> m.b,
     ///                        reqGcStamp |-> m.gcStamp, ringVer |-> hRingVer[h],
     ///                        gcStamp |-> hCurrGcStamp[h], writeView |-> hWriteView[h]] }
@@ -295,13 +295,13 @@ public final class GlobalHolder {
     ///                 /\ hLive' = IF ~MutSkipAlreadyPresentBump
     ///                             THEN [hLive EXCEPT ![h][m.b] = IF effStamp > @ THEN effStamp ELSE @]
     ///                             ELSE hLive
-    ///                 /\ msgs'  = msgs \union
+    ///                 /\ msgs'  = msgs \cup
     ///                     { [type |-> "PutAck", to |-> m.from, from |-> h, b |-> m.b,
     ///                        reqGcStamp |-> m.gcStamp, effStamp |-> effStamp] }
     ///                 /\ UNCHANGED hPayload
     ///            ELSE /\ hLive'    = [hLive EXCEPT ![h][m.b] = effStamp]
     ///                 /\ hPayload' = [hPayload EXCEPT ![h][m.b] = m.payload]
-    ///                 /\ msgs'     = msgs \union
+    ///                 /\ msgs'     = msgs \cup
     ///                     { [type |-> "PutAck", to |-> m.from, from |-> h, b |-> m.b,
     ///                        reqGcStamp |-> m.gcStamp, effStamp |-> effStamp] }
     ///     /\ UNCHANGED <<clientVars, hUp, hRingVer, hCurrGcStamp, hWriteView, hTombs,

@@ -226,7 +226,7 @@
 ///         /\ (~PartialPutOnly \/ Cardinality(targets) = W)
 ///         /\ cPending' = [cPending EXCEPT ![c] =
 ///                 { [b |-> b, gcStamp |-> cGcStamp[c], acks |-> {}, minEff |-> 999] }]
-///         /\ msgs' = msgs \union
+///         /\ msgs' = msgs \cup
 ///             { [type |-> "PutBlock", from |-> c, to |-> h, ringVer |-> cRingVer[c],
 ///                gcStamp |-> cGcStamp[c], b |-> b, payload |-> b] : h \in targets }
 ///     /\ UNCHANGED <<cRingVer, cGcStamp, cWriteView, cAcked, holderVars, authVars, envVars>>
@@ -242,14 +242,14 @@
 ///         /\ m.reqGcStamp = p.gcStamp
 ///         /\ m.from \in cWriteView[c]
 ///         /\ m.from \notin p.acks
-///         /\ LET newAcks == p.acks \union {m.from}
+///         /\ LET newAcks == p.acks \cup {m.from}
 ///                newMin  == IF m.effStamp < p.minEff THEN m.effStamp ELSE p.minEff
 ///            IN
 ///            IF Cardinality(newAcks) >= W
 ///            THEN /\ cPending' = [cPending EXCEPT ![c] = {}]
-///                 /\ cAcked'   = [cAcked EXCEPT ![c] = @ \union
+///                 /\ cAcked'   = [cAcked EXCEPT ![c] = @ \cup
 ///                                     { [b |-> p.b, gcStamp |-> newMin, ackers |-> newAcks] }]
-///                 /\ msgs'     = msgs \union
+///                 /\ msgs'     = msgs \cup
 ///                                     { [type |-> "RootCommitReq", from |-> c, b |-> p.b, putGcStamp |-> newMin] }
 ///            ELSE /\ cPending' = [cPending EXCEPT ![c] = { [p EXCEPT !.acks = newAcks, !.minEff = newMin] }]
 ///                 /\ UNCHANGED <<cAcked, msgs>>
@@ -293,7 +293,7 @@
 ///         /\ m.type = "RootCommitReq"
 ///         /\ m.b = b
 ///         /\ (MutDropRootCommitGuard \/ m.putGcStamp >= authSweepStart)
-///     /\ authRoots' = authRoots \union {b}
+///     /\ authRoots' = authRoots \cup {b}
 ///     /\ UNCHANGED <<clientVars, holderVars, authInc, authRingEp, authGcEpoch,
 ///                    authSweepStart, authWriteView, authMarked, authDelIdx, authDeleted, envVars, msgs>>
 ///
@@ -309,7 +309,7 @@
 ///        /\ authGcEpoch'    = nge
 ///        /\ authSweepStart' = gs
 ///        /\ authMarked'     = authRoots
-///        /\ msgs' = msgs \union
+///        /\ msgs' = msgs \cup
 ///             { [type |-> "RingView", ringVer |-> rv, gcStamp |-> gs, writeView |-> authWriteView] }
 ///     /\ UNCHANGED <<clientVars, holderVars, authInc, authRingEp, authWriteView,
 ///                    authRoots, authDelIdx, authDeleted, envVars>>
@@ -328,9 +328,9 @@
 ///            gs  == authSweepStart - 1
 ///        IN
 ///        /\ authDelIdx'  = idx
-///        /\ authDeleted' = authDeleted \union
+///        /\ authDeleted' = authDeleted \cup
 ///             { [delSeq |-> ds, inc |-> authInc, idx |-> idx, b |-> b, gcStamp |-> gs, retained |-> TRUE] }
-///        /\ msgs' = msgs \union
+///        /\ msgs' = msgs \cup
 ///             { [type |-> "DeleteEvent", authInc |-> authInc, idx |-> idx,
 ///                delSeq |-> ds, b |-> b, gcStamp |-> gs] }
 ///     /\ UNCHANGED <<clientVars, holderVars, authInc, authRingEp, authGcEpoch,
@@ -351,7 +351,7 @@
 ///        IN
 ///        /\ authRingEp'    = nep
 ///        /\ authWriteView' = nwv
-///        /\ msgs' = msgs \union
+///        /\ msgs' = msgs \cup
 ///             { [type |-> "RingView", ringVer |-> rv, gcStamp |-> gs, writeView |-> nwv] }
 ///     /\ UNCHANGED <<clientVars, holderVars, authInc, authGcEpoch, authSweepStart,
 ///                    authRoots, authMarked, authDelIdx, authDeleted, envVars>>
@@ -376,7 +376,7 @@
 ///         /\ authMarked'     = authRoots
 ///         /\ authDelIdx'     = 0
 ///         /\ authDeleted'    = nextDel
-///         /\ msgs' = msgs \union
+///         /\ msgs' = msgs \cup
 ///              { [type |-> "RingView", ringVer |-> rv, gcStamp |-> gs, writeView |-> authWriteView],
 ///                [type |-> "IncarnationClose", prevInc |-> authInc, lastIdx |-> lastIdx, nextInc |-> ninc] }
 ///     /\ UNCHANGED <<clientVars, holderVars, authWriteView, authRoots, envVars>>
@@ -391,8 +391,8 @@
 ///     /\ h \in Holders
 ///     /\ h \notin envCrashed
 ///     /\ Cardinality(envCrashed) + 1 < W
-///     /\ envCrashed' = envCrashed \union {h}
-///     /\ msgs' = msgs \union { [type |-> "CrashTrigger", to |-> h],
+///     /\ envCrashed' = envCrashed \cup {h}
+///     /\ msgs' = msgs \cup { [type |-> "CrashTrigger", to |-> h],
 ///                              [type |-> "FailureNotice", node |-> h] }
 ///     /\ UNCHANGED <<clientVars, holderVars, authVars, envCorruptSent>>
 ///
@@ -402,7 +402,7 @@
 ///     /\ AllowCorruptInject
 ///     /\ ~envCorruptSent
 ///     /\ envCorruptSent' = TRUE
-///     /\ msgs' = msgs \union
+///     /\ msgs' = msgs \cup
 ///         { [type |-> "PutBlock", from |-> 1, to |-> h, ringVer |-> RingVer(1, 1),
 ///            gcStamp |-> GcStamp(1, 1), b |-> 1, payload |-> 0] : h \in Holders }
 ///     /\ UNCHANGED <<clientVars, holderVars, authVars, envCrashed>>
