@@ -9,7 +9,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -29,6 +31,7 @@ import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.Anchor;
+import org.pragmatica.storage.AhseDiskGuard;
 import org.pragmatica.storage.AnchorName;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
@@ -61,6 +64,11 @@ class GlobalBlockStoreTest {
     /// Over a real disk with `force(true)`: a slow fsync on a loaded host must not turn into an unknown outcome.
     private static final TimeSpan DISK_TIMEOUT = timeSpan(10).seconds();
     private static final BlockId X = block("x");
+    private static final long GUARD_BLOCK = 1_000;
+    private static final long GUARD_ANCHOR = 100;
+    private static final long GUARD_HARD_FLOOR = 10_000;
+    private static final long GUARD_CRITICAL = GUARD_HARD_FLOOR + GUARD_BLOCK + GUARD_ANCHOR;
+    private static final long GUARD_LOW = 50_000;
 
     @TempDir
     Path dir;
@@ -337,6 +345,47 @@ class GlobalBlockStoreTest {
         assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(StoreFailed.class);
         assertThat(store.stampOf(X)).isEqualTo(Option.none());
         assertThat(succeeded(tier.holds(X).await())).isFalse();
+    }
+
+    /// C-D9-PORT-1, C-D9B-2: the disk guard's refusal (`LocalDiskTier` `put`, before the cap reservation) is atomic too.
+    @Test
+    void put_isFailedAndChangesNothing_whenTheTierRefusesForStorageFull() {
+        var full = new StorageError.StorageFull(1, 1, 1);
+        var tier = fakeTier().whenPut((_, _) -> full.promise());
+        var store = storeOver(tier);
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(StoreFailed.class);
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+        assertThat(succeeded(tier.holds(X).await())).isFalse();
+    }
+
+    /// C-D9-PORT-1: over a REAL [LocalDiskTier] whose guard refuses, the tier returns `StorageFull` unmapped (the class the
+    /// known-failure list names), the put is a failed call, and once space frees the same put succeeds.
+    @Test
+    void put_overARealDiskWhoseGuardRefuses_isFailed_andSucceedsOnceSpaceIsFreed() {
+        var usable = new AtomicLong(GUARD_CRITICAL);
+        var nanos = new AtomicLong();
+        var guard = AhseDiskGuard.ahseDiskGuard(() -> Result.success(usable.get()),
+                                                nanos::get,
+                                                AhseDiskGuard.Watermarks.watermarks(GUARD_LOW, GUARD_CRITICAL, GUARD_HARD_FLOOR)
+                                                                        .unwrap(),
+                                                GUARD_BLOCK,
+                                                GUARD_ANCHOR,
+                                                (_, _) -> unit())
+                               .unwrap();
+        var tier = LocalDiskTier.localDiskTier(dir.resolve("guarded"), 1 << 24, guard)
+                                .flatMap(LocalDiskTier::open)
+                                .unwrap();
+        var store = onDisk(tier);
+
+        assertThat(refusal(store.put(X, bytes("x"), gs(1)))).isInstanceOf(StoreFailed.class);
+        assertThat(store.stampOf(X)).isEqualTo(Option.none());
+
+        usable.set(GUARD_LOW);
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(2));
+
+        succeeded(store.put(X, bytes("x"), gs(1)));
+        assertThat(store.stampOf(X)).isEqualTo(some(gs(1)));
     }
 
     /// Journal-first (#4188): a failed unlink after the forced DROP leaves an orphan file, never a failed call.
