@@ -11,6 +11,7 @@ import org.pragmatica.dht.api.GcStamp;
 import org.pragmatica.dht.holder.BlockStore.InMemoryBlockStore;
 import org.pragmatica.dht.holder.Digest.LiveBlock;
 import org.pragmatica.dht.holder.StorageOutcome.Repaired;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.storage.BlockId;
@@ -97,6 +98,21 @@ class GlobalHolderStoreConsistencyTest {
         @Override
         public Result<Unit> quiesced() {
             return inner.quiesced();
+        }
+
+        @Override
+        public Option<Checkpoint> checkpoint() {
+            return inner.checkpoint();
+        }
+
+        @Override
+        public boolean compactionDue() {
+            return inner.compactionDue();
+        }
+
+        @Override
+        public Result<Unit> compacted(HolderState state) {
+            return inner.compacted(state);
         }
     }
 
