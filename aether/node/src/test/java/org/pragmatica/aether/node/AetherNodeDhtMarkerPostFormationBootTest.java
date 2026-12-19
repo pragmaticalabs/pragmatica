@@ -4,8 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -19,18 +23,26 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.api.ManagementApiResponses.ComponentHealth;
 import org.pragmatica.aether.api.routes.StatusRoutes;
 import org.pragmatica.aether.config.AppHttpConfig;
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StorageEncryptionConfig;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.SecretsProvider;
+import org.pragmatica.aether.node.backup.GitBackupRepository;
+import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.node.lifecycle.NodeState;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
+import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
+import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -114,6 +126,10 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static final long CONSTRUCTION_BOUND_MS = 5_000;
     private static final long ACTIVE_BOUND_MS = 30_000;
     private static final long MIN_NOT_ACTIVE_WINDOW_MS = 5_000;
+    /// C-D6-2 (2): a restore needs leader election, a git fetch and the chunked restore commits before the check may read.
+    private static final TimeSpan RESTORE_START_BOUND = timeSpan(90).seconds();
+    private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
+    private static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
     private static final Cause NOT_ADMITTED = Causes.cause("test: DHT tier not admitted");
 
     @TempDir
@@ -212,6 +228,48 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                          + "wait on the marker check -- a replacement still retrying can "
                                                          + "already be leader, and its leader ticks must run")
                                                      .isPositive();
+    }
+
+    /// C-D6-2 (2), pinning C-D6-1 (1) through the real boot with `[backup]` ON: the encrypted marker exists ONLY in the
+    /// backup (this node's Core KV is empty before `start()`), and the keyless node must still refuse, so the read waits
+    /// for the cluster's restore decision and then sees the restored marker. Without that wait the first read finds no
+    /// marker and admits the namespace (`start()` succeeds), which this test fails on. Also proves the decision was a
+    /// real RESTORED one: a FRESH decision would leave the marker out and make the refusal impossible.
+    @Test
+    @Timeout(value = 180, unit = SECONDS)
+    void start_refusesKeylessNode_whenTheMarkerIsOnlyInTheRestoredBackup() {
+        var backups = tempDir.resolve("backups");
+        var remote = tempDir.resolve("remote.git");
+        var backup = BackupConfig.backupConfig(true, backups.toString(), remote.toString(), BackupConfig.RestoreMode.AUTO);
+
+        node = AetherNode.aetherNode(minimalConfig(Option.none(),
+                                                   Option.none(),
+                                                   HermeticStorage.storageConfigAt(HermeticStorage.uncreatableRootIn(tempDir), false),
+                                                   Option.some(backup)),
+                                     () -> {})
+                          .onFailure(cause -> fail("construction must succeed - " + cause.message()))
+                          .unwrap();
+
+        var check = node.storageSetups()
+                        .get("artifacts")
+                        .dhtMarkerCheck()
+                        .unwrap();
+        assertThat(kvMarked(node, check.dhtKeyPrefix())).as("PRECONDITION: the marker is NOT in this node's Core KV before the restore")
+                                                        .isFalse();
+        seedBackupRemote(remote, check.dhtKeyPrefix());
+
+        node.start()
+            .await(RESTORE_START_BOUND)
+            .onSuccess(_ -> fail("C-D6-1 (1): a marker present only in the restored backup must still refuse a keyless "
+                                 + "node; start() admitted the namespace, so the read did not wait for the restore decision"))
+            .onFailure(cause -> assertThat(cause).as("the refusal must come from the restored marker, not from a retry bound")
+                                                 .isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
+
+        assertThat(RestoreGate.decision(node.kvStore())
+                              .map(decision -> decision.outcome())).as("the refusal must follow a RESTORED decision")
+                                                                   .isEqualTo(Option.some(BackupRestoreOutcome.RESTORED));
+        assertThat(kvMarked(node, check.dhtKeyPrefix())).as("the marker the refusal read arrived with the restore")
+                                                        .isTrue();
     }
 
     /// #849, claim 6, reverse direction: a `stream-segments` marker seeded into the node's own DHT,
@@ -463,6 +521,55 @@ class AetherNodeDhtMarkerPostFormationBootTest {
         return (System.nanoTime() - startedAtNanos) / 1_000_000;
     }
 
+    /// C-D6-2 (2): a bare git remote whose `backup` branch holds a KV backup carrying the encrypted marker of the
+    /// `artifacts` instance's DHT namespace, beside the cluster incarnation a backup always carries.
+    private void seedBackupRemote(Path remote, String prefix) {
+        var header = BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40);
+        var entries = Map.<AetherKey, AetherValue>of(markerKey(prefix),
+                                                     EncryptionMarkerValue.encryptionMarkerValue(true),
+                                                     ClusterIncarnationKey.clusterIncarnationKey(),
+                                                     ClusterIncarnationValue.clusterIncarnationValue(LINEAGE,
+                                                                                                     header.incarnation(),
+                                                                                                     INCARNATION_ID));
+        var seeder = tempDir.resolve("seeder");
+        var document = BackupEntryCodec.backupEntryCodec(NODE_CODEC)
+                                       .encode(header.revision(), entries)
+                                       .unwrap();
+
+        git(tempDir, "init", "--quiet", "--bare", remote.toString());
+        git(tempDir, "clone", "--quiet", remote.toString(), seeder.toString());
+        git(seeder, "checkout", "--quiet", "-B", "backup");
+        writeFile(seeder.resolve(GitBackupRepository.FILE), document);
+        git(seeder, "add", GitBackupRepository.FILE);
+        git(seeder, "-c", "user.email=s@x", "-c", "user.name=seed", "commit", "--quiet", "-m", "kv backup (seed)");
+        git(seeder, "push", "--quiet", "origin", "backup");
+    }
+
+    private static void writeFile(Path file, String content) {
+        try {
+            Files.writeString(file, content);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void git(Path dir, String... args) {
+        var command = new ArrayList<String>(List.of("git", "-C", dir.toString()));
+
+        command.addAll(List.of(args));
+        try {
+            var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+            assertThat(process.waitFor()).as(String.join(" ", command) + ": " + output).isZero();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
     /// #1276: the synthesized-artifacts shape, rooted in the test's `@TempDir` instead of the machine-global
     /// `/data/aether/...` default. The explicit `artifacts` instance is encrypted exactly when a node-wide
     /// keyring is configured, which is what the synthesized one would have been.
@@ -478,6 +585,13 @@ class AetherNodeDhtMarkerPostFormationBootTest {
     private static AetherNodeConfig minimalConfig(Option<EnvironmentIntegration> environment,
                                                   Option<StorageEncryptionConfig> storageEncryption,
                                                   StorageConfig artifactsConfig) {
+        return minimalConfig(environment, storageEncryption, artifactsConfig, Option.none());
+    }
+
+    private static AetherNodeConfig minimalConfig(Option<EnvironmentIntegration> environment,
+                                                  Option<StorageEncryptionConfig> storageEncryption,
+                                                  StorageConfig artifactsConfig,
+                                                  Option<BackupConfig> backup) {
         var self = NodeId.nodeId("dht-marker-post-formation-" + UUID.randomUUID()).unwrap();
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
 
@@ -488,6 +602,6 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                 .certificateProvider(Option.none()).configProvider(Option.none()).environment(environment)
                                 .managementHttpProtocol(HttpProtocol.H1)
                                 .storageConfig(Map.of("artifacts", artifactsConfig))
-                                .build().withStorageEncryption(storageEncryption);
+                                .backupConfig(backup).build().withStorageEncryption(storageEncryption);
     }
 }

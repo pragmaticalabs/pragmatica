@@ -1092,6 +1092,32 @@ class StorageFactoryEncryptionTest {
                                                               .isEmpty();
     }
 
+    /// C-D6-2 (3): the Core KV marker records that a namespace is encrypted, never under which key id, so the refusal's
+    /// operator text for the unrecorded case must not tell the operator to keep that placeholder key id; it says the key id
+    /// is not recorded and asks for the original keyring. Pinned on the message the operator reads, with the refusal built
+    /// the way [StorageFactory] builds it.
+    @Test
+    void refusalMessage_neverTellsTheOperatorToKeepAPlaceholderKeyId_whenTheKeyIdIsNotRecorded() {
+        var message = new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, StorageFactory.KEY_ID_NOT_RECORDED).message();
+
+        assertThat(message).as("the placeholder is not a key id the operator can keep")
+                           .doesNotContain("keep key id '" + StorageFactory.KEY_ID_NOT_RECORDED)
+                           .doesNotContain("keep key id '<not recorded")
+                           .contains("key id is not recorded")
+                           .contains("original keyring")
+                           .contains(STREAMS);
+    }
+
+    /// C-D6-2 (3), the other side: a refusal that does know the key id (the local-disk marker and the S3 marker record it)
+    /// still tells the operator which key id to keep.
+    @Test
+    void refusalMessage_stillNamesTheKeyIdToKeep_whenTheKeyIdIsRecorded() {
+        var message = new EncryptionError.EncryptedTierRequiresKeyring(STREAMS, "key-1").message();
+
+        assertThat(message).contains("was encrypted under key id 'key-1'")
+                           .contains("keep key id 'key-1' in [storage.encryption.keys]");
+    }
+
     /// #1170: `AetherNode.start()` runs the DHT marker check AFTER `createAll` has committed every
     /// disk marker, so a definite DHT refusal used to leave the sibling's fresh `.encryption-enabled`
     /// behind: the operator's back-out to `encrypted = false` then tripped that instance's reverse
